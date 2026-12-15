@@ -636,6 +636,73 @@ def describe_call(call: ToolCall) -> str:
     return f"{call.name}: {text}" if text else call.name
 
 
+#: T1172: `part.delta` batching cadence and ceiling. The batcher accumulates
+#: tokens for this long (5 ms keeps the first delta visible immediately on a
+#: 10 ms chunk stream) and flushes up to `PART_DELTA_BATCH_MAX` events in one
+#: `EventBus.publish_many` commit — one fsync for the burst instead of one per
+#: token. The stream loop does not await the commit, so a slow disk delays the
+#: stream's persistence, not its token consumption.
+PART_DELTA_BATCH_INTERVAL_S = 0.005
+PART_DELTA_BATCH_MAX = 200
+
+
+class _DeltaBatcher:
+    """Buffer ``part.delta`` events into batched durable commits (T1172)."""
+
+    def __init__(self, bus: Any, session_id: str) -> None:
+        self._bus = bus
+        self._session_id = session_id
+        self._buffer: list[tuple[str, str | None, dict[str, Any]]] = []
+        self._task: asyncio.Task[None] | None = None
+        self._closed = False
+        self._error: BaseException | None = None
+
+    def add(self, kind: str, payload: dict[str, Any]) -> None:
+        if self._error is not None:
+            raise self._error
+        self._buffer.append((kind, self._session_id, payload))
+        if self._task is None:
+            self._task = asyncio.create_task(self._run(), name=f"deltas:{self._session_id}")
+
+    async def _run(self) -> None:
+        try:
+            while not self._closed or self._buffer:
+                await asyncio.sleep(PART_DELTA_BATCH_INTERVAL_S)
+                if not self._buffer:
+                    continue
+                batch = self._buffer[:PART_DELTA_BATCH_MAX]
+                del self._buffer[:PART_DELTA_BATCH_MAX]
+                await self._bus.publish_many(batch)
+        except BaseException as exc:  # noqa: BLE001 - re-raised on add/close
+            self._error = exc
+
+    async def flush(self) -> None:
+        """Publish everything buffered now (keeps event order before other events)."""
+        if self._error is not None:
+            raise self._error
+        while self._buffer:
+            batch = self._buffer[:PART_DELTA_BATCH_MAX]
+            del self._buffer[:PART_DELTA_BATCH_MAX]
+            await self._bus.publish_many(batch)
+
+    async def close(self) -> None:
+        self._closed = True
+        task = self._task
+        if task is None:
+            return
+        cancelled = False
+        while not task.done():
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError:
+                cancelled = True
+                continue
+        if self._error is not None:
+            raise self._error
+        if cancelled:
+            raise asyncio.CancelledError
+
+
 class Agent:
     def __init__(
         self,
@@ -2918,6 +2985,8 @@ class Agent:
         # or a failed call must leave it `None` (never a 0 fallback — that
         # would draw a completely failed call as "instant first token").
         first_token_at: float | None = None
+        deltas = _DeltaBatcher(self.bus, session_id)
+        close_exc: BaseException | None = None
         # Live window: announce the request *before* it goes out, so a client can
         # show "生成中…" and the prefix attribution while the model streams. An
         # observability publish must never fail the turn.
@@ -2963,9 +3032,8 @@ class Agent:
                     part_id = await self._ensure_text_part(session_id, assistant["id"])
                     chunks.append(event.text)
                     self._state[session_id]["text"].append(event.text)
-                    await self.bus.publish(
+                    deltas.add(
                         "part.delta",
-                        session_id,
                         {
                             "message_id": assistant["id"],
                             "part_id": part_id,
@@ -2977,9 +3045,8 @@ class Agent:
                         continue
                     part_id = await self._ensure_reasoning_part(session_id, assistant["id"])
                     self._state[session_id]["reasoning"].append(event.text)
-                    await self.bus.publish(
+                    deltas.add(
                         "part.delta",
-                        session_id,
                         {
                             "message_id": assistant["id"],
                             "part_id": part_id,
@@ -3001,6 +3068,7 @@ class Agent:
                     # delta. Nothing was emitted yet, so this is pure observability:
                     # it tells a later reader why the same request appears twice in
                     # the gateway log (2026-12-07 proxy-chain incident).
+                    await deltas.flush()
                     await self.bus.publish(
                         "provider.retried",
                         session_id,
@@ -3033,6 +3101,10 @@ class Agent:
             error_code = error_code or type(exc).__name__
             raise
         finally:
+            try:
+                await deltas.close()
+            except BaseException as exc:  # noqa: BLE001 - re-raised after cleanup
+                close_exc = exc
             duration_ms = max(0, int((time.monotonic() - started) * 1000))
             # Same clock domain as `duration_ms` (both `time.monotonic()`
             # deltas), so `duration_ms - first_token_ms` is a real elapsed time
@@ -3093,6 +3165,9 @@ class Agent:
                 )
             except BaseException:  # noqa: BLE001 - a dev-window event is not the turn
                 log.debug("could not publish console.call.finished for %s", session_id)
+
+            if close_exc is not None:
+                raise close_exc
 
         self._state[session_id]["tool_calls"] = len(tool_calls)
         return "".join(chunks), usage, tool_calls
@@ -5061,7 +5136,13 @@ class Agent:
 
     # -- status / failure --------------------------------------------------
     async def _set_status(self, session_id: str, status: str) -> None:
-        await self.store.update_session(session_id, status=status, updated_at=iso_now())
+        # T933: `update_session` reports whether the conditional UPDATE changed
+        # the row. Writing the same status twice (e.g. the idle from
+        # `_finish_failed` following the turn's own idle) is a no-op and must
+        # not publish a second `session.updated` / `session.subagents`.
+        changed = await self.store.update_session(session_id, status=status, updated_at=iso_now())
+        if not changed:
+            return
         row = await self.store.get_session(session_id)
         if row is not None:
             await self.bus.publish(

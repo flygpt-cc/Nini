@@ -26,7 +26,11 @@ Guarantees
   before writing or announcing (T1020). Otherwise a broadcast could outlive a
   rollback — subscribers would see an event whose state never committed.
 * **Restart continues the sequence**: `start()` seeds the counter from
-  `store.max_seq()`.
+  `store.max_seq()`. That is also the reconciliation for an ``UNKNOWN``
+  cancelled write (T1042): a row whose read-back could not answer is left
+  un-announced, and the next `start()` — because the row, not the counter, is
+  authoritative — seeds the counter past it, so subsequent events stay aligned
+  with the store.
 * **Slow subscribers never block publishing**: each subscriber gets a bounded
   queue. When it overflows, the oldest frames are dropped, a ``resync.required``
   event is synthesised for that subscriber, and publishing continues.
@@ -296,6 +300,20 @@ class EventBus:
                         # (T1019): the INSERT may have committed before the
                         # cancel reached the awaiting coroutine. Read back — the
                         # row, not the cancel, decides whether `seq` may advance.
+                        # This read-back is the one cold-path store round trip
+                        # taken while holding `_lock` (T1043). It happens only
+                        # when a write was cancelled (normal publishes do no
+                        # extra I/O) and it is one indexed probe — either a
+                        # one-row `count_since` or, if that cannot answer, an
+                        # exact primary-key `has_seq` retry (T1042). Measured
+                        # on the 200-row events table (T1258 report, load ~200):
+                        # `count_since(seq-1, seq)` p50 0.77 ms (worst 52 ms),
+                        # `has_seq` p50 0.29 ms. So for N=1/10/100 publishers
+                        # queued at shutdown the added wait is at most one
+                        # probe span (~0.8 ms typical, ~52 ms worst), not N
+                        # probes — accepted rather than moving the probe out of
+                        # the lock (which would let the next publisher reuse the
+                        # same `_seq + 1` before the read-back answers).
                         self._announce(seq, event)
                     raise
             else:
@@ -303,6 +321,107 @@ class EventBus:
             # Only advance after the durable write succeeded: no gaps on failure.
             self._announce(seq, event)
             return seq
+
+    async def publish_many(
+        self,
+        items: list[tuple[str, str | None, dict[str, Any] | None]],
+    ) -> list[int]:
+        """Persist + broadcast several events in one store commit (T1172).
+
+        Each item is ``(type, session, data)``; every event keeps its own ``seq``
+        and its own frame, only the SQLite commit is shared. This is the
+        ``part.delta`` batching path: ``_stream_assistant`` buffers a small burst
+        of deltas and calls this once instead of one autocommit+fsync per token.
+        A single-item call delegates to :meth:`publish` so the existing
+        single-event cancellation semantics (and fakes) are unchanged.
+
+        The batch's ``seq`` values are still assigned and announced under the
+        one publish lock, in order, and the multi-row INSERT is atomic: either
+        every row lands or none does, so a failure cannot punch a hole.
+        """
+        batch = list(items)
+        if not batch:
+            return []
+        if len(batch) == 1:
+            kind, session, data = batch[0]
+            return [await self.publish(kind, session, data)]
+        if self._closed:
+            raise RuntimeError("EventBus has been stopped")
+        if _store_in_transaction(self._store):
+            raise RuntimeError(
+                "EventBus.publish_many must not be called inside a store transaction "
+                "(a broadcast would outlive a rollback)"
+            )
+        async with self._lock:
+            base = self._seq
+            built: list[tuple[int, str, str | None, WireEvent]] = []
+            for offset, (kind, session, data) in enumerate(batch, 1):
+                seq = base + offset
+                event = make_event(
+                    seq=seq,
+                    type=kind,
+                    session=session,
+                    data=data or {},
+                    ts=iso_now(),
+                    v=self.version,
+                )
+                built.append((seq, kind, session, event))
+            if self._store is not None:
+                rows = [
+                    {
+                        "seq": seq,
+                        "v": event["v"],
+                        "type": kind,
+                        "session": session,
+                        "data": event["data"],
+                        "ts": event["ts"],
+                    }
+                    for seq, kind, session, event in built
+                ]
+                append_events = getattr(self._store, "append_events", None)
+                if callable(append_events):
+                    write = asyncio.ensure_future(append_events(rows))
+                else:
+
+                    async def _sequential() -> None:
+                        assert self._store is not None
+                        for row in rows:
+                            await self._store.append_event(**row)
+
+                    write = asyncio.ensure_future(_sequential())
+                try:
+                    await asyncio.shield(write)
+                except asyncio.CancelledError:
+                    while not write.done():
+                        try:
+                            await asyncio.shield(write)
+                        except asyncio.CancelledError:
+                            continue
+                    if not write.cancelled() and write.exception() is None:
+                        for seq, _, _, event in built:
+                            self._announce(seq, event)
+                    elif write.cancelled():
+                        answered, count = await self._probe_store(
+                            self._store.count_since(base, base + len(built))
+                        )
+                        if answered and int(count or 0) == len(built):
+                            for seq, _, _, event in built:
+                                self._announce(seq, event)
+                        else:
+                            log.warning(
+                                "event batch seq %d..%d: cancelled write could not be read back",
+                                base + 1,
+                                base + len(built),
+                            )
+                    raise
+                for seq, _, _, event in built:
+                    self._announce(seq, event)
+            else:
+                for _, _, _, event in built:
+                    self._ring.append(event)
+                for seq, _, _, event in built:
+                    self._announce(seq, event)
+            return [seq for seq, _, _, _ in built]
 
     def _announce(self, seq: int, event: WireEvent) -> None:
         """Advance `_seq` and offer *event* to every subscriber — in one sync block.
@@ -319,6 +438,28 @@ class EventBus:
         self._seq = max(self._seq, seq)
         for sub in list(self._subs):
             sub.offer(event)
+
+    async def _probe_store(self, awaitable: Any) -> tuple[bool, Any]:
+        """Await one read-back probe, surviving re-delivered cancellation.
+
+        Returns ``(answered, value)``. A cancelled or failed probe is
+        ``(False, None)`` — the caller must not read that as "no row".
+        """
+        probe = asyncio.ensure_future(awaitable)
+        while not probe.done():
+            try:
+                await asyncio.shield(probe)
+            except asyncio.CancelledError:
+                continue  # re-delivery must not turn "unknown" into "not there"
+            except Exception:  # noqa: BLE001 - the probe's failure is inspected below
+                pass
+        if probe.cancelled():
+            return False, None
+        error = probe.exception()
+        if error is not None:
+            log.warning("event seq read-back failed", exc_info=error)
+            return False, None
+        return True, probe.result()
 
     async def _write_landed(self, seq: int) -> bool:
         """Is row *seq* in the store, even though the write task was cancelled?
@@ -341,9 +482,17 @@ class EventBus:
 
         The read-back is the ``_settle.py`` rule applied to an unconditional
         write: ask the store, do not infer from the caller. ``False`` here means
-        "the probe answered: no such row", or "the probe could not answer" — and
-        an unreadable store is not a licence to advance either, because a
+        "the probe answered: no such row", or "the probes could not answer" —
+        and an unreadable store is not a licence to advance either, because a
         phantom frame is unrepairable while a skipped seq is at least visible.
+
+        T1042: when ``count_since`` cannot answer (its own probe was cancelled
+        or raised), retry with the store's exact primary-key probe
+        :meth:`Store.has_seq` — one b-tree lookup, not a range query. If that
+        also cannot answer, the row state stays UNKNOWN; the warning is logged
+        and the next `start()` seeds ``_seq`` from ``store.max_seq()``, which
+        repairs the alignment on restart.
+
         A write that *failed* (raised) is never read back this way: a row with
         our ``seq`` that we did not write belongs to another bus on the same
         database, and announcing our payload over it would be a lie.
@@ -351,20 +500,16 @@ class EventBus:
         store = self._store
         if store is None:  # pragma: no cover - guarded by the caller
             return False
-        probe = asyncio.ensure_future(store.count_since(max(seq - 1, 0), seq))
-        while not probe.done():
-            try:
-                await asyncio.shield(probe)
-            except asyncio.CancelledError:
-                continue  # re-delivery must not turn "unknown" into "not there"
-        if probe.cancelled():
-            log.warning("event seq %d: cancelled write could not be read back", seq)
-            return False
-        error = probe.exception()
-        if error is not None:
-            log.warning("event seq %d: cancelled write could not be read back", seq, exc_info=error)
-            return False
-        return bool(probe.result())
+        answered, count = await self._probe_store(store.count_since(max(seq - 1, 0), seq))
+        if answered:
+            return bool(count)
+        has_seq = getattr(store, "has_seq", None)
+        if callable(has_seq):
+            answered, present = await self._probe_store(has_seq(seq))
+            if answered:
+                return bool(present)
+        log.warning("event seq %d: cancelled write could not be read back", seq)
+        return False
 
     # -- subscription ------------------------------------------------------
     def subscribe(self) -> Subscription:

@@ -135,3 +135,37 @@ async def test_a_cancelled_console_save_does_not_poison_the_connection(tmp_path)
     finally:
         other.close()
         await store.close()
+
+
+# ---------------------------------------------------------------------------
+# T1006: `:memory:` must fail fast, not silently share the one connection
+# ---------------------------------------------------------------------------
+async def test_sqlite_memory_store_refuses_the_shared_tx_connection():
+    """An in-memory sqlite db is per-connection: there is no second connection.
+
+    The old fallback returned `self.db`, so a multi-statement transaction and a
+    concurrent `append_event` would share one connection again — the exact T958
+    hole. It is now a loud RuntimeError instead of a silent downgrade.
+    """
+    store = SqliteStore(":memory:")
+    await store.open()
+    try:
+        with pytest.raises(RuntimeError, match=r":memory:"):
+            async with store._write_transaction():
+                pass  # pragma: no cover - unreachable
+        with pytest.raises(RuntimeError, match=r":memory:"):
+            await store.import_upsert(source=IMPORT_SOURCE_OPENCODE, sessions=[session_row()])
+        with pytest.raises(RuntimeError, match=r":memory:"):
+            await store.save_console_call(console_row("call_mem"))
+    finally:
+        await store.close()
+
+
+async def test_sqlite_memory_store_refuses_the_shared_indexer_connection():
+    store = SqliteStore(":memory:")
+    await store.open()
+    try:
+        with pytest.raises(RuntimeError, match=r":memory:"):
+            await store._bigram_connection()
+    finally:
+        await store.close()

@@ -29,7 +29,15 @@ import os
 import re
 import sqlite3
 import time
-from collections.abc import AsyncIterator, Coroutine, Iterable, Iterator, Mapping, Sequence
+from collections.abc import (
+    AsyncIterator,
+    Callable,
+    Coroutine,
+    Iterable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -859,6 +867,25 @@ BUSY_TIMEOUT_MS = 5000
 #: "turn failed", leaving the session with an ``error`` event and no
 #: ``part.delta`` at all.
 BUSY_WRITE_ATTEMPTS = 12
+#: Low-frequency threshold for :attr:`SqliteStore.busy_progress` notifications
+#: (T1149). A held 5 s busy window already separates attempts, so this is a
+#: ceiling on chatter rather than a debounce of a spin: the reader gets at most
+#: one progress signal per interval while a turn waits out a long lock.
+BUSY_PROGRESS_INTERVAL_MS = 2000
+#: T1005 import transaction chunking: messages (plus their parts) per
+#: ``BEGIN IMMEDIATE ... COMMIT`` inside one :meth:`SqliteStore.import_upsert`
+#: call. The service sends up to 500 messages per batch; 100 keeps one chunk's
+#: lock hold well under the 5 s busy window even on a heavily loaded box, while
+#: batches of at most 100 messages stay one atomic transaction as before.
+#: Measured on a 8-core Mac during load ~200: 500 messages x 6 parts held the
+#: write lock ~1.9 s per batch and an online ``append_event`` waited 7.7 s
+#: (busy_timeout 5 s + one retry); see the T1258 report for the full numbers.
+IMPORT_TX_MESSAGES = 100
+#: When a shared-connection write is waiting for the file lock at a chunk
+#: boundary, the importer pauses (checking every poll) at most this long so
+#: SQLite's busy callback can acquire the lock. Zero cost when nobody waits.
+IMPORT_TX_YIELD_POLL_S = 0.005
+IMPORT_TX_YIELD_MAX_S = 0.5
 
 
 @dataclass(frozen=True, slots=True)
@@ -2095,7 +2122,7 @@ class Store(Protocol):
 
     async def set_session_pinned(self, session_id: str, pinned_at: str | None) -> bool: ...
 
-    async def update_session(self, session_id: str, **fields: Any) -> None: ...
+    async def update_session(self, session_id: str, **fields: Any) -> bool: ...
 
     async def delete_session(self, session_id: str) -> None: ...
 
@@ -2236,7 +2263,15 @@ class Store(Protocol):
         ts: str,
     ) -> None: ...
 
+    # T1172: batched append in one SQLite statement / one commit. Each row
+    # keeps its own seq; order is caller-assigned. Optional on stores so fake
+    # stores in tests need only implement `append_event` (EventBus falls back
+    # to a per-event append when this is missing).
+    async def append_events(self, rows: Sequence[Mapping[str, Any]]) -> None: ...
+
     async def max_seq(self) -> int: ...
+
+    async def has_seq(self, seq: int) -> bool: ...
 
     async def events_since(self, since: int, limit: int) -> list[dict[str, Any]]: ...
 
@@ -2382,7 +2417,7 @@ class SqliteStore:
         #: The connection the multi-statement writers (`save_console_call`,
         #: `import_upsert`) run their `BEGIN IMMEDIATE … COMMIT` on, and the
         #: lock that serialises them (see `_write_transaction`, T958). `None`
-        #: until the first such write; a `:memory:` store uses `self.db`.
+        #: until the first such write. A `:memory:` store is refused (T1006).
         self._tx_conn: aiosqlite.Connection | None = None
         self._tx_lock = asyncio.Lock()
         #: Hard ceiling for one worker batch's write lock (design §3.4: 5 ms
@@ -2404,6 +2439,19 @@ class SqliteStore:
         #: `bigram_batch_phases_ms` exists: "the box was slow" is only a
         #: diagnosis if the number is visible.
         self.busy_write_retries = 0
+        #: Optional low-frequency progress sink (T1149), called with
+        #: ``{"type": "store.busy", "phase": "waiting"|"recovered"|"exhausted",
+        #: "retries": int, "waited_ms": int, "budget": str, "session": str}``
+        #: while a write waits out a held lock. A durable bus event cannot be
+        #: published here — its own INSERT would wait on the very lock this
+        #: reports — so the service forwards this as a transient frame (e.g. an
+        #: additive field on ``server.heartbeat``) and the client renders
+        #: 「正在等待存储（已等待 N ms）」. None by default; never raises into
+        #: the write path.
+        self.busy_progress: Callable[[dict[str, Any]], None] | None = None
+        #: Shared-connection writes currently inside ``db.execute`` (T1005).
+        #: An import chunk boundary checks this to let a waiting writer in.
+        self._waiting_writes = 0
 
     @property
     def search_flavor(self) -> str:
@@ -2461,6 +2509,44 @@ class SqliteStore:
             return True
         return bool(self._db is not None and self._db.in_transaction)
 
+    def emit_busy_progress(
+        self,
+        *,
+        phase: str,
+        attempt: int,
+        waited_ms: int,
+        budget: str,
+        session: str | None,
+        last_ms: int | None = None,
+    ) -> int | None:
+        """Call :attr:`busy_progress` unless throttled; return the new stamp.
+
+        ``last_ms`` is the ``waited_ms`` of the previous ``waiting`` notice for
+        this write. The returned value is what the caller stores for the next
+        attempt. ``recovered`` / ``exhausted`` always go out (they are the
+        two ends of the wait). Listener failures are logged, never raised:
+        observability must not break the write it observes.
+        """
+        sink = self.busy_progress
+        if sink is None:
+            return last_ms
+        if phase == "waiting":
+            if last_ms is not None and waited_ms - last_ms < BUSY_PROGRESS_INTERVAL_MS:
+                return last_ms
+        payload = {
+            "type": "store.busy",
+            "phase": phase,
+            "retries": int(attempt),
+            "waited_ms": int(waited_ms),
+            "budget": budget,
+            "session": session or "-",
+        }
+        try:
+            sink(payload)
+        except Exception:  # noqa: BLE001 - a broken listener must not fail the write
+            log.warning("store.busy_progress listener failed", exc_info=True)
+        return waited_ms if phase == "waiting" else last_ms
+
     async def _write(
         self,
         statement: str,
@@ -2507,9 +2593,14 @@ class SqliteStore:
         attempt = 0
         started = time.monotonic()
         session_label = session or "-"
+        last_progress_ms: int | None = None
         while True:
             try:
-                cursor = await self.db.execute(statement, parameters)
+                self._waiting_writes += 1
+                try:
+                    cursor = await self.db.execute(statement, parameters)
+                finally:
+                    self._waiting_writes -= 1
             except sqlite3.OperationalError as exc:
                 message = str(exc).lower()
                 if "locked" not in message and "busy" not in message:
@@ -2527,6 +2618,14 @@ class SqliteStore:
                     session_label,
                     waited_ms,
                 )
+                last_progress_ms = self.emit_busy_progress(
+                    phase="waiting",
+                    attempt=attempt,
+                    waited_ms=waited_ms,
+                    budget=limit.name,
+                    session=session_label,
+                    last_ms=last_progress_ms,
+                )
                 if attempt >= limit.attempts:
                     BUSY_WRITE_TOTALS["exhausted"] += 1
                     log.warning(
@@ -2538,6 +2637,14 @@ class SqliteStore:
                         limit.name,
                         session_label,
                         waited_ms,
+                    )
+                    self.emit_busy_progress(
+                        phase="exhausted",
+                        attempt=attempt,
+                        waited_ms=waited_ms,
+                        budget=limit.name,
+                        session=session_label,
+                        last_ms=last_progress_ms,
                     )
                     raise StoreBusy(
                         f"the store stayed busy for {waited_ms} ms"
@@ -2571,6 +2678,14 @@ class SqliteStore:
                         limit.name,
                         session_label,
                         waited_ms,
+                    )
+                    self.emit_busy_progress(
+                        phase="recovered",
+                        attempt=attempt,
+                        waited_ms=waited_ms,
+                        budget=limit.name,
+                        session=session_label,
+                        last_ms=last_progress_ms,
                     )
                 return cursor
 
@@ -2816,12 +2931,17 @@ class SqliteStore:
         it if the batch failed. Two connections also let the writer keep its own
         `busy_timeout` (5 s) while a batch waits for the lock.
 
-        `:memory:` has no second connection to give, so a batch runs on the
-        store's one. Tests drain explicitly (`await store.drain_bigram()`) and
-        the daemon never serves an in-memory store, so nothing interleaves.
+        `:memory:` has no second connection to give; sharing the one connection
+        would let another coroutine's write join (or be rolled back with) the
+        batch, so it fails fast instead (T1006).
         """
         if str(self.path) == ":memory:":
-            return self.db
+            raise RuntimeError(
+                ":memory: is not supported for the search indexer: SQLite keeps an "
+                "in-memory database per connection, so the batch would have to share "
+                "the store's one connection and could join/rollback a live write "
+                "(T1006). Use a file-backed SqliteStore."
+            )
         if self._bigram_conn is None:
             connection = await aiosqlite.connect(str(self.path), isolation_level=None)
             connection.row_factory = aiosqlite.Row
@@ -3949,10 +4069,24 @@ class SqliteStore:
         await cursor.close()
         return changed
 
-    async def update_session(self, session_id: str, **fields: Any) -> None:
+    async def update_session(self, session_id: str, **fields: Any) -> bool:
+        """Update the named columns and return whether the stored row changed.
+
+        T933: the return value is the *store's* answer (`rowcount` of a
+        conditional UPDATE), not a caller's compare-then-write guess. Two
+        writers racing to the same value therefore get ``changed=True`` for
+        one and ``False`` for the other, and only the winner announces a
+        ``session.updated``.
+
+        ``updated_at`` is excluded from the change test (it is bookkeeping that
+        a status write bumps), so writing the same status twice really is a
+        no-op: the row is left byte-identical and no event is emitted. A call
+        that passes *only* ``updated_at`` still applies it (tests use it to fix
+        history order); there is no content field to compare then.
+        """
         updates = {k: v for k, v in fields.items() if k in _SESSION_FIELDS}
         if not updates:
-            return
+            return False
         # Contract §33: `kind`/`label` never contradict `parent_id`. A caller
         # that moves a session between parents (or back to root) gets the
         # derived kind in the same UPDATE, so the invariant cannot drift.
@@ -3965,16 +4099,25 @@ class SqliteStore:
         if "metadata" in updates:
             updates["metadata"] = _metadata_text(updates["metadata"])
         assignments = ", ".join(f"{key}=?" for key in updates)
+        content_keys = [key for key in updates if key != "updated_at"]
+        condition = ""
+        params: list[Any] = [*updates.values(), session_id]
+        if content_keys:
+            condition = " AND (" + " OR ".join(f"{key} IS NOT ?" for key in content_keys) + ")"
+            params.extend(updates[key] for key in content_keys)
         # `_write`, not `db.execute`: a status change is turn bookkeeping
         # (contract §29 — `running` before the first model call, `idle` at the
         # end), and losing one to a neighbour's lock killed the whole turn on
         # CI run 49136061326 (`database is locked` out of `_set_status`).
-        await self._write(
-            f"UPDATE sessions SET {assignments} WHERE id=?",
-            (*updates.values(), session_id),
+        cursor = await self._write(
+            f"UPDATE sessions SET {assignments} WHERE id=?{condition}",
+            params,
             budget=current_write_budget(),
             session=session_id,
         )
+        changed = cursor.rowcount > 0
+        await cursor.close()
+        return changed
 
     async def delete_session(self, session_id: str) -> None:
         """Delete a session and **every descendant subagent** (contract §33).
@@ -4677,10 +4820,60 @@ class SqliteStore:
                 f"event seq {seq} already exists ({type}); refusing to overwrite"
             ) from None
 
+    async def append_events(self, rows: Sequence[Mapping[str, Any]]) -> None:
+        """Append several events in one statement (T1172).
+
+        A steady stream of ``part.delta`` used to cost one autocommit + fsync per
+        token. This multi-row ``INSERT`` is one SQLite statement, so it is still
+        atomic and still goes through ``_write``'s busy retry budget, but pays a
+        single commit for the whole batch. Duplicate ``seq`` is refused exactly
+        like :meth:`append_event` (the statement rolls back as a unit).
+        """
+        items = list(rows)
+        if not items:
+            return
+        values = ",".join("(?,?,?,?,?,?)" for _ in items)
+        params: list[Any] = []
+        for row in items:
+            params.extend(
+                (
+                    int(row["seq"]),
+                    int(row.get("v", 1)),
+                    str(row["type"]),
+                    row.get("session"),
+                    _dumps(row.get("data") or {}),
+                    row["ts"],
+                )
+            )
+        first = items[0]
+        try:
+            await self._write(
+                f"INSERT INTO events(seq, v, type, session, data, ts) VALUES {values}",
+                params,
+                budget=current_write_budget(),
+                session=first.get("session"),
+            )
+        except sqlite3.IntegrityError as exc:
+            if "UNIQUE" not in str(exc).upper():
+                raise
+            raise DuplicateEvent(
+                f"event seq {int(first['seq'])}... already exists "
+                f"({len(items)}-event batch); refusing to overwrite"
+            ) from None
+
     async def max_seq(self) -> int:
         cursor = await self.db.execute("SELECT COALESCE(MAX(seq), 0) FROM events")
         row = await cursor.fetchone()
         return int(row[0]) if row else 0
+
+    async def has_seq(self, seq: int) -> bool:
+        """Exact primary-key probe: is event *seq* present? (T1042)
+
+        One b-tree lookup, not a range scan: the cancelled-write read-back uses
+        this as its retry when ``count_since`` could not answer.
+        """
+        cursor = await self.db.execute("SELECT 1 FROM events WHERE seq=? LIMIT 1", (int(seq),))
+        return await cursor.fetchone() is not None
 
     async def events_since(self, since: int, limit: int) -> list[dict[str, Any]]:
         cursor = await self.db.execute(
@@ -4775,12 +4968,18 @@ class SqliteStore:
 
         One dedicated connection for a file-backed database: its transactions
         are invisible to the shared connection, so nothing can join or nest
-        them. `:memory:` has no second connection to give, so it keeps the
-        store's one; the lock still serialises these writers and tests are the
-        only in-memory users (the daemon always has a file).
+        them. `:memory:` has no second connection to give and reusing the
+        store's one would reopen the T958 hole, so it fails fast (T1006).
         """
         if str(self.path) == ":memory:":
-            return self.db
+            raise RuntimeError(
+                ":memory: does not support multi-statement write transactions "
+                "(import_upsert / save_console_call): SQLite keeps an in-memory "
+                "database per connection, so the batch would have to share the "
+                "store's one connection and another coroutine could silently join "
+                "or roll back its transaction (T1006). Use a file-backed "
+                "SqliteStore."
+            )
         if self._tx_conn is None:
             connection = await aiosqlite.connect(str(self.path), isolation_level=None)
             connection.row_factory = aiosqlite.Row
@@ -5243,6 +5442,124 @@ class SqliteStore:
             found.update(str(row[0]) for row in await cursor.fetchall())
         return found
 
+    async def _import_apply_chunk(
+        self,
+        connection: aiosqlite.Connection,
+        *,
+        source: str,
+        sessions: Sequence[dict[str, Any]],
+        messages: Sequence[dict[str, Any]],
+        parts: Sequence[dict[str, Any]],
+        states: Sequence[dict[str, Any]],
+        counts: dict[str, int],
+    ) -> None:
+        """Apply one already-open import transaction's rows (see import_upsert)."""
+        if sessions:
+            existing = await self._existing_import_ids(
+                connection, "sessions", source, [row["source_id"] for row in sessions]
+            )
+            await connection.executemany(
+                _IMPORT_SESSION_SQL,
+                [
+                    (
+                        row["id"],
+                        row.get("title") or "New session",
+                        row.get("cwd"),
+                        row.get("model"),
+                        row.get("status") or "idle",
+                        row["created_at"],
+                        row["updated_at"],
+                        row.get("parent_id") or None,
+                        derive_kind(row.get("parent_id")),
+                        session_label(row.get("parent_id"), row.get("label")),
+                        _metadata_text(row.get("metadata")),
+                        source,
+                        row["source_id"],
+                    )
+                    for row in sessions
+                ],
+            )
+            counts["sessions_created"] += len(sessions) - len(existing)
+            counts["sessions_updated"] += len(existing)
+        if messages:
+            existing = await self._existing_import_ids(
+                connection, "messages", source, [row["source_id"] for row in messages]
+            )
+            await connection.executemany(
+                _IMPORT_MESSAGE_SQL,
+                [
+                    (
+                        row["id"],
+                        row["session"],
+                        row.get("role") or "assistant",
+                        row.get("content") or "",
+                        _dumps(row.get("data")),
+                        row["created_at"],
+                        source,
+                        row["source_id"],
+                    )
+                    for row in messages
+                ],
+            )
+            counts["messages_created"] += len(messages) - len(existing)
+            counts["messages_updated"] += len(existing)
+        if parts:
+            existing = await self._existing_import_ids(
+                connection, "parts", source, [row["source_id"] for row in parts]
+            )
+            await connection.executemany(
+                _IMPORT_PART_SQL,
+                [
+                    (
+                        row["id"],
+                        row["message_id"],
+                        row.get("session"),
+                        int(row.get("idx") or 0),
+                        row.get("type") or "text",
+                        row.get("text"),
+                        _dumps({"tool": row.get("tool"), "state": row.get("state")}),
+                        row["created_at"],
+                        source,
+                        row["source_id"],
+                    )
+                    for row in parts
+                ],
+            )
+            counts["parts_created"] += len(parts) - len(existing)
+            counts["parts_updated"] += len(existing)
+        if states:
+            await connection.executemany(
+                _IMPORT_STATE_SQL,
+                [
+                    (
+                        source,
+                        row["session_id"],
+                        int(row.get("last_message_seq") or 0),
+                        row["updated_at"],
+                    )
+                    for row in states
+                ],
+            )
+
+    async def _yield_for_waiting_writers(self) -> None:
+        """T1005: between import chunks, let a queued online writer take the lock.
+
+        The import used to hold one ``BEGIN IMMEDIATE`` for the whole batch
+        (500 messages x 6 parts, ~1.9 s on a loaded box), and a concurrent
+        ``append_event`` waited in SQLite's busy handler: measured 7.7 s, past
+        the 5 s busy window, so it needed a retry (and a request-scoped write
+        would have answered ``503 store_busy``). Splitting the batch into chunks
+        gives the lock back between chunks; this short pause (only when a
+        shared-connection write is actually waiting, bounded by
+        :data:`IMPORT_TX_YIELD_MAX_S`) gives SQLite's busy callback a window in
+        which to acquire it, without slowing imports that no one is waiting on.
+        """
+        if self._waiting_writes <= 0:
+            return
+        deadline = time.monotonic() + IMPORT_TX_YIELD_MAX_S
+        while self._waiting_writes > 0 and time.monotonic() < deadline:
+            await asyncio.sleep(IMPORT_TX_YIELD_POLL_S)
+
     async def import_upsert(
         self,
         *,
@@ -5252,14 +5569,21 @@ class SqliteStore:
         parts: Sequence[dict[str, Any]] = (),
         states: Sequence[dict[str, Any]] = (),
     ) -> dict[str, int]:
-        """Upsert one import batch atomically; return created/updated counters.
+        """Upsert one import batch; return created/updated counters.
 
-        One ``BEGIN … COMMIT`` per call is what makes an interrupted import
-        resumable: either the whole batch (rows + state cursor) lands or nothing
-        does, so the cursor never claims a seq that was not written. The
-        transaction runs on the dedicated connection (`_write_transaction`), so
-        a live turn's `console.call.finished` or `append_event` can neither nest
-        in it nor be rolled back with it.
+        Small batches (at most :data:`IMPORT_TX_MESSAGES` messages) still run
+        as one ``BEGIN ... COMMIT``. Larger message batches are split into
+        transactions of at most :data:`IMPORT_TX_MESSAGES` messages (plus
+        their parts), with the state cursor written only by the *last* chunk
+        (T1005): an interrupted import never advances the cursor past rows
+        that were not written, and a re-run is idempotent. Between chunks the
+        writer yields briefly to any queued online write (see
+        :meth:`_yield_for_waiting_writers`), so a big import no longer starves
+        ``append_event`` past its busy window — measured: 7.7 s publish wait
+        before the split, at most one chunk's lock hold after. The transaction
+        runs on the dedicated connection (`_write_transaction`), so a live
+        turn's `console.call.finished` or `append_event` can neither nest in it
+        nor be rolled back with it.
         """
         counts = {
             "sessions_created": 0,
@@ -5269,93 +5593,50 @@ class SqliteStore:
             "parts_created": 0,
             "parts_updated": 0,
         }
-        async with self._write_transaction() as connection:
-            if sessions:
-                existing = await self._existing_import_ids(
-                    connection, "sessions", source, [row["source_id"] for row in sessions]
+        if len(messages) <= IMPORT_TX_MESSAGES:
+            async with self._write_transaction() as connection:
+                await self._import_apply_chunk(
+                    connection,
+                    source=source,
+                    sessions=sessions,
+                    messages=messages,
+                    parts=parts,
+                    states=states,
+                    counts=counts,
                 )
-                await connection.executemany(
-                    _IMPORT_SESSION_SQL,
-                    [
-                        (
-                            row["id"],
-                            row.get("title") or "New session",
-                            row.get("cwd"),
-                            row.get("model"),
-                            row.get("status") or "idle",
-                            row["created_at"],
-                            row["updated_at"],
-                            row.get("parent_id") or None,
-                            derive_kind(row.get("parent_id")),
-                            session_label(row.get("parent_id"), row.get("label")),
-                            _metadata_text(row.get("metadata")),
-                            source,
-                            row["source_id"],
-                        )
-                        for row in sessions
-                    ],
+            return counts
+
+        parts_by_message: dict[str, list[dict[str, Any]]] = {}
+        for part in parts:
+            parts_by_message.setdefault(str(part.get("message_id") or ""), []).append(part)
+        seen_messages: set[str] = set()
+        chunks: list[tuple[list[dict[str, Any]], list[dict[str, Any]]]] = []
+        for start in range(0, len(messages), IMPORT_TX_MESSAGES):
+            chunk = list(messages[start : start + IMPORT_TX_MESSAGES])
+            chunk_parts: list[dict[str, Any]] = []
+            for message in chunk:
+                key = str(message.get("id") or "")
+                seen_messages.add(key)
+                chunk_parts.extend(parts_by_message.get(key, ()))
+            chunks.append((chunk, chunk_parts))
+        orphan_parts = [
+            part for part in parts if str(part.get("message_id") or "") not in seen_messages
+        ]
+        if orphan_parts:
+            chunks[0][1].extend(orphan_parts)
+        for index, (chunk, chunk_parts) in enumerate(chunks):
+            async with self._write_transaction() as connection:
+                await self._import_apply_chunk(
+                    connection,
+                    source=source,
+                    sessions=sessions if index == 0 else (),
+                    messages=chunk,
+                    parts=chunk_parts,
+                    states=states if index == len(chunks) - 1 else (),
+                    counts=counts,
                 )
-                counts["sessions_created"] = len(sessions) - len(existing)
-                counts["sessions_updated"] = len(existing)
-            if messages:
-                existing = await self._existing_import_ids(
-                    connection, "messages", source, [row["source_id"] for row in messages]
-                )
-                await connection.executemany(
-                    _IMPORT_MESSAGE_SQL,
-                    [
-                        (
-                            row["id"],
-                            row["session"],
-                            row.get("role") or "assistant",
-                            row.get("content") or "",
-                            _dumps(row.get("data")),
-                            row["created_at"],
-                            source,
-                            row["source_id"],
-                        )
-                        for row in messages
-                    ],
-                )
-                counts["messages_created"] = len(messages) - len(existing)
-                counts["messages_updated"] = len(existing)
-            if parts:
-                existing = await self._existing_import_ids(
-                    connection, "parts", source, [row["source_id"] for row in parts]
-                )
-                await connection.executemany(
-                    _IMPORT_PART_SQL,
-                    [
-                        (
-                            row["id"],
-                            row["message_id"],
-                            row.get("session"),
-                            int(row.get("idx") or 0),
-                            row.get("type") or "text",
-                            row.get("text"),
-                            _dumps({"tool": row.get("tool"), "state": row.get("state")}),
-                            row["created_at"],
-                            source,
-                            row["source_id"],
-                        )
-                        for row in parts
-                    ],
-                )
-                counts["parts_created"] = len(parts) - len(existing)
-                counts["parts_updated"] = len(existing)
-            if states:
-                await connection.executemany(
-                    _IMPORT_STATE_SQL,
-                    [
-                        (
-                            source,
-                            row["session_id"],
-                            int(row.get("last_message_seq") or 0),
-                            row["updated_at"],
-                        )
-                        for row in states
-                    ],
-                )
+            if index < len(chunks) - 1:
+                await self._yield_for_waiting_writers()
         return counts
 
     async def imported_session_ids(self, source: str) -> set[str]:
@@ -5572,15 +5853,34 @@ class MemoryStore:
         row["pinned_at"] = pinned_at
         return True
 
-    async def update_session(self, session_id: str, **fields: Any) -> None:
+    async def update_session(self, session_id: str, **fields: Any) -> bool:
+        """Same return contract as :meth:`SqliteStore.update_session` (T933)."""
         row = self.sessions.get(session_id)
         if row is None:
-            return
+            return False
         updates = {k: v for k, v in fields.items() if k in _SESSION_FIELDS}
+        if not updates:
+            return False
         if "parent_id" in updates:
             updates["parent_id"] = updates["parent_id"] or None
             updates["kind"] = derive_kind(updates["parent_id"])
+        if "kind" in updates:
+            parent = updates.get("parent_id")
+            updates["kind"] = derive_kind(parent) if "parent_id" in updates else updates["kind"]
+        content = {k: v for k, v in updates.items() if k != "updated_at"}
+        if content:
+
+            def same(key: str) -> bool:
+                current = row.get(key)
+                incoming = content[key]
+                if key == "metadata":
+                    return _metadata_text(current) == _metadata_text(incoming)
+                return current == incoming
+
+            if all(same(key) for key in content):
+                return False
         row.update(updates)
+        return True
 
     async def delete_session(self, session_id: str) -> None:
         """Cascade to every descendant, mirroring :class:`SqliteStore`."""
@@ -6244,8 +6544,34 @@ class MemoryStore:
             {"seq": seq, "v": v, "type": type, "session": session, "data": data, "ts": ts}
         )
 
+    async def append_events(self, rows: Sequence[Mapping[str, Any]]) -> None:
+        items = list(rows)
+        existing = {event["seq"] for event in self.events}
+        batch: set[int] = set()
+        for row in items:
+            seq = int(row["seq"])
+            if seq in existing or seq in batch:
+                raise DuplicateEvent(
+                    f"event seq {seq} already exists ({row.get('type')}); refusing to overwrite"
+                )
+            batch.add(seq)
+        for row in items:
+            self.events.append(
+                {
+                    "seq": int(row["seq"]),
+                    "v": int(row.get("v", 1)),
+                    "type": str(row["type"]),
+                    "session": row.get("session"),
+                    "data": row.get("data") or {},
+                    "ts": row["ts"],
+                }
+            )
+
     async def max_seq(self) -> int:
         return self.events[-1]["seq"] if self.events else 0
+
+    async def has_seq(self, seq: int) -> bool:
+        return any(event["seq"] == seq for event in self.events)
 
     async def events_since(self, since: int, limit: int) -> list[dict[str, Any]]:
         rows = [e for e in self.events if e["seq"] > int(since)]

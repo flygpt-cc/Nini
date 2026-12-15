@@ -191,3 +191,37 @@ async def test_a_failed_write_then_the_abort_sweep_never_inverts_the_decision(tm
         assert (row["status"], row["decision"], row["by"]) == ("resolved", "deny", "system")
     finally:
         await runtime.stop()
+
+
+async def test_a_lost_same_direction_deny_adds_no_second_event():
+    """T924: LOST no longer re-publishes the row's decision.
+
+    A timeout fires at the same tick as the abort sweep; both close the row as
+    ``deny/system``. The sweep's conditional write won (and announced it), so the
+    waiter's own write loses with a row that *agrees* with what it wanted to say.
+    Re-publishing the stored decision here would be a same-direction duplicate —
+    the waiter must stay silent (T927's "whoever writes announces" rule).
+    """
+    published: list[tuple[str, dict]] = []
+
+    async def publish(kind, session, data):
+        published.append((kind, data))
+        return 0
+
+    async def persist(request_id, decision, by):
+        return False
+
+    async def get_permission(permission_id):
+        return {"id": permission_id, "status": "resolved", "decision": "deny", "by": "system"}
+
+    manager = PermissionManager(
+        publish=publish,
+        persist_resolved=persist,
+        get_permission=get_permission,
+        timeout=0.05,
+    )
+    outcome = await asyncio.wait_for(
+        manager.request(session="ses_t924", tool="bash", title="bash: ls"), timeout=5
+    )
+    assert [kind for kind, _ in published] == ["permission.requested"]
+    assert (outcome.decision, outcome.by) == ("deny", "system")
