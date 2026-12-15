@@ -3512,11 +3512,18 @@ schema v15）。但**管理**一个码的动作一直缺三样东西：生成时
   "pairings": [
     { "pairing_id": "<uuid>", "label": "iPhone",
       "created_at": "...", "expires_at": null, "revoked_at": null,
-      "user_id": "<guest_users.id>", "user_name": "Jerry" }
+      "user_id": "<guest_users.id>", "user_name": "Jerry",
+      "connected": 1, "connections": 3, "last_active_at": "..." }
   ],
   "capability": { "device_names": false }
 }
 ```
+
+> **T908（服务端非敏感元数据）**：行新增 `connected`（该码当前打开的通道数）、
+> `connections`（本次 daemon 启动以来累计连接次数）、`last_active_at`（最近活动时间；
+> 无则 `null`）。只在内存里统计（重启归零）；`e2e=off` 的明文通道没有 digest，无法
+> 归属到码，不计入。三者都不含凭证/设备指纹/IP/码摘要，是撤销确认弹窗可核对的辅助信息；
+> 客户端撤销弹窗文案仍归 web/mobile（不在 T1247 的 service 边界内）。
 
 - **顺序**：未撤销按 `expires_at` 升序（`null` 永不过期的排在这些之后），**已撤销排在其后**
   （已撤销组内同样按到期升序）。顺序是一份契约，不是一个实现的副作用。
@@ -3729,6 +3736,56 @@ curl -s -o /dev/null -w '%{http_code}\n' -X DELETE -H "Authorization: Bearer $TO
 - `member` 访客调上面任一写动作 → `403 admin_required`；
 - 把某个访客的用户 `role` 改成 `admin` → **不重连**，下一次即 200；
 - 把它改回 `member` → **不重连**，下一次即 403。
+
+### 49.7 通道清单与单通道断开（T1247 追加 / T905 B 服务端部分）
+
+T805 的访客权限 UI 需要「谁当前在线」的空态与「断开」动作；此前只有整机 `rotate-key`。
+新增两个路由，均与 §49 的配对管理同级：**host 或 admin 角色**（`ADMIN_ONLY_RULES` 含
+`GET /api/relay/channels` 与 `POST /api/relay/channels/{ch}/close`；`member` 访客
+`403 admin_required`，其他访客先被 `/api/relay/.*` 的 `pairing.manage` 拒绝）。
+
+#### `GET /api/relay/channels`
+
+```jsonc
+{
+  "items": [
+    { "channel": "ch_abc123",     // 不透明通道 id（close 用）
+      "prefix": "ch_abc",         // 展示用前缀
+      "created_at": "...",        // 建立时间
+      "last_activity_at": "...",  // 最近活动（收到/发出帧）
+      "idle_ms": 1234, "closed": false }
+  ],
+  "paired_clients": 1, "enabled": true, "connected": true
+}
+```
+
+- 不含 `code_id`/digest/设备名/IP/码；通道 id 是中继分配的不透明句柄，不是凭证。
+
+#### `POST /api/relay/channels/{ch}/close`
+
+- 只断开**这一条**通道：服务端取消该虚拟 `/ws` 会话，并向 relay 发送
+  `{"t":"close","ch":<ch>}`；其它设备与其他通道不受影响（对比 `rotate-key` 踢掉所有设备）。
+- 返回 `{"ok": true, "channel": "<ch>", "closed": <关闭前是否存在>}`；对不存在/已断开的
+  `ch` 幂等 `200` + `closed:false`（与 §49.2 的撤销幂等同口径）。
+- 这不是撤销配对码（§49.3 层 2）：该码仍可重新配对；要禁止重连请同时撤销/吊销该码。
+
+### 49.8 策略变更审计（T1247 追加 / T805 缺口 2）
+
+`PUT /api/policy/guest`（默认层 / approval / 一次多码）与 `PUT /api/policy/guest/{code_id}`
+每次成功写入都向既有内存审计环追加一条 `guest.policy.updated`：
+
+```jsonc
+{ "type": "guest.policy.updated", "at": "...",
+  "who": "host",                       // 改动人（当前策略 API 仅 host 可写）
+  "action": "update_guest_policy" | "update_code_policy",
+  "target": {"kind": "default"} | {"kind": "code", "code_id": "..."},
+  "before": {...}, "after": {...} }    // 深拷贝的策略快照（default/codes/approval 或该码覆盖）
+```
+
+读取接口：`GET /api/policy/guest/audit?limit=50`（host-only）→
+`{"items": [...], "total": n}`，返回环中 `type` 以 `guest.policy.` 开头的条目（含 T1218 的
+迁移授予），按时间顺序（新条目在后）。条目只含能力位/approval/时间，不含请求体、明文码或
+摘要；能力位不合法导致的 422 不写审计。
 
 ## 50. 媒体生成后端（`media.generate` / `/api/media/*`，增量，向后兼容）
 

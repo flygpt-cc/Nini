@@ -45,6 +45,20 @@
 
 ### Fixed
 
+- **Guest management gaps closed at the service layer (T1247 appendix / T905 /
+  T908).** `GET /api/relay/channels` now lists open relay channels (opaque id,
+  display prefix, established time, last activity and idle time; host or admin
+  role only) and `POST /api/relay/channels/{ch}/close` disconnects exactly one
+  device by telling the relay to close that channel, leaving other devices
+  alone (idempotent `200 {closed:false}` when it is already gone). Pairing rows
+  in `GET /api/relay/pairings` gain non-sensitive corroboration for the revoke
+  confirmation (`connected`, `connections`, `last_active_at`; in-memory since
+  daemon start; plaintext `e2e=off` channels are not attributable). Every
+  successful policy change (`PUT /api/policy/guest`, `PUT
+  /api/policy/guest/{code_id}`) appends a `guest.policy.updated` audit row
+  (who / action / target / before / after / at), readable host-only at
+  `GET /api/policy/guest/audit`.
+
 - **The built-in `ffmpeg-video` generator now composes storyboard panels (T885).**
   `POST /api/media/jobs {kind:"video", inputs:[...], params:{duration}}` builds a
   real slideshow from the panel images: one `-loop 1 -t <d> -i <panel>` input per

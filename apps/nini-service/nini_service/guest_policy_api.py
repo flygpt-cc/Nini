@@ -10,6 +10,7 @@ explicit check below is the second lock.
 
 from __future__ import annotations
 
+import copy
 from typing import Any
 
 from fastapi import APIRouter, Query, Request
@@ -40,6 +41,54 @@ def _require_host(request: Request) -> None:
 
 def _policy(request: Request) -> gp.GuestPolicy:
     return request.app.state.guest_policy
+
+
+def _snapshot(request: Request) -> dict[str, Any]:
+    """Current policy tiers (deep copy) for the audit's `before`/`after`."""
+    policy = _policy(request)
+    approvals = getattr(request.app.state, "approvals", None)
+    return copy.deepcopy(
+        {
+            "default": policy.default(),
+            "codes": policy.codes(),
+            "approval": approvals.policy.as_json() if approvals is not None else None,
+        }
+    )
+
+
+def _audit_change(
+    request: Request,
+    action: str,
+    *,
+    target: dict[str, Any],
+    before: Any,
+    after: Any,
+) -> None:
+    """T1247 appendix-2: record who changed which policy, before/after, when.
+
+    Lands in the existing host-only `guest_audit` ring as
+    `guest.policy.updated` (read by `GET /api/policy/guest/audit`). Carries only
+    capability maps / mode / timestamps — no request body, code or digest.
+    """
+    audit = getattr(request.app.state, "guest_audit", None)
+    if audit is None:
+        return
+    actor = _actor(request)
+    who = "guest" if gp.is_guest(actor) else "host"
+    audit.record(
+        "guest.policy.updated",
+        actor,
+        None,
+        method=request.method,
+        path=str(request.url.path),
+        extra={
+            "who": who,
+            "action": action,
+            "target": target,
+            "before": before,
+            "after": after,
+        },
+    )
 
 
 def _applies(request: Request) -> tuple[bool, str | None]:
@@ -113,6 +162,7 @@ async def put_guest_policy(
     """Update the default map (and optionally several per-code overrides)."""
     _require_host(request)
     policy = _policy(request)
+    before = _snapshot(request)
     try:
         if "approval" in body:
             _apply_approval(request, body.get("approval"))
@@ -125,6 +175,13 @@ async def put_guest_policy(
             policy.apply(default=body)
     except gp.PolicyError as exc:
         raise ApiError(422, "invalid_policy", str(exc)) from None
+    _audit_change(
+        request,
+        "update_guest_policy",
+        target={"kind": "default"},
+        before=before,
+        after=_snapshot(request),
+    )
     return _payload(request)
 
 
@@ -137,6 +194,27 @@ async def get_guest_denied(
     audit = getattr(request.app.state, "guest_audit", None)
     items = audit.recent(limit) if audit is not None else []
     return {"items": items, "total": len(audit) if audit is not None else 0}
+
+
+@router.get("/guest/audit")
+async def get_policy_audit(
+    request: Request,
+    limit: int = Query(default=50, ge=0, le=gp.AUDIT_CAPACITY),
+) -> dict[str, Any]:
+    """T1247 appendix-2: policy-change audit (who / target / before / after / at).
+
+    Host-only. Filtered from the existing in-memory audit ring to
+    `guest.policy.*` rows (changes + migration grants), newest last.
+    """
+    _require_host(request)
+    audit = getattr(request.app.state, "guest_audit", None)
+    all_items = (
+        [item for item in audit.recent() if str(item.get("type") or "").startswith("guest.policy.")]
+        if audit is not None
+        else []
+    )
+    items = all_items[-limit:] if limit else []
+    return {"items": items, "total": len(all_items)}
 
 
 @router.get("/guest/{code_id}")
@@ -164,10 +242,18 @@ async def put_code_policy(
 ) -> dict[str, Any]:
     _require_host(request)
     policy = _policy(request)
+    before = copy.deepcopy(policy.codes().get(code_id, {}))
     try:
         override = policy.set_code(code_id, gp.validate_states(body))
     except gp.PolicyError as exc:
         raise ApiError(422, "invalid_policy", str(exc)) from None
+    _audit_change(
+        request,
+        "update_code_policy",
+        target={"kind": "code", "code_id": code_id},
+        before=before,
+        after=copy.deepcopy(override),
+    )
     applies, reason = _applies(request)
     return {
         "code_id": code_id,

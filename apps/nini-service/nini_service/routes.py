@@ -4415,8 +4415,15 @@ class PairingLabelIn(BaseModel):
     label: str | None = Field(default=None, max_length=64)
 
 
-def _pairing_row(entry: Any, users: dict[str, str]) -> dict[str, Any]:
+def _pairing_row(
+    entry: Any, users: dict[str, str], activity: dict[str, dict[str, Any]] | None = None
+) -> dict[str, Any]:
     """One roster row (§49.2).
+
+    T908/T1247: alongside the host-typed label, a row carries non-sensitive
+    corroboration for the revoke confirmation — created time (already there),
+    currently-connected channel count, total connections seen since this daemon
+    started, and last activity time. Never a digest, device name, IP or code.
 
     T866: **no digest.** A pairing code is 50 bits (`pairing.py`), so its sha256
     is not a fingerprint but a reversible encoding: a GPU rig walks the whole
@@ -4426,6 +4433,8 @@ def _pairing_row(entry: Any, users: dict[str, str]) -> dict[str, Any]:
     learns which device used a code (the relay token is opaque), so the only
     honest label is the one the host typed.
     """
+    stats = (activity or {}).get(str(getattr(entry, "code_sha256", "") or "")) or {}
+    last_active = stats.get("last_active_at")
     return {
         "pairing_id": entry.id,
         "label": entry.label,
@@ -4434,6 +4443,11 @@ def _pairing_row(entry: Any, users: dict[str, str]) -> dict[str, Any]:
         "revoked_at": iso_utc(entry.revoked_at) if entry.revoked_at is not None else None,
         "user_id": entry.user_id or None,
         "user_name": users.get(entry.user_id or ""),
+        # T908: non-sensitive corroboration (in-memory, resets on restart;
+        # plaintext e2e=off channels have no digest so are not attributed).
+        "connected": int(stats.get("connected") or 0),
+        "connections": int(stats.get("connections") or 0),
+        "last_active_at": iso_utc(float(last_active)) if last_active else None,
     }
 
 
@@ -4493,7 +4507,12 @@ async def list_pairings(request: Request) -> dict[str, Any]:
     store = _pairing_store(request)
     status = relay.status()
     users = {user.id: user.name for user in store.users()}
-    rows = [_pairing_row(entry, users) for entry in sorted(store.all_codes(), key=_roster_order)]
+    activity_reader = getattr(relay, "pairing_activity", None)
+    activity = activity_reader() if callable(activity_reader) else {}
+    rows = [
+        _pairing_row(entry, users, activity)
+        for entry in sorted(store.all_codes(), key=_roster_order)
+    ]
     return {
         "enabled": bool(status.get("enabled")),
         "connected": bool(status.get("connected")),
@@ -4503,6 +4522,43 @@ async def list_pairings(request: Request) -> dict[str, Any]:
         "pairings": rows,
         "capability": {"device_names": False},
     }
+
+
+@router.get("/relay/channels")
+async def list_relay_channels(request: Request) -> dict[str, Any]:
+    """T1247 appendix-1: which relay channels are open right now (host/admin).
+
+    Each row is non-sensitive presence: the opaque channel id (also its display
+    prefix), when it was established, its last activity and idle time. No
+    pairing digest, device name, IP or code is ever on this payload.
+    """
+    _require_pairing_admin(request)
+    relay = request.app.state.relay
+    snapshots = getattr(relay, "channels_snapshot", None)
+    items = snapshots() if callable(snapshots) else []
+    return {
+        "items": items,
+        "paired_clients": int(getattr(relay, "paired_clients", 0) or 0),
+        "enabled": bool(getattr(relay, "enabled", False)),
+        "connected": bool(getattr(relay, "connected", False)),
+    }
+
+
+@router.post("/relay/channels/{ch}/close")
+async def close_relay_channel(request: Request, ch: str) -> dict[str, Any]:
+    """T1247 appendix-1 / T905: drop ONE channel, leaving other devices alone."""
+    _require_pairing_admin(request)
+    relay = request.app.state.relay
+    channels = getattr(relay, "channels", {}) or {}
+    existed = ch in channels
+    closer = getattr(relay, "close_channel", None)
+    if not callable(closer):
+        raise ApiError(503, "relay_offline", "relay channels are not available")
+    try:
+        await closer(ch, reason="host_closed")
+    except RelayOffline as exc:
+        raise ApiError(503, "relay_offline", str(exc)) from None
+    return {"ok": True, "channel": ch, "closed": existed}
 
 
 @router.delete("/relay/pairings/{pairing_id}")
