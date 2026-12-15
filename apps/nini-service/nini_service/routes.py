@@ -3802,6 +3802,11 @@ async def answer_question(
         "answers": answers,
         "by": row.get("by") or body.by,
         "tool_call_id": row.get("tool_call_id"),
+        # T892: echo the reason actually stored on the row (null for a normal
+        # resolve, "no_channel" for expired/no_channel). An old daemon that
+        # silently ignored `reason` answered 200 with no reason field — the
+        # client can detect that here instead of needing a second GET.
+        "reason": row.get("reason"),
     }
 
 

@@ -1955,7 +1955,8 @@ Request = {
 //          "reason"?: "no_channel" }
 { "ok": true, "request_id": str,
   "status": "resolved" | "expired",
-  "answers": string[][], "by": str, "tool_call_id": str | null }
+  "answers": string[][], "by": str, "tool_call_id": str | null,
+  "reason": "no_channel" | null }   // T892: 回显行里实际存下的 reason
 ```
 
 - **幂等、先到先得**：第二次提交返回已存的那一份（不改写、不 `409`）。
@@ -1982,6 +1983,14 @@ Request = {
   - 引擎无法记录原因（例如把卡片交给远端 adapter 的部署）→ `501
     code=reason_unsupported`；客户端应退回不带 `reason` 的提交，不得把 501 当成
     答案已送达。
+  - **T892 回读与老 daemon 降级**：响应的 `reason` 字段回显**实际落库**的 reason
+    （正常回答 `null`，`no_channel` 提交为 `"no_channel"`），客户端据此确认 `reason`
+    是否生效，无需额外 GET。只认旧字段（`{answers, by}`）的老 daemon 会**静默忽略**
+    多出的 `reason` 并回 `200`（落 `resolved`、无 `reason` 字段）：**这是可接受的降级**
+    ——旧 daemon 没有该能力，客户端不得把「带 `reason` 的请求返回 200」当作 reason 已
+    落库；响应缺少 `reason`（或为 `null` 而请求带了 `no_channel`）即说明未记录。
+    当前 daemon 对未知 runtime（既不会存 reason、也没有可写收口的 seams）回 `501
+    reason_unsupported`，那才是明确的「不支持」，客户端按旧字段重发。
 - 幂等与 `reason` 无关：先带的那个提交定案（带不带 `reason` 都一样），后到的
   提交读到它，不会被改写成 `expired` 或反过来。
 

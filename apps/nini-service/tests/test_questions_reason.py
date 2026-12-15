@@ -90,6 +90,9 @@ def test_no_channel_expires_the_card(live) -> None:
             assert answered["status"] == "expired"
             assert answered["answers"] == [[]]
             assert answered["tool_call_id"] == "call_q1"
+            # T892: the response echoes what the row actually stored, so a
+            # client can verify the reason landed without a second GET.
+            assert answered["reason"] == "no_channel"
 
             events = _resolved_events(runtime)
             assert len(events) == 1
