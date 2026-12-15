@@ -4250,10 +4250,28 @@ export const useStore = create<WebStore>()((set, get) => {
       // Re-attach the stream from the cursor we already applied: the service
       // replays only what was missed, and the reducer drops any overlap by seq.
       if (!state.stream) {
+        // T1116: the stream re-attached here performs its own handshake (a
+        // `server.hello`), and `connectLive.onHello` treats every hello after the
+        // first as a reconnect to reconcile. This resume **is** that reconnect
+        // and the two reads below already cover it, so swallow the first hello
+        // of this stream only — a later real reconnect still refreshes both
+        // visible panels.
+        const hooks: StreamHooks = { ...streamHooks };
+        const inner = streamHooks.onHello;
+        if (inner) {
+          let handshakeSeen = false;
+          hooks.onHello = (hello) => {
+            if (!handshakeSeen) {
+              handshakeSeen = true;
+              return;
+            }
+            inner(hello);
+          };
+        }
         set({
           status: 'reconnecting',
           statusDetail: `回到前台，从 seq ${state.lastSeq} 续传`,
-          stream: startEvents(transport, state.lastSeq, streamHooks),
+          stream: startEvents(transport, state.lastSeq, hooks),
         });
       }
       // Two visible areas, two refreshes: the session list and the open

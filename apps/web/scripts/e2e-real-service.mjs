@@ -353,13 +353,19 @@ async function runDirectScenario({ runner, cdp, page, service, workspace }) {
     info.body?.runtime,
   );
   // T818 + 5ea13c31: the model control left the top bar for the bar under the
-  // composer, and it exists only on a **nini-engine** conversation — the daemon
-  // opens a 访客区 **echo** session on first connect, where the bar is hidden on
-  // purpose. So the model assertions run after a real nini session is created
-  // (below), not right after the handshake.
+  // composer. T1113: the echo demo keeps the picker — it is the only entry into
+  // ProviderDialog, so the demo can configure a first real provider. Its label
+  // carries no "echo" literal (T844 masks model/model_source).
+  const echoModelChip = await evaluate(`(() => {
+    const el = document.querySelector('[data-context="model"]');
+    const trigger = el?.querySelector('.model-trigger');
+    const text = (el?.textContent || '').trim();
+    return Boolean(trigger && text.length > 0 && !/echo/i.test(text));
+  })()`);
   runner.check(
-    'echo 演示会话里没有模型控件（T818 三态：echo 不显示）',
-    (await evaluate(`!document.querySelector('[data-context="model"]')`)) === true,
+    'echo 演示会话保留模型入口（T1113：Provider 配置可达，文案不出现 echo）',
+    echoModelChip === true,
+    String(echoModelChip),
   );
   runner.check(
     '直连模式没有中继标记',

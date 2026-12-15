@@ -16,10 +16,11 @@
  * closes it, typing filters, `Enter` picks the first match. The catalogue never
  * carries credentials; `has_key` is all we learn about a provider's secret.
  *
- * T818: this component is the **only** model selection control, and it is only
- * mounted for the built-in engine (`lib/engine.ts#modelControlMode` returns
- * `picker`). An external agent gets a read-only line, echo gets nothing — the
- * bar never mounts this picker in those states.
+ * T818: this component is the **only** model selection control (and the only way
+ * into `ProviderDialog`). It is mounted for the built-in engine and, since T1113,
+ * for the echo demo too — otherwise the demo has no reachable provider setup.
+ * An external agent gets a read-only line; echo picks aim `PUT
+ * /api/providers/default` (there is no session model to PATCH).
  */
 
 import clsx from 'clsx';
@@ -27,6 +28,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
 
 import { formatTokens } from '../lib/format';
+import { isEchoEngine, sessionEngine } from '../lib/engine';
 import { t } from '../lib/i18n';
 import { hasSessionModelCapability, modelSwitchTarget } from '../lib/sessionModel';
 import type { ProviderInfo, ProviderModelInfo } from '../lib/types';
@@ -60,9 +62,13 @@ export function ModelPicker() {
   const notify = useStore((state) => state.notify);
   const activeSessionId = useStore((state) => state.activeSessionId);
   // The row's own `model` (a `provider/model` ref) is what each turn routes on.
-  const sessionModel = useStore((state) =>
-    state.activeSessionId ? (state.sessions[state.activeSessionId]?.model ?? null) : null,
+  const sessionRow = useStore((state) =>
+    state.activeSessionId ? state.sessions[state.activeSessionId] : undefined,
   );
+  const sessionModel = sessionRow?.model ?? null;
+  // T1113 — an echo conversation has no model to switch: a pick there aims the
+  // default for new sessions (`PUT /api/providers/default`), never `PATCH …`.
+  const echoSession = isEchoEngine(sessionEngine(sessionRow));
 
   const [open, setOpen] = useState(false);
   const [providerOpen, setProviderOpen] = useState(false);
@@ -73,8 +79,11 @@ export function ModelPicker() {
 
   // Contract §35.5: with an open conversation on a capable daemon, a pick is a
   // session write; otherwise it is the default for new sessions (old behaviour).
-  const sessionSwitch = hasSessionModelCapability(server?.capabilities);
-  const target = modelSwitchTarget(server?.capabilities, activeSessionId);
+  // T1113: an echo conversation is always the default-target case.
+  const sessionSwitch = hasSessionModelCapability(server?.capabilities) && !echoSession;
+  const target = echoSession
+    ? 'default'
+    : modelSwitchTarget(server?.capabilities, activeSessionId);
   const defaultModel = server?.model ?? null;
   // Show what the *open conversation* uses when the daemon can switch it; the
   // legacy daemon keeps showing `info.model` (the default) exactly as before.
@@ -211,7 +220,7 @@ export function ModelPicker() {
     <div className="model-picker" ref={rootRef}>
       <button
         type="button"
-        className={clsx('model-trigger', isEcho && 'is-echo')}
+        className={clsx('model-trigger', isEcho && 'is-demo')}
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-label={t('model.currentAria', { model: model ?? t('model.none') })}

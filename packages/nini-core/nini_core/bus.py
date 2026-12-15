@@ -46,7 +46,9 @@ Guarantees
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+import os
 from collections import deque
 from typing import Any
 
@@ -57,6 +59,29 @@ log = logging.getLogger(__name__)
 
 _RESYNC = object()
 _CLOSED = object()
+
+#: T1018 — read-only observation hook for the three-end E2E. When the
+#: `NINI_E2E_BUS_TRACE` environment variable names a file, every `announce` and
+#: subscriber `offer`/overflow writes one JSON line there so a missing frame can
+#: be attributed to a stage (write/counter vs offer/queue vs socket/client).
+#: Unset in production and tests: no behaviour change, no I/O.
+_TRACE_FH: Any = None
+_TRACE_PATH = ""
+
+
+def _trace(record: dict[str, Any]) -> None:
+    global _TRACE_FH, _TRACE_PATH
+    path = os.environ.get("NINI_E2E_BUS_TRACE")
+    if not path:
+        return
+    try:
+        if _TRACE_FH is None or path != _TRACE_PATH:
+            _TRACE_FH = open(path, "a", encoding="utf-8", buffering=1)
+            _TRACE_PATH = path
+        _TRACE_FH.write(json.dumps(record, separators=(",", ":")) + "\n")
+    except OSError:
+        pass
+
 
 #: Rows converted per event-loop turn while replaying. A 6000-row backlog has to
 #: be json-decoded and wrapped in one envelope per row; doing that in one go
@@ -95,6 +120,7 @@ class _Subscriber:
         dropped and a resync marker is queued instead — the client re-fetches
         the world. That is the design; do not "fix" it by blocking `publish`.
         """
+        seq = event.get("seq") if isinstance(event, dict) else None
         try:
             self.queue.put_nowait(event)
         except asyncio.QueueFull:
@@ -110,6 +136,11 @@ class _Subscriber:
                 self.queue.put_nowait(_RESYNC)
             except asyncio.QueueFull:  # pragma: no cover - defensive
                 pass
+            if isinstance(seq, int):
+                _trace({"stage": "offer_overflow", "seq": seq, "dropped": self.dropped})
+        else:
+            if isinstance(seq, int):
+                _trace({"stage": "offer", "seq": seq, "qsize": self.queue.qsize()})
 
     def close(self) -> None:
         try:
@@ -436,6 +467,14 @@ class EventBus:
         row and told nobody.
         """
         self._seq = max(self._seq, seq)
+        _trace(
+            {
+                "stage": "announce",
+                "seq": seq,
+                "type": event.get("type") if isinstance(event, dict) else None,
+                "subs": len(self._subs),
+            }
+        )
         for sub in list(self._subs):
             sub.offer(event)
 

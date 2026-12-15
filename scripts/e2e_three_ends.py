@@ -54,16 +54,18 @@ Exit code 0 only when every check passed. Subprocesses are always killed.
 from __future__ import annotations
 
 import argparse
+import ast
 import asyncio
 import base64
 import contextlib
 import hashlib
+import hmac
+import inspect
 import json
 import os
 import random
 import re
 import socket
-import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -75,6 +77,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import TracebackType
 from typing import Any
+
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -360,42 +365,32 @@ def is_guest_denial(result: dict[str, Any], capability: str) -> bool:
     )
 
 
-def core_permission_row(db_path: Path, request_id: str, timeout: float = 5.0) -> dict[str, Any]:
-    """The daemon's own `permissions` row for `request_id` (read-only sqlite).
+def permission_row(api: str, token: str, request_id: str, timeout: float = 5.0) -> dict[str, Any]:
+    """One approval's state, read through the host API (T1129 / T1260).
 
-    Why not an endpoint: core's approval queue has **no** read route — `GET
-    /api/permissions` answers the *host-only* queue (`HostOnlyApprovals`), which
-    is a different ledger — so "this ask is still pending" has no HTTP face.
-    T1028's unit test asserts exactly this fact through
-    `runtime.pending_permissions`, i.e. this table; reading the same table from
-    outside keeps the e2e assertion honest (the daemon stays the only writer:
-    this opens `mode=ro`).
+    T1260 replaced the sqlite read with ``GET /api/permissions/{id}``: the daemon
+    owns the storage shape, and a sqlite read would silently turn a renamed
+    column into an "empty product bug". The route answers the same host-only /
+    runtime ledger rows with ``status`` / ``decision`` / ``author`` (never the
+    tool payload), and is host-only — this helper is only called with the
+    daemon's owner token.
 
-    `author` is decoded to the `{"kind": …}` view on purpose: *who opened the
-    turn* is the one fact the §43.5 gate is decided on, so the step asserts it
-    rather than assuming it.
+    ``author`` is the ``{"kind": …}`` view on purpose: *who opened the turn* is
+    the one fact the §43.5 gate is decided on, so the step asserts it rather
+    than assuming it. Polls briefly because the row is written asynchronously
+    right after the event reaches the ends.
     """
-    query = "SELECT id, session, tool, status, decision, by, author FROM permissions WHERE id=?"
     deadline = time.monotonic() + timeout
+    last: tuple[int, Any] = (0, None)
     while time.monotonic() < deadline:
-        found: Any = None
-        try:
-            with contextlib.closing(sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)) as conn:
-                conn.row_factory = sqlite3.Row
-                found = conn.execute(query, (request_id,)).fetchone()
-        except sqlite3.Error:
-            found = None
-        if found is not None:
-            row = dict(found)
-            raw = row.get("author")
-            decoded: Any = {"kind": "unknown"}
-            if isinstance(raw, str) and raw:
-                with contextlib.suppress(ValueError):
-                    decoded = json.loads(raw)
-            row["author"] = decoded
-            return row
+        status, body = http_json(f"{api}/api/permissions/{request_id}", None, token)
+        if status == 200 and isinstance(body, dict):
+            return body
+        last = (status, body)
+        if status not in (404,):
+            raise AssertionError(f"GET /api/permissions/{request_id} failed: {status} {body}")
         time.sleep(0.05)
-    return {}
+    raise AssertionError(f"GET /api/permissions/{request_id} never answered: {last}")
 
 
 async def host_grant(api: str, token: str, bits: dict[str, str]) -> tuple[int, Any]:
@@ -406,16 +401,13 @@ async def host_grant(api: str, token: str, bits: dict[str, str]) -> tuple[int, A
     directly would pass even if the endpoint or the gate were broken, so this
     script never does that.
 
-    Why the default tier and not `PUT /api/policy/guest/{code_id}`: in *this*
-    fixture the clients speak plaintext frames (`NINI_E2E=off`), and only the §17
-    sealed handshake gives a channel a pairing digest (`e2e.SecureChannel`).
-    `actor_from_socket` therefore builds `{"kind":"guest","code_id":None}`, the
-    policy resolves with `code_id=None`, and a per-code override is unreachable —
-    the refusal recorded in the host audit below carries `code_id: null`, which
-    is the evidence. The default tier of the same host-only API is the lever that
-    does reach an anonymous guest. This limits the grant to *this temp daemon*
-    (one machine, one code); the shipped default in `guest_policy.py` is not
-    touched.
+    Why the default tier and not `PUT /api/policy/guest/{code_id}`: this
+    fixture connects the three ends over the real §17 sealed handshake, so each
+    channel *does* carry a pairing digest — but the host grant here is meant to
+    be one edit that covers all three ends of the one code; the default tier is
+    that lever and keeps the setup readable. This limits the grant to *this
+    temp daemon* (one machine, one code); the shipped default in `guest_policy.py`
+    is not touched.
     """
     return await asyncio.to_thread(
         http_json, f"{api}/api/policy/guest", {"default": bits}, token, "PUT"
@@ -500,7 +492,16 @@ def pairing_code_hash(code: str) -> str:
 
 
 class End:
-    """A relay-attached client that records the event stream it observes."""
+    """A relay-attached client that records the event stream it observes.
+
+    T1255/T1143: the three ends complete the real §17 sealed handshake
+    (`NINI_E2E=required`) instead of speaking plaintext frames. A plaintext
+    relay channel has no `pairing_digest`, so its guest actor has no `code_id`
+    and no stable pairing identity — the service then (correctly, fail closed)
+    withholds a host-only `permission.requested` from **every** guest and step 6
+    can no longer exercise the §43.5 rule. The sealed handshake is also the
+    production path (and what gives the guest its identity / `code_id`).
+    """
 
     def __init__(self, name: str, url: str, code: str) -> None:
         self.name = name
@@ -508,6 +509,7 @@ class End:
         self.code = code
         self.ws: Any = None
         self.ch: str | None = None
+        self.key: bytes | None = None
         self.hello: dict[str, Any] | None = None
         self.events: list[dict[str, Any]] = []
         self.raw_seq: list[int] = []
@@ -518,16 +520,67 @@ class End:
         self._counter = 0
 
     # -- lifecycle ---------------------------------------------------------
+    async def _next_outer(self, timeout: float = 10.0) -> dict[str, Any]:
+        assert self.ws is not None
+        raw = await asyncio.wait_for(self.ws.recv(), timeout)
+        message = json.loads(raw)
+        if message.get("t") == "ping":
+            await self.ws.send(json.dumps({"t": "pong"}))
+            return await self._next_outer(timeout)
+        return message
+
+    async def _next_payload(self, timeout: float = 10.0) -> bytes:
+        while True:
+            message = await self._next_outer(timeout)
+            if message.get("t") == "error":
+                raise AssertionError(f"{self.name}: relay error {message}")
+            if message.get("t") == "frame" and message.get("ch") == self.ch:
+                return base64.b64decode(str(message.get("payload") or ""))
+
+    async def _send_raw_payload(self, payload: bytes) -> None:
+        assert self.ws is not None and self.ch is not None
+        blob = base64.b64encode(payload).decode()
+        await self.ws.send(json.dumps({"t": "frame", "ch": self.ch, "payload": blob}))
+
+    async def _handshake(self) -> None:
+        """§17 client half: X25519 + HKDF(shared || sha256(code)) + HMAC proof."""
+        raw = await self._next_payload(10)
+        hello = json.loads(raw.decode("utf-8"))
+        if hello.get("t") != "e2e.hello" or hello.get("v") != 1:
+            raise AssertionError(f"{self.name}: first payload is not e2e.hello: {hello}")
+        salt = e2e_mod.b64d(hello.get("salt"))
+        peer = X25519PublicKey.from_public_bytes(e2e_mod.b64d(hello.get("pk")))
+        private = X25519PrivateKey.generate()
+        shared = private.exchange(peer)
+        self.key = e2e_mod.derive_key(shared, e2e_mod.code_digest(self.code), salt)
+        own_pub = private.public_key().public_bytes(
+            serialization.Encoding.Raw, serialization.PublicFormat.Raw
+        )
+        await self._send_raw_payload(
+            json.dumps({"t": "e2e.init", "pk": e2e_mod.b64e(own_pub)}).encode("utf-8")
+        )
+        await self._send_raw_payload(
+            json.dumps(
+                {"t": "e2e.ready", "proof": e2e_mod.b64e(e2e_mod.proof(self.key, b"client-ready"))}
+            ).encode("utf-8")
+        )
+        ok = json.loads((await self._next_payload(10)).decode("utf-8"))
+        if ok.get("t") != "e2e.ok" or not hmac.compare_digest(
+            e2e_mod.proof(self.key, b"server-ok"), e2e_mod.b64d(ok.get("proof"))
+        ):
+            raise AssertionError(f"{self.name}: e2e handshake failed: {ok}")
+
     async def connect(self, since: int | None = None) -> None:
         self.ws = await ws_connect(
             f"{self.url}/v1/client?h={pairing_code_hash(self.code)}",
             proxy=None,
             max_size=None,
         )
-        route = json.loads(await asyncio.wait_for(self.ws.recv(), 10))
+        route = await self._next_outer(10)
         if route.get("t") != "route":
             raise AssertionError(f"{self.name}: unexpected first frame {route}")
         self.ch = str(route["ch"])
+        await self._handshake()
         if since is not None:
             await self._send({"type": "resume", "since": since})
         self._reader = asyncio.create_task(self._read(), name=f"end-{self.name}")
@@ -558,10 +611,11 @@ class End:
                 if kind == "frame":
                     if message.get("ch") != self.ch:
                         continue
+                    blob = base64.b64decode(str(message.get("payload") or ""))
+                    assert self.key is not None and self.ch is not None
                     with contextlib.suppress(ValueError):
-                        await self._dispatch(
-                            json.loads(base64.b64decode(str(message.get("payload") or "")))
-                        )
+                        plaintext = e2e_mod.open_sealed(self.key, self.ch.encode("utf-8"), blob)
+                        await self._dispatch(json.loads(plaintext))
                 elif kind == "error":
                     self.rpc_errors.append(message)
                     await self._wake()
@@ -628,9 +682,9 @@ class End:
 
     # -- outbound ----------------------------------------------------------
     async def _send(self, payload: dict[str, Any]) -> None:
-        assert self.ws is not None and self.ch is not None
-        blob = base64.b64encode(json.dumps(payload).encode()).decode()
-        await self.ws.send(json.dumps({"t": "frame", "ch": self.ch, "payload": blob}))
+        assert self.ws is not None and self.ch is not None and self.key is not None
+        blob = e2e_mod.seal(self.key, self.ch.encode("utf-8"), json.dumps(payload).encode("utf-8"))
+        await self._send_raw_payload(blob)
 
     async def rpc(
         self, method: str, path: str, body: Any = None, timeout: float = 30.0
@@ -708,6 +762,8 @@ class End:
 # copied fallback would reintroduce exactly the drift this check exists to
 # catch, so a missing package is fatal.
 try:
+    from nini_service import e2e as e2e_mod
+    from nini_service import scope as scope_module
     from nini_service.scope import SessionScope
 except ImportError:  # pragma: no cover - only without the workspace installed
     print("FATAL: nini-service missing; run via `uv run python scripts/e2e_three_ends.py`")
@@ -735,9 +791,140 @@ _PROBE_SESSION = "e2e-guest-probe-session"
 #: today. The hole check below follows the policy so it can never drift; this pin
 #: is the opposite direction — it goes red when the policy is *loosened*, which is
 #: the shortcut that used to exist here ("add the type to the list, run is green").
-#: `file.changed` carries a host path; `favorites.changed` carries another
-#: session's message id.
-MUST_STAY_HOST_ONLY: frozenset[str] = frozenset({"file.changed", "favorites.changed"})
+#:
+#: T969: the pin used to be two hand-picked types (`file.changed` /
+#: `favorites.changed`), so every other host-only family (`agent.*`, `media.*`,
+#: `shell.*`, `loop.*`, `skill.*`, `prompt.*`, `provider.*`) had no pin at all
+#: and a new event family never enlarged it. It is now the **complete** set the
+#: source policy withholds, derived from `scope.SessionScope.delivers` below and
+#: checked for equality against the catalogue — one extra or one missing key is
+#: red. (`projects.*` / `agents.*` in the card's wording have no publisher in
+#: this tree: the admin events are `agent.added` / `agent.removed`, and `projects`
+#: never publishes an event. If such a family is added, the catalogue scan grows
+#: the expected set and this equality fails until the pin carries it too.)
+MUST_STAY_HOST_ONLY: frozenset[str] = frozenset(
+    {
+        "agent.added",
+        "agent.removed",
+        "favorites.changed",
+        "file.changed",
+        "loop.auto_approved",
+        "loop.finished",
+        "loop.paused",
+        "loop.resumed",
+        "loop.round",
+        "loop.round_failed",
+        "loop.started",
+        "media.job.finished",
+        "media.job.started",
+        "media.token.issued",
+        "media.token.rejected",
+        "prompt.dequeued",
+        "prompt.queued",
+        "provider.retried",
+        "shell.exited",
+        "shell.output",
+        "shell.started",
+        "skill.body.loaded",
+        "skill.denied",
+        "skill.index.loaded",
+    }
+)
+
+#: Publisher directories scanned for event-type literals (the protocol enum
+#: carries the contract types; these three carry the service/admin families —
+#: `favorites.changed`, `agent.added`, `shell.*`, `media.*`, `loop.*` — that are
+#: deliberately outside `EventType`).
+_PUBLISHER_DIRS: tuple[str, ...] = (
+    "apps/nini-service/nini_service",
+    "packages/nini-core/nini_core",
+    "packages/nini-adapter/nini_adapter",
+)
+
+
+def _published_event_catalogue() -> frozenset[str]:
+    """Every event type this tree can publish: protocol enum + publisher literals.
+
+    The AST scan is what makes the pin grow on its own: a new `publish("x.y")`
+    (or a new `EventType` member) lands in this catalogue, so the host-only
+    expectation recomputed from `scope` changes and the equality assertion below
+    turns red until the pin (`MUST_STAY_HOST_ONLY`) carries the new type too.
+    """
+    found: set[str] = set(EVENT_TYPES)
+    found.update(scope_module.GUEST_CONTROL_EVENTS)
+    found.update(scope_module.GUEST_DENIAL_EVENTS)
+    # Calls whose event type is not the first argument.
+    arg_position = {"_record": 1, "_publish_media_event": 1}
+    publish_calls = {"publish", "publish_many", "_publish", "_record", "_publish_media_event"}
+    for rel in _PUBLISHER_DIRS:
+        for path in (ROOT / rel).rglob("*.py"):
+            if "test" in path.name:
+                continue
+            try:
+                tree = ast.parse(path.read_text(encoding="utf-8"))
+            except (SyntaxError, OSError):
+                continue
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Call):
+                    func = node.func
+                    name = (
+                        func.attr
+                        if isinstance(func, ast.Attribute)
+                        else (func.id if isinstance(func, ast.Name) else "")
+                    )
+                    index = arg_position.get(name, 0)
+                    if name in publish_calls and len(node.args) > index:
+                        arg = node.args[index]
+                        if (
+                            isinstance(arg, ast.Constant)
+                            and isinstance(arg.value, str)
+                            and "." in arg.value
+                        ):
+                            found.add(arg.value)
+                elif isinstance(node, ast.Assign):
+                    # `event = "guest.ask" if ... else "guest.denied"` style
+                    # assignments feed the publish call indirectly.
+                    value = node.value
+                    if (
+                        isinstance(value, ast.Constant)
+                        and isinstance(value.value, str)
+                        and "." in value.value
+                    ):
+                        for target in node.targets:
+                            if isinstance(target, ast.Name) and target.id in {
+                                "event",
+                                "event_type",
+                            }:
+                                found.add(value.value)
+    return frozenset(found)
+
+
+def _scope_allow_rules() -> tuple[frozenset[str], frozenset[str]]:
+    """`(allowed prefixes, allowed exact types)` read from the live scope module.
+
+    Two of the allow branches are inline literals in `delivers()` (the
+    initiator-filtered `permission.*` and the per-connection `pty.*`); the rest
+    are the module constants. Reading `delivers()`'s own source for its
+    `startswith("…")` / `type_ == "…"` literals keeps this derived from the one
+    implementation instead of a second hand-maintained allow list.
+    """
+    source = inspect.getsource(SessionScope.delivers)
+    prefixes = set(scope_module.GUEST_SESSION_EVENT_PREFIXES)
+    prefixes.update(re.findall(r'startswith\("([^"]+)"\)', source))
+    exact = set(scope_module.GUEST_CONTROL_EVENTS)
+    exact.update(scope_module.GUEST_DENIAL_EVENTS)
+    exact.update(re.findall(r'type_\s*(?:==|!=)\s*"([^"]+)"', source))
+    return frozenset(prefixes), frozenset(exact)
+
+
+def _source_host_only_types() -> frozenset[str]:
+    """What the policy withholds (the fail-closed complement of the allow rules)."""
+    prefixes, exact = _scope_allow_rules()
+    return frozenset(
+        kind
+        for kind in _published_event_catalogue()
+        if kind not in exact and not any(kind.startswith(prefix) for prefix in prefixes)
+    )
 
 
 async def guest_could_receive(event: dict[str, Any]) -> bool:
@@ -768,6 +955,14 @@ class HostFeed:
         self.events: dict[int, dict[str, Any]] = {}
         self._ws: Any = None
         self._reader: asyncio.Task[None] | None = None
+        # T1018 observation: everything needed to tell "the server never sent
+        # this seq" apart from "the client dropped it while reading".
+        self.arrivals: list[tuple[int, str]] = []
+        self.resyncs: list[dict[str, Any]] = []
+        self.duplicates: list[int] = []
+        self.out_of_order: list[tuple[int, int]] = []
+        self.max_seq = -1
+        self.heartbeats = 0
 
     async def connect(self, url: str) -> None:
         self._ws = await ws_connect(url, proxy=None, max_size=None)
@@ -785,9 +980,26 @@ class HostFeed:
                     continue
                 seq = message.get("seq")
                 kind = message.get("type")
-                if isinstance(seq, int) and isinstance(kind, str):
-                    self.by_seq[seq] = kind
-                    self.events[seq] = message
+                if not (isinstance(seq, int) and isinstance(kind, str)):
+                    continue
+                if kind == "server.heartbeat":
+                    # Ephemeral and reuses the live seq — never a published frame.
+                    self.heartbeats += 1
+                    continue
+                if kind == "resync.required":
+                    # The bus/subscription told this connection to rebuild: the
+                    # frames it skipped will never arrive on this socket.
+                    self.resyncs.append(message)
+                    self.arrivals.append((seq, kind))
+                    continue
+                if seq in self.by_seq:
+                    self.duplicates.append(seq)
+                if seq < self.max_seq:
+                    self.out_of_order.append((self.max_seq, seq))
+                self.max_seq = max(self.max_seq, seq)
+                self.arrivals.append((seq, kind))
+                self.by_seq[seq] = kind
+                self.events[seq] = message
         except (ConnectionClosed, asyncio.CancelledError):
             return
 
@@ -802,6 +1014,23 @@ class HostFeed:
     def event_of(self, seq: int) -> dict[str, Any] | None:
         return self.events.get(seq)
 
+    def diagnostics(self) -> dict[str, Any]:
+        return {
+            "received": len(self.by_seq),
+            "max_seq": self.max_seq,
+            "resyncs": [
+                {
+                    "seq": item.get("seq"),
+                    "since": (item.get("data") or {}).get("since"),
+                    "latest": (item.get("data") or {}).get("latest"),
+                }
+                for item in self.resyncs
+            ],
+            "duplicates": self.duplicates[:5],
+            "out_of_order": self.out_of_order[:5],
+            "heartbeats": self.heartbeats,
+        }
+
     async def close(self) -> None:
         if self._ws is not None:
             with contextlib.suppress(Exception):
@@ -812,6 +1041,66 @@ class HostFeed:
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await self._reader
             self._reader = None
+
+
+def read_bus_trace(path: Path | None) -> dict[int, dict[str, Any]]:
+    """T1018: fold the service's read-only bus trace into per-seq stages.
+
+    `nini_core.bus` writes one JSON line per `announce` and per subscriber
+    `offer`/`offer_overflow` when `NINI_E2E_BUS_TRACE` is set. The fold below
+    answers, for one missing seq, whether the row was announced (write + counter
+    advanced), how many subscribers were offered it, and whether any offer hit a
+    full queue (which substitutes a `resync.required` frame).
+    """
+    folded: dict[int, dict[str, Any]] = {}
+    if path is None:
+        return folded
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return folded
+    for line in lines:
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        seq = record.get("seq")
+        if not isinstance(seq, int):
+            continue
+        slot = folded.setdefault(
+            seq, {"announce": False, "type": None, "offers": 0, "overflows": 0}
+        )
+        stage = record.get("stage")
+        if stage == "announce":
+            slot["announce"] = True
+            slot["type"] = record.get("type")
+        elif stage == "offer":
+            slot["offers"] += 1
+        elif stage == "offer_overflow":
+            slot["overflows"] += 1
+    return folded
+
+
+def diagnose_lost_seq(seq: int, host: HostFeed, trace: dict[int, dict[str, Any]]) -> dict[str, Any]:
+    """Which stage lost `seq`, from the observation points of step 8 (T1018)."""
+    entry = trace.get(seq)
+    if entry is None:
+        stage = "write_or_counter (no bus announce line for this seq)"
+    elif not entry["announce"]:
+        stage = "write_or_counter (seq in trace without an announce)"
+    elif entry["overflows"]:
+        stage = "queue_overflow (offer dropped a full subscriber queue -> resync)"
+    elif entry["offers"] == 0:
+        stage = "no_subscriber_offer (announced but offered to nobody)"
+    elif host.resyncs:
+        stage = "socket_or_client_after_resync (announced+offered, host got resync.required)"
+    else:
+        stage = "socket_or_client (announced+offered, host feed never read the frame)"
+    return {
+        "stage": stage,
+        "bus_trace": entry,
+        "host_feed": host.diagnostics(),
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -827,6 +1116,7 @@ class Harness:
         self.model = FakeModel()
         self.host = HostFeed()
         self.latest_seq = 0
+        self.trace_path: Path | None = None
 
     # -- queries -----------------------------------------------------------
     async def snapshot_seq(self, api: str, token: str, session_id: str) -> int:
@@ -954,7 +1244,7 @@ class Harness:
         self.model.stop()
 
 
-async def run(harness: Harness, steps_total: int) -> None:
+async def run(harness: Harness, steps_total: int, stress: bool = False) -> None:
     verbose = harness.verbose
 
     # 1 -------------------------------------------------------------------
@@ -965,6 +1255,10 @@ async def run(harness: Harness, steps_total: int) -> None:
     (workspace / "hello.txt").write_text("hello from the three-end e2e\n", encoding="utf-8")
     machine_id = f"e2e-three-{random.randint(100000, 999999)}"
     model = harness.model.start()
+    # T1018: the service writes a read-only bus trace (announce / offer /
+    # overflow per seq) so a missing host frame names its stage instead of
+    # leaving only the `no host frame` symptom.
+    harness.trace_path = home / "bus-trace.jsonl"
 
     relay_url = f"ws://127.0.0.1:{relay_port}"
     with Step(1, steps_total, "spawn relay + real nini-service", verbose) as step:
@@ -993,10 +1287,11 @@ async def run(harness: Harness, steps_total: int) -> None:
                 "NINI_MACHINE_ID": machine_id,
                 "NINI_MACHINE_KEY": "e2e-three-machine-key",
                 "NINI_RUNTIME": "core",
-                # These three clients speak the protocol frames directly (no E2E),
-                # which is exactly the "no client crypto" fixture switch (§17).
-                # The sealed path is proven separately by scripts/e2e_e2e_crypto.py.
-                "NINI_E2E": "off",
+                # §17 sealed handshake (contract v1.3): the guest actor gets its
+                # pairing digest/identity from the real handshake, which is what
+                # lets §43.5 deliver a host-only permission event to its author
+                # (and what production runs).
+                "NINI_E2E": "required",
                 # This scenario *is* the approval handshake: a write must ask, so
                 # the in-project auto-allow (default on) is switched off here.
                 "NINI_PROJECT_WRITES": "ask",
@@ -1004,6 +1299,7 @@ async def run(harness: Harness, steps_total: int) -> None:
                 "NINI_MODEL": "nini-e2e",
                 "NINI_API_KEY": "e2e",
                 "NO_PROXY": "127.0.0.1,localhost",
+                "NINI_E2E_BUS_TRACE": str(harness.trace_path),
             },
         )
         await wait_http(f"http://127.0.0.1:{relay_port}/health")
@@ -1219,11 +1515,14 @@ async def run(harness: Harness, steps_total: int) -> None:
         unattributable = await ends[GUEST_END].rpc(
             "POST", f"/api/permissions/{session_id}", {"decision": "allow", "by": GUEST_BY}
         )
+        # T1123: the code is `host_only_approval`; the `reason` names *why* —
+        # `host_only_unattributed` for an ask nobody can attribute (pre-T1123
+        # both this and a guest's own turn said the bare `host_only`).
         step.check(
             "an ask nobody can attribute is refused to a guest (403 host_only_approval)",
             unattributable.get("status") == 403
             and (unattributable.get("body") or {}).get("code") == "host_only_approval"
-            and (unattributable.get("body") or {}).get("reason") == "host_only",
+            and (unattributable.get("body") or {}).get("reason") == "host_only_unattributed",
             unattributable,
         )
         # `permissions.approve` is *not* granted here: step 6 hands the guest that
@@ -1344,7 +1643,7 @@ async def run(harness: Harness, steps_total: int) -> None:
             request_ids,
         )
         request_id = next(iter(request_ids.values()))
-        author = core_permission_row(home / "nini.db", request_id).get("author") or {}
+        author = (permission_row(api, token, request_id)).get("author") or {}
         step.check(
             "the ask names its initiator: the guest that prompted (author.kind=guest)",
             author.get("kind") == "guest",
@@ -1380,7 +1679,7 @@ async def run(harness: Harness, steps_total: int) -> None:
             refused.get("status") == 403
             and refusal.get("code") == "host_only_approval"
             and refusal.get("capability") == "write"
-            and refusal.get("reason") == "host_only",
+            and refusal.get("reason") == "host_only_guest",
             refused,
         )
         step.check(
@@ -1393,7 +1692,7 @@ async def run(harness: Harness, steps_total: int) -> None:
         # Both faces of "pending" are checked (the ledger row *and* the absence of
         # a `permission.resolved` frame), so a settlement that never wrote the row
         # cannot pass by being silent on one side only.
-        pending = core_permission_row(home / "nini.db", request_id)
+        pending = permission_row(api, token, request_id)
         step.check(
             "after the guest's 403 the ask is still pending",
             pending.get("status") == "pending" and not pending.get("decision"),
@@ -1556,7 +1855,7 @@ async def run(harness: Harness, steps_total: int) -> None:
             host_request_id not in ("", request_id),
             host_request_id,
         )
-        host_author = core_permission_row(home / "nini.db", host_request_id).get("author") or {}
+        host_author = (permission_row(api, token, host_request_id)).get("author") or {}
         step.check(
             "the host's ask names the host as initiator (author.kind=host)",
             host_author.get("kind") == "host",
@@ -1639,6 +1938,24 @@ async def run(harness: Harness, steps_total: int) -> None:
         step.check(
             "the session is free before the slow prompt (the previous turn is not closing)",
             await harness.free(api, token, session_id),
+        )
+        # T969: `favorites.changed` was the "empty insurance" in the old
+        # hand-copied pin — this flow never produced it. Construct it through
+        # the real host API here, **before** the slow turn: the events that
+        # follow advance every guest's head past this seq, so the stream stays
+        # settle-able while the withheld seq remains visible as a gap the host
+        # feed explains. The final check asserts it really traversed.
+        fav_id = "fav-e2e-three-ends"
+        status, fav = await asyncio.to_thread(
+            http_json,
+            f"{api}/api/favorites",
+            {"id": fav_id, "sessionId": session_id, "text": "three-end e2e favourite"},
+            token,
+        )
+        step.check(
+            "host favorite write published favorites.changed",
+            status == 200 and isinstance(fav, dict) and fav.get("created") is True,
+            fav,
         )
         reply = await ends["cli"].rpc(
             "POST", f"/api/sessions/{session_id}/prompt", {"text": "slow turn for the abort test"}
@@ -1789,16 +2106,36 @@ async def run(harness: Harness, steps_total: int) -> None:
         hidden = {seq: harness.host.event_of(seq) for seq in gaps}
         types = {seq: (event or {}).get("type") for seq, event in hidden.items()}
         unexplained: dict[Any, Any] = {}
+        trace = read_bus_trace(harness.trace_path)
         for seq, event in hidden.items():
             if event is None:
-                # A seq in range the host feed never published: lost for everyone.
-                unexplained[seq] = "no host frame for this seq"
+                # A seq in range the host feed never published: lost somewhere
+                # between publish and this reader. T1018 observation points say
+                # where (write/counter, queue overflow, or socket/client).
+                unexplained[seq] = (
+                    f"no host frame for this seq: {diagnose_lost_seq(seq, harness.host, trace)}"
+                )
             elif await guest_could_receive(event):
                 unexplained[seq] = str(event.get("type"))
         step.check(
             "every seq a guest did not see is one the guest filter withholds",
             not unexplained,
             unexplained or types,
+        )
+        expected_pin = _source_host_only_types()
+        fav_leaked = {name: end.find("favorites.changed") for name, end in ends.items()}
+        step.check(
+            "no guest received favorites.changed (it carries another turn's snapshot)",
+            not any(fav_leaked.values()),
+            fav_leaked,
+        )
+        step.check(
+            "the host-only pin equals what scope.py withholds (one extra/missing = red)",
+            MUST_STAY_HOST_ONLY == expected_pin,
+            {
+                "extra": sorted(MUST_STAY_HOST_ONLY - expected_pin),
+                "missing": sorted(expected_pin - MUST_STAY_HOST_ONLY),
+            },
         )
         pinned = {
             kind: await guest_could_receive({"type": kind}) for kind in sorted(MUST_STAY_HOST_ONLY)
@@ -1809,8 +2146,8 @@ async def run(harness: Harness, steps_total: int) -> None:
             pinned,
         )
         step.check(
-            "the write's file.changed was published and withheld from every guest",
-            "file.changed" in types.values(),
+            "file.changed and favorites.changed were published and withheld",
+            {"file.changed", "favorites.changed"} <= set(types.values()),
             types,
         )
         step.check(
@@ -1820,6 +2157,65 @@ async def run(harness: Harness, steps_total: int) -> None:
         )
         step.note(f"final last_seq {harness.latest_seq}; withheld seqs {types}")
 
+    # T1018 stress (opt-in `--stress`): flood host-only events while extra slow
+    # subscribers are attached, then assert the host feed still holds every
+    # published seq. The per-seq bus trace (announce / offer / overflow) and the
+    # host feed's own resync log say where any hole came from. Host-only events
+    # are used so the flood never travels the relay/guest legs.
+    if stress:
+        print("— stress: slow subscribers + host-only event flood —")
+        ws_url = f"ws://127.0.0.1:{service_port}/ws?token={token}"
+        pre_seq = await harness.snapshot_seq(api, token, session_id)
+        slow_sockets: list[Any] = []
+        for _ in range(2):
+            # Connected and never read: a slow consumer whose websocket
+            # backpressure the server's writer must absorb.
+            slow_sockets.append(
+                await ws_connect(f"{ws_url}&since={pre_seq}", proxy=None, max_size=None)
+            )
+        total = int(os.environ.get("NINI_E2E_STRESS_EVENTS") or 1200)
+        semaphore = asyncio.Semaphore(32)
+
+        async def stress_favorite(index: int) -> int:
+            async with semaphore:
+                status_code, body = await asyncio.to_thread(
+                    http_json,
+                    f"{api}/api/favorites",
+                    {
+                        "id": f"fav-stress-{index}",
+                        "sessionId": session_id,
+                        "text": f"stress {index}",
+                    },
+                    token,
+                )
+            return 1 if status_code == 200 and isinstance(body, dict) and body.get("created") else 0
+
+        created = sum(await asyncio.gather(*(stress_favorite(i) for i in range(total))))
+        target = pre_seq + created
+        ok = await harness.host.seen(target, timeout=120.0)
+        trace = read_bus_trace(harness.trace_path)
+        missing = [seq for seq in range(pre_seq + 1, target + 1) if seq not in harness.host.by_seq]
+        overflowed = sorted(seq for seq, entry in trace.items() if entry.get("overflows"))
+        resynced = harness.host.diagnostics()["resyncs"]
+        detail = {
+            "created": created,
+            "range": [pre_seq + 1, target],
+            "host_received": len(harness.host.by_seq),
+            "missing": missing[:10],
+            "overflow_seqs": overflowed[:10],
+            "resyncs": resynced[:5],
+            "diagnosis": {
+                str(seq): diagnose_lost_seq(seq, harness.host, trace) for seq in missing[:3]
+            },
+        }
+        if not ok or missing or resynced or overflowed:
+            raise AssertionError(f"stress host feed lost frames: {detail}")
+        if verbose:
+            print(f"  stress ok: {total} creates, {created} events, all seqs in host feed")
+        for socket in slow_sockets:
+            with contextlib.suppress(Exception):
+                await socket.close()
+
     for end in ends.values():
         await end.close()
     await harness.host.close()
@@ -1828,13 +2224,18 @@ async def run(harness: Harness, steps_total: int) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Nini three-end (CLI/web/APP) relay E2E")
     parser.add_argument("--verbose", action="store_true", help="print every check, not just steps")
+    parser.add_argument(
+        "--stress",
+        action="store_true",
+        help="T1018 pressure leg: slow subscribers + host-only event flood",
+    )
     args = parser.parse_args()
 
     harness = Harness(verbose=args.verbose)
     started = time.perf_counter()
     print("nini three-end E2E — real service + real relay, 3 bridged clients")
     try:
-        asyncio.run(run(harness, steps_total=8))
+        asyncio.run(run(harness, steps_total=8, stress=args.stress))
     except Exception as exc:  # noqa: BLE001 - the point is a non-zero exit
         print(f"\nFAIL after {time.perf_counter() - started:.1f}s: {exc!r}", file=sys.stderr)
         if harness.relay is not None:

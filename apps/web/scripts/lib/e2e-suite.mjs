@@ -196,6 +196,9 @@ const PR = [
   // T1277 (T1114 / T1115) — were `red`, fixed in the product:
   'e2e-skills-menu.mjs', // @ panel incl. IME commit re-evaluates the trigger; 6s
   'e2e-theme.mjs', // theme menu UI entry + 390 menu stays in the viewport; 6s
+  // T1269 (T1116) — was `red`: foreground resume now refreshes exactly 2 panels
+  // (the resume handshake no longer triggers a second pair of reads); 6s.
+  'e2e-request-hygiene.mjs',
 ];
 
 /**
@@ -212,6 +215,9 @@ const MAIN = [
   'e2e-scroll.mjs', // real nini_service, 665 messages (uv + .venv); ~30s
   'e2e-relay-web.mjs', // spawns `uv run nini-relay` (relay leg); ~35s
   'e2e-stream-stability.mjs', // fake service, but a 54 s soak; 54s
+  // T1269 (T1113) — was `red`: the echo demo keeps ModelPicker (the only
+  // ProviderDialog entry), so provider setup is reachable; real nini_service.
+  'e2e-provider-setup.mjs',
 ];
 
 /**
@@ -239,14 +245,9 @@ const FLAKY = {
     'unit coverage (session-pin.test.mjs); stabilise the mock ordering first.',
 };
 
-const RED = {
-  // T1099 — confirmed product bugs, each with a card. Scripts stay red on purpose;
-  // see the per-script header for the card id and the root cause.
-  'e2e-provider-setup.mjs':
-    'echo demo reports modelControlMode=hidden and ModelPicker is the only ProviderDialog entry → no reachable setup; card …-52ae75',
-  'e2e-request-hygiene.mjs':
-    'foreground resume does 4 reads (resume + onHello both refresh) where 2 are promised; card …-6e9e66',
-};
+// Empty since T1269 fixed the last two confirmed product bugs (`e2e-provider-setup`
+// → T1113, `e2e-request-hygiene` → T1116); both now run in a tier.
+const RED = {};
 
 /**
  * skip — the only skipped assertions allowed to stay green (T1150 / T1182).
