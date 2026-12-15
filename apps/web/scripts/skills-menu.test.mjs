@@ -21,6 +21,7 @@
  */
 
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
@@ -36,6 +37,7 @@ const {
   skillDetail,
   skillInsertion,
   skillQuery,
+  skillSourceLabel,
 } = await import(pathToFileURL(path.join(libDir, 'skillsMenu.ts')).href);
 const { applyCompletion, findTrigger } = await import(
   pathToFileURL(path.join(libDir, 'composerTrigger.ts')).href
@@ -117,6 +119,44 @@ test('ranking: name prefix first, then .nini source, then opencode', () => {
     ).map((skill) => skill.name),
     ['review-diff', 'ops-review'],
   );
+});
+
+test('ranking: project > nini > remote (same prefix), and source labels render', () => {
+  const mixed = [
+    { name: 'remote-a', source: 'community' },
+    { name: 'nini-a', source: 'nini' },
+    { name: 'project-a', source: 'project' },
+  ];
+  // Alphabetical order would put nini-a first; source rank must win.
+  assert.deepEqual(
+    matchSkills(mixed, '').map((skill) => skill.name),
+    ['project-a', 'nini-a', 'remote-a'],
+  );
+
+  const prefixMixed = [
+    { name: 'lint-remote', source: 'remote' },
+    { name: 'lint-nini', source: 'nini' },
+    { name: 'lint-project', source: 'project' },
+  ];
+  assert.deepEqual(
+    matchSkills(prefixMixed, 'lint').map((skill) => skill.name),
+    ['lint-project', 'lint-nini', 'lint-remote'],
+  );
+
+  assert.equal(skillSourceLabel('project'), 'project');
+  assert.equal(skillSourceLabel(' nini '), 'nini');
+  assert.equal(skillSourceLabel('community'), 'community');
+  assert.equal(skillSourceLabel(''), '');
+  assert.equal(skillSourceLabel(undefined), '');
+});
+
+test('Composer paints the skill source badge (static wiring)', async () => {
+  const composer = await readFile(
+    path.resolve(here, '..', 'src', 'components', 'Composer.tsx'),
+    'utf8',
+  );
+  assert.match(composer, /composer-menu-skill-source/);
+  assert.match(composer, /skillSourceLabel\(row\.skill\.source\)/);
 });
 
 test('filtering is case-insensitive and covers description + triggers', () => {

@@ -127,6 +127,11 @@ export function ComposerMenu({
                   {row.label.slice(1)}
                 </Text>
               )}
+              {row.kind === 'skill' && row.source ? (
+                <Text style={styles.source} numberOfLines={1}>
+                  {row.source}
+                </Text>
+              ) : null}
               {row.detail ? (
                 <Text style={styles.detail} numberOfLines={1}>
                   {row.detail}
@@ -213,6 +218,15 @@ const makeStyles = (colors: Palette) =>
       flexShrink: 1,
       fontSize: 13,
       color: colors.text,
+    },
+    source: {
+      flexShrink: 0,
+      paddingHorizontal: 4,
+      borderRadius: 3,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: colors.line,
+      fontSize: 9,
+      color: colors.muted,
     },
     trigger: {
       color: colors.faint,

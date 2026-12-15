@@ -4545,6 +4545,13 @@ textarea {
   line-height: 1.35;
 }
 
+.composer-menu-skill-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
 .composer-menu-skill-name {
   overflow: hidden;
   color: var(--text);
@@ -4552,6 +4559,17 @@ textarea {
   font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.composer-menu-skill-source {
+  flex-shrink: 0;
+  padding: 0 4px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  color: var(--text-muted);
+  font-size: 9px;
+  line-height: 1.5;
+  letter-spacing: 0.02em;
 }
 
 .composer-menu-skill-desc {

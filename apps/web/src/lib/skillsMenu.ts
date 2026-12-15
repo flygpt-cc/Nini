@@ -16,10 +16,11 @@
  *    "more / remaining / total" footer numbers;
  *  - `skillInsertion()` — the exact text a pick inserts (`@skill:name `).
  *
- * Ranking mirrors the TUI picker (`tui/app.py::_match_skills`) so both
- * surfaces answer `@sk` the same way: name-prefix hits first, then Nini's own
- * skills (`source: "nini"`, i.e. `<NINI_HOME>/skills`), then opencode imports,
+ * Ranking mirrors the TUI picker (`tui/app.py::_skill_matches`) so both
+ * surfaces answer `@sk` the same way: name-prefix hits first, then source
+ * priority `project > nini > remote` (remote covers any other catalogue id),
  * and finally the name itself so the order never flickers between scans.
+ * Each row also carries its source label (`project` / `nini` / remote id).
  *
  * `@sk` is a *mode*, not a query. Typing exactly a prefix of `skill:` switches
  * the panel to Skills alone — otherwise the file index would bury the list
@@ -46,7 +47,7 @@ export const SKILL_DETAIL_MAX = 80;
 export interface SkillHit {
   name: string;
   description?: string;
-  /** `"nini"` (`<NINI_HOME>/skills`) or `"opencode"` (imported). */
+  /** `"project"`, `"nini"`, or a remote catalogue id. */
   source?: string;
   path?: string;
   triggers?: readonly string[];
@@ -113,9 +114,17 @@ export function normalizeSkills(input: unknown): SkillHit[] {
   return out;
 }
 
-/** `nini` (`.nini/skills`) sorts before opencode imports and unknowns. */
+/** Normalised source label shown on a skill row (empty when absent). */
+export function skillSourceLabel(source: string | undefined): string {
+  return (source ?? '').trim().toLowerCase();
+}
+
+/** `project` sorts before `nini`, which sorts before any remote catalogue id. */
 function sourceRank(skill: SkillHit): number {
-  return skill.source === 'nini' ? 0 : 1;
+  const source = skillSourceLabel(skill.source);
+  if (source === 'project') return 0;
+  if (source === 'nini') return 1;
+  return 2;
 }
 
 /**

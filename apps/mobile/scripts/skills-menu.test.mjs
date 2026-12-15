@@ -24,7 +24,7 @@
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -63,7 +63,7 @@ const skills = require(path.join(outDir, 'composer', 'skills.js'));
 const menu = require(path.join(outDir, 'composer', 'menu-rows.js'));
 const i18n = require(path.join(outDir, 'i18n.js'));
 
-const { SKILL_PAGE, normalizeSkills, pageSkills, rankSkills, skillInsertion, skillQuery } = skills;
+const { SKILL_PAGE, normalizeSkills, pageSkills, rankSkills, skillInsertion, skillQuery, skillSourceLabel } = skills;
 const { atMenuRows } = menu;
 const { setLang, t } = i18n;
 
@@ -164,6 +164,59 @@ test('rankSkills: name prefix first, then .nini source, then opencode', () => {
     'trigger-only match',
   );
   assert.deepEqual(rankSkills(SKILLS, 'zzz'), []);
+});
+
+test('rankSkills: project > nini > remote, and rows carry the source label', () => {
+  const mixed = [
+    { name: 'remote-a', source: 'community' },
+    { name: 'nini-a', source: 'nini' },
+    { name: 'project-a', source: 'project' },
+  ];
+  assert.deepEqual(
+    rankSkills(mixed, '').map((skill) => skill.name),
+    ['project-a', 'nini-a', 'remote-a'],
+  );
+  assert.deepEqual(
+    rankSkills(
+      [
+        { name: 'lint-remote', source: 'remote' },
+        { name: 'lint-nini', source: 'nini' },
+        { name: 'lint-project', source: 'project' },
+      ],
+      'lint',
+    ).map((skill) => skill.name),
+    ['lint-project', 'lint-nini', 'lint-remote'],
+  );
+  assert.equal(skillSourceLabel('project'), 'project');
+  assert.equal(skillSourceLabel(' nini '), 'nini');
+  assert.equal(skillSourceLabel('community'), 'community');
+  assert.equal(skillSourceLabel(''), '');
+
+  setLang('zh');
+  const menu = atMenuRows({
+    query: 'sk',
+    files: [],
+    searching: false,
+    searchFailed: false,
+    skills: mixed,
+    skillsFailed: false,
+  });
+  const rows = menu.rows.filter((row) => row.kind === 'skill');
+  assert.deepEqual(
+    rows.map((row) => [row.label, row.source]),
+    [
+      ['project-a', 'project'],
+      ['nini-a', 'nini'],
+      ['remote-a', 'community'],
+    ],
+  );
+});
+
+test('ComposerMenu paints the row source badge', () => {
+  const cm = readFileSync(path.join(srcDir, 'components', 'ComposerMenu.tsx'), 'utf8');
+  assert.match(cm, /row\.kind === 'skill' && row\.source/);
+  assert.match(cm, /\{row\.source\}/);
+  assert.match(cm, /source:\s*\{/);
 });
 
 test('pageSkills: ten per page, contiguous, and a clean end', () => {
