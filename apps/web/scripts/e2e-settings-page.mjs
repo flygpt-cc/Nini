@@ -52,7 +52,7 @@ const DIST = path.join(WEB_DIR, 'dist');
 const OUT = screenshots(WEB_DIR);
 
 /** T1181: assertions this script prints on a clean pass; summary() fails on drift. */
-const EXPECTED_CHECKS = 40;
+const EXPECTED_CHECKS = 42;
 const runner = createRunner().expect(EXPECTED_CHECKS);
 
 const COUNT_BACKDROPS = `document.querySelectorAll('.modal-backdrop').length`;
@@ -442,6 +442,44 @@ try {
     '连接器段：清空主机清单（App 无此项，留在主机列表旁，两步确认）',
     hostsDanger === true,
   );
+
+  // T1047 — "one click clears the hosts" used to be the script/docs shape.
+  // Now the first press only arms: say so visibly (question + confirm/cancel)
+  // instead of silently doing nothing, and cancel returns to the single button.
+  const hostsUnarmed = await page.evaluate(`({
+    action: document.querySelector('[data-testid="settings-hosts-clear-action"]') !== null,
+    confirm: document.querySelector('[data-testid="settings-hosts-clear-confirm"]') !== null,
+  })`);
+  await click(page, '[data-testid="settings-hosts-clear-action"]');
+  const hostsArmed = await page.waitFor(
+    `document.querySelector('[data-testid="settings-hosts-clear-confirm"]') !== null`,
+    5000,
+  );
+  const hostsArmedDom = await page.evaluate(`(() => {
+    const row = document.querySelector('[data-testid="settings-hosts-clear"]');
+    return {
+      text: row ? row.innerText : '',
+      question: row?.querySelector('.settings-danger-question')?.textContent ?? '',
+      go: row?.querySelector('[data-testid="settings-hosts-clear-go"]')?.textContent ?? '',
+      actionGone: row?.querySelector('[data-testid="settings-hosts-clear-action"]') === null,
+    };
+  })()`);
+  runner.check(
+    '清空主机清单第一下只 arm（显示「确认清空主机清单？」+ 确认执行/取消，原按钮收起）',
+    hostsUnarmed.action === true &&
+      hostsUnarmed.confirm === false &&
+      hostsArmed === true &&
+      hostsArmedDom.actionGone === true &&
+      /确认清空主机清单/.test(hostsArmedDom.question) &&
+      /确认执行/.test(hostsArmedDom.go),
+    JSON.stringify({ hostsUnarmed, hostsArmedDom }),
+  );
+  await click(page, '[data-testid="settings-hosts-clear-cancel"]');
+  const hostsDisarmed = await page.waitFor(
+    `document.querySelector('[data-testid="settings-hosts-clear-action"]') !== null`,
+    5000,
+  );
+  runner.check('清空主机清单「取消」回到未 arm（只点一步不会静默清空）', hostsDisarmed === true);
 
   // G. two-step: cache clear arms first, then runs.
   await click(page, '[data-testid="settings-tab-service"]');

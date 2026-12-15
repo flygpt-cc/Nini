@@ -165,6 +165,10 @@ const PR = [
   'e2e-queue.mjs', // §28 prompt queue, fake service; 6.6s
   'e2e-federated-registry.mjs', // R-2 registry, four loopback stubs + CORS; 3.2s
   'e2e-federated-search.mjs', // multi-host search, same-origin stubs; 5.8s
+  // T1047 — was FLAKY (T1099): the same session id on two hosts needs the
+  // target host's updated_at newer than the cached local row; the stub now
+  // advances `daemonB.rev` before switching (3/3 green after the fix).
+  'e2e-federated-open.mjs', // T686 + T731 federated open/switch; ~12s
   'e2e-insights.mjs', // context-cache dashboard incl. 500/empty/capability; 4.7s
   'e2e-reasoning-pane.mjs', // reasoning block height/scroll geometry; 5.4s
   'e2e-rename.mjs', // §35 rename incl. 422/500 rollback; 5.9s
@@ -227,13 +231,6 @@ const MANUAL = [];
  * assertion — do not "fix" one by loosening it.
  */
 const FLAKY = {
-  'e2e-federated-open.mjs':
-    'T1099: 2 green / 1 red in 3 local runs on this commit, and 0/3 on 03c13fed — ' +
-    'the flip is always 『T731 (b) 打开的是 B 的标题，A 的正文不在页面上』. Two ' +
-    'hosts answer on loopback; when B’s federated row is opened before its body ' +
-    'frame lands, the panel keeps A’s body. Product path is covered elsewhere ' +
-    '(T686 legs are 5/5 green); this one needs its mock ordering stabilised before ' +
-    'it can rejoin `pr`.',
   'e2e-pin.mjs':
     '1 red in 9 local runs (2 of the runs were green 5/5 in a row): ' +
     '『390 置顶失败回滚并提示（无置顶组、8 条不变）』 saw rolledBack=true but the ' +

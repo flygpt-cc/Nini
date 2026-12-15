@@ -657,6 +657,10 @@ try {
   // A 的回合结束：把 daemon 的会话状态改成 idle 再重载页面 —— 列表里的 `status`
   // 就是「服务端说这个会话现在闲不闲」的唯一来源，重载一次是最干净的读法。
   daemonA.setStatus('idle'); // 状态真的变了：`updated_at` 随之前进（本地库才不会赢）
+  // T1047 — 两台 host 共用同一个 session id，本地库按 `updated_at` 合并行；
+  // B 的行必须比 A 已缓存的那行新，否则 A 的旧标题会赢合并（T1099 的 flaky
+  // 根因：B 的 rev 一直是 0，A 刚被 setStatus 推到 1）。切换前把 B 推进。
+  daemonB.rev = daemonA.rev + 5;
   await openSearch('回合结束');
   // 让 B 的 `/api/info` 慢 900ms：切换中的「正在切换到 stub-b」要能被看到/截到。
   daemonB.nextInfoDelayMs = 900;
