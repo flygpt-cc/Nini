@@ -910,6 +910,16 @@ test('T963: 接线——connect() 回传观测到的 issuedToken，屏幕不再�
   assert.match(store, /export interface ConnectResult \{/);
   assert.match(store, /issuedToken: string \| null;/);
   assert.match(store, /const result: ConnectResult = \{ ok: true, issuedToken: issued \};/);
+
+  // T963 follow-up: waiting for the fact must be bounded — an offline relay
+  // cannot hold `connect()` (and the connect screen's busy state) for the SDK's
+  // 20s ready budget. `null` means "no fact observed yet"; the store's own
+  // syncPairing still writes the row when a late route mints a token.
+  assert.match(store, /const CONNECT_FACT_TIMEOUT_MS = 5_000;/);
+  assert.match(store, /const timeoutFact = new Promise<string \| null>\(\(resolve\) => \{/);
+  assert.match(store, /const issued = await Promise\.race\(\[issuedTokenFact, timeoutFact\]\);/);
+  assert.match(store, /if \(factTimer\) clearTimeout\(factTimer\);/);
+  assert.match(store, /connectFactRef\.current\?\.onFailure\(\);\s*\n\s*connectFactRef\.current = null;/);
 });
 
 /* ------------------------------------------------------------------------- *

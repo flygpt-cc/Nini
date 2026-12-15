@@ -337,6 +337,15 @@ function eventSessionIds(event: EventEnvelope): string[] {
   return ids;
 }
 
+/**
+ * T963 — upper bound on how long `connect()` waits to observe this dial's
+ * route/token fact. The relay SDK's ready budget is 20s; an offline relay must
+ * not hold the connect screen's busy state that long. `null` after the bound
+ * means "no fact observed yet" (the store's own `syncPairing` still writes the
+ * row if a late route mints a token).
+ */
+const CONNECT_FACT_TIMEOUT_MS = 5_000;
+
 /** SDK wire phase -> mobile UI phase. */
 function mapPhase(status: ConnState): ConnectionPhase {
   switch (status) {
@@ -1778,6 +1787,9 @@ export function StoreProvider({ children }: PropsWithChildren) {
     apiRef.current?.close();
     apiRef.current = null;
     pairingSyncRef.current = null;
+    // T963: settle a pending connect fact as "not observed" so a superseded or
+    // torn-down dial cannot leave its caller waiting for the timeout.
+    connectFactRef.current?.onFailure();
     connectFactRef.current = null;
     setApi(null);
     setTransport(null);
@@ -2320,7 +2332,12 @@ export function StoreProvider({ children }: PropsWithChildren) {
       setTransport(client.kind);
       void loadModelInfo(client);
       startEvents(client);
-      const issued = await issuedTokenFact;
+      let factTimer: ReturnType<typeof setTimeout> | null = null;
+      const timeoutFact = new Promise<string | null>((resolve) => {
+        factTimer = setTimeout(() => resolve(null), CONNECT_FACT_TIMEOUT_MS);
+      });
+      const issued = await Promise.race([issuedTokenFact, timeoutFact]);
+      if (factTimer) clearTimeout(factTimer);
       const result: ConnectResult = { ok: true, issuedToken: issued };
       return result;
     },
