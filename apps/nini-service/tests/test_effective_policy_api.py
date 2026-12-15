@@ -47,6 +47,25 @@ CODE_B = "CCCCC-DDDDD"
 
 SOURCES = {"host", "code", "user", "default"}
 
+#: Contract §48.2 (T865): conditional policy bit → the `/api/info.capabilities`
+#: feature bit the daemon must also serve. Kept in the test so it pins the
+#: documented contract instead of mirroring the implementation constant.
+DAEMON_GATES = {
+    "pty.open": "pty",
+    "shell.jobs": "shell.background",
+    "projects.list": "projects.list",
+    "media.generate": "media.generate",
+    "questions.answer": "questions",
+    "agents.manage": "agents.manage",
+    "pairing.manage": "relay.pairings",
+    "restart": "service.restart",
+    "insights.read": "insights.context",
+    "imports.run": "import.opencode",
+    "workspaces.manage": "workspaces",
+    "mcp.manage": "mcp",
+    "guest.policy": "guest.policy",
+}
+
 
 # ------------------------------------------------------------------- helpers
 def _app(tmp_path: Path, workspace: Path) -> Any:
@@ -86,6 +105,14 @@ def _effective(body: dict[str, Any]) -> dict[str, Any]:
     return effective
 
 
+def _daemon_supported(daemon_capabilities: list[str]) -> list[str]:
+    """Policy bits this daemon can actually serve (T865: policy ∩ capabilities)."""
+    served = set(daemon_capabilities)
+    return [
+        cap for cap in CAPABILITIES if (gate := DAEMON_GATES.get(cap)) is None or gate in served
+    ]
+
+
 def _two_codes(app: Any) -> tuple[str, str, Any]:
     """A grants `sessions.create`, B does not; both are named, one person each."""
     store = app.state.relay.pairing
@@ -105,6 +132,8 @@ def test_a_granted_bit_is_visible_to_that_code_only(tmp_path: Path, workspace: P
         app = _app(tmp_path, workspace)
         async with app.router.lifespan_context(app):
             _two_codes(app)
+            host_body = await _info(app)
+            supported = set(_daemon_supported(host_body["capabilities"]))
             granted = _effective(await _info(app, _guest(CODE_A)))
             other = _effective(await _info(app, _guest(CODE_B)))
 
@@ -112,9 +141,10 @@ def test_a_granted_bit_is_visible_to_that_code_only(tmp_path: Path, workspace: P
             assert granted["source"] == "code", granted
             assert "sessions.create" not in other["capabilities"], other
             # B inherits the shipped default, so the tier is `default` — not a
-            # silent copy of A's code row.
+            # silent copy of A's code row. T865: the snapshot is the policy
+            # intersection with what this daemon really serves.
             assert other["source"] == "default", other
-            assert set(other["capabilities"]) == set(DEFAULT_ALLOW), other
+            assert set(other["capabilities"]) == set(DEFAULT_ALLOW) & supported, other
 
     asyncio.run(scenario())
 
@@ -126,9 +156,11 @@ def test_the_shipped_defaults_are_what_a_plain_guest_reads(tmp_path: Path, works
         app = _app(tmp_path, workspace)
         async with app.router.lifespan_context(app):
             app.state.relay.pairing.create_user(name="甲")
+            host_body = await _info(app)
+            supported = set(_daemon_supported(host_body["capabilities"]))
             stranger = _effective(await _info(app, _guest("NOBODY-XXXXX")))
             assert stranger["source"] == "default", stranger
-            assert set(stranger["capabilities"]) == set(DEFAULT_ALLOW), stranger
+            assert set(stranger["capabilities"]) == set(DEFAULT_ALLOW) & supported, stranger
             # The two bits the client used to hard-code as "deny" really are off.
             assert "sessions.create" not in stranger["capabilities"]
             assert "projects.select" not in stranger["capabilities"]
@@ -137,8 +169,15 @@ def test_the_shipped_defaults_are_what_a_plain_guest_reads(tmp_path: Path, works
 
 
 # ------------------------------------------- 2. the host is exactly as before
-def test_the_host_effective_snapshot_is_the_full_matrix(tmp_path: Path, workspace: Path) -> None:
-    """The machine owner is not gated: every bit, from the `host` tier."""
+def test_the_host_effective_snapshot_is_policy_capabilities_intersected(
+    tmp_path: Path, workspace: Path
+) -> None:
+    """T865: the machine owner is not policy-gated, but the daemon still gates.
+
+    `effective` is `policy ∩ daemon_capabilities` for every caller — host included.
+    A bit this daemon does not serve (e.g. `media.generate` with no generator,
+    `projects.list` on the stub) must not be advertised as usable.
+    """
 
     async def scenario() -> None:
         app = _app(tmp_path, workspace)
@@ -146,9 +185,63 @@ def test_the_host_effective_snapshot_is_the_full_matrix(tmp_path: Path, workspac
             body = await _info(app)
             effective = _effective(body)
             assert effective["source"] == "host", effective
-            assert set(effective["capabilities"]) == set(CAPABILITIES), effective
-            # A host JSON payload also told nobody about a code that does not exist.
-            assert effective["capabilities"] == list(CAPABILITIES)
+            expected = _daemon_supported(body["capabilities"])
+            assert set(effective["capabilities"]) == set(expected), effective
+            # Order follows the §43.3 matrix, like the policy snapshot.
+            assert effective["capabilities"] == expected
+            # And a daemon-gated bit is really tied to the daemon feature bit.
+            for cap, gate in DAEMON_GATES.items():
+                assert (cap in effective["capabilities"]) == (gate in body["capabilities"]), (
+                    cap,
+                    gate,
+                )
+
+    asyncio.run(scenario())
+
+
+def test_effective_tracks_the_pty_and_shell_background_daemon_capabilities(
+    tmp_path: Path, workspace: Path
+) -> None:
+    """T865: a daemon without PTY/background shells must not advertise them."""
+    from nini_service.guest_policy import ALLOW as POLICY_ALLOW
+
+    async def scenario() -> None:
+        app = _app(tmp_path, workspace)
+        async with app.router.lifespan_context(app):
+            store = app.state.relay.pairing
+            alice = store.create_user(name="甲")
+            store.add_code(alice.id, CODE_A, label="甲手机")
+            app.state.guest_policy.set_code(
+                code_sha256(CODE_A), {"pty.open": POLICY_ALLOW, "shell.jobs": POLICY_ALLOW}
+            )
+
+            with_pty = await _info(app)
+            assert "pty" in with_pty["capabilities"], with_pty["capabilities"]
+            assert "shell.background" in with_pty["capabilities"], with_pty["capabilities"]
+            assert "pty.open" in with_pty["effective"]["capabilities"], with_pty["effective"]
+            assert "shell.jobs" in with_pty["effective"]["capabilities"], with_pty["effective"]
+            guest_with_pty = _effective(await _info(app, _guest(CODE_A)))
+            assert "pty.open" in guest_with_pty["capabilities"], guest_with_pty
+            assert "shell.jobs" in guest_with_pty["capabilities"], guest_with_pty
+            other = _effective(await _info(app, _guest(CODE_B)))
+            assert "pty.open" not in other["capabilities"], other
+            assert "shell.jobs" not in other["capabilities"], other
+
+            # T865's premise: a runtime whose daemon serves no PTY/shell jobs.
+            app.state.pty_available = False
+            app.state.shelljobs = None
+            without_pty = await _info(app)
+            assert "pty" not in without_pty["capabilities"], without_pty["capabilities"]
+            assert "shell.background" not in without_pty["capabilities"], without_pty[
+                "capabilities"
+            ]
+            host_effective = _effective(without_pty)
+            assert host_effective["source"] == "host", host_effective
+            assert "pty.open" not in host_effective["capabilities"], host_effective
+            assert "shell.jobs" not in host_effective["capabilities"], host_effective
+            guest_without_pty = _effective(await _info(app, _guest(CODE_A)))
+            assert "pty.open" not in guest_without_pty["capabilities"], guest_without_pty
+            assert "shell.jobs" not in guest_without_pty["capabilities"], guest_without_pty
 
     asyncio.run(scenario())
 

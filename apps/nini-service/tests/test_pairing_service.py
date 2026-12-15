@@ -123,7 +123,12 @@ def test_pair_falls_back_to_a_v12_relay(workspace: Path, tmp_path: Path) -> None
             async with await h.api() as api:
                 response = await api.post("/api/relay/pair")
             assert response.status_code == 200, response.text
-            assert response.json()["code"] == "123456"
+            body = response.json()
+            assert body["code"] == "123456"
+            # T872: the legacy v1.2 answer carries the same stable addressing key
+            # as the register path (and the roster row it becomes).
+            assert re.fullmatch(r"[0-9a-f]{32}", body["pairing_id"]), body
+            assert body["pairing_id"] == h.relay.pairing.entry_for(body["id"]).id
             assert [call[0].rsplit("/v1/", 1)[-1] for call in calls] == [
                 "pairing/register",
                 "pairing",

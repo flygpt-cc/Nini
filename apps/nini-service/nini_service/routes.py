@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import functools
 import inspect
 import logging
@@ -12,7 +13,7 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, Query, Request, Response
 from fastapi.responses import StreamingResponse
-from nini_adapter.signature import declares, note_drop, takes
+from nini_adapter.signature import can_pass, note_drop, will_handle
 from nini_adapter.signature import params as signature_params
 from nini_core.authors import author_matches
 from nini_core.errors import QuestionNotFound
@@ -59,6 +60,7 @@ from nini_service.runtime_stub import Runtime
 from nini_service.scope import scope_of
 from nini_service.search_api import search_capabilities, search_status
 from nini_service.skills_api import skills_observation
+from nini_service.turn_state import turn_closing, turn_state
 
 log = logging.getLogger("nini_service.routes")
 
@@ -369,8 +371,33 @@ def _actor_can(request: Request, capability: str) -> bool:
     return policy.state(capability, (actor or {}).get("code_id")) == gp.ALLOW
 
 
-def _effective_policy(request: Request) -> dict[str, Any]:
-    """**This** caller's effective capability bits (contract §48, T834).
+#: Policy bits whose capability depends on a daemon feature (T865).
+#:
+#: `effective` answers "what can **this caller** actually use **here**, right
+#: now": policy allow AND this daemon serves the thing. Most policy bits are
+#: backed by routes the daemon always mounts (sessions, files, git, settings…)
+#: and need no entry. The conditional ones name the `/api/info.capabilities`
+#: feature bit their routes probe — the same predicate the route itself checks,
+#: not a second guess. A policy bit missing from this map is always served.
+EFFECTIVE_DAEMON_GATES: dict[str, str] = {
+    "pty.open": "pty",
+    "shell.jobs": "shell.background",
+    "projects.list": "projects.list",
+    "media.generate": "media.generate",
+    "questions.answer": "questions",
+    "agents.manage": "agents.manage",
+    "pairing.manage": "relay.pairings",
+    "restart": RESTART_CAPABILITY,
+    "insights.read": INSIGHTS_CONTEXT,
+    "imports.run": "import.opencode",
+    "workspaces.manage": "workspaces",
+    "mcp.manage": "mcp",
+    "guest.policy": "guest.policy",
+}
+
+
+def _effective_policy(request: Request, daemon_capabilities: list[str]) -> dict[str, Any]:
+    """**This** caller's effective capability bits (contract §48, T834/T865).
 
     `/api/info.capabilities` answers "what can this *daemon* serve" (a feature
     bit list, identical for every caller). It cannot answer "may **I** create a
@@ -380,21 +407,42 @@ def _effective_policy(request: Request) -> dict[str, Any]:
     carries (`rpc.handle_rpc` → `scope["state"]["actor"]`), plus the tier they
     came from.
 
-    The machine owner is never gated: `host` gets the whole matrix. A guest gets
-    the three-tier resolution (`code > user > default`), **allow-only** because
-    the gate refuses `ask` exactly like `deny` (`rpc._guest_gate`). Nothing here
-    names another pairing: the answer is bit names and one of four tier words.
+    T865: `effective` is `policy ∩ daemon_capabilities` — a bit appears only when
+    the policy allows it **and** this daemon really serves it (e.g. `pty.open`
+    needs the `pty` feature bit; `shell.jobs` needs `shell.background`). Policy
+    is one axis, capability is another, and a client should not have to intersect
+    them itself (that is how a host was told it could open a PTY on a daemon
+    that answers 501). `source` is unchanged.
+
+    The machine owner is not policy-gated, but the daemon-capability half still
+    applies: `host` gets the whole matrix **minus** bits this daemon cannot
+    serve. A guest gets the three-tier resolution (`code > user > default`),
+    **allow-only** because the gate refuses `ask` exactly like `deny`
+    (`rpc._guest_gate`). Nothing here names another pairing: the answer is bit
+    names and one of four tier words.
     """
+    served = set(daemon_capabilities)
     actor = _actor_of(request)
     if not gp.is_guest(actor):
-        return {"capabilities": list(gp.CAPABILITIES), "source": "host"}
+        capabilities = [
+            cap
+            for cap in gp.CAPABILITIES
+            if (gate := EFFECTIVE_DAEMON_GATES.get(cap)) is None or gate in served
+        ]
+        return {"capabilities": capabilities, "source": "host"}
     policy = getattr(request.app.state, "guest_policy", None)
     if policy is None:
         # No policy object at all: fail closed (the gate refuses everything
         # except what `info.read` already allowed us to answer with).
         return {"capabilities": [], "source": "default"}
     code_id = (actor or {}).get("code_id")
-    return policy.snapshot(code_id)
+    snapshot = policy.snapshot(code_id)
+    snapshot["capabilities"] = [
+        cap
+        for cap in snapshot["capabilities"]
+        if (gate := EFFECTIVE_DAEMON_GATES.get(cap)) is None or gate in served
+    ]
+    return snapshot
 
 
 def _invalid_agent(message: str) -> ApiError:
@@ -442,6 +490,10 @@ def _is_subagent(session: Any) -> bool:
 
 
 SNAPSHOT_LIMIT = 1000
+#: T1157: how long `call_prompt` waits out a turn-closing tail before retrying
+#: once (the measured tail is ~20-40 ms; 1 s is a hard ceiling, not a normal wait).
+TURN_CLOSING_WAIT_S = 1.0
+TURN_CLOSING_POLL_S = 0.005
 # How much history one read may pull. One row *past* the serving window is what
 # makes truncation provable instead of a guess: asking for 1001 tells "this
 # session has exactly 1000 messages" (1000 rows back) apart from "the window is
@@ -539,14 +591,15 @@ def _as_messages(items: Any) -> list[Message]:
 def _accepts_before(func: Any) -> bool:
     """True when `list_messages` names a `before` cursor of its own.
 
-    A bare ``**kwargs`` is deliberately *not* enough (:func:`declares`, not
-    :func:`takes`). A proxy that swallows the cursor and answers with the newest
+    A bare ``**kwargs`` is deliberately *not* enough (:func:`will_handle`, not
+    :func:`can_pass`). A proxy that swallows the cursor and answers with the newest
     window still looks successful, and the route would then serve a page the
     runtime never sliced — the very "silently truncated" failure this paging
     exists to stop. An undeclared cursor is treated as absent, so the answer says
     `truncated` instead of guessing.
     """
-    return declares(func, "before")
+    # T1026: commitment — the cursor is a promise the runtime must name.
+    return will_handle(func, "before")
 
 
 async def _forwarded_page(
@@ -643,18 +696,20 @@ async def _history_page(
     raw = await runtime.list_messages(session_id, limit=HISTORY_READ_LIMIT)
     if isinstance(raw, Mapping):  # a paged-shape answer from a runtime with no cursor
         raw = raw.get("items") or []
+    unproven = not _runtime_proves_complete(runtime)
     window, dropped = _message_window(_as_messages(raw))
+    truncated = dropped > 0 or unproven
+    base = dropped if dropped > 0 else (1 if unproven else 0)
     page, has_more, oldest_seq, start = _paged(
-        window, page_limit, before, base=dropped, truncated=dropped > 0
+        window, page_limit, before, base=base, truncated=truncated
     )
     return {
         "items": [
-            _dump_page_item(message, dropped + start + index + 1)
-            for index, message in enumerate(page)
+            _dump_page_item(message, base + start + index + 1) for index, message in enumerate(page)
         ],
         "has_more": has_more,
         "oldest_seq": oldest_seq,
-        "truncated": dropped > 0,
+        "truncated": truncated,
     }
 
 
@@ -724,7 +779,8 @@ def _accepts_delivery(runtime: Any) -> bool:
     fn = getattr(runtime, "prompt", None)
     if fn is None:  # pragma: no cover - every runtime has `prompt`
         return False
-    if not declares(fn, "delivery"):
+    # T1026: commitment — steer is advertised only for a runtime that names it.
+    if not will_handle(fn, "delivery"):
         return False
     enabled = getattr(runtime, "steer_enabled", None)
     return True if enabled is None else bool(enabled)
@@ -984,7 +1040,8 @@ def _supports_loop_audit(runtime: Any) -> bool:
 
 def _accepts_agent(func: Any) -> bool:
     """Feature-detect the ADR-0006 `agent` kwarg on `create_session`."""
-    return takes(func, "agent")
+    # T1026: safe forwarding (can_pass) — not a commitment bit.
+    return can_pass(func, "agent")
 
 
 def _servable_agent_ids(runtime: Any) -> set[str]:
@@ -1165,14 +1222,14 @@ async def create_session_on(
     fn = runtime.create_session
     inner = getattr(fn, "__func__", fn)
     kwargs: dict[str, Any] = {"title": title, "cwd": cwd, "model": model}
-    if agent is not None and takes(inner, "agent"):
+    if agent is not None and can_pass(inner, "agent"):
         kwargs["agent"] = agent
-    if project_marker is not None and takes(inner, "project_marker"):
+    if project_marker is not None and can_pass(inner, "project_marker"):
         kwargs["project_marker"] = project_marker
     # T803: only a guest-created session carries an owner; the host's stays
     # `NULL` exactly as before (a `None` here changes nothing, and a runtime
     # that predates the column simply ignores it).
-    if owner_code_id is not None and takes(inner, "owner_code_id"):
+    if owner_code_id is not None and can_pass(inner, "owner_code_id"):
         kwargs["owner_code_id"] = owner_code_id
     return await fn(**kwargs)
 
@@ -1224,7 +1281,7 @@ async def call_prompt(
     """
     fn = runtime.prompt
     kwargs: dict[str, Any] = {}
-    if client_request_id and takes(fn, "client_request_id"):
+    if client_request_id and can_pass(fn, "client_request_id"):
         kwargs["client_request_id"] = client_request_id
     elif client_request_id:
         note_drop(
@@ -1237,7 +1294,9 @@ async def call_prompt(
             _runtime_label(runtime),
         )
     if author is not None:
-        if takes(fn, "author"):
+        # T1026: commitment — a `**kwargs` sink that swallows `author` would
+        # silently lose the speaker identity; only a named parameter counts.
+        if will_handle(fn, "author"):
             kwargs["author"] = author
         else:
             note_drop(
@@ -1250,18 +1309,39 @@ async def call_prompt(
                 _runtime_label(runtime),
                 session_id,
             )
-    if delivery is not None and declares(fn, "delivery"):
-        # Steer is a promise, not a safe pass: only a runtime that *names* the
-        # kwarg is told to cut in. A `**kwargs` sink could swallow it and queue.
+    # T1026: commitment — steer is a promise, not a safe pass: only a runtime
+    # that *names* the kwarg is told to cut in. A `**kwargs` sink could swallow
+    # it and queue.
+    if delivery is not None and will_handle(fn, "delivery"):
         kwargs["delivery"] = delivery
-    elif delivery is not None and takes(fn, "queue"):
+    # T1026: commitment — `queue` is a promise too (a `**kwargs` sink that
+    # ignores it would make us answer "queued" for a busy turn).
+    elif delivery is not None and will_handle(fn, "queue"):
         # §36 degrade: no `delivery` on this runtime → run it as a queued prompt.
         kwargs["queue"] = True
-    elif queue and takes(fn, "queue"):
+    # T1026: commitment
+    elif queue and will_handle(fn, "queue"):
         kwargs["queue"] = True
-        if priority and takes(fn, "priority"):
+        # T1026: commitment
+        if priority and will_handle(fn, "priority"):
             kwargs["priority"] = True
-    return await fn(session_id, text, attachments=attachments, **kwargs)
+    try:
+        return await fn(session_id, text, attachments=attachments, **kwargs)
+    except Exception as exc:  # noqa: BLE001 - only the closing `session_busy` is retried
+        if getattr(exc, "code", None) != "session_busy":
+            raise
+        # T1157: a turn task stays alive for ~ms after its turn id is popped
+        # (publishing `turn.finished`, cleanup). A prompt landing in that tail
+        # is not a genuinely busy turn — wait the tail out (≤1 s) and retry once,
+        # so a client that just saw `message.completed` gets 200, not 409.
+        if not turn_closing(runtime, session_id):
+            raise
+        deadline = asyncio.get_running_loop().time() + TURN_CLOSING_WAIT_S
+        while asyncio.get_running_loop().time() < deadline:
+            await asyncio.sleep(TURN_CLOSING_POLL_S)
+            if not turn_closing(runtime, session_id):
+                break
+        return await fn(session_id, text, attachments=attachments, **kwargs)
 
 
 def client_request_id_of(body: Any, request: Request) -> str | None:
@@ -1302,7 +1382,26 @@ def _coerce_snapshot(raw: Any) -> tuple[Any, list[Any]] | None:
     return session, messages
 
 
-async def _snapshot_state(request: Request, session_id: str) -> tuple[Any, list[Any]]:
+def _runtime_proves_complete(runtime: Any) -> bool:
+    """T1231: can this runtime's unpaged read be trusted as the whole session?
+
+    In-process runtimes (`MemoryRuntime`, a direct `SqliteRuntime`) own their
+    transcript, and `CoreAgentRuntime` wraps the daemon's own store (``.runtime``).
+    A runtime exposing a ``capabilities`` mapping is adapter-facing: unless its
+    handshake declares ``messages.paging`` (and the code already prefers the
+    `history_page` / `before` cursor paths above it), a short unpaged read proves
+    nothing — an adapter can silently clamp its transcript (a bridge-like
+    1000-row cap, `RemoteRuntime.snapshot`'s 200-row default) without saying so.
+    """
+    caps = getattr(runtime, "capabilities", None)
+    if not isinstance(caps, dict):
+        return True
+    if caps.get("messages.paging"):
+        return True
+    return hasattr(runtime, "runtime")
+
+
+async def _snapshot_state(request: Request, session_id: str) -> tuple[Any, list[Any], bool]:
     """Prefer `runtime.snapshot()`; degrade to `list_messages` when absent (v1.1).
 
     A snapshot that comes back as large as the serving window proves nothing: the
@@ -1313,12 +1412,20 @@ async def _snapshot_state(request: Request, session_id: str) -> tuple[Any, list[
     a guess. Sessions that fit the window keep their snapshot list and pay
     nothing extra.
 
+    T1231: the same proof is required of an adapter-facing runtime. When
+    `_runtime_proves_complete` is false, the read is re-taken through
+    `list_messages(HISTORY_READ_LIMIT)` and the third return value is `True`
+    ("unproven") — the caller must answer `truncated: true` instead of claiming
+    a complete history from a short page. In-process runtimes keep the old fast
+    path and pay nothing extra.
+
     T803: the scope gate runs **first**, before `runtime.snapshot()` — a guest
     must not reach a snapshot of a session it cannot see through the shortcut
     that skips the plain `get_session` read.
     """
     runtime = runtime_of(request)
     session = await _session_or_404(request, session_id)
+    provable = _runtime_proves_complete(runtime)
     snapshot = getattr(runtime, "snapshot", None)
     if callable(snapshot):
         try:
@@ -1331,11 +1438,12 @@ async def _snapshot_state(request: Request, session_id: str) -> tuple[Any, list[
         coerced = _coerce_snapshot(raw) if raw is not None else None
         if coerced is not None:
             session, messages = coerced
-            if len(messages) < SNAPSHOT_LIMIT:
-                return session, messages
-            return session, await runtime.list_messages(session_id, limit=HISTORY_READ_LIMIT)
+            if provable and len(messages) < SNAPSHOT_LIMIT:
+                return session, messages, False
+            read = await runtime.list_messages(session_id, limit=HISTORY_READ_LIMIT)
+            return session, read, not provable
     messages = await runtime.list_messages(session_id, limit=HISTORY_READ_LIMIT)
-    return session, messages
+    return session, messages, not provable
 
 
 # --------------------------------------------------------------------- meta
@@ -1683,7 +1791,7 @@ async def info(request: Request) -> dict[str, Any]:
         # daemon serves": a client prefers `effective` and falls back to the
         # contract defaults only when a daemon predates it. Never names another
         # pairing (bit names + one tier word, nothing else).
-        "effective": _effective_policy(request),
+        "effective": _effective_policy(request, capabilities),
     }
     if isinstance(agents_info, dict):
         payload["agents"] = agents_info
@@ -1840,10 +1948,10 @@ async def agent_remote_sessions(
     # opt-out), so `scope` travels with it: the agent is the one that may drop
     # the filter, and it only does so when it is told to.
     kwargs: dict[str, Any] = {"before": before, "cwd": cwd}
-    if takes(hook, "scope"):
+    if can_pass(hook, "scope"):
         kwargs["scope"] = chosen
     if include_subagents:
-        if takes(hook, "include_subagents"):
+        if can_pass(hook, "include_subagents"):
             kwargs["include_subagents"] = True
         else:
             # An agent whose `sessions.remote` predates the switch keeps its own
@@ -2498,22 +2606,27 @@ async def create_session(request: Request, body: CreateSessionIn | None = None) 
     """
     payload = body or CreateSessionIn()
     runtime = runtime_of(request)
-    # T1034: an explicit engine must be one this daemon can really bind, checked
-    # *before* the binding is resolved — otherwise `agent:"nini"` on a daemon
-    # that only proxies an external adapter answers 201 and binds the session to
-    # that adapter (the client asked for Nini and got something else).
+    # T1034/T1108 — check 1 of 2: guards the **request** (explicit engine id).
+    # It runs *before* `_create_binding` maps the id, because that mapping turns
+    # `agent:"nini"` on a single external adapter into `(None, NINI)` and the
+    # session would silently land on the adapter (the T1034 absorption bug:
+    # 201 for an engine that has no store behind the daemon). Deleting this
+    # check cannot be compensated by check 2 — check 2 only sees the resolved
+    # binding, which no longer contains the client's string.
     await _require_bindable_agent(runtime, payload.agent)
     # T812: decide the binding first. nini (no agent, `agents.use` allow) keeps
     # the model picker; any other engine owns its model; echo has none.
     stored_agent, engine = _create_binding(request, payload.agent, runtime)
     if payload.model is not None and engine != NINI_ENGINE:
         raise _model_not_applicable(engine)
-    # T1089: the binding we are about to write is judged by the very same
-    # function that judged the request (never a second copy of "bindable"), so a
-    # typo can never leave a session on the default agent while the client thinks
-    # it asked for another one (T1034), and a runtime whose own default cannot
-    # serve here cannot create a row either. `None`/`echo` read as "no explicit
-    # engine" inside the judgement, exactly as they did at the top.
+    # T1089/T1108 — check 2 of 2: the **write-path invariant** on the binding
+    # we are about to write. `_create_binding` may resolve an id the request
+    # never named (a default/fallback id from the registry), so this is the
+    # only judgement that sees it; without it a daemon whose resolved default
+    # cannot serve here would still write a row bound to an unservable agent.
+    # Both checks are required and must stay separate — check 1 defends the
+    # client's explicit choice against absorption, check 2 defends the row
+    # against any unservable resolved binding (never merge them).
     await _require_bindable_agent(runtime, stored_agent)
     if payload.project is not None and payload.project.strip() == ECHO_PROJECT_ID:
         raise ApiError(400, "invalid_project", "echo 是服务端兜底项目，不能显式指定")
@@ -3339,18 +3452,16 @@ async def session_snapshot(
             "oldest_seq": sliced["oldest_seq"],
             "truncated": sliced["truncated"],
         }
-    session, messages = await _snapshot_state(request, session_id)
+    session, messages, unproven = await _snapshot_state(request, session_id)
     window, dropped = _message_window(_as_messages(messages))
-    truncated = dropped > 0
+    truncated = dropped > 0 or unproven
+    base = dropped if dropped > 0 else (1 if unproven else 0)
     page_limit = len(window) if limit is None else max(1, min(int(limit), MESSAGE_PAGE_MAX))
-    page, has_more, oldest_seq, start = _paged(
-        window, page_limit, base=dropped, truncated=truncated
-    )
+    page, has_more, oldest_seq, start = _paged(window, page_limit, base=base, truncated=truncated)
     return {
         "session": _dump_session(state.runtime, session),
         "messages": [
-            _dump_page_item(message, dropped + start + index + 1)
-            for index, message in enumerate(page)
+            _dump_page_item(message, base + start + index + 1) for index, message in enumerate(page)
         ],
         "last_seq": last_seq,
         "has_more": has_more,
@@ -3501,6 +3612,21 @@ async def abort(request: Request, session_id: str) -> dict[str, Any]:
     # `aborted: false`, so a client that retries after a timeout is harmless.
     result = await runtime.abort(session_id)
     return {"ok": True, "session_id": session_id, "aborted": bool(result), "cleared": []}
+
+
+@router.get("/sessions/{session_id}/turn")
+async def session_turn(request: Request, session_id: str) -> dict[str, Any]:
+    """Read-only turn lifecycle probe: ``{running, closing, since_ms}`` (T1157/T1158).
+
+    A client that just saw `message.completed` / row `idle` / `turn.finished`
+    asks this instead of guessing whether the next prompt would collide with a
+    still-closing turn task. It is also the read-only replacement for using
+    `POST /force-idle` as a probe (a write route must not be used to ask a
+    question): `running: false, closing: false, since_ms: 0` is the same gate
+    `POST /prompt` uses, without any side effect.
+    """
+    await _session_or_404(request, session_id)
+    return turn_state(runtime_of(request), session_id)
 
 
 @router.post("/sessions/{session_id}/force-idle")
@@ -3833,7 +3959,8 @@ def _accepts_reason(resolver: Any) -> bool:
     itself once it has the keyword, and an engine that does not is served by
     :func:`_close_without_channel` below.
     """
-    return takes(resolver, "reason")
+    # T1026: commitment — the engine records the reason itself.
+    return will_handle(resolver, "reason")
 
 
 async def _close_without_channel(runtime: Any, request_id: str, by: str) -> dict[str, Any]:

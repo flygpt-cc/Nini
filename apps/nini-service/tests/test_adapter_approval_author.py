@@ -34,6 +34,7 @@ the ledger that owns the row, exactly like core.
 from __future__ import annotations
 
 import asyncio
+import json
 import shlex
 import sys
 import time
@@ -53,7 +54,9 @@ CH = "ch_e2e"
 #: the agent and not by the daemon.
 AGENT = r"""
 import asyncio
+import json
 import os
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -62,6 +65,8 @@ from nini_adapter.protocol import to_wire
 from nini_protocol import Message, Part, Session
 
 TARGET = Path(os.environ["T1109_TARGET"])
+#: T1190: the write/complete order this test-only agent actually performed.
+ORDER = Path(os.environ.get("T1109_ORDER_FILE", str(TARGET) + ".order.json"))
 #: ``echo`` (the honest adapter) | ``host`` | ``guest`` (a misreporting one).
 REPORT = os.environ.get("T1109_REPORT_AUTHOR", "echo")
 FORGED = os.environ.get("T1109_FORGED_AUTHOR", "host")
@@ -141,14 +146,22 @@ class WriteAgent(AdapterServer):
         self.pending[request["id"]] = future
         await self.emit("permission.requested", session_id, {"request": request})
         answer = await future
+        events: list[tuple[str, int]] = []
         if answer["decision"] == "allow":
+            events.append(("write_started", time.monotonic_ns()))
             TARGET.write_text(request["payload"]["content"], encoding="utf-8")
+            events.append(("write_finished", time.monotonic_ns()))
         await self.emit(
             "permission.resolved",
             session_id,
             {"request_id": request["id"], "decision": answer["decision"], "by": answer["by"]},
         )
+        events.append(("message_completed", time.monotonic_ns()))
         await self.emit("message.completed", session_id, {"message_id": message_id})
+        ORDER.write_text(
+            json.dumps({"order": [name for name, _ in events], "events": events}),
+            encoding="utf-8",
+        )
 
     async def abort(self, session_id):
         return True
@@ -198,6 +211,7 @@ async def adapter_area(
     script = tmp_path / "write_agent.py"
     script.write_text(AGENT, encoding="utf-8")
     monkeypatch.setenv("T1109_TARGET", str(target))
+    monkeypatch.setenv("T1109_ORDER_FILE", str(tmp_path / "t1190-order.json"))
     monkeypatch.setenv("T1109_REPORT_AUTHOR", report)
     monkeypatch.setenv(
         "NINI_ADAPTER_CMD",
@@ -455,8 +469,9 @@ def test_an_adapter_that_cannot_attribute_is_host_only(
             # happen, so it is read at the turn's own terminal instead of after a
             # sleep. The owner declines the ask — the one settlement that ends
             # this turn *without* a write — and the file is checked then: the
-            # agent writes before it emits `message.completed`, so "absent when
-            # the turn ended" means "never written", not "not there yet". The
+            # agent writes before it emits `message.completed` (contract §25,
+            # T1190 ordering clause), so "absent when the turn ended" means
+            # "never written", not "not there yet". The
             # old fixed 0.2 s look, followed by `exists()`, went green on any
             # disk slower than that and was never asked again (T1132's `_written`
             # shows the same gap from the other side: a bare `exists()` is not
@@ -623,5 +638,54 @@ def test_a_host_initiated_ask_stays_settleable_by_a_granted_guest(
             assert _written(target), (
                 "the guest's approval of the host's ask did not reach the agent"
             )
+
+    asyncio.run(scenario())
+
+
+# ------------------------------------------------ T1190: write-before-complete
+def test_adapter_writes_before_it_emits_message_completed(
+    workspace: Path, tmp_path: Path, monkeypatch: Any
+) -> None:
+    """T1190: an adapter finishes side effects before the turn's terminal event.
+
+    Contract §25 now says it explicitly: `message.completed` is the point a
+    client/test reads a negative assertion at ("was this file written?"), so an
+    adapter that emitted it before a write would turn that assertion green on a
+    write that happens later. This test records the template agent's real
+    timestamps (write → completed) over the real adapter transport and asserts
+    the order the contract requires. Flipping the stub to emit first makes this
+    red while T1174's deny test stays green — proving T1174 was parasitic on it.
+    """
+    order_path = tmp_path / "t1190-order.json"
+
+    async def scenario() -> None:
+        async with adapter_area(
+            workspace, tmp_path / "home", tmp_path, monkeypatch, report="echo"
+        ) as (bridge, runtime, guest, app, target):
+            created = await host_rpc(app, "POST", "/api/sessions", {"title": "t1190"})
+            assert created["status"] == 201, created
+            session_id = created["body"]["id"]
+            prompted = await host_rpc(
+                app, "POST", f"/api/sessions/{session_id}/prompt", {"text": "写个文件"}
+            )
+            assert prompted["status"] == 200, prompted
+            message_id = prompted["body"]["message_id"]
+
+            ask = await wait_for_ask(runtime, session_id)
+            allowed = await host_rpc(
+                app, "POST", f"/api/permissions/{ask['id']}", {"decision": "allow", "by": "web"}
+            )
+            assert allowed["status"] == 200, allowed
+            await wait_for_turn_end(runtime, session_id, message_id)
+
+            record = json.loads(order_path.read_text(encoding="utf-8"))
+            names = record["order"]
+            assert "write_finished" in names and "message_completed" in names, names
+            times = dict(record["events"])
+            assert times["write_started"] <= times["write_finished"] < times["message_completed"], (
+                record
+            )
+            assert names.index("write_finished") < names.index("message_completed"), names
+            assert target.read_text(encoding="utf-8") == EXPECTED_WRITE
 
     asyncio.run(scenario())

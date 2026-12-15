@@ -276,7 +276,7 @@ FileDiff { path, diff }
 ```
 - 启动时若 `enabled`，service 主动连 relay（指数退避 1/2/4/8/16/30s，永不放弃）。
 - 新增端点：
-  - `POST /api/relay/pair` → `{code, id, created_at, expires_at, relay_url, machine_id, single_use}`（调用 relay 的 `POST /v1/pairing/register`，只登记摘要；未连接时 503 `relay_offline`。`id` / `created_at` 是 §49.1 的增量字段）
+  - `POST /api/relay/pair` → `{code, pairing_id, id, created_at, expires_at, relay_url, machine_id, single_use}`（调用 relay 的 `POST /v1/pairing/register`，只登记摘要；未连接时 503 `relay_offline`。`pairing_id` / `id` / `created_at` 是 §49.1 的增量字段；`id` 自 T872 起 deprecated，用 `pairing_id` 寻址）
   - `GET /api/relay/status` → `{enabled, connected, relay_url, machine_id, paired_clients, pairings}`（`pairings` 是 §49.2 的增量计数）
 - 收到 relay `open` → 建一个虚拟 WS 会话，喂给与 `/ws` **同一套**处理逻辑（事件补发、ping、RPC）。
 - 客户端断开 → 关闭虚拟会话并释放订阅。
@@ -551,6 +551,12 @@ adapter 主动向 host 推送（stdio 时同样是 JSON-RPC notification）：
 
 - 事件类型沿用 §2 全表；adapter 负责 `seq` 单调递增与持久化（重启续号）。
 - host 收到后原样进入 service 事件总线，并由其分配 wire `seq`（两套序号互不影响：adapter 序号用于 `since` 请求，wire 序号用于客户端重放）。
+- **终态顺序（T1190，必须）**：adapter **必须在发出某回合终态 `message.completed` 之前完成该回合的全部副作用**
+  （工具写盘、文件修改、外部调用等）。`message.completed` 是「这一轮已经做完/没做」的判据
+  —— 客户端与测试会在收到它之后断言「某文件不存在 / 某操作未发生」；若 adapter 先报完成
+  再落盘，否定断言会在写盘前通过（假绿），而正效应还没发生。回合被 `abort`/失败结束的
+  终态同样先收尾已开始的副作用再发终态事件。core 引擎遵循同一顺序（`_complete_message`
+  在写盘之后发布）。
 
 ### 职责边界
 
@@ -800,7 +806,7 @@ curl -s -H "Authorization: Bearer $TOKEN" \
 
 | 条件 | 行为 |
 |---|---|
-| 不带 / `queue=false`，且回合在跑 | **完全保持旧行为**：`409 session_busy`（带 `running_ms`） |
+| 不带 / `queue=false`，且回合在跑 | **完全保持旧行为**：`409 session_busy`（带 `running_ms` / `closing`，见 §28.7） |
 | `queue=true`，且回合**空闲**且队列为空 | 正常立刻执行，`200 {session, message_id}` |
 | `queue=true`，且回合在跑（或已有排队项） | **不创建 message 行**，入内存队列，返回 `202`： |
 
@@ -867,6 +873,48 @@ message，再发 `prompt.dequeued`，然后用**同一个** id 启动回合（§
 
 `GET /api/sessions/{id}` 与 `GET /api/sessions` 的每个 session 增加 `queue_len`（缺省 0，
 不改变任何旧字段）。客户端可用它显示「排队中 N 条」。
+
+### 28.7 `409 session_busy` 的两种语义与收尾窗口（T1157，增量，向后兼容）
+
+`409 session_busy` 有两种完全不同的情况，客户端必须能区分：
+
+| 语义 | 判据 | `closing` | 客户端应做什么 |
+|---|---|---|---|
+| **真在跑** | 回合任务活着且 `turn_id` 存在 | `false` | 等待 / 中断（`abort`），不要 `force-idle` |
+| **正在收尾** | 回合任务仍活着（发布 `turn.finished` / 清理中）但 `turn_id` 已被摘掉，持续 ~ms | `true` | 等一小段重试即可；**不是**残留状态行，不要 `force-idle` |
+
+响应体新增顶层布尔 `closing`（老客户端忽略即可）：
+
+```jsonc
+// 真在跑
+{ "code": "session_busy", "message": "a turn is still running for this session (12.4s)",
+  "running_ms": 12400, "closing": false }
+// 正在收尾（通常只有几毫秒）
+{ "code": "session_busy", "message": "a turn is still running for this session (0.0s)",
+  "running_ms": 28, "closing": true }
+```
+
+- **服务端先兜住（A 方案）**：`POST /api/sessions/{id}/prompt` 撞到收尾窗口（`closing`）时，
+  服务端最多等 `1 s`（实测尾巴 20–40 ms），任务结束后**自动重试一次**同一条 prompt，因此
+  按 `message.completed` / 行 `idle` / `turn.finished` 立刻发下一句的客户端拿到的是 **200**，
+  不是 409。真在跑的回合**不等待、不重试**，仍立即 `409`。
+- `closing: true` 仍可能出现在等待超时 / 直连 adapter 等路径上，供客户端做兜底重试（不必改
+  客户端即可正常工作）。
+- `closing` 与 `running_ms` 是**可区分字段**：只有 `closing:true` 才是「刚收尾」，`running_ms`
+  为正且 `closing:false` 是真在跑。两者都**不是** `force-idle` 的适用情形（残留行是
+  `running_ms: 0` 且无活任务）。
+- **只读探针 `GET /api/sessions/{id}/turn`（T1158 方案 A）**：同一判定源的只读视图，
+  不写任何状态：
+  ```jsonc
+  // 真的空闲
+  { "running": false, "closing": false, "since_ms": 0 }
+  // 收尾窗口
+  { "running": true, "closing": true, "since_ms": 28 }
+  // 真在跑
+  { "running": true, "closing": false, "since_ms": 12400 }
+  ```
+  未知会话 → `404`；权限位 `sessions.read`。客户端 / 脚本用它代替「拿
+  `POST /force-idle` 当读探针」：`running:false && closing:false` 就是发下一条 prompt 的门。
 
 ## 29. 回合生命周期（`turn.started` / `turn.finished`）
 
@@ -1889,6 +1937,11 @@ daemon（没有这四个路由），客户端保持自己的本地列表，不�
   继续往前翻即可。
 - 它是**读路径**的事实，与事件流无关：`last_seq`、`?since=` 重连、`session.deleted` 墓碑的
   语义都不受它影响。
+- **完整性的证明（T1231）**：只有自带游标的读（`messages.paging` 握手能力位 /
+  `history_page` / 声明了 `before` 的 `list_messages`）或本机自持的消息存储，才能让短页
+  证明「整个会话就这些」。**不声明 `messages.paging` 的 adapter 短页不算证明**：service
+  会改读 `HISTORY_READ_LIMIT`（窗口 + 1 行），仍无法证明完整时回答 `truncated: true`，
+  绝不从截断的短页报 `truncated: false`。
 
 ### 39.2 缺省与向后兼容
 
@@ -1904,6 +1957,9 @@ daemon（没有这四个路由），客户端保持自己的本地列表，不�
   - `truncated: true`：`oldest_seq` 指向**服务端本次能给出的最旧一行**；比它更早的行这次
     取不到。它仍可原样作为 `before` 游标回传，只是再往前翻会得到空页（`has_more: false`），
     不会假装已经翻到 `1`。
+  - **无法证明完整（T1231）**：adapter 未声明 `messages.paging` 时本地短读同样报
+    `truncated: true`，且序号从 `2` 起（`oldest_seq: 2`），不声称自己拿到了第 1 条；
+    与本机窗口截断的序号刻度一致（`base = 1`）。
 - `has_more` 与 `truncated` 一起读：
   - `has_more: true` + `truncated: false`：还有更早的，继续用 `before` 翻；
   - `has_more: true` + `truncated: true`：还有更早的，但更早的历史本次取不到；翻到窗口头
@@ -2628,7 +2684,7 @@ socket 无条件处理 ⇒ 一个配对进来的访客可在主机上开交互�
 | `GET /api/info` | `info.read` |
 | `GET /api/sessions` | `sessions.list` |
 | `GET /api/sessions/{id}` | `sessions.read` |
-| `GET /api/sessions/{id}/messages`、`/snapshot`、`/children`、`/console-log`、`/loop/audit` | `sessions.read` |
+| `GET /api/sessions/{id}/messages`、`/snapshot`、`/children`、`/console-log`、`/loop/audit`、`/turn` | `sessions.read` |
 | `POST /api/sessions` | `sessions.create`（显式 `cwd`/`project` 另加 `projects.select`；显式 `agent:"nini"` 另加 `agents.use`；显式别的 agent 另加 `agents.select`；见 43.4.1） |
 | `PATCH`/`DELETE /api/sessions/{id}` | `sessions.manage`（PATCH 带 `project`/`cwd` 另加 `projects.select`） |
 | `POST /api/sessions/{id}/messages`、`/prompt` | `sessions.prompt` |
@@ -3169,6 +3225,15 @@ CREATE INDEX idx_message_authors_session ON message_authors(session);
   **新开通道**，读它可见的会话（不是「撤销全机码」那么轻，是冒充一个具体访客）。
   因此本端点只按 `pairing_id`（uuid）命名一张码，摘要既不出现、也不接受（旧摘要路径 →
   `404`，§49.2）。消息正文 / `participants` / 事件流同样干净（一直如此）。
+- **唯一例外（T943/T872，可判定）**：`POST /api/relay/pair` 响应里的 `id`
+  （= `code_id` = `base64url(sha256(canonical_code))`）。**为什么这里可以**：同一个响应体
+  里紧挨着明文 `code`，拿到响应的人已经拿到明文，摘要不增加任何信息（hash of a string
+  you already have）。由此得出唯一豁免的边界：**除此之外任何 REST/事件响应体都不带摘要**，
+  包括 `/api/relay/pairings`、`/api/relay/status`、`/api/info`、`/api/policy/**`、
+  `/api/guest/**`、`/api/sessions/**`；**任何端点都不拿摘要做路径参数**。
+  该 `id` 字段自 T872 起 **deprecated**：新客户端改用 `pairing_id`（与 §49.2 名册行同一个
+  稳定 uuid，可跨端点对账）；服务端为兼容旧客户端暂保留 `id`，回归断言钉住
+  `id == code_sha256(明文)` 且 `pairing_id` 与名册一致。
 - `machine_id` **保留**（T866 的判断）：它是**本机身份**，不是凭证 —— 由本机生成，原本就在
   `/api/relay/status`、`POST /api/relay/pair` 响应（§16）与本端点的信封里下发，作用只是让
   host 区分多台机器；它与任何配对码的摘要无关，反推不出码。本条禁发清单约束的是
@@ -3187,8 +3252,10 @@ CREATE INDEX idx_message_authors_session ON message_authors(session);
   2. `GET /api/policy/guest/denied` 与 `/audit` 出网前把 `code_id` 换成 `entry_id`。
   3. `GET/POST/PATCH /api/sessions*` 的 `Session` 线形不再携带 `owner_code_id`
      （`nini_service.models.session_wire` 剥掉；存储列与 §43 行级规则不变）。
-- `POST /api/relay/pair` 的 `id` 也是摘要（`relay.py:830`、`:855`）。它紧挨着明文 `code`
-  一起下发，T866 当时保留了它（拿到它的人已经拿到明文），由 **T872** 收口——不在 T871 范围。
+- `POST /api/relay/pair` 的 `id` 也是摘要，但它是 §44.3 写明的**唯一豁免**（明文 `code`
+  在同一响应体里）；T872 给响应补了稳定寻址键 `pairing_id` 并把 `id` 标为 deprecated，
+  不再新增任何摘要出口。逐端点摘要守卫（`test_t1252_digest_registry.py`）把该端点显式列为
+  带理由的豁免。
 
 ### 44.4 兼容性
 
@@ -3541,15 +3608,29 @@ T802 / §43 定义了「访客能做什么」，但客户端拿不到**自己**�
 ```
 
 - `effective.capabilities`：**能力位名**（§43.3 的 36 位之一），按矩阵顺序，**只含
-  `allow`**。
+  `allow`**，且（T865）**只含本 daemon 真正支持的位** —— 定义是
+  **`policy ∩ daemon_capabilities`**（策略允许 且 本 daemon 支持），不是纯策略投影。
+  例如 daemon 没有 `pty` 功能位时 `pty.open` 不出现、没有 `shell.background` 时
+  `shell.jobs` 不出现。客户端**不再自己求交集**：`effective` 就是「我现在真的能用的位」。
 - `effective.source`：本次快照**由哪一档决定**：`host` / `code` / `user` / `default`。
+  语义不变（仍只描述策略档位）。
 - 两个键都是必须的；`effective` 本身在老 daemon 上**不存在**（见 48.4）。
 
 ### 48.2 口径（唯一实现：`guest_policy.GuestPolicy.effective_and_source` / `.snapshot`）
 
-1. **host = 全量**：机器主人不受策略门禁（`is_super_admin` 对非 guest 恒真），
-   `effective.capabilities` 就是 §43.3 的 36 位全给（含 `agents.tools`），`source = "host"`。
-   **授权默认值不影响 host**：`default` 档只描述访客。
+1. **host = 策略全量 ∩ daemon 能力**：机器主人不受策略门禁（`is_super_admin` 对非 guest
+   恒真），但 T865 的交集对 host 同样生效：`effective.capabilities` 是 §43.3 的 36 位
+   **减去本 daemon 不支持的功能位**（`source = "host"`）。**授权默认值不影响 host**：
+   `default` 档只描述访客。
+   **条件位 → daemon 功能位**（唯一映射表，`routes.EFFECTIVE_DAEMON_GATES`；未列出的策略位
+   由始终挂载的路由承载，恒为可服务）：
+   `pty.open→pty`、`shell.jobs→shell.background`、`projects.list→projects.list`、
+   `media.generate→media.generate`、`questions.answer→questions`、
+   `agents.manage→agents.manage`、`pairing.manage→relay.pairings`、
+   `restart→service.restart`、`insights.read→insights.context`、
+   `imports.run→import.opencode`、`workspaces.manage→workspaces`、
+   `mcp.manage→mcp`、`guest.policy→guest.policy`。功能位取自同一次 `/api/info` 的
+   `capabilities` 列表（同一判定，不另写一份探测）。
 2. **guest = 三档解析**（§43.9.2）：`code 覆盖 > 用户模板 > default`。
 3. **`ask` 不算可用**：`rpc._guest_gate` 对 `decision != allow` 一律 403，所以
    `ask` 与 `deny` 一样**不出现在** `effective.capabilities` 里（否则客户端会渲染一个
@@ -3599,9 +3680,9 @@ T802 / §43 定义了「访客能做什么」，但客户端拿不到**自己**�
 ### 48.5 自检（QA 可直接抄）
 
 ```bash
-# host：全量 + source=host
+# host：策略全量 ∩ 本 daemon 支持 + source=host
 curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:4096/api/info | jq '.effective'
-# → {"capabilities": [36 位], "source": "host"}
+# → {"capabilities": [36 位]（策略全量减去本 daemon 不支持的功能位）, "source": "host"}
 
 # 访客（经中继 /ws）：只回自己的位
 # → {"capabilities": ["sessions.list", ...], "source": "user"}
@@ -3609,7 +3690,10 @@ curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:4096/api/info | jq '.
 
 - 给码 X 开 `sessions.create` 后，X 的 `effective.capabilities` 含该位，别的码不含；
 - 改用户模板后**不重连**，下一次 `/api/info` 即反映；
-- 响应体 `grep` 不到任何 `code_id` / `label` / 其它 pairing 的 `id`。
+- 响应体 `grep` 不到任何 `code_id` / `label` / 其它 pairing 的 `id`；
+- （T865）daemon 没有 `pty` / `shell.background` 功能位时，`effective` 里也没有
+  `pty.open` / `shell.jobs`（与同一响应里的 `capabilities` 一致，不再是「capabilities 摘掉、
+  effective 还在」）。
 
 ## 49. 配对管理 API 与超级管理员闸门（`relay.pairings`，增量，向后兼容）
 
@@ -3631,14 +3715,15 @@ schema v15）。但**管理**一个码的动作一直缺三样东西：生成时
 > `DELETE` / `PATCH` 的路径参数。这是错的 —— 50 bit 的码在 GPU 面前等于明文，摘要即凭证
 > （§44.3）。列表行里已删除 `id`，路径参数改为 `pairing_id`（uuid），旧摘要路径返回 `404`。
 
-### 49.1 生成端点：只加 `id` 与 `created_at`
+### 49.1 生成端点：`pairing_id` / `id`（deprecated）与 `created_at`
 
 `POST /api/relay/pair` 响应（§16 的字段一个不少）：
 
 ```jsonc
 {
   "code": "AB12C-DE34F",             // 明文，见下方不变量
-  "id": "1pTa2rYTWd5...",            // = code_id = base64url(sha256(canonical_code))
+  "pairing_id": "<32 位小写 hex>",    // uuid，T872：与 §49.2 名册同一张码的寻址键
+  "id": "1pTa2rYTWd5...",            // deprecated（T872）；= code_id = base64url(sha256(canonical_code))
   "created_at": "2026-12-13T06:09:54Z",
   "expires_at": "2026-12-13T07:09:54Z",  // 可为 null
   "relay_url": "wss://relay.example/v1/agent",
@@ -3647,10 +3732,13 @@ schema v15）。但**管理**一个码的动作一直缺三样东西：生成时
 }
 ```
 
+- `pairing_id` 是这张码的稳定 uuid（`PairingEntry.id`，`uuid4().hex`），与
+  `GET /api/relay/pairings` 里同一张码的 `pairing_id` **相等** —— 客户端可以拿它直接
+  `PATCH` / `DELETE` / 和名册行对账（T872）。旧版中继回落路径（`_legacy_pair`）同样返回。
 - `id` 与 §43.1 的 `code_id` 是**同一个字符串**：
   `base64url(sha256(utf8(canonical_code)))`，无 padding。它**只在这一响应里**出现，因为明文码
-  就在旁边（T866）；此后它既不接受为路径参数，也不出现在任何列表里 —— 配对管理的寻址键是
-  `pairing_id`（§49.2）。
+  就在旁边 —— 这就是 §44.3 的唯一豁免。T872 起 **deprecated**：新客户端用 `pairing_id`；
+  它既不接受为路径参数，也不出现在任何列表/后续响应里（§49.2）。
 - `created_at` 是 ISO8601 秒精度（`…Z`），来自 `guest_users.codes[].created_at`。
 - **不变量（T799 的硬约束，三条都有测试）**：
   1. 明文配对码**只在这一个响应里出现**：既不落库（库里只有 `code_id` 摘要），也不写

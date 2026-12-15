@@ -53,6 +53,7 @@ PROBES: tuple[tuple[str, str], ...] = (
     ("GET", "/api/sessions/{session_id}/messages"),
     ("GET", "/api/sessions/{session_id}/snapshot"),
     ("GET", "/api/sessions/{session_id}/children"),
+    ("GET", "/api/sessions/{session_id}/turn"),
     ("PATCH", "/api/sessions/{session_id}"),
 )
 
@@ -60,7 +61,8 @@ PROBES: tuple[tuple[str, str], ...] = (
 EXEMPT: dict[tuple[str, str], str] = {
     ("DELETE", "/api/guest/users/{user_id}"): "mutation ack only; walked by store tests",
     ("POST", "/api/relay/pair"): (
-        "needs a live relay; pair body is scrutinised in test_pairing_admin"
+        "§44.3's ONE documented digest exemption (T943/T872): `id` == code_sha256(code) "
+        "next to the plaintext it hashes; pinned in test_pairing_admin"
     ),
     ("POST", "/api/relay/rotate-key"): "rotation ack tested in test_pairing_admin (no creds, T907)",
     ("POST", "/api/relay/channels/{ch}/close"): "channel close ack; presence test in T1247",
@@ -160,6 +162,7 @@ def test_no_policy_or_session_answer_carries_a_digest(client: Any, app: Any) -> 
         "session_messages": guest_client.get(f"/api/sessions/{session_id}/messages"),
         "session_snapshot": guest_client.get(f"/api/sessions/{session_id}/snapshot"),
         "session_children": guest_client.get(f"/api/sessions/{session_id}/children"),
+        "session_turn": guest_client.get(f"/api/sessions/{session_id}/turn"),
         "session_create": created,
         "session_patch": guest_client.patch(
             f"/api/sessions/{session_id}", json={"title": "T918 renamed"}

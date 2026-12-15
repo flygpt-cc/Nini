@@ -685,12 +685,17 @@ GET /api/providers/presets
 `POST /api/sessions/{id}/prompt` 在真有一回合在跑时返回 `409`：
 
 ```json
-{ "code": "session_busy", "message": "a turn is still running for this session (12.4s)", "running_ms": 12400 }
+{ "code": "session_busy", "message": "a turn is still running for this session (12.4s)", "running_ms": 12400, "closing": false }
 ```
 
 `running_ms` 由 engine 的回合开始时间算出；`message` 是给人看的句子（不再把 session id
 当消息体）。客户端据此显示「上一回合仍在运行（已 N 秒），可等待或中止」，不再出现
 `发送失败：<session>（HTTP 409）`。
+
+T1157：同一 code 还有第二种语义「正在收尾」（回合任务仍在发布 `turn.finished` / 清理，
+但 `turn_id` 已摘掉，持续几毫秒），此时 `closing: true`。服务端撞到收尾窗口会最多等 1 s
+并自动重试一次 prompt，所以按事件/行 idle 立刻发下一句的客户端通常直接拿到 200；真在跑
+仍立即 409。契约 §28.7。
 
 ### 8.3 `POST /api/sessions/{id}/force-idle`（需认证）
 
@@ -703,6 +708,20 @@ GET /api/providers/presets
 * 有活任务 → 同样 `409 session_busy`（**绝不杀真正在跑的回合**）；
 * 未知会话 → `404`；无 token → `401`；
 * 客户端只在 409 的 body 表明状态不一致（`running_ms` 为 0 或缺失）时调用它，并**只重试一次**。
+
+### 8.4 `GET /api/sessions/{id}/turn`（需认证，只读，T1157/T1158）
+
+读当前回合生命周期，不写任何状态、不杀回合：
+
+```json
+{ "running": false, "closing": false, "since_ms": 0 }
+```
+
+- `running`：回合任务是否活着；`closing`：任务活着但 `turn_id` 已摘掉（收尾窗口，~ms）；
+  `since_ms`：当前回合已运行毫秒（空闲为 0）。
+- `running:false && closing:false` 就是「可以发下一句」的只读判据；客户端与脚本用它代替
+  把 `POST /force-idle` 当读探针。
+- 未知会话 → `404`；权限位 `sessions.read`。
 
 ## 9. 会话列表：游标分页（`before` / `next_before`）
 

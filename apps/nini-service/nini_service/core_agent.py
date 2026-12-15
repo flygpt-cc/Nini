@@ -34,7 +34,7 @@ from nini_adapter.errors import (
     LoopUnsupported,
     ModelSwitchUnsupported,
 )
-from nini_adapter.signature import declares, note_drop, takes
+from nini_adapter.signature import can_pass, note_drop, will_handle
 
 log = logging.getLogger("nini_service.core_agent")
 
@@ -247,7 +247,7 @@ class CoreAgentRuntime:
             ("project_marker", project_marker),
             ("owner_code_id", owner_code_id),
         ):
-            if value is not None and takes(create, name):
+            if value is not None and can_pass(create, name):
                 kwargs[name] = value
         return await self.runtime.create_session(**kwargs)
 
@@ -292,7 +292,7 @@ class CoreAgentRuntime:
         older core keeps serving the machine-wide block it always did.
         """
         hook = self.runtime.list_pinned_sessions
-        if project_id is not None and takes(hook, "project_id"):
+        if project_id is not None and can_pass(hook, "project_id"):
             return await hook(limit, project_id=project_id)
         return await hook(limit)
 
@@ -315,11 +315,11 @@ class CoreAgentRuntime:
         """
         hook = self.runtime.page_sessions
         kwargs: dict[str, Any] = {}
-        if takes(hook, "include_all"):
+        if can_pass(hook, "include_all"):
             kwargs["include_all"] = include_all
-        if takes(hook, "parent_id"):
+        if can_pass(hook, "parent_id"):
             kwargs["parent_id"] = parent_id
-        if project_id is not None and takes(hook, "project_id"):
+        if project_id is not None and can_pass(hook, "project_id"):
             kwargs["project_id"] = project_id
         return await hook(limit, before, **kwargs)
 
@@ -571,7 +571,8 @@ class CoreAgentRuntime:
         accepted = self.runtime.prompt
         kwargs: dict[str, Any] = {}
         if author is not None:
-            if takes(accepted, "author"):
+            # T1026: commitment — only a named parameter really handles `author`.
+            if will_handle(accepted, "author"):
                 kwargs["author"] = author
             else:
                 note_drop(
@@ -584,18 +585,21 @@ class CoreAgentRuntime:
                     session_id,
                 )
         if delivery is not None:
-            if declares(accepted, "delivery"):
+            # T1026: commitment — delivery/queue are promises, not safe passes.
+            if will_handle(accepted, "delivery"):
                 kwargs["delivery"] = delivery
-            elif delivery == "queue" and takes(accepted, "queue"):
+            elif delivery == "queue" and will_handle(accepted, "queue"):
                 kwargs["queue"] = True
             else:
                 raise DeliveryUnsupported(
                     f"core runtime cannot take delivery={delivery!r} (contract §36)"
                 )
         else:
-            if queue and takes(accepted, "queue"):
+            # T1026: commitment
+            if queue and will_handle(accepted, "queue"):
                 kwargs["queue"] = True
-            if priority and takes(accepted, "priority"):
+            # T1026: commitment
+            if priority and will_handle(accepted, "priority"):
                 kwargs["priority"] = True
         return await self.runtime.prompt(
             session_id,
@@ -640,7 +644,7 @@ class CoreAgentRuntime:
         (and the service still answers 404) instead of aborting the search.
         """
         kwargs: dict[str, Any] = {"by": by, "scope": scope, "tool": tool}
-        if takes(self.runtime.resolve_permission, "source"):
+        if can_pass(self.runtime.resolve_permission, "source"):
             kwargs["source"] = source
         try:
             return await self.runtime.resolve_permission(request_id, decision, **kwargs)
