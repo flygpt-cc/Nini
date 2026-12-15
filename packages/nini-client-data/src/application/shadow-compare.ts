@@ -40,6 +40,19 @@ import { compareParts } from '../domain/query-model';
  *      the injected writer is desensitised: entity id + field + window plus
  *      *hashes* of each value — no transcript text ever leaves the gate.
  *
+ * **`quietMs` is a production parameter (T983):** keep it ≥ 100ms. The quiet
+ * timer and the wall clock can differ by up to ~1ms (scheduler granularity);
+ * single-digit values are outside the supported range because that error makes
+ * "flush before compare" unsafe. Tests may still pass small values explicitly
+ * to exercise the timer paths.
+ *
+ * **Skip semantics (T981):** `not-quiet` / `flush-pending` / `read-failed` are
+ * terminal for *that* window and never re-arm themselves. A skipped window
+ * counts `uncomparable: 1`, `passed: false`, resets the streak to 0, and waits
+ * for the next frame (`noteEvent()`) to open a new window. It is never promoted
+ * to a pass and there is no bounded/unbounded self-retry; a quiet period with no
+ * new frame has no new evidence, so a reset streak is the honest state.
+ *
  * SHA-256 is implemented here (pure JS) rather than imported from a platform
  * crypto module, so the application layer keeps zero platform dependencies and
  * the digest is identical in Node, the browser and a Tauri WebView.
@@ -715,6 +728,13 @@ export interface ShadowCompareOptions {
   readNew: (context: ShadowWindowContext) => ShadowSnapshot | Promise<ShadowSnapshot>;
   /** Existing store's read model. */
   readOld: (context: ShadowWindowContext) => ShadowSnapshot | Promise<ShadowSnapshot>;
+  /**
+   * Quiet period before a window opens. **Production parameter: keep ≥ 100ms.**
+   * The timer clock and the wall clock can differ by up to ~1ms (scheduler
+   * granularity); at single-digit ms that truncation becomes a large relative
+   * error and the "flush before compare" premise is no longer safe. Tests may
+   * pass small values explicitly to exercise timer paths (T983).
+   */
   quietMs?: number;
   timer?: TimerPort;
   /** `false` while write-behind still holds mutations. */
@@ -819,6 +839,17 @@ export class ShadowCompareGate {
   /**
    * Sample now. Returns the (possibly skipped) sampling window; calling this
    * mid-stream does **not** lie: it produces a skipped window that fails.
+   *
+   * Boundary (T983): this foreground entry clears any armed quiet timer first,
+   * and joins an already in-flight window through `#inflight` instead of
+   * starting a second one. So a concurrent manual call can swallow the window
+   * the timer would have opened (it either cancels the armed timer or receives
+   * the same in-flight metric — possibly `not-quiet`). That is **not a
+   * production defect**: the production loop only calls `noteEvent()` →
+   * timer-opened sample, and never `sampleWindow()`, which exists for tests and
+   * explicit foreground sampling. A skipped window remains `passed: false` /
+   * `uncomparable: 1` and waits for the next frame; it is never converted to a
+   * pass.
    */
   async sampleWindow(): Promise<ShadowWindowMetric> {
     return this.#sampleWindow(false);
@@ -947,6 +978,8 @@ export class ShadowCompareGate {
       flushed = this.#options.isFlushed ? this.#options.isFlushed() : true;
     }
 
+    // T981: a skip is terminal for this window — never self-retry and never
+    // convert to a pass; only the next frame's `noteEvent()` re-arms the timer.
     if (!quiet) return this.recordWindow(this.#skipped(context, flushed, 'not-quiet'));
     if (!flushed) return this.recordWindow(this.#skipped(context, flushed, 'flush-pending'));
 

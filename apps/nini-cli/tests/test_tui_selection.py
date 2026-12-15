@@ -18,7 +18,10 @@ from typing import Any
 
 import pytest
 from nini_cli.tui import palette as pal
-from test_tui_app import FakeClient, tui
+from support import (
+    fake_client,
+    tui,
+)
 
 pytestmark = pytest.mark.asyncio
 
@@ -80,7 +83,7 @@ async def drag(
 
 # ------------------------------------------------------------------ selection
 async def test_drag_selects_transcript_text() -> None:
-    async with tui(FakeClient()) as (app, pilot):
+    async with tui(fake_client()) as (app, pilot):
         transcript = app.transcript
         lines = transcript.plain_lines()
         start = next(index for index, line in enumerate(lines) if "hello from before" in line)
@@ -109,7 +112,7 @@ async def test_selection_plate_comes_from_the_palette_not_terminal_blue(
     for theme, expected in (("dark", pal.DARK.SELECTION), ("light", pal.LIGHT.SELECTION)):
         monkeypatch.setenv("NINI_THEME", theme)
         app = NiniTUIApp(
-            client=FakeClient(),
+            client=fake_client(),
             config=Config(theme),
             keymap=Keymap.default(),
             reconnect_initial=0.05,
@@ -123,7 +126,7 @@ async def test_selection_plate_comes_from_the_palette_not_terminal_blue(
 
 
 async def test_dragging_across_a_tool_card_does_not_toggle_it() -> None:
-    fake = FakeClient(messages=card_history())
+    fake = fake_client(messages=card_history())
     async with tui(fake) as (app, pilot):
         transcript = app.transcript
         toggles: list[str] = []
@@ -144,7 +147,7 @@ async def test_dragging_across_a_tool_card_does_not_toggle_it() -> None:
 
 # ------------------------------------------------------------------ copy
 async def test_ctrl_c_copies_the_selection_and_changes_nothing_else() -> None:
-    async with tui(FakeClient()) as (app, pilot):
+    async with tui(fake_client()) as (app, pilot):
         transcript = app.transcript
         lines = transcript.plain_lines()
         start = next(index for index, line in enumerate(lines) if "hello from before" in line)
@@ -170,7 +173,7 @@ async def test_ctrl_c_copies_the_selection_and_changes_nothing_else() -> None:
 
 
 async def test_ctrl_shift_c_copies_without_a_selection() -> None:
-    async with tui(FakeClient()) as (app, pilot):
+    async with tui(fake_client()) as (app, pilot):
         await pilot.press("ctrl+shift+c")
         await pilot.pause()
         assert "ready when you are" in app._clipboard
@@ -178,7 +181,7 @@ async def test_ctrl_shift_c_copies_without_a_selection() -> None:
 
 
 async def test_plain_ctrl_c_keeps_its_old_meaning_without_a_selection() -> None:
-    async with tui(FakeClient()) as (app, pilot):
+    async with tui(fake_client()) as (app, pilot):
         app.prompt.load_text("clear me")
         await pilot.pause()
         await pilot.press("ctrl+c")
@@ -187,7 +190,7 @@ async def test_plain_ctrl_c_keeps_its_old_meaning_without_a_selection() -> None:
 
 
 async def test_leader_y_prefers_the_selection() -> None:
-    async with tui(FakeClient()) as (app, pilot):
+    async with tui(fake_client()) as (app, pilot):
         transcript = app.transcript
         lines = transcript.plain_lines()
         start = next(index for index, line in enumerate(lines) if "hello from before" in line)
@@ -200,14 +203,14 @@ async def test_leader_y_prefers_the_selection() -> None:
 
 
 async def test_slash_copy_falls_back_to_the_last_reply() -> None:
-    async with tui(FakeClient()) as (app, pilot):
+    async with tui(fake_client()) as (app, pilot):
         await app.run_command("copy")
         await pilot.pause()
         assert "ready when you are" in app._clipboard
 
 
 async def test_slash_copy_prefers_the_selection_and_keeps_focus() -> None:
-    async with tui(FakeClient()) as (app, pilot):
+    async with tui(fake_client()) as (app, pilot):
         transcript = app.transcript
         lines = transcript.plain_lines()
         start = next(index for index, line in enumerate(lines) if "hello from before" in line)
@@ -225,7 +228,7 @@ async def test_copy_falls_back_to_a_readable_error_when_no_channel_exists(
 ) -> None:
     import nini_cli.tui.clipboard as clipboard
 
-    async with tui(FakeClient()) as (app, pilot):
+    async with tui(fake_client()) as (app, pilot):
 
         def boom(text: str) -> None:
             raise RuntimeError("no clipboard")

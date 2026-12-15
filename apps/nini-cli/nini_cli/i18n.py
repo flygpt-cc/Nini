@@ -541,8 +541,8 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
     "tui.copyDone": ("已复制 · {count} 字", "Copied · {count} chars"),
     "tui.copyNothing": ("没有可复制的文本", "Nothing to copy"),
     "tui.editorMissing": (
-        "未设置 $EDITOR（或 $VISUAL）",
-        "$EDITOR (or $VISUAL) is not set",
+        "未设置 EDITOR（或 VISUAL）环境变量",
+        "EDITOR (or VISUAL) is not set",
     ),
     "tui.editorInvalid": ("$EDITOR 无法解析：{detail}", "cannot parse $EDITOR: {detail}"),
     "tui.editorEmpty": ("$EDITOR 为空", "$EDITOR is empty"),
@@ -1190,6 +1190,11 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
     ),
     "cli.question.reason.timeout": ("等待超时", "timed out waiting"),
     "cli.question.reason.declined": ("已询问，未选择", "asked, but nothing was chosen"),
+    # T893: the CLI's own reader wait expired (not the service's timeout).
+    "cli.question.reason.localTimeout": (
+        "本地等待超时，未收到回答",
+        "local wait timed out; no answer was received",
+    ),
     "cli.question.reason.restart": (
         "服务重启，卡片已过期",
         "the service restarted; the card expired",

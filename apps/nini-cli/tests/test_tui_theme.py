@@ -19,6 +19,7 @@ from nini_cli.tui.models import MessageData, PartData
 from nini_cli.tui.render import render_message
 from rich.color import Color
 from rich.console import Console
+from support import fake_client
 
 pytestmark = pytest.mark.asyncio
 
@@ -201,10 +202,9 @@ async def test_light_theme_survives_switching_back_to_dark() -> None:
 
 # --------------------------------------------------------------- app wiring
 async def test_app_pins_textual_light_and_light_chrome(monkeypatch: Any) -> None:
-    from test_tui_app import FakeClient
 
     monkeypatch.setenv("NINI_THEME", "light")
-    app = NiniTUIApp(client=FakeClient(), reconnect_initial=0.05, flush_interval=0.02)
+    app = NiniTUIApp(client=fake_client(), reconnect_initial=0.05, flush_interval=0.02)
     assert app.palette_name == "light"
     assert app.theme == "textual-light"
 
@@ -227,11 +227,10 @@ async def test_app_pins_textual_light_and_light_chrome(monkeypatch: Any) -> None
 
 
 async def test_auto_picks_light_on_a_light_terminal(monkeypatch: Any) -> None:
-    from test_tui_app import FakeClient
 
     monkeypatch.delenv("NINI_THEME", raising=False)
     monkeypatch.setenv("COLORFGBG", "0;15")
-    app = NiniTUIApp(client=FakeClient(), reconnect_initial=0.05, flush_interval=0.02)
+    app = NiniTUIApp(client=fake_client(), reconnect_initial=0.05, flush_interval=0.02)
     assert app.palette_name == "light"
     async with app.run_test(size=(80, 24)) as pilot:
         await pilot.pause()
@@ -239,7 +238,6 @@ async def test_auto_picks_light_on_a_light_terminal(monkeypatch: Any) -> None:
 
 
 async def test_config_theme_is_used_when_env_is_absent(monkeypatch: Any) -> None:
-    from test_tui_app import FakeClient
 
     monkeypatch.delenv("NINI_THEME", raising=False)
     monkeypatch.delenv("COLORFGBG", raising=False)
@@ -248,14 +246,13 @@ async def test_config_theme_is_used_when_env_is_absent(monkeypatch: Any) -> None
         appearance_theme = "light"
 
     app = NiniTUIApp(
-        client=FakeClient(), config=Config(), reconnect_initial=0.05, flush_interval=0.02
+        client=fake_client(), config=Config(), reconnect_initial=0.05, flush_interval=0.02
     )
     assert app.palette_name == "light"
     assert app.theme_warning is None
 
 
 async def test_invalid_config_theme_raises_a_visible_warning(monkeypatch: Any) -> None:
-    from test_tui_app import FakeClient
 
     monkeypatch.delenv("NINI_THEME", raising=False)
     monkeypatch.delenv("COLORFGBG", raising=False)
@@ -264,7 +261,7 @@ async def test_invalid_config_theme_raises_a_visible_warning(monkeypatch: Any) -
         appearance_theme = "neon"
 
     app = NiniTUIApp(
-        client=FakeClient(), config=Config(), reconnect_initial=0.05, flush_interval=0.02
+        client=fake_client(), config=Config(), reconnect_initial=0.05, flush_interval=0.02
     )
     assert app.palette_name == "dark"
     assert app.theme_warning is not None
@@ -278,7 +275,6 @@ async def test_invalid_config_theme_raises_a_visible_warning(monkeypatch: Any) -
 
 
 async def test_config_warnings_are_announced_after_bootstrap(monkeypatch: Any) -> None:
-    from test_tui_app import FakeClient
 
     monkeypatch.delenv("NINI_THEME", raising=False)
     monkeypatch.delenv("COLORFGBG", raising=False)
@@ -288,7 +284,7 @@ async def test_config_warnings_are_announced_after_bootstrap(monkeypatch: Any) -
         warnings = ["config.toml: appearance must be a table — using auto"]
 
     app = NiniTUIApp(
-        client=FakeClient(), config=Config(), reconnect_initial=0.05, flush_interval=0.02
+        client=fake_client(), config=Config(), reconnect_initial=0.05, flush_interval=0.02
     )
     async with app.run_test(size=(80, 24)) as pilot:
         await app.wait_bootstrap()

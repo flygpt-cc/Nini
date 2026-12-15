@@ -99,6 +99,13 @@ jobs:
         if: matrix.node != 20
         run: pnpm -C packages/nini-client-data test
 
+      - name: Ratio bench gate (loadSession / purge)
+        # T991: paired same-machine ratio gate (no absolute millisecond ceilings);
+        # catches a correct query plan that is several times slower. Needs
+        # `node:sqlite`, so Node 22/24 only.
+        if: matrix.node != 20
+        run: node packages/nini-client-data/scripts/bench/ratio-gate.mjs
+
       - name: Build (dual ESM + CJS)
         run: pnpm -C packages/nini-client-data run build
 

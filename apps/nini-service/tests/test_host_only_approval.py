@@ -323,6 +323,7 @@ def test_host_approval_is_audited_and_lets_exactly_one_retry_through(
             assert settled["body"]["decision"] == "allow", settled
             assert settled["body"]["status"] == "resolved", settled
             assert settled["body"]["by"] == "web", settled
+            assert settled["body"]["source"] == "user", settled
             assert settled["body"]["host_only"] is True, settled
 
             # ④ the audit names who decided and which channel triggered it.
@@ -343,6 +344,7 @@ def test_host_approval_is_audited_and_lets_exactly_one_retry_through(
             assert payload["decision"] == "allow", payload
             assert payload["by"] == "web", payload
             assert payload["channel"] == CH_A, payload
+            assert payload["source"] == "user", payload
 
             retried = await guest_prompt(b, client_a, CH_A, sid)
             assert retried["status"] == 200, retried

@@ -31,7 +31,11 @@ from nini_cli.tui.widgets import (
     RenameScreen,
     SessionsScreen,
 )
-from test_tui_app import FakeClient, tui
+from support import (
+    fake_client,
+    sidebar_line,
+    tui,
+)
 
 pytestmark = pytest.mark.asyncio
 
@@ -57,7 +61,7 @@ def _factories(app: Any) -> list[tuple[str, str, Callable[[], Any]]]:
 
 
 async def test_every_modal_closes_on_a_scrim_click_and_esc() -> None:
-    async with tui(FakeClient()) as (app, pilot):
+    async with tui(fake_client()) as (app, pilot):
         for name, box_id, factory in _factories(app):
             app.push_screen(factory())
             await pilot.pause()
@@ -83,7 +87,7 @@ async def test_every_modal_closes_on_a_scrim_click_and_esc() -> None:
 
 
 async def test_confirm_scrim_click_is_cancel_and_never_deletes() -> None:
-    fake = FakeClient()
+    fake = fake_client()
     async with tui(fake) as (app, pilot):
         session_id = app.store.session_order[0]
         app._confirm_delete(session_id)
@@ -102,9 +106,7 @@ async def test_modal_open_never_leaves_a_hand_behind() -> None:
     from nini_cli.tui.pointer import DEFAULT_SEQUENCE
     from nini_cli.tui.widgets import SessionList
 
-    async with tui(FakeClient()) as (app, pilot):
-        from test_tui_app import sidebar_line
-
+    async with tui(fake_client()) as (app, pilot):
         view = app.query_one(SessionList)
         await pilot.hover(view, offset=(3, sidebar_line(view)))
         assert app.pointer.shape == "pointer"
@@ -117,7 +119,7 @@ async def test_modal_open_never_leaves_a_hand_behind() -> None:
 
 
 async def test_inline_completion_collapses_on_an_outside_click_and_keeps_the_caret() -> None:
-    async with tui(FakeClient()) as (app, pilot):
+    async with tui(fake_client()) as (app, pilot):
         app.prompt.focus()
         await pilot.press("/")
         await pilot.pause()

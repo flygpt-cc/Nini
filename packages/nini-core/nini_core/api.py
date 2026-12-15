@@ -8,9 +8,10 @@ degrades to the v1 call when they are missing:
 * ``prompt(..., client_request_id=None)`` — idempotency key for
   ``POST /api/sessions/{id}/prompt`` (see `runtime.RuntimeBase.prompt`);
 * ``abort() -> bool`` — whether a turn was actually cancelled (idle ⇒ no event);
-* ``resolve_permission(..., by="cli", scope="once", tool=None) -> dict | None`` —
+* ``resolve_permission(..., by="cli", scope="once", tool=None, source=None) -> dict | None`` —
   the stored row, so a duplicate decision answers with the *effective* state
-  instead of an echo; ``scope``/``tool`` implement batch approval (contract §23);
+  instead of an echo; ``scope``/``tool`` implement batch approval (contract §23),
+  ``source`` records how it was resolved (contract §21, T815);
 * ``open_stream(since, limit) -> (events, subscription)`` — replay + subscribe in
   one bus critical section, so a `/ws` client never sees an event twice.
 
@@ -80,6 +81,7 @@ class Runtime(Protocol):
         by: str = "cli",
         scope: str = "once",
         tool: str | None = None,
+        source: str | None = None,
     ) -> dict | None: ...
 
     async def replay(self, since: int, limit: int = 5000) -> list[Event]: ...

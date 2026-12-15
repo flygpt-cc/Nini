@@ -30,114 +30,14 @@ from nini_cli.tui.app import NiniTUIApp
 from nini_cli.tui.keymap import Keymap
 from nini_cli.tui.session_timeline import SessionPage
 from nini_cli.tui.widgets import ProjectsScreen, SessionsScreen
-from test_tui_app import FakeClient, settle
-from textual.widgets import OptionList, Static
+from support import (
+    ProjectClient,
+    option_labels,
+    settle,
+)
+from textual.widgets import Static
 
 pytestmark = pytest.mark.asyncio
-
-PROJECTS: list[dict[str, Any]] = [
-    {
-        "id": "6a44f17c0000",
-        "path": "/Users/me/nini",
-        "name": "nini-6a44f17c",
-        "remote": "github.com/me/nini",
-        "last_used": "2026-12-07T10:00:00Z",
-        "sessions": 3,
-    },
-    {
-        "id": "0b12cd340000",
-        "path": "/Users/me/web",
-        "name": "web-0b12cd34",
-        "remote": None,
-        "last_used": "2026-12-06T10:00:00Z",
-        "sessions": 1,
-    },
-]
-
-
-def rows_for(project_id: str, count: int) -> list[dict[str, Any]]:
-    # The `cwd` is what the picker's cross-project alignment resolves against
-    # (T444): a row files under the project whose root contains it.
-    root = "/Users/me/nini" if project_id.startswith("6a44") else "/Users/me/web"
-    return [
-        {
-            "id": f"ses_{project_id}_{index}",
-            "title": f"{project_id} 会话 {index}",
-            "status": "idle",
-            "cwd": root,
-            "updated_at": f"2026-12-07T0{index}:00:00Z",
-        }
-        for index in range(count)
-    ]
-
-
-class NotFound(Exception):
-    """Minimal stand-in for ``NiniHTTPError`` (only ``.code`` is read)."""
-
-    def __init__(self, code: str = "project_not_found") -> None:
-        super().__init__(code)
-        self.code = code
-        self.status_code = 404
-
-
-class ProjectClient(FakeClient):
-    """Paged + project-aware protocol double with call recording."""
-
-    def __init__(
-        self,
-        *,
-        projects: list[dict[str, Any]] | None = None,
-        capabilities: list[str] | None = None,
-    ) -> None:
-        self.all_rows = [
-            *rows_for("6a44f17c0000", 3),
-            *rows_for("0b12cd340000", 1),
-        ]
-        super().__init__(
-            sessions=self.all_rows,
-            messages=[],
-            last_seq=1,
-            capabilities=list(capabilities if capabilities is not None else ["projects.list"]),
-        )
-        self.project_rows = [dict(item) for item in (projects or PROJECTS)]
-        self.page_calls: list[dict[str, Any]] = []
-        self.project_calls = 0
-        #: A project id whose pages answer ``404 project_not_found``.
-        self.vanished: str | None = None
-
-    # -- protocol --------------------------------------------------------
-    async def list_projects(self) -> list[dict[str, Any]]:
-        self.project_calls += 1
-        return [dict(item) for item in self.project_rows]
-
-    async def page_sessions(
-        self, limit: int = 30, before: str | None = None, **kwargs: Any
-    ) -> dict[str, Any]:
-        project = kwargs.get("project")
-        # `project_kwarg` distinguishes "sent project=None" from "omitted it" —
-        # the unfiltered request must not even carry the parameter.
-        self.page_calls.append(
-            {
-                "limit": limit,
-                "before": before,
-                "project": project,
-                "project_kwarg": "project" in kwargs,
-            }
-        )
-        if project is not None and project == self.vanished:
-            raise NotFound()
-        rows = [
-            row
-            for row in self.all_rows
-            if (project is None and row["id"].startswith("ses_"))
-            or (project is not None and row["id"].startswith(f"ses_{project}_"))
-        ]
-        return {
-            "items": [dict(row) for row in rows[:limit]],
-            "pinned": [],
-            "has_more": False,
-            "next_before": None,
-        }
 
 
 @asynccontextmanager
@@ -166,11 +66,6 @@ async def run_slash(app: NiniTUIApp, pilot: Any, line: str) -> None:
     app.prompt.load_text(line)
     await pilot.press("enter")
     await settle(pilot, 0.2)
-
-
-def option_labels(screen: ProjectsScreen) -> list[str]:
-    options = screen.query_one("#projects-list", OptionList)
-    return [str(option.prompt) for option in options.options]
 
 
 def notices(app: NiniTUIApp) -> list[str]:

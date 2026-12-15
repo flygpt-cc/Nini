@@ -259,7 +259,9 @@ export function createFakeIndexedDB() {
         queueMicrotask(() => finish(tx, 'abort'));
       },
     };
-    transactions.push({ mode, stores: [...names] });
+    const entry = { mode, stores: [...names], ops: [] };
+    tx._entry = entry;
+    transactions.push(entry);
     return tx;
   }
 
@@ -324,6 +326,7 @@ export function createFakeIndexedDB() {
 
   function storeApi(db, tx, storeName) {
     const meta = db._stores.get(storeName);
+    const entry = tx._entry;
     const staged = () => {
       let writes = tx._writes.get(storeName);
       if (!writes) {
@@ -355,9 +358,11 @@ export function createFakeIndexedDB() {
       index(indexName) {
         const spec = meta.indexes.get(indexName);
         if (!spec) throw new Error(`NotFoundError: no index "${indexName}" on ${storeName}`);
+        entry.ops.push({ op: 'index', store: storeName, index: indexName });
         return {
           name: indexName,
           get(value) {
+            entry.ops.push({ op: 'index.get', store: storeName, index: indexName });
             const request = newRequest(tx);
             let found;
             for (const doc of rows().values()) {
@@ -372,6 +377,7 @@ export function createFakeIndexedDB() {
             return request;
           },
           getAll(value) {
+            entry.ops.push({ op: 'index.getAll', store: storeName, index: indexName });
             const request = newRequest(tx);
             const hits = [];
             for (const doc of rows().values()) {
@@ -385,6 +391,7 @@ export function createFakeIndexedDB() {
         };
       },
       put(doc) {
+        entry.ops.push({ op: 'put', store: storeName });
         const request = newRequest(tx);
         if (failure && failure.remaining <= 0) {
           failure = null;
@@ -420,11 +427,13 @@ export function createFakeIndexedDB() {
         return request;
       },
       get(key) {
+        entry.ops.push({ op: 'get', store: storeName });
         const request = newRequest(tx);
         succeed(tx, request, read(key));
         return request;
       },
       getAll() {
+        entry.ops.push({ op: 'getAll', store: storeName });
         const request = newRequest(tx);
         const writes = tx._writes.get(storeName);
         const merged = new Map(meta.docs);
@@ -438,12 +447,14 @@ export function createFakeIndexedDB() {
         return request;
       },
       delete(key) {
+        entry.ops.push({ op: 'delete', store: storeName });
         const request = newRequest(tx);
         staged().set(String(key), null);
         succeed(tx, request, undefined);
         return request;
       },
       clear() {
+        entry.ops.push({ op: 'clear', store: storeName });
         const request = newRequest(tx);
         const writes = staged();
         for (const key of meta.docs.keys()) writes.set(key, null);
@@ -452,6 +463,7 @@ export function createFakeIndexedDB() {
         return request;
       },
       count() {
+        entry.ops.push({ op: 'count', store: storeName });
         const request = newRequest(tx);
         const writes = tx._writes.get(storeName);
         let total = meta.docs.size;

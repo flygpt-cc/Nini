@@ -393,6 +393,14 @@ FileDiff { path, diff }
   规则，事件声称一条并不存在的规则比不声称更糟（与 §23 的「事件只回显实际存下的 scope」同一口径）。
 - 时序：`permission.resolved` 在 `seq` 上先于被它放行的工具随后产生的事件（`tool.*`）——写行走在派发之前，
   播报走在唤醒之后但仍在同一个协程、同一个总线锁内取号，所以重放不会出现「先跑了、后批准」。
+- **审批来源 `source`（T815，`resolved_by_source` 列）**：`by` 只说明**哪个客户端**提交
+  （`cli`/`web`/`mobile`），区分不了「人点了允许」与「`--yes` / 无输入通道自动放行」。因此
+  `POST /api/permissions/{id}` 增加可选 `source`，白名单 `user | auto | yes`；缺省（含旧客户端）
+  记 `user`，其他值 `400 bad_source` 且不得收口该请求。落库列名 `resolved_by_source`（迁移
+  v18，可空），`permission.resolved` 事件带同名字段 `source`；CLI 只在 `--yes` 发 `yes`、
+  非交互（`--json`/`--no-input`/无 TTY）发 `auto`，交互式（含 `always`/`timeout`/`interrupt`）
+  不带该字段（与旧请求体逐字节一致）。内部/策略/超时/重启收口不传 source：列 `NULL` 且事件
+  不带该字段，不把系统自动决定伪装成用户批准。
 - `no_approval_channel`：会话无人值守（子代理会话），没有客户端能应答，立即拒绝而不空等超时。
   它必须与 `timeout` 区分：前者是「问了没人」，后者是「没人来得及答」，混写会让模型向用户
   报告一次并不存在的拒绝。

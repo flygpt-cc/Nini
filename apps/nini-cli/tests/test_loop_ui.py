@@ -16,7 +16,12 @@ from typing import Any
 import pytest
 from nini_cli import loop_ui
 from nini_cli.tui.status_line import compose_status_line
-from test_tui_app import FakeClient, settle, transcript_text, tui
+from support import (
+    UngatedFakeClient,
+    settle,
+    transcript_text,
+    tui,
+)
 
 pytestmark = pytest.mark.asyncio
 
@@ -33,7 +38,7 @@ LOOP_STATE: dict[str, Any] = {
 }
 
 
-class LoopFake(FakeClient):
+class LoopFake(UngatedFakeClient):
     """FakeClient + the five `/loop` seam methods and their recorders."""
 
     def __init__(self) -> None:

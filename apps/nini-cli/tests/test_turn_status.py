@@ -34,7 +34,12 @@ from nini_cli.tui.status_line import (
     stream_glyph,
     turn_mark,
 )
-from test_tui_app import FakeClient, settle, tui
+from support import (
+    FakeClient,
+    fake_client,
+    settle,
+    tui,
+)
 
 pytestmark = pytest.mark.asyncio
 
@@ -99,7 +104,7 @@ async def live_turn(fake: FakeClient) -> None:
 
 # ------------------------------------------------------------ 1. no step copy
 async def test_the_status_row_never_prints_a_step_ordinal() -> None:
-    fake = FakeClient(auto_reply=False)
+    fake = fake_client(auto_reply=False)
     async with tui(fake) as (app, pilot):
         fake.push(turn_started(fake))
         fake.push(*streaming_message(fake))
@@ -141,7 +146,7 @@ async def test_turn_started_shows_running_with_a_rotating_frame(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     animated(monkeypatch)
-    fake = FakeClient(auto_reply=False)
+    fake = fake_client(auto_reply=False)
     async with tui(fake) as (app, pilot):
         fake.push(turn_started(fake))
         await settle(pilot, 0.12)
@@ -166,7 +171,7 @@ async def test_the_first_delta_switches_to_streaming_with_two_alternating_dots(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     animated(monkeypatch)
-    fake = FakeClient(auto_reply=False)
+    fake = fake_client(auto_reply=False)
     async with tui(fake) as (app, pilot):
         fake.push(turn_started(fake))
         fake.push(*streaming_message(fake))
@@ -203,7 +208,7 @@ async def test_the_first_delta_switches_to_streaming_with_two_alternating_dots(
 
 # -------------------------------------- 4. turn.finished → idle, no spinner
 async def test_turn_finished_returns_to_idle_without_a_live_mark() -> None:
-    fake = FakeClient(auto_reply=False)
+    fake = fake_client(auto_reply=False)
     async with tui(fake) as (app, pilot):
         await live_turn(fake)
         await settle(pilot, 0.15)
@@ -224,7 +229,7 @@ async def test_turn_finished_returns_to_idle_without_a_live_mark() -> None:
 
 # --------------------------------------------- 5. the two states are exclusive
 async def test_streaming_and_running_are_mutually_exclusive() -> None:
-    fake = FakeClient(auto_reply=False)
+    fake = fake_client(auto_reply=False)
     async with tui(fake) as (app, pilot):
         await live_turn(fake)
         await settle(pilot, 0.15)
@@ -255,7 +260,7 @@ async def test_streaming_and_running_are_mutually_exclusive() -> None:
 async def test_a_non_tty_falls_back_to_the_static_mark(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    fake = FakeClient(auto_reply=False)
+    fake = fake_client(auto_reply=False)
     async with tui(fake) as (app, pilot):
         monkeypatch.setattr("nini_cli.tui.motion.tty_enabled", lambda: False)
         await live_turn(fake)
@@ -292,7 +297,7 @@ async def test_a_non_tty_falls_back_to_the_static_mark(
 
 # ------------------------------------- 7. tool cards keep their own clock only
 async def test_the_tool_card_keeps_its_clock_and_never_a_step_number() -> None:
-    fake = FakeClient(auto_reply=False)
+    fake = fake_client(auto_reply=False)
     async with tui(fake) as (app, pilot):
         fake.push(turn_started(fake))
         fake.push(*streaming_message(fake))

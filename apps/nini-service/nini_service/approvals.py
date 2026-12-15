@@ -325,6 +325,7 @@ class HostOnlyRequest:
     decision: str | None = None
     by: str | None = None
     reason: str | None = None
+    resolved_by_source: str | None = None
     resolved_at: float | None = None
 
     def view(self) -> dict[str, Any]:
@@ -341,6 +342,7 @@ class HostOnlyRequest:
             "decision": self.decision,
             "by": self.by,
             "reason": self.reason,
+            "resolved_by_source": self.resolved_by_source,
             "requested_by": {
                 "id": self.requested_by_id,
                 "label": self.requested_by_label,
@@ -491,6 +493,7 @@ class HostOnlyApprovals:
         by: str,
         *,
         channel: str | None = None,
+        source: str | None = None,
     ) -> HostOnlyRequest | None:
         """Settle one request (idempotent); a timed-out row settles as deny.
 
@@ -504,7 +507,7 @@ class HostOnlyApprovals:
         await self.expire_due()
         if request.status == "resolved":
             return request
-        self._settle(request, decision, by=by, reason=None)
+        self._settle(request, decision, by=by, reason=None, source=source)
         if decision == "allow" and request.code_id:
             self._grants.append((request.code_id, request.capability, request.session))
         await self._announce_resolved(request)
@@ -542,12 +545,19 @@ class HostOnlyApprovals:
 
     # -- internals -----------------------------------------------------
     def _settle(
-        self, request: HostOnlyRequest, decision: str, *, by: str, reason: str | None
+        self,
+        request: HostOnlyRequest,
+        decision: str,
+        *,
+        by: str,
+        reason: str | None,
+        source: str | None = None,
     ) -> None:
         request.status = "resolved"
         request.decision = decision
         request.by = by
         request.reason = reason
+        request.resolved_by_source = source
         request.resolved_at = self.now()
 
     async def _announce_resolved(self, request: HostOnlyRequest) -> None:
@@ -562,6 +572,8 @@ class HostOnlyApprovals:
         }
         if request.reason is not None:
             data["reason"] = request.reason
+        if request.resolved_by_source is not None:
+            data["source"] = request.resolved_by_source
         await self._emit("permission.resolved", request.session, data)
         if self._audit is not None:
             self._audit(request, request.decision or "deny", request.by or "system")

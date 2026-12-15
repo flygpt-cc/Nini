@@ -25,11 +25,17 @@ from nini_cli.tui.palette import nini_theme
 from nini_cli.tui.render import MAX_REASONING_PREVIEW, render_message
 from nini_cli.tui.store import Change
 from rich.console import Console
-from test_tui_app import FakeClient, settle, tui
-from test_tui_performance import long_history, wheel
-
 
 # ------------------------------------------------------------------- helpers
+from support import (
+    fake_client,
+    long_history,
+    settle,
+    tui,
+    wheel,
+)
+
+
 def console(width: int = 70) -> Console:
     return Console(width=width, color_system="truecolor", force_terminal=False, theme=nini_theme())
 
@@ -77,7 +83,7 @@ def record_scroll_end(transcript: Any) -> list[str]:
 # ----------------------------------------------------------------- scrolling
 @pytest.mark.asyncio
 async def test_growth_never_scrolls_a_reader_who_scrolled_up() -> None:
-    async with tui(FakeClient(messages=long_history())) as (app, pilot):
+    async with tui(fake_client(messages=long_history())) as (app, pilot):
         transcript = app.transcript
         await app.wait_layout()
         await pilot.pause()
@@ -110,7 +116,7 @@ async def test_growth_never_scrolls_a_reader_who_scrolled_up() -> None:
 
 @pytest.mark.asyncio
 async def test_growth_keeps_a_reader_at_the_bottom_pinned() -> None:
-    async with tui(FakeClient(messages=long_history())) as (app, pilot):
+    async with tui(fake_client(messages=long_history())) as (app, pilot):
         transcript = app.transcript
         await app.wait_layout()
         await pilot.pause()
@@ -129,7 +135,7 @@ async def test_growth_keeps_a_reader_at_the_bottom_pinned() -> None:
 async def test_a_cold_measure_keeps_the_readers_distance_from_the_end() -> None:
     """The deferred measure grows the unseen prefix above; the view must not jump."""
 
-    async with tui(FakeClient(messages=long_history())) as (app, pilot):
+    async with tui(fake_client(messages=long_history())) as (app, pilot):
         transcript = app.transcript
         await app.wait_layout()
         await pilot.pause()
@@ -165,7 +171,7 @@ async def test_a_cold_measure_keeps_the_readers_distance_from_the_end() -> None:
 # ----------------------------------------------------------------- reasoning
 @pytest.mark.asyncio
 async def test_the_collapsed_marker_never_changes_while_the_step_streams() -> None:
-    fake = FakeClient(auto_reply=False)
+    fake = fake_client(auto_reply=False)
     async with tui(fake) as (app, pilot):
         fake.push(
             fake.make(

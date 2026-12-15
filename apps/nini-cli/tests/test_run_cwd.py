@@ -14,7 +14,14 @@ from pathlib import Path
 import httpx
 import pytest
 from nini_cli.app import app
-from test_cli import SESSION, env_for, mock_session_run, turn_events
+from support import (
+    CLI_SESSION as SESSION,
+)
+from support import (
+    env_for,
+    mock_session_run,
+    turn_events,
+)
 from typer.testing import CliRunner
 
 pytestmark = pytest.mark.respx(assert_all_called=False)

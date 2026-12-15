@@ -25,9 +25,14 @@ from nini_cli.tui import palette as pal
 from nini_cli.tui.app import NiniTUIApp
 from nini_cli.tui.keymap import Keymap
 from rich.cells import cell_len
-from test_tui_app import FakeClient, text_part
-from test_tui_lazy_load import PagedClient, five_sessions
-from test_tui_lazy_load import history as paged_history
+from support import (
+    FakeClient,
+    UngatedFakeClient,
+    fake_client,
+    five_sessions,
+    paged_history,
+    text_part,
+)
 from textual.css.query import NoMatches
 
 REPO = Path(__file__).resolve().parents[3]
@@ -346,7 +351,7 @@ def test_the_entry_overlay_runs_mark_wordmark_scan_and_stops_at_1400ms() -> None
     """
 
     async def run() -> None:
-        app = _app(FakeClient(), splash_on=True, manual=True)
+        app = _app(fake_client(), splash_on=True, manual=True)
         async with app.run_test(size=(110, 34)) as pilot:
             await pilot.pause()
             assert app.splash_active is True
@@ -388,7 +393,7 @@ def test_the_entry_overlay_runs_mark_wordmark_scan_and_stops_at_1400ms() -> None
 def test_the_first_key_skips_the_splash_and_is_typed_through() -> None:
     async def run() -> None:
         # Manual frames: the key, not a wall-clock timer, must remove the overlay.
-        app = _app(FakeClient(), splash_on=True, manual=True)
+        app = _app(fake_client(), splash_on=True, manual=True)
         async with app.run_test(size=(110, 34)) as pilot:
             await pilot.pause()
             assert app.splash_active is True
@@ -406,7 +411,7 @@ def test_the_first_key_skips_the_splash_and_is_typed_through() -> None:
 
 def test_a_click_skips_the_splash() -> None:
     async def run() -> None:
-        app = _app(FakeClient(), splash_on=True, manual=True)
+        app = _app(fake_client(), splash_on=True, manual=True)
         async with app.run_test(size=(110, 34)) as pilot:
             await pilot.pause()
             assert app.splash_active is True
@@ -422,7 +427,7 @@ def test_nini_splash_zero_disables_even_an_explicit_request(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async def run() -> None:
-        app = _app(FakeClient(), splash_on=True)
+        app = _app(fake_client(), splash_on=True)
         async with app.run_test(size=(110, 34)) as pilot:
             await pilot.pause()
             # The env var was set before the app resolved its switch, so no
@@ -441,7 +446,7 @@ def test_splash_ms_zero_disables_the_overlay_like_nini_splash_zero(
     """``splash_ms = 0`` means "off", exactly like ``NINI_SPLASH=0``."""
 
     async def run() -> None:
-        app = _app(FakeClient(), splash_on=True)
+        app = _app(fake_client(), splash_on=True)
         async with app.run_test(size=(110, 34)) as pilot:
             await pilot.pause()
             assert app.splash_ms == 0
@@ -459,7 +464,7 @@ def test_a_configured_splash_ms_sets_the_overlay_boundary(
     """``splash_ms = 800`` really is 800 ms, not the 1400 default."""
 
     async def run() -> None:
-        app = _app(FakeClient(), splash_on=True, manual=True)
+        app = _app(fake_client(), splash_on=True, manual=True)
         async with app.run_test(size=(110, 34)) as pilot:
             await pilot.pause()
             assert app.splash_ms == 800
@@ -498,7 +503,7 @@ def test_config_file_splash_ms_reaches_the_overlay(tmp_path: Path) -> None:
 
     async def run() -> None:
         app = _app(
-            FakeClient(),
+            fake_client(),
             splash_on=True,
             manual=True,
             config=Config(appearance_splash_ms=800),
@@ -520,7 +525,7 @@ def test_the_entry_never_delays_bootstrap_or_input() -> None:
     """
 
     async def run() -> None:
-        app = _app(FakeClient(), splash_on=True, manual=True)
+        app = _app(fake_client(), splash_on=True, manual=True)
         async with app.run_test(size=(110, 34)) as pilot:
             await pilot.pause()
             assert app.splash_active is True
@@ -551,7 +556,7 @@ def test_a_key_skips_the_entry_without_waiting_for_the_animation(
     """
 
     async def run() -> None:
-        app = _app(FakeClient(), splash_on=True)
+        app = _app(fake_client(), splash_on=True)
         async with app.run_test(size=(110, 34)) as pilot:
             await pilot.pause()
             assert app.splash_ms == 5000
@@ -585,7 +590,7 @@ def test_screenshot_mode_never_shows_the_overlay(
 
     monkeypatch.setattr(app_module, "NiniTUIApp", factory)
     target = tmp_path / "still.svg"
-    code = run_tui(client=FakeClient(), screenshot=target, size=(100, 30))
+    code = run_tui(client=fake_client(), screenshot=target, size=(100, 30))
     assert code == 0
     assert target.exists()
     assert seen.get("splash") is False
@@ -593,7 +598,7 @@ def test_screenshot_mode_never_shows_the_overlay(
 
 
 def test_a_cold_session_open_shows_the_small_mark_until_the_page_lands() -> None:
-    class SlowOpenClient(FakeClient):
+    class SlowOpenClient(UngatedFakeClient):
         def __init__(self) -> None:
             super().__init__()
             self.started = asyncio.Event()
@@ -637,7 +642,7 @@ def test_a_cold_session_open_shows_the_small_mark_until_the_page_lands() -> None
 
 def test_loading_earlier_animates_a_sweep_and_stops_when_done() -> None:
     async def run() -> None:
-        client = PagedClient(five_sessions(), {"s1": paged_history("s1", 300)})
+        client = fake_client(five_sessions(), {"s1": paged_history("s1", 300)})
         app = _app(client, splash_on=False)  # type: ignore[arg-type]
         async with app.run_test(size=(110, 34)) as pilot:
             await app.wait_bootstrap()
@@ -675,7 +680,7 @@ def test_go_top_wins_over_a_deferred_reflow_pin() -> None:
     """
 
     async def run() -> None:
-        client = PagedClient(five_sessions(), {"s1": paged_history("s1", 300)})
+        client = fake_client(five_sessions(), {"s1": paged_history("s1", 300)})
         app = _app(client, splash_on=False)  # type: ignore[arg-type]
         async with app.run_test(size=(110, 34)) as pilot:
             await app.wait_bootstrap()
@@ -721,7 +726,7 @@ def test_explicit_scrolls_cancel_a_deferred_pin_and_follow_still_pins() -> None:
     """
 
     async def run() -> None:
-        client = PagedClient(five_sessions(), {"s1": paged_history("s1", 300)})
+        client = fake_client(five_sessions(), {"s1": paged_history("s1", 300)})
         app = _app(client, splash_on=False)  # type: ignore[arg-type]
         async with app.run_test(size=(110, 34)) as pilot:
             await app.wait_bootstrap()
@@ -763,7 +768,7 @@ def test_explicit_scrolls_cancel_a_deferred_pin_and_follow_still_pins() -> None:
 
 def test_waiting_for_the_first_token_explains_itself_after_8s() -> None:
     async def run() -> None:
-        client = FakeClient(auto_reply=False)
+        client = fake_client(auto_reply=False)
         app = _app(client, splash_on=False)
         async with app.run_test(size=(110, 34)) as pilot:
             await app.wait_bootstrap()
@@ -810,7 +815,7 @@ def test_a_motion_tick_after_the_transcript_is_gone_is_a_quiet_no_op(monkeypatch
     """
 
     async def run() -> None:
-        app = _app(FakeClient(), splash_on=False)
+        app = _app(fake_client(), splash_on=False)
         async with app.run_test(size=(110, 34)) as pilot:
             await pilot.pause()
 
@@ -827,7 +832,7 @@ def test_a_motion_tick_after_the_transcript_is_gone_is_a_quiet_no_op(monkeypatch
 
 def test_reduced_motion_still_shows_the_mark_without_a_sweep() -> None:
     async def run() -> None:
-        app = _app(FakeClient(), splash_on=True, manual=True)
+        app = _app(fake_client(), splash_on=True, manual=True)
         async with app.run_test(size=(110, 34)) as pilot:
             await pilot.pause()
             frame = splash.render_splash(60, reduced=True)

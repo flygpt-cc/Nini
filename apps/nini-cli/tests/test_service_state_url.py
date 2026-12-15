@@ -30,6 +30,13 @@ from nini_cli.config import (
 )
 from nini_cli.i18n import t
 from nini_client import NiniConnectionError
+from support import (
+    CLI_SESSION as SESSION,
+)
+from support import (
+    mock_relay_status,
+    mock_status,
+)
 from typer.testing import CliRunner
 
 pytestmark = pytest.mark.respx(assert_all_called=False)
@@ -300,7 +307,6 @@ def test_status_follows_the_live_recorded_address(
     respx_mock, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The reported bug: a live daemon on 4177 is shown, no token warning."""
-    from test_cli import SESSION, mock_relay_status, mock_status
 
     _blank_env(monkeypatch, tmp_path)
     monkeypatch.setenv("NINI_TOKEN", "tok")

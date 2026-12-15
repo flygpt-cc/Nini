@@ -631,6 +631,7 @@ class CoreAgentRuntime:
         by: str = "cli",
         scope: str = "once",
         tool: str | None = None,
+        source: str | None = None,
     ) -> dict[str, Any] | None:
         """Same call path the single-core service uses (`RuntimeBase.resolve_permission`).
 
@@ -638,10 +639,11 @@ class CoreAgentRuntime:
         `RemoteRuntime`; translate so the router can move on to the next agent
         (and the service still answers 404) instead of aborting the search.
         """
+        kwargs: dict[str, Any] = {"by": by, "scope": scope, "tool": tool}
+        if takes(self.runtime.resolve_permission, "source"):
+            kwargs["source"] = source
         try:
-            return await self.runtime.resolve_permission(
-                request_id, decision, by=by, scope=scope, tool=tool
-            )
+            return await self.runtime.resolve_permission(request_id, decision, **kwargs)
         except LookupError:
             raise KeyError(request_id) from None
 

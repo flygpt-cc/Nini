@@ -30,7 +30,10 @@ from nini_cli.tui import palette as pal
 from nini_cli.tui.app import NiniTUIApp
 from nini_cli.tui.keymap import Keymap
 from rich.color import Color
-from test_tui_app import FakeClient, tui
+from support import (
+    fake_client,
+    tui,
+)
 
 pytestmark = pytest.mark.asyncio
 
@@ -48,7 +51,7 @@ def _make_running(app: Any) -> None:
 async def test_send_badge_is_faint_until_there_is_a_draft() -> None:
     """Empty → text → cleared walks idle → ready → idle, colours included."""
 
-    async with tui(FakeClient(), size=(100, 30)) as (app, pilot):
+    async with tui(fake_client(), size=(100, 30)) as (app, pilot):
         prompt = app.prompt
         prompt.focus()
 
@@ -89,7 +92,7 @@ async def test_send_badge_is_faint_until_there_is_a_draft() -> None:
 async def test_send_badge_turns_into_a_stop_mark_while_running() -> None:
     """Running comes from the store, and survives the app's own status sync."""
 
-    async with tui(FakeClient(), size=(100, 30)) as (app, pilot):
+    async with tui(fake_client(), size=(100, 30)) as (app, pilot):
         prompt = app.prompt
         prompt.focus()
         prompt.load_text("排队中的一句话")
@@ -116,7 +119,7 @@ async def test_send_badge_turns_into_a_stop_mark_while_running() -> None:
 async def test_badge_is_disabled_when_offline_even_mid_turn() -> None:
     """Offline outranks running: a disabled badge, never a stop button."""
 
-    async with tui(FakeClient(), size=(100, 30)) as (app, pilot):
+    async with tui(fake_client(), size=(100, 30)) as (app, pilot):
         prompt = app.prompt
         prompt.focus()
         prompt.load_text("还没发出去")
@@ -138,7 +141,7 @@ async def test_badge_is_disabled_when_offline_even_mid_turn() -> None:
 async def test_badge_slot_never_eats_the_draft_on_a_narrow_prompt() -> None:
     """The three-cell slot is dropped rather than wrapping one glyph per row."""
 
-    async with tui(FakeClient(), size=(48, 12)) as (app, pilot):
+    async with tui(fake_client(), size=(48, 12)) as (app, pilot):
         prompt = app.prompt
         prompt.focus()
         prompt.load_text("hi")
@@ -157,7 +160,7 @@ async def test_badge_slot_never_eats_the_draft_on_a_narrow_prompt() -> None:
 async def test_card_border_is_the_state_signal() -> None:
     """One round box: edge at rest, brand on focus / running, faint offline."""
 
-    async with tui(FakeClient(), size=(100, 30)) as (app, pilot):
+    async with tui(fake_client(), size=(100, 30)) as (app, pilot):
         prompt = app.prompt
         prompt.focus()
         await pilot.pause()
@@ -189,7 +192,7 @@ async def test_card_border_is_the_state_signal() -> None:
 
 
 async def test_the_card_is_a_floating_plate_with_a_gutter() -> None:
-    async with tui(FakeClient(), size=(100, 30)) as (app, pilot):
+    async with tui(fake_client(), size=(100, 30)) as (app, pilot):
         prompt = app.prompt
         prompt.focus()
         await pilot.pause()
@@ -213,7 +216,7 @@ async def test_both_themes_render_the_card_and_badge(monkeypatch: Any) -> None:
         monkeypatch.setenv("NINI_THEME", theme)
         pal.activate(theme)
         app = NiniTUIApp(
-            client=FakeClient(),
+            client=fake_client(),
             keymap=Keymap.default(),
             reconnect_initial=0.05,
             flush_interval=0.02,

@@ -17,138 +17,22 @@ from nini_cli.app import app
 from nini_cli.config import DEFAULT_RELAY_URL
 from nini_cli.i18n import t
 from nini_protocol import PROTOCOL_VERSION
+from support import (
+    CLI_SESSION as SESSION,
+)
+from support import (
+    env_for,
+    event,
+    mock_relay_status,
+    mock_session_run,
+    mock_status,
+    turn_events,
+)
 from typer.testing import CliRunner
 
 pytestmark = pytest.mark.respx(assert_all_called=False)
 
 runner = CliRunner()
-
-SESSION: dict[str, Any] = {
-    "id": "ses_1",
-    "title": "hello",
-    "cwd": "/w",
-    "model": "m1",
-    "status": "idle",
-    "created_at": "2026-12-02T04:00:00.000Z",
-    "updated_at": "2026-12-02T04:01:00.000Z",
-}
-
-
-def env_for(tmp_path: Path, base: str = "https://svc.test", **extra: str) -> dict[str, str]:
-    env = {
-        "NINI_HOME": str(tmp_path),
-        "NINI_TOKEN": "tok",
-        "NO_COLOR": "1",
-        "NINI_SERVICE_URL": base,
-        # These tests pin the HTTP contract against mocked routes; auto-start
-        # itself is covered in tests/test_service_boot.py, never by spawning a
-        # real daemon from here.
-        "NINI_NO_AUTO_START": "1",
-    }
-    env.update(extra)
-    return env
-
-
-def event(
-    seq: int,
-    type_: str,
-    session: str | None = "ses_1",
-    data: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    return {
-        "v": 1,
-        "seq": seq,
-        "ts": "2026-12-02T04:00:00.000Z",
-        "type": type_,
-        "session": session,
-        "data": data or {},
-    }
-
-
-def turn_events(text: str = "nini stub: hello", permission: bool = False) -> list[dict[str, Any]]:
-    events: list[dict[str, Any]] = []
-
-    def add(type_: str, data: dict[str, Any]) -> None:
-        events.append(event(len(events) + 1, type_, data=data))
-
-    add("message.created", {"message": {"id": "msg_user", "session": "ses_1", "role": "user"}})
-    # The service echoes the user's part; the CLI must not print it a second time.
-    add(
-        "part.updated",
-        {
-            "message_id": "msg_user",
-            "part": {"id": "prt_user", "message_id": "msg_user", "type": "text", "text": "hi"},
-        },
-    )
-    add("session.updated", {"session": {"id": "ses_1", "status": "running"}})
-    add("message.created", {"message": {"id": "msg_a", "session": "ses_1", "role": "assistant"}})
-    if permission:
-        add(
-            "permission.requested",
-            {
-                "request": {
-                    "id": "perm_1",
-                    "session": "ses_1",
-                    "message_id": "msg_a",
-                    "tool": "bash",
-                    "title": "ls -la",
-                    "payload": {"cmd": "ls -la"},
-                }
-            },
-        )
-    add("part.delta", {"message_id": "msg_a", "part_id": "prt_1", "delta": text[:6]})
-    add("part.delta", {"message_id": "msg_a", "part_id": "prt_1", "delta": text[6:]})
-    add(
-        "message.completed",
-        {"message_id": "msg_a", "usage": {"input_tokens": 5, "output_tokens": 7}},
-    )
-    add("session.updated", {"session": {"id": "ses_1", "status": "idle"}})
-    return events
-
-
-def mock_status(respx_mock, base: str) -> None:
-    respx_mock.get(f"{base}/health").mock(
-        return_value=httpx.Response(
-            200, json={"ok": True, "name": "nini-service", "version": "0.1.0"}
-        )
-    )
-    respx_mock.get(f"{base}/api/info").mock(
-        return_value=httpx.Response(
-            200,
-            json={
-                "server_id": "srv_1",
-                "name": "nini-service",
-                "version": "0.1.0",
-                "protocol": PROTOCOL_VERSION,
-                "workspace": "/w",
-                "capabilities": ["sessions"],
-            },
-        )
-    )
-
-
-def mock_relay_status(respx_mock, base: str, **fields: Any) -> None:
-    payload = {
-        "enabled": False,
-        "connected": False,
-        "relay_url": None,
-        "machine_id": "mac-1",
-        "paired_clients": 0,
-    }
-    payload.update(fields)
-    respx_mock.get(f"{base}/api/relay/status").mock(return_value=httpx.Response(200, json=payload))
-
-
-def mock_session_run(respx_mock, base: str, prompt_id: str = "msg_user") -> None:
-    respx_mock.get(f"{base}/api/sessions/ses_1").mock(
-        return_value=httpx.Response(200, json=SESSION)
-    )
-    respx_mock.get(f"{base}/api/sessions/ses_1/snapshot").mock(
-        return_value=httpx.Response(200, json={"session": SESSION, "messages": [], "last_seq": 40})
-    )
-    respx_mock.post(f"{base}/api/sessions/ses_1/prompt").mock(
-        return_value=httpx.Response(200, json={"session": "ses_1", "message_id": prompt_id})
-    )
 
 
 def permission_late_events(

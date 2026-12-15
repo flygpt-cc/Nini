@@ -262,7 +262,7 @@ while (page.hasMore && page.cursor) {
   CLI 与桌面读写同一份文件，不另存一套状态：
 
   ```text
-  $NINI_HOME/                     # 根：~/.nini（或 $NINI_HOME）
+  $NINI_HOME/                     # 根：~/.nini（或 $NINI_HOME 环境变量）
   ├── active                      # 0600，一行工作区名
   └── workspaces/                 # 0700
       └── <name>/                 # 0700

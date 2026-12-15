@@ -18,7 +18,13 @@ from typing import Any
 
 import pytest
 from nini_cli.tui.store import TuiStore
-from test_tui_app import FakeClient, settle, transcript_text, tui
+from support import (
+    FakeClient,
+    fake_client,
+    settle,
+    transcript_text,
+    tui,
+)
 
 pytestmark = pytest.mark.asyncio
 
@@ -79,7 +85,7 @@ def answer(fake: FakeClient, text: str = "working on it") -> list[dict]:
 
 async def test_checkpoint_is_recorded_and_a_replay_never_lowers_it() -> None:
     store = TuiStore()
-    fake = FakeClient()
+    fake = fake_client()
 
     store.apply_event(checkpoint(fake, 1))
     store.apply_event(checkpoint(fake, 2))
@@ -99,7 +105,7 @@ async def test_checkpoint_is_recorded_and_a_replay_never_lowers_it() -> None:
 async def test_another_sessions_checkpoint_does_not_touch_the_open_transcript() -> None:
     store = TuiStore()
     store.active_session = SESSION
-    fake = FakeClient()
+    fake = fake_client()
     elsewhere = checkpoint(fake, 2, message_id="m_elsewhere")
     elsewhere["session"] = "ses_2"
     store.apply_event(elsewhere)
@@ -122,7 +128,7 @@ async def test_another_sessions_checkpoint_does_not_touch_the_open_transcript() 
 
 
 async def test_the_transcript_gains_one_marker_line_under_the_message() -> None:
-    fake = FakeClient(auto_reply=False)
+    fake = fake_client(auto_reply=False)
     async with tui(fake) as (app, pilot):
         fake.push(*answer(fake))
         fake.push(fake.make("turn.started", {"message_id": "m_user"}))
@@ -140,7 +146,7 @@ async def test_the_transcript_gains_one_marker_line_under_the_message() -> None:
 
 
 async def test_an_old_service_renders_no_marker() -> None:
-    fake = FakeClient(auto_reply=False)
+    fake = fake_client(auto_reply=False)
     async with tui(fake) as (app, pilot):
         fake.push(*answer(fake))
         fake.push(fake.make("turn.started", {"message_id": "m_user"}))
@@ -155,7 +161,7 @@ async def test_an_old_service_renders_no_marker() -> None:
 
 
 async def test_exhausted_turn_offers_enter_and_sends_the_continuation() -> None:
-    fake = FakeClient(auto_reply=False)
+    fake = fake_client(auto_reply=False)
     async with tui(fake) as (app, pilot):
         fake.push(*answer(fake))
         fake.push(fake.make("turn.started", {"message_id": "m_user"}))
@@ -183,7 +189,7 @@ async def test_exhausted_turn_offers_enter_and_sends_the_continuation() -> None:
 
 
 async def test_a_completed_turn_clears_a_stale_offer() -> None:
-    fake = FakeClient(auto_reply=False)
+    fake = fake_client(auto_reply=False)
     async with tui(fake) as (app, pilot):
         fake.push(*answer(fake))
         fake.push(started := fake.make("turn.started", {"message_id": "m_user"}))
@@ -214,7 +220,7 @@ async def test_a_completed_turn_clears_a_stale_offer() -> None:
 
 async def test_a_token_budget_stop_names_the_token_budget_not_the_cap() -> None:
     """The reported defect: an 18-step / 0-continuation turn showed the cap copy."""
-    fake = FakeClient(auto_reply=False)
+    fake = fake_client(auto_reply=False)
     async with tui(fake) as (app, pilot):
         fake.push(*answer(fake))
         fake.push(fake.make("turn.started", {"message_id": "m_user"}))
@@ -240,7 +246,7 @@ async def test_a_token_budget_stop_names_the_token_budget_not_the_cap() -> None:
 
 
 async def test_a_seconds_budget_stop_names_the_time_budget() -> None:
-    fake = FakeClient(auto_reply=False)
+    fake = fake_client(auto_reply=False)
     async with tui(fake) as (app, pilot):
         fake.push(*answer(fake))
         fake.push(fake.make("turn.started", {"message_id": "m_user"}))
@@ -264,7 +270,7 @@ async def test_a_seconds_budget_stop_names_the_time_budget() -> None:
 
 async def test_zero_continuations_never_read_automatic_continued_once() -> None:
     """`checkpoints` absent/0 → the step wording, never "已自动继续 1 次"."""
-    fake = FakeClient(auto_reply=False)
+    fake = fake_client(auto_reply=False)
     async with tui(fake) as (app, pilot):
         fake.push(*answer(fake))
         fake.push(fake.make("turn.started", {"message_id": "m_user"}))
@@ -279,7 +285,7 @@ async def test_zero_continuations_never_read_automatic_continued_once() -> None:
 
 
 async def test_an_older_service_budget_hit_stays_empty() -> None:
-    fake = FakeClient(auto_reply=False)
+    fake = fake_client(auto_reply=False)
     async with tui(fake) as (app, pilot):
         fake.push(*answer(fake))
         fake.push(fake.make("turn.started", {"message_id": "m_user"}))

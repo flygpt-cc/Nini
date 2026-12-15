@@ -3837,6 +3837,7 @@ class RuntimeBase:
         by: str = "cli",
         scope: str = "once",
         tool: str | None = None,
+        source: str | None = None,
     ) -> dict[str, Any]:
         """Resolve once; later calls are no-ops that report the current state.
 
@@ -3866,7 +3867,14 @@ class RuntimeBase:
         if row.get("status") != "pending":
             return row  # idempotent: already resolved (or already timed out)
         normalized = normalize_decision(decision)
-        updated = await self.store.resolve_permission(request_id, normalized, by, iso_now())
+        if source is None:
+            # Keep the v1 four-argument shape for callers (and test seams) that
+            # never claimed a source: the extension is additive (contract §21).
+            updated = await self.store.resolve_permission(request_id, normalized, by, iso_now())
+        else:
+            updated = await self.store.resolve_permission(
+                request_id, normalized, by, iso_now(), source=source
+            )
         if updated:
             # Only the winner wakes the waiter; the loser is a retry. The wake
             # also normalizes `scope` against the grants it actually stored, which
@@ -3880,6 +3888,10 @@ class RuntimeBase:
                 "decision": normalized,
                 "by": by,
             }
+            if source is not None:
+                # T815: only a caller that claimed a source puts it on the wire;
+                # policy/timeout/restart closures stay byte-identical.
+                payload["source"] = source
             if normalized == "allow" and woke is not None:
                 # §23: echo the scope that was *stored* (a `turn` grant without a
                 # live turn is downgraded to `once`) plus the request's own tool.

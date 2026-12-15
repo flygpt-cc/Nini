@@ -29,7 +29,11 @@ from nini_cli.tui.palette import nini_theme
 from nini_cli.tui.render import MAX_REASONING_PREVIEW, render_message
 from nini_cli.tui.store import TuiStore
 from rich.console import Console
-from test_tui_app import FakeClient, settle, tui
+from support import (
+    fake_client,
+    settle,
+    tui,
+)
 
 pytestmark = pytest.mark.asyncio
 
@@ -170,7 +174,7 @@ async def test_the_fixed_pane_is_gone_from_the_widgets_and_the_app() -> None:
 
 
 async def test_the_running_app_mounts_no_reasoning_pane() -> None:
-    fake = FakeClient(auto_reply=False)
+    fake = fake_client(auto_reply=False)
     async with tui(fake) as (app, pilot):
         assert list(app.query("#reasoning-pane")) == []
         # The transcript is the whole reading surface now: the composer sits one
@@ -180,7 +184,7 @@ async def test_the_running_app_mounts_no_reasoning_pane() -> None:
 
 # ------------------------------------------------- 6. a click really toggles it
 async def test_clicking_the_thinking_row_opens_and_closes_the_body() -> None:
-    fake = FakeClient(
+    fake = fake_client(
         messages=[
             {
                 "id": "m_r",
@@ -245,7 +249,7 @@ async def test_clicking_the_thinking_row_opens_and_closes_the_body() -> None:
 
 # --------------------------------------- 7. the live step keeps its height
 async def test_the_transcript_height_is_constant_while_the_thought_streams() -> None:
-    fake = FakeClient(auto_reply=False)
+    fake = fake_client(auto_reply=False)
     async with tui(fake) as (app, pilot):
         fake.push(
             fake.make(

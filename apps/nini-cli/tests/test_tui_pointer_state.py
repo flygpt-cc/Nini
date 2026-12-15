@@ -22,7 +22,11 @@ from typing import Any
 import pytest
 from nini_cli.tui.pointer import DEFAULT_SEQUENCE, POINTER_SEQUENCE, TEXT_SEQUENCE
 from nini_cli.tui.widgets import CommandPaletteScreen, SessionList
-from test_tui_app import FakeClient, sidebar_line, tui
+from support import (
+    fake_client,
+    sidebar_line,
+    tui,
+)
 
 pytestmark = pytest.mark.asyncio
 
@@ -68,7 +72,7 @@ def card_offset(app: Any) -> tuple[int, int]:
 
 
 async def test_pointer_writes_only_on_flips_across_regions() -> None:
-    async with tui(FakeClient(messages=card_history())) as (app, pilot):
+    async with tui(fake_client(messages=card_history())) as (app, pilot):
         transcript = app.transcript
         card_x, card_y = card_offset(app)
         assert 0 <= card_y < transcript.size.height
@@ -93,7 +97,7 @@ async def test_pointer_writes_only_on_flips_across_regions() -> None:
 
 
 async def test_sliding_inside_the_same_target_writes_nothing() -> None:
-    async with tui(FakeClient(messages=card_history())) as (app, pilot):
+    async with tui(fake_client(messages=card_history())) as (app, pilot):
         row = app.query_one(SessionList)
         top = sidebar_line(row)
         await pilot.hover(row, offset=(3, top))
@@ -110,7 +114,7 @@ async def test_sliding_inside_the_same_target_writes_nothing() -> None:
 
 
 async def test_modal_resets_and_closing_reclassifies_the_same_position() -> None:
-    async with tui(FakeClient()) as (app, pilot):
+    async with tui(fake_client()) as (app, pilot):
         # Park the pointer on the prompt, then open a modal with the keyboard.
         await pilot.hover(app.prompt, offset=(3, 0))
         assert app.pointer.shape == "text"
@@ -138,7 +142,7 @@ async def test_modal_resets_and_closing_reclassifies_the_same_position() -> None
 
 
 async def test_app_blur_and_unmount_restore_the_default_cursor() -> None:
-    async with tui(FakeClient()) as (app, pilot):
+    async with tui(fake_client()) as (app, pilot):
         view = app.query_one(SessionList)
         await pilot.hover(view, offset=(3, sidebar_line(view)))
         assert app.pointer.shape == "pointer"

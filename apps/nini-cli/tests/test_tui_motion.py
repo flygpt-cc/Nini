@@ -20,8 +20,14 @@ from typing import Any
 import pytest
 from nini_cli.tui import motion
 
-
 # ------------------------------------------------------------------- frames
+from support import (
+    fake_client,
+    settle,
+    tui,
+)
+
+
 def test_frame_walks_the_eight_braille_cells_and_loops() -> None:
     assert motion.FRAMES == "⠋⠙⠹⠸⠼⠴⠦⠧"
     assert len(motion.FRAMES) == 8
@@ -118,9 +124,8 @@ def _running_turn_events(fake: Any) -> list[dict[str, Any]]:
 
 @pytest.mark.asyncio
 async def test_a_running_run_row_paints_the_current_frame(monkeypatch: pytest.MonkeyPatch) -> None:
-    from test_tui_app import FakeClient, settle, tui
 
-    fake = FakeClient(auto_reply=False)
+    fake = fake_client(auto_reply=False)
     async with tui(fake) as (app, pilot):
         fake.push(*_running_turn_events(fake))
         await settle(pilot, 0.12)
@@ -141,9 +146,8 @@ async def test_a_running_run_row_paints_the_current_frame(monkeypatch: pytest.Mo
 
 @pytest.mark.asyncio
 async def test_a_pipe_render_falls_back_to_the_static_dot(monkeypatch: pytest.MonkeyPatch) -> None:
-    from test_tui_app import FakeClient, settle, tui
 
-    fake = FakeClient(auto_reply=False)
+    fake = fake_client(auto_reply=False)
     async with tui(fake) as (app, pilot):
         fake.push(*_running_turn_events(fake))
         await settle(pilot, 0.12)
@@ -158,9 +162,8 @@ async def test_a_pipe_render_falls_back_to_the_static_dot(monkeypatch: pytest.Mo
 
 @pytest.mark.asyncio
 async def test_the_tick_repaints_only_live_collapsed_rows() -> None:
-    from test_tui_app import FakeClient, settle, tui
 
-    fake = FakeClient(auto_reply=False)
+    fake = fake_client(auto_reply=False)
     async with tui(fake) as (app, pilot):
         fake.push(*_running_turn_events(fake))
         await settle(pilot, 0.12)

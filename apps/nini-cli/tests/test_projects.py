@@ -25,6 +25,7 @@ import typer
 from nini_cli import projects, service_boot
 from nini_cli.app import app
 from nini_cli.config import Config, load_config
+from support import fake_client
 from typer.testing import CliRunner
 
 runner = CliRunner()
@@ -672,10 +673,9 @@ async def test_status_bar_shows_project_and_root() -> None:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from nini_cli.tui.app import NiniTUIApp  # noqa: E402
     from nini_cli.tui.keymap import Keymap  # noqa: E402
-    from test_tui_app import FakeClient  # noqa: E402
 
     app = NiniTUIApp(
-        client=FakeClient(),
+        client=fake_client(),
         keymap=Keymap.default(),
         reconnect_initial=0.05,
         flush_interval=0.02,

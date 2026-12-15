@@ -32,7 +32,12 @@ from nini_cli.tui.stream import EventPump
 from nini_cli.tui.widgets import PromptArea, TranscriptView
 from rich.color import Color
 from rich.console import Console
-from test_tui_app import FakeClient, text_part, tui
+from support import (
+    fake_client,
+    long_history,
+    tui,
+    wheel,
+)
 from textual import events
 from textual.geometry import Region
 
@@ -40,34 +45,6 @@ pytestmark = pytest.mark.asyncio
 
 
 # --------------------------------------------------------------------- helpers
-def long_history(count: int = 200) -> list[dict[str, Any]]:
-    return [
-        {
-            "id": f"m{index}",
-            "session": "ses_1",
-            "role": "user" if index % 2 == 0 else "assistant",
-            "created_at": "2026-12-02T10:00:00Z",
-            "parts": [text_part(f"p{index}", f"m{index}", f"line {index} of the transcript")],
-        }
-        for index in range(count)
-    ]
-
-
-def wheel(widget: Any, *, up: bool, x: int = 6, y: int = 6) -> events.MouseScrollUp:
-    cls = events.MouseScrollUp if up else events.MouseScrollDown
-    return cls(
-        widget=widget,
-        x=x,
-        y=y,
-        delta_x=0,
-        delta_y=0,
-        button=0,
-        shift=False,
-        meta=False,
-        ctrl=False,
-        screen_x=40 + x,
-        screen_y=4 + y,
-    )
 
 
 def move(widget: Any, *, x: int, y: int) -> events.MouseMove:
@@ -122,7 +99,7 @@ def tool_history() -> list[dict[str, Any]]:
 async def test_render_line_honours_the_scroll_offset() -> None:
     """The bug the user reported as 「滚不动」: the offset moved, the text did not."""
 
-    async with tui(FakeClient(messages=long_history())) as (app, pilot):
+    async with tui(fake_client(messages=long_history())) as (app, pilot):
         transcript = app.transcript
         await app.wait_layout()
         await app.wait_scroll()
@@ -135,7 +112,7 @@ async def test_render_line_honours_the_scroll_offset() -> None:
 
 
 async def test_wheel_scrolls_up_and_stays_where_the_user_left_it() -> None:
-    async with tui(FakeClient(messages=long_history())) as (app, pilot):
+    async with tui(fake_client(messages=long_history())) as (app, pilot):
         transcript = app.transcript
         await app.wait_layout()
         await app.wait_scroll()
@@ -170,7 +147,7 @@ async def test_wheel_scrolls_up_and_stays_where_the_user_left_it() -> None:
 
 
 async def test_page_keys_scroll_while_the_prompt_has_focus() -> None:
-    async with tui(FakeClient(messages=long_history())) as (app, pilot):
+    async with tui(fake_client(messages=long_history())) as (app, pilot):
         transcript = app.transcript
         await app.wait_layout()
         await app.wait_scroll()
@@ -190,7 +167,7 @@ async def test_page_keys_scroll_while_the_prompt_has_focus() -> None:
 
 
 async def test_scrolling_works_in_the_light_theme() -> None:
-    fake = FakeClient(messages=long_history())
+    fake = fake_client(messages=long_history())
     app = NiniTUIApp(client=fake, keymap=Keymap.default(), flush_interval=0.02)
     app._theme_name, _ = "light", None  # noqa: SLF001 — pin the palette under test
     from nini_cli.tui import palette as pal
@@ -226,7 +203,7 @@ async def test_sidebar_list_scrolls_with_the_wheel_too() -> None:
         }
         for index in range(40)
     ]
-    async with tui(FakeClient(sessions=sessions)) as (app, pilot):
+    async with tui(fake_client(sessions=sessions)) as (app, pilot):
         widget = app.query_one("SessionList")
         await pilot.pause()
         top = widget.render_lines(Region(0, 0, widget.size.width, 2))[0].text
@@ -239,7 +216,7 @@ async def test_sidebar_list_scrolls_with_the_wheel_too() -> None:
 
 # -------------------------------------------------------------------- laziness
 async def test_cold_layout_measures_only_the_tail_then_completes() -> None:
-    async with tui(FakeClient(messages=long_history(1000))) as (app, pilot):
+    async with tui(fake_client(messages=long_history(1000))) as (app, pilot):
         transcript = app.transcript
         # The *first frame* measured a screenful, not the page (the fixture's
         # `pilot.pause()` may already have let the background worker finish).
@@ -257,7 +234,7 @@ async def test_cold_layout_measures_only_the_tail_then_completes() -> None:
 
 
 async def test_a_delta_measures_one_block_not_the_history() -> None:
-    async with tui(FakeClient(messages=long_history(300))) as (app, pilot):
+    async with tui(fake_client(messages=long_history(300))) as (app, pilot):
         transcript = app.transcript
         await app.wait_layout()
         await pilot.pause()
@@ -276,7 +253,7 @@ async def test_a_delta_measures_one_block_not_the_history() -> None:
 async def test_open_tail_delta_reuses_the_markdown_cache() -> None:
     from nini_cli.tui.markdown import RENDERER
 
-    async with tui(FakeClient(messages=long_history(40))) as (app, pilot):
+    async with tui(fake_client(messages=long_history(40))) as (app, pilot):
         transcript = app.transcript
         await app.wait_layout()
         await pilot.pause()
@@ -289,7 +266,7 @@ async def test_open_tail_delta_reuses_the_markdown_cache() -> None:
 
 # --------------------------------------------------------------------- pointer
 async def test_clicking_a_card_toggles_it_and_focuses_the_transcript() -> None:
-    async with tui(FakeClient(messages=tool_history())) as (app, pilot):
+    async with tui(fake_client(messages=tool_history())) as (app, pilot):
         transcript = app.transcript
         await app.wait_layout()
         # A tool-only message folds into one `⚙ …` row: open it so the card is
@@ -318,7 +295,7 @@ async def test_clicking_a_card_toggles_it_and_focuses_the_transcript() -> None:
 
 
 async def test_hover_only_repaints_the_card_under_the_pointer() -> None:
-    async with tui(FakeClient(messages=tool_history())) as (app, pilot):
+    async with tui(fake_client(messages=tool_history())) as (app, pilot):
         transcript = app.transcript
         await app.wait_layout()
         transcript.expand_all_runs()
@@ -352,7 +329,7 @@ async def test_hover_only_repaints_the_card_under_the_pointer() -> None:
 
 
 async def test_hover_highlight_uses_the_select_tint() -> None:
-    async with tui(FakeClient(messages=tool_history())) as (app, pilot):
+    async with tui(fake_client(messages=tool_history())) as (app, pilot):
         transcript = app.transcript
         await app.wait_layout()
         transcript.expand_all_runs()
@@ -473,7 +450,7 @@ async def test_startup_and_echo_stay_within_budget() -> None:
 
     messages = long_history(1000)
     started = time.perf_counter()
-    fake = FakeClient(messages=messages)
+    fake = fake_client(messages=messages)
     app = NiniTUIApp(client=fake, keymap=Keymap.default(), flush_interval=0.016)
     async with app.run_test(size=(110, 34)) as pilot:
         await app.wait_bootstrap()
@@ -535,7 +512,7 @@ async def test_markdown_renderer_hands_back_the_same_lines_when_unchanged() -> N
 
 # ------------------------------------------------------------- widget plumbing
 async def test_clicking_a_panel_focuses_it_and_typing_returns_to_the_prompt() -> None:
-    async with tui(FakeClient()) as (app, pilot):
+    async with tui(fake_client()) as (app, pilot):
         assert isinstance(app.focused, PromptArea)
         await pilot.click(app.transcript, offset=(4, 2))
         await pilot.pause()
@@ -549,7 +526,7 @@ async def test_clicking_a_panel_focuses_it_and_typing_returns_to_the_prompt() ->
 async def test_transcript_bindings_stay_available() -> None:
     """Keys are claimed by the app now, so they work from any focus owner."""
 
-    async with tui(FakeClient(messages=long_history())) as (app, pilot):
+    async with tui(fake_client(messages=long_history())) as (app, pilot):
         await app.wait_scroll()
         app.transcript.go_top()
         await pilot.pause()
@@ -573,7 +550,7 @@ async def test_render_message_is_pure_for_repeated_calls() -> None:
 
 
 async def test_transcript_survives_a_resize_mid_scroll() -> None:
-    async with tui(FakeClient(messages=long_history())) as (app, pilot):
+    async with tui(fake_client(messages=long_history())) as (app, pilot):
         transcript = app.transcript
         await app.wait_layout()
         await app.wait_scroll()  # wait for the open's deferred pin, not one pause

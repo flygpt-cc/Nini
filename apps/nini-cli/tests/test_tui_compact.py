@@ -21,7 +21,12 @@ import pytest
 from nini_cli import compact_ui
 from nini_cli.tui.widgets import COMMANDS
 from nini_client import NiniHTTPError
-from test_tui_app import FakeClient, settle, transcript_text, tui
+from support import (
+    UngatedFakeClient,
+    settle,
+    transcript_text,
+    tui,
+)
 
 pytestmark = pytest.mark.asyncio
 
@@ -37,7 +42,7 @@ REPLY: dict[str, Any] = {
 }
 
 
-class CompactFake(FakeClient):
+class CompactFake(UngatedFakeClient):
     """FakeClient + the `compact` seam method and its recorder."""
 
     def __init__(

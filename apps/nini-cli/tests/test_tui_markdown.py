@@ -17,7 +17,12 @@ from nini_cli.tui.render import render_message
 from nini_cli.tui.widgets import SessionList
 from rich.color import Color
 from rich.console import Console
-from test_tui_app import FakeClient, settle, sidebar_line, tui
+from support import (
+    fake_client,
+    settle,
+    sidebar_line,
+    tui,
+)
 
 FENCE = "`" * 3
 
@@ -202,7 +207,7 @@ def markdown_history(text: str) -> list[dict[str, Any]]:
 @pytest.mark.asyncio
 async def test_assistant_markdown_reaches_the_transcript() -> None:
     body = f"## 渲染管线\n\n- 列表一项\n\n{FENCE}py\nx = 1\n{FENCE}\n"
-    fake = FakeClient(messages=markdown_history(body))
+    fake = fake_client(messages=markdown_history(body))
     async with tui(fake) as (app, pilot):
         text = app.transcript.visible_text(40)
         assert "渲染管线" in text
@@ -214,7 +219,7 @@ async def test_assistant_markdown_reaches_the_transcript() -> None:
 
 @pytest.mark.asyncio
 async def test_reasoning_starts_collapsed_with_one_count_free_row() -> None:
-    fake = FakeClient(
+    fake = fake_client(
         messages=[
             {
                 "id": "m_r",
@@ -247,7 +252,7 @@ async def test_reasoning_starts_collapsed_with_one_count_free_row() -> None:
 
 @pytest.mark.asyncio
 async def test_sidebar_elides_long_titles_with_one_line() -> None:
-    fake = FakeClient(
+    fake = fake_client(
         sessions=[
             {
                 "id": "ses_1",
@@ -275,7 +280,7 @@ async def test_sidebar_elides_long_titles_with_one_line() -> None:
 
 @pytest.mark.asyncio
 async def test_sidebar_highlights_the_current_row() -> None:
-    fake = FakeClient()
+    fake = fake_client()
     async with tui(fake) as (app, pilot):
         widget = app.query_one(SessionList)
         row = widget.render_line(sidebar_line(widget))
@@ -287,7 +292,7 @@ async def test_sidebar_highlights_the_current_row() -> None:
 
 @pytest.mark.asyncio
 async def test_tool_card_keeps_args_and_fold_hint_visible() -> None:
-    fake = FakeClient()
+    fake = fake_client()
     async with tui(fake) as (app, pilot):
         fake.push(
             fake.make(
@@ -338,7 +343,7 @@ async def test_thousand_messages_stay_virtualised_with_markdown(tmp_path: Any) -
         }
         for index in range(1000)
     ]
-    fake = FakeClient(messages=messages, last_seq=5)
+    fake = fake_client(messages=messages, last_seq=5)
     async with tui(fake) as (app, pilot):
         # No wall clock here: this test pins *what* the markdown path parsed, not
         # how fast the machine was.  ``loaded_count`` / ``snapshot_calls`` below
@@ -411,7 +416,7 @@ def test_every_chrome_colour_passes_contrast() -> None:
 
 @pytest.mark.asyncio
 async def test_clicking_a_sidebar_row_switches_session() -> None:
-    fake = FakeClient(
+    fake = fake_client(
         sessions=[
             {
                 "id": "ses_1",
@@ -471,7 +476,7 @@ async def test_transcript_is_opaque_under_a_light_terminal(monkeypatch: Any) -> 
     # that a light *terminal* still cannot leak through a dark theme.
     monkeypatch.setenv("NINI_THEME", "dark")
     monkeypatch.setenv("COLORFGBG", "0;15")
-    fake = FakeClient()
+    fake = fake_client()
     async with tui(fake) as (app, pilot):
         assert app.palette_name == "dark"
         assert app.theme == "textual-dark"
@@ -508,7 +513,7 @@ async def test_transcript_is_opaque_under_a_light_terminal(monkeypatch: Any) -> 
 async def test_sidebar_rows_are_opaque_too(monkeypatch: Any) -> None:
     monkeypatch.setenv("NINI_THEME", "dark")
     monkeypatch.setenv("COLORFGBG", "0;15")
-    fake = FakeClient()
+    fake = fake_client()
     async with tui(fake) as (app, pilot):
         widget = app.query_one(SessionList)
         for y in range(widget.size.height):

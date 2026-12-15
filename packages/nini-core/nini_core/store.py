@@ -90,9 +90,14 @@ BUSY_WRITE_TOTALS: dict[str, int] = {
 # initiator of the turn, recorded exactly like `permissions.author` (same
 # `turn_author`, same wire shape). A guest could otherwise settle a card another
 # visitor's (or the host's) turn raised in a session both of them can see.
+# v18 adds `permissions.resolved_by_source` (T815): *how* a permission was
+# resolved (`user` / `auto` / `yes`), separate from `by` (which client channel
+# answered). The CLI's `--yes` and unattended auto-deny used to be stored with
+# the same `by="cli"` as a human click; `NULL` is every non-client closure
+# (policy / timeout / restart), which never claimed a source on the wire.
 # Migrations are additive only: an existing v1..v14 database opens, gains the
 # new tables and is stamped v15 without touching a single row (see `_migrate`).
-SCHEMA_VERSION = 17
+SCHEMA_VERSION = 18
 
 #: Provenance recorded in ``sessions``/``messages``/``parts``. Local rows keep
 #: ``source = NULL`` and are invisible to the partial unique index, so nothing
@@ -497,6 +502,13 @@ _DDL_V16: list[str] = [
     "ALTER TABLE permissions ADD COLUMN author TEXT",
 ]
 
+_DDL_V18: list[str] = [
+    # T815 — *how* the decision was reached, next to *which client* (`by`).
+    # Written by the conditional resolve UPDATE; NULL for policy/timeout/restart
+    # closures and pre-v18 rows, so "no source was claimed" is never guessed.
+    "ALTER TABLE permissions ADD COLUMN resolved_by_source TEXT",
+]
+
 _DDL_V17: list[str] = [
     # T1124 — the same fact on the decision card. `questions` records what the
     # model asked a person; without an initiator a visitor sharing the session
@@ -527,6 +539,7 @@ MIGRATIONS: dict[int, list[str]] = {
     15: _DDL_V15,
     16: _DDL_V16,
     17: _DDL_V17,
+    18: _DDL_V18,
 }
 
 #: Indexes that must exist on any store this build opens, independent of the
@@ -2225,7 +2238,12 @@ class Store(Protocol):
     async def get_permission(self, permission_id: str) -> dict[str, Any] | None: ...
 
     async def resolve_permission(
-        self, permission_id: str, decision: str, by: str, resolved_at: str
+        self,
+        permission_id: str,
+        decision: str,
+        by: str,
+        resolved_at: str,
+        source: str | None = None,
     ) -> bool: ...
 
     async def list_permissions(
@@ -4895,8 +4913,8 @@ class SqliteStore:
     async def insert_permission(self, row: dict[str, Any]) -> None:
         await self.db.execute(
             "INSERT OR REPLACE INTO permissions(id, session, message_id, tool, title, payload,"
-            " status, decision, by, created_at, expires_at, resolved_at, author)"
-            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            " status, decision, by, created_at, expires_at, resolved_at, author,"
+            " resolved_by_source) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
                 row["id"],
                 row.get("session"),
@@ -4911,6 +4929,7 @@ class SqliteStore:
                 row.get("expires_at"),
                 row.get("resolved_at"),
                 _author_text(row.get("author")),
+                row.get("resolved_by_source"),
             ),
         )
 
@@ -4930,12 +4949,17 @@ class SqliteStore:
         return self._permission_row(row) if row else None
 
     async def resolve_permission(
-        self, permission_id: str, decision: str, by: str, resolved_at: str
+        self,
+        permission_id: str,
+        decision: str,
+        by: str,
+        resolved_at: str,
+        source: str | None = None,
     ) -> bool:
         cursor = await self.db.execute(
-            "UPDATE permissions SET status='resolved', decision=?, by=?, resolved_at=?"
-            " WHERE id=? AND status='pending'",
-            (decision, by, resolved_at, permission_id),
+            "UPDATE permissions SET status='resolved', decision=?, by=?, resolved_at=?,"
+            " resolved_by_source=? WHERE id=? AND status='pending'",
+            (decision, by, resolved_at, source, permission_id),
         )
         return cursor.rowcount > 0
 
@@ -6262,13 +6286,24 @@ class MemoryStore:
         return dict(row) if row else None
 
     async def resolve_permission(
-        self, permission_id: str, decision: str, by: str, resolved_at: str
+        self,
+        permission_id: str,
+        decision: str,
+        by: str,
+        resolved_at: str,
+        source: str | None = None,
     ) -> bool:
         row = self.permissions.get(permission_id)
         if row is None or row.get("status") != "pending":
             return False
         row.update(
-            {"status": "resolved", "decision": decision, "by": by, "resolved_at": resolved_at}
+            {
+                "status": "resolved",
+                "decision": decision,
+                "by": by,
+                "resolved_at": resolved_at,
+                "resolved_by_source": source,
+            }
         )
         return True
 

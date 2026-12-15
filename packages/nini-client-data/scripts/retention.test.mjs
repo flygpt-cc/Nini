@@ -467,11 +467,23 @@ test('deleted: 1,000 tombstoned parts are physically gone, and loadSession still
   const liveAfter = await view.loadSession('ses_live');
   const afterStatements = [...statements];
   assert.equal(liveAfter.parts.length, 200, 'the same 200 parts are still there after the purge');
-  assert.deepEqual(
-    afterStatements.map((statement) => statement.sql),
-    beforeStatements.map((statement) => statement.sql),
-    'one loadSession is the same statements before and after the purge — the purge left no extra hop ' +
-      '(a per-part lookup or an N+1 would change this list)',
+  // T990: we guard **count and set, not order** — a future legitimate reorder of
+  // the `messages`/`parts` queries must not turn this red, while an extra or
+  // missing hop (a per-part lookup / N+1) still must. Compare the sorted
+  // multiset of full statement signatures (SQL + bound params), not the raw
+  // order-sensitive SQL list.
+  const statementSignature = (statement) => JSON.stringify([statement.sql, statement.params ?? null]);
+  const beforeSignatures = beforeStatements.map(statementSignature).sort();
+  const afterSignatures = afterStatements.map(statementSignature).sort();
+  const sameStatements =
+    afterSignatures.length === beforeSignatures.length &&
+    afterSignatures.every((signature, index) => signature === beforeSignatures[index]);
+  assert.ok(
+    sameStatements,
+    '不要删这条断言，先看注释（T990）：one loadSession must send the same COUNT and SET of statements ' +
+      '(sql + params) before and after the purge — order does not matter, an extra/missing hop does. ' +
+      `\n  before(${beforeSignatures.length})=${JSON.stringify(beforeSignatures)}` +
+      `\n  after(${afterSignatures.length})=${JSON.stringify(afterSignatures)}`,
   );
   const afterPlan = await assertReadByKey(driver, afterStatements, 'with 200 rows');
   console.log(

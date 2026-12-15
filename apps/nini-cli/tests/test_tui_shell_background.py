@@ -17,12 +17,16 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-from test_tui_app import FakeClient, settle, tui
+from support import (
+    UngatedFakeClient,
+    settle,
+    tui,
+)
 
 pytestmark = pytest.mark.asyncio
 
 
-class BackgroundFake(FakeClient):
+class BackgroundFake(UngatedFakeClient):
     """A daemon that advertises `shell.background` (i.e. has `start_shell_job`)."""
 
     def __init__(self, **kwargs: Any) -> None:
@@ -44,7 +48,7 @@ class BackgroundFake(FakeClient):
         return {"job_id": job_id, "status": "killed"}
 
 
-class BlockingFake(FakeClient):
+class BlockingFake(UngatedFakeClient):
     """An older daemon: `run_shell` only, no job routes."""
 
     def __init__(self, **kwargs: Any) -> None:

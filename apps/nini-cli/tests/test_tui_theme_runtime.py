@@ -19,8 +19,12 @@ import pytest
 from nini_cli.tui import palette as pal
 from nini_cli.tui.widgets import COMMANDS
 from rich.color import Color
-from test_tui_app import FakeClient, settle, tui
-from test_tui_performance import long_history
+from support import (
+    fake_client,
+    long_history,
+    settle,
+    tui,
+)
 
 pytestmark = pytest.mark.asyncio
 
@@ -51,7 +55,7 @@ async def test_theme_without_argument_names_the_current_theme_and_values(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("NINI_THEME", "dark")
-    async with tui(FakeClient(messages=[])) as (app, pilot):
+    async with tui(fake_client(messages=[])) as (app, pilot):
         assert app.palette_name == "dark"
         await _run_command(app, pilot, "/theme")
         text = app.transcript.visible_text(20)
@@ -71,7 +75,7 @@ async def test_theme_switches_to_light_without_losing_transcript_draft_or_scroll
         'scrollbar = "thin"\n',
         encoding="utf-8",
     )
-    async with tui(FakeClient(messages=long_history(60))) as (app, pilot):
+    async with tui(fake_client(messages=long_history(60))) as (app, pilot):
         transcript = app.transcript
         await app.wait_layout()
         await pilot.pause()
@@ -128,7 +132,7 @@ async def test_theme_switches_to_light_without_losing_transcript_draft_or_scroll
 async def test_theme_switches_back_to_dark(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setenv("NINI_THEME", "light")
     (tmp_path / "config.toml").write_text('[appearance]\ntheme = "light"\n', encoding="utf-8")
-    async with tui(FakeClient(messages=[])) as (app, pilot):
+    async with tui(fake_client(messages=[])) as (app, pilot):
         assert app.palette_name == "light"
         await _run_command(app, pilot, "/theme dark")
         await pilot.pause()
@@ -145,7 +149,7 @@ async def test_theme_auto_resolves_the_terminal_and_says_what_landed(
     monkeypatch.delenv("NINI_THEME", raising=False)
     monkeypatch.setenv("COLORFGBG", "0;15")  # light terminal
     (tmp_path / "config.toml").write_text('[appearance]\ntheme = "dark"\n', encoding="utf-8")
-    async with tui(FakeClient(messages=[])) as (app, pilot):
+    async with tui(fake_client(messages=[])) as (app, pilot):
         assert app.palette_name == "light"  # auto already resolves light here
         await _run_command(app, pilot, "/theme auto")
         await pilot.pause()
@@ -161,7 +165,7 @@ async def test_theme_auto_resolves_dark_on_a_dark_terminal(
 ) -> None:
     monkeypatch.delenv("NINI_THEME", raising=False)
     monkeypatch.delenv("COLORFGBG", raising=False)
-    async with tui(FakeClient(messages=[])) as (app, pilot):
+    async with tui(fake_client(messages=[])) as (app, pilot):
         await _run_command(app, pilot, "/theme auto")
         await pilot.pause()
         assert app.palette_name == "dark"
@@ -175,7 +179,7 @@ async def test_theme_rejects_an_unknown_value_without_touching_the_config(
     monkeypatch.setenv("NINI_THEME", "dark")
     original = '# pinned by hand\n[appearance]\ntheme = "dark"\n'
     (tmp_path / "config.toml").write_text(original, encoding="utf-8")
-    async with tui(FakeClient(messages=[])) as (app, pilot):
+    async with tui(fake_client(messages=[])) as (app, pilot):
         await _run_command(app, pilot, "/theme violet")
         assert app.palette_name == "dark"
         assert app.prompt_notice.visible
@@ -191,7 +195,7 @@ async def test_theme_write_failure_keeps_the_switch_and_says_unsaved(
     monkeypatch.setenv("NINI_THEME", "dark")
     # `config.toml` as a directory: reading it raises OSError → ConfigError.
     (tmp_path / "config.toml").mkdir()
-    async with tui(FakeClient(messages=[])) as (app, pilot):
+    async with tui(fake_client(messages=[])) as (app, pilot):
         await _run_command(app, pilot, "/theme light")
         await pilot.pause()
         # The repaint happened anyway…
@@ -205,7 +209,7 @@ async def test_theme_write_failure_keeps_the_switch_and_says_unsaved(
 
 # ------------------------------------------------------------------ command menu
 async def test_theme_is_offered_next_to_lang() -> None:
-    async with tui(FakeClient(messages=[])) as (app, pilot):
+    async with tui(fake_client(messages=[])) as (app, pilot):
         names = [command.name for command in COMMANDS]
         assert "theme" in names
         descriptions = {command.name: command.description for command in COMMANDS}

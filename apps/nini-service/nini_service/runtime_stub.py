@@ -148,7 +148,13 @@ class Runtime(Protocol):
     async def abort(self, session_id: str) -> bool: ...
 
     async def resolve_permission(
-        self, request_id: str, decision: str, by: str = "cli"
+        self,
+        request_id: str,
+        decision: str,
+        by: str = "cli",
+        scope: str = "once",
+        tool: str | None = None,
+        source: str | None = None,
     ) -> dict[str, Any]: ...
 
     async def replay(self, since: int, limit: int = 5000) -> list[dict[str, Any]]: ...
@@ -188,6 +194,7 @@ class MemoryRuntime:
         self._permissions: dict[str, PermissionRequest] = {}
         self._decisions: dict[str, str] = {}
         self._deciders: dict[str, str] = {}
+        self._sources: dict[str, str | None] = {}
         # Decision cards (contract §40), keyed by `qst_…`.
         self._questions: dict[str, QuestionRequest] = {}
         # (session, client_request_id) -> {message_id, body_hash, expires_at}
@@ -1210,6 +1217,7 @@ class MemoryRuntime:
         by: str = "cli",
         scope: str = "once",
         tool: str | None = None,
+        source: str | None = None,
     ) -> dict[str, Any]:
         """Resolve once; duplicates are no-ops that report the effective state.
 
@@ -1233,12 +1241,14 @@ class MemoryRuntime:
                 "status": "resolved",
                 "decision": already,
                 "by": self._deciders.get(request_id, by),
+                "resolved_by_source": self._sources.get(request_id),
             }  # idempotent
         # Contract §2: `by` records which client approved (cli | web | mobile).
         if by not in {"cli", "web", "mobile"}:
             by = "cli"
         self._decisions[request_id] = decision
         self._deciders[request_id] = by
+        self._sources[request_id] = source
         payload: dict[str, Any] = {
             "request_id": request_id,
             "decision": decision,
@@ -1248,6 +1258,8 @@ class MemoryRuntime:
             # §23: echo the granted scope (and the requested wildcard).
             payload["scope"] = scope
             payload["tool"] = tool or request.tool
+        if source is not None:
+            payload["source"] = source
         await self._emit("permission.resolved", request.session, payload)
         return {
             "id": request_id,
@@ -1256,6 +1268,7 @@ class MemoryRuntime:
             "status": "resolved",
             "decision": decision,
             "by": by,
+            "resolved_by_source": source,
         }
 
     # -------------------------------------------------------------- questions
