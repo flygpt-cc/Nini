@@ -156,6 +156,24 @@ export class MediaTokenSession {
   }
 }
 
+/**
+ * The scopes that should be renewed **now**: renewal deadline passed
+ * (`needsMint`) and not in the "cannot mint" refused state.
+ *
+ * T1024: a backgrounded iOS app has its JS timers frozen, so `renewAt` can pass
+ * without anyone waking up; on `AppState` → `active` the app must measure once
+ * with this same ruler and renew, instead of waiting for the next player
+ * `error` to swap the URL. Pure function so the fake clock can pin it.
+ */
+export function dueRenewalScopes(
+  session: MediaTokenSession,
+  scopes: readonly (string | null)[],
+  now: number,
+): string[] {
+  const wanted = [...new Set(scopes.filter((scope): scope is string => Boolean(scope)))];
+  return wanted.filter((scope) => !session.isRefused(scope) && session.needsMint(scope, now));
+}
+
 /** `pending` before the first token, `reauthorize` after a refusal, else `ready`. */
 export function authPhaseFor(
   session: MediaTokenSession,

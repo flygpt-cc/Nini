@@ -13,8 +13,15 @@
  */
 
 import { useCallback, useEffect, useState } from 'react';
+import { AppState } from 'react-native';
 
-import { authPhaseFor, mediaTokenSession, mintMediaToken, tokenScopeFor } from '../../media/tokens';
+import {
+  authPhaseFor,
+  dueRenewalScopes,
+  mediaTokenSession,
+  mintMediaToken,
+  tokenScopeFor,
+} from '../../media/tokens';
 import type { MediaAuthPhase } from '../../media/tokens';
 import { mediaSourceFor, type MediaConnection, type MediaSource } from '../../media/url';
 
@@ -57,6 +64,14 @@ export function useMediaSource(
       }, delay);
     };
 
+    // T1024: iOS freezes timers while backgrounded, so the renewal deadline
+    // can pass with no wake-up. On returning to `active`, re-check with the
+    // same ruler and renew immediately instead of waiting for a player error.
+    const subscription = AppState.addEventListener('change', (next) => {
+      if (next !== 'active' || !live) return;
+      if (dueRenewalScopes(session, [scope], Date.now()).length > 0) bump();
+    });
+
     const now = Date.now();
     session.prune(now);
     if (!session.isRefused(scope) && session.needsMint(scope, now)) {
@@ -69,12 +84,14 @@ export function useMediaSource(
       });
       return () => {
         live = false;
+        subscription?.remove?.();
         if (timer) clearTimeout(timer);
       };
     }
     schedule();
     return () => {
       live = false;
+      subscription?.remove?.();
       if (timer) clearTimeout(timer);
     };
   }, [direct, scope, path, version]);

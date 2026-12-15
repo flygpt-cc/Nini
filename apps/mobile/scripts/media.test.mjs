@@ -770,3 +770,33 @@ test('the clip keeps playing after the old token expires (fake clock + fake elem
   assert.equal(server.get(fresh), 200, 'the renewed URL serves the bytes');
   assert.equal(session.tokenFor('media', clock.now()), 'mt-2');
 });
+
+test('T1024: a frozen background app measures renewal due scopes on AppState active', () => {
+  const clock = fakeClock(T0);
+  const session = new tokens.MediaTokenSession();
+  const scope = tokens.tokenScopeFor('media/cover.png');
+  assert.equal(scope, 'media');
+  assert.deepEqual(tokens.dueRenewalScopes(session, [scope, null], clock.now()), ['media']);
+
+  // Fresh grant: not due before the renewal deadline (300 s - 60 s lead).
+  session.absorb(
+    { token: 'mt-1', prefix: 'media', expiresAt: clock.now() + 300_000 },
+    clock.now(),
+  );
+  assert.deepEqual(tokens.dueRenewalScopes(session, [scope], clock.now()), []);
+  clock.advance(239_000);
+  assert.deepEqual(tokens.dueRenewalScopes(session, [scope], clock.now()), []);
+  // Timers were frozen for 10 minutes; the deadline passed while backgrounded.
+  clock.advance(600_000);
+  assert.deepEqual(tokens.dueRenewalScopes(session, [scope], clock.now()), ['media']);
+
+  // A refused scope is not retried on every foreground; `retry()` clears it.
+  session.refuse('media');
+  assert.deepEqual(tokens.dueRenewalScopes(session, [scope], clock.now()), []);
+
+  // Static wiring: the hook must listen to AppState → active and use the pure ruler.
+  const hook = source('src/components/media/useMediaSource.ts');
+  assert.match(hook, /AppState\.addEventListener\('change'/);
+  assert.match(hook, /dueRenewalScopes\(session, \[scope\], Date\.now\(\)\)/);
+  assert.match(hook, /subscription\?\.remove\?\.\(\)/);
+});
