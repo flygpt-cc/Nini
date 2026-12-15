@@ -53,6 +53,7 @@ PROBES: tuple[tuple[str, str], ...] = (
     ("GET", "/api/sessions/{session_id}/messages"),
     ("GET", "/api/sessions/{session_id}/snapshot"),
     ("GET", "/api/sessions/{session_id}/children"),
+    ("GET", "/api/sessions/{session_id}/turn"),
     ("PATCH", "/api/sessions/{session_id}"),
 )
 
@@ -161,6 +162,7 @@ def test_no_policy_or_session_answer_carries_a_digest(client: Any, app: Any) -> 
         "session_messages": guest_client.get(f"/api/sessions/{session_id}/messages"),
         "session_snapshot": guest_client.get(f"/api/sessions/{session_id}/snapshot"),
         "session_children": guest_client.get(f"/api/sessions/{session_id}/children"),
+        "session_turn": guest_client.get(f"/api/sessions/{session_id}/turn"),
         "session_create": created,
         "session_patch": guest_client.patch(
             f"/api/sessions/{session_id}", json={"title": "T918 renamed"}
