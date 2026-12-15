@@ -38,11 +38,15 @@ def pair(
         bool,
         typer.Option("--no-auto-start", help="Do not start nini-service automatically."),
     ] = False,
+    admin: Annotated[
+        bool,
+        typer.Option("--admin", help="Mint a super-admin pairing code (requires a super admin)."),
+    ] = False,
 ) -> None:
     """Generate a pairing code through the service's relay (v1.2)."""
     cfg = load_cli_config()
     ensure_service_or_exit("nini pair", no_auto_start=no_auto_start, config=cfg)
-    raise typer.Exit(asyncio.run(_pair(cfg, _relay_for(cfg, relay))))
+    raise typer.Exit(asyncio.run(_pair(cfg, _relay_for(cfg, relay), admin=admin)))
 
 
 def _relay_for(cfg: Config, explicit: str | None) -> str | None:
@@ -52,9 +56,9 @@ def _relay_for(cfg: Config, explicit: str | None) -> str | None:
     return cfg.effective_relay_url
 
 
-async def _pair(cfg: Config, relay_url: str | None) -> int:
+async def _pair(cfg: Config, relay_url: str | None, *, admin: bool = False) -> int:
     try:
-        response = await _post(cfg, "/api/relay/pair", json={})
+        response = await _post(cfg, "/api/relay/pair", json={"admin": True} if admin else {})
     except httpx.HTTPError as exc:
         ui.unreachable(cfg.service_url, exc)
         ui.hint(start_hint())
@@ -63,16 +67,20 @@ async def _pair(cfg: Config, relay_url: str | None) -> int:
     if response.status_code == 200:
         payload = relay_api.json_body(response)
         if payload and payload.get("code"):
+            if admin and payload.get("role") != "admin":
+                ui.error(t("cli.pair.adminUnsupported"))
+                return 1
             return _print_code(
                 code=str(payload["code"]),
                 expires=payload.get("expires_at"),
                 relay_url=payload.get("relay_url"),
                 machine=payload.get("machine_id"),
+                admin=admin,
             )
-        return await _legacy_pair(cfg, relay_url)
+        return await _legacy_pair(cfg, relay_url, admin=admin)
 
     if relay_api.is_missing(response):
-        return await _legacy_pair(cfg, relay_url)
+        return await _legacy_pair(cfg, relay_url, admin=admin)
 
     if response.status_code == 503 and relay_api.error_code(response) == "relay_offline":
         ui.error(f"{t('error.relayOffline.title')} — {t('error.relayOffline.body')}")
@@ -87,8 +95,13 @@ async def _pair(cfg: Config, relay_url: str | None) -> int:
     return 1
 
 
-async def _legacy_pair(cfg: Config, relay_url: str | None) -> int:
+async def _legacy_pair(cfg: Config, relay_url: str | None, *, admin: bool = False) -> int:
     """v1 ``POST /api/pair`` — needs the relay URL from the client side."""
+    if admin:
+        # The legacy route has no `admin` field; never hand back a member code
+        # as if it were a super-admin one.
+        ui.error(t("cli.pair.adminLegacyUnsupported"))
+        return 2
     if not relay_url:
         ui.error(t("cli.pair.noRelay"))
         return 2
@@ -131,8 +144,12 @@ async def _post(cfg: Config, path: str, json: dict[str, Any]) -> httpx.Response:
         return await http.post(path, json=json)
 
 
-def _print_code(*, code: str, expires: Any, relay_url: str | None, machine: str | None) -> int:
-    ui.ok(t("cli.pair.code", code=code))
+def _print_code(
+    *, code: str, expires: Any, relay_url: str | None, machine: str | None, admin: bool = False
+) -> int:
+    ui.ok(t("cli.pair.adminBadge", code=code) if admin else t("cli.pair.code", code=code))
+    if admin:
+        ui.line(t("cli.pair.adminHint"), style="dim")
     if isinstance(expires, (int, float)):
         ui.line(t("cli.pair.expiresIn", n=int(expires)), style="dim")
     elif isinstance(expires, str) and expires:

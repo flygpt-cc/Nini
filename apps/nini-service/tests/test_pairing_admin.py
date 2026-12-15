@@ -148,6 +148,8 @@ async def test_pair_answers_id_and_created_at_and_stores_only_a_digest(
             "relay_url",
             "machine_id",
             "single_use",
+            # T1299: the effective role of the minted code (`member` here).
+            "role",
         }, body
         # `id` **is** `base64url(sha256(canonical_code))`: the digest of a code
         # whose plaintext is right next to it, so nothing is leaked here (T866

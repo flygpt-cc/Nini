@@ -1143,6 +1143,23 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
     "cli.status.turnSeconds": ("时间预算 {minutes} 分钟", "time budget {minutes} min"),
     # -------------------------------------------------------------- CLI: pair
     "cli.pair.code": ("配对码：{code}", "pairing code: {code}"),
+    "cli.pair.adminBadge": (
+        "超管配对码（admin）：{code}",
+        "super-admin pairing code (admin): {code}",
+    ),
+    "cli.pair.adminHint": (
+        "  此码配对后拥有超管权限（可管理访客与配对码）",
+        "  this code pairs a super-admin guest (can manage visitors and pairings)",
+    ),
+    "cli.pair.adminUnsupported": (
+        "服务端不支持超管配对码（响应未标明 admin 角色）——请升级 nini-service",
+        "this service cannot mint a super-admin code (no admin role in the response) "
+        "— upgrade nini-service",
+    ),
+    "cli.pair.adminLegacyUnsupported": (
+        "旧版 /api/pair 不支持超管配对码，无法回退——请升级 nini-service",
+        "the legacy /api/pair cannot mint a super-admin code — upgrade nini-service",
+    ),
     "cli.pair.expiresIn": ("  {n}s 内有效", "  expires in {n}s"),
     "cli.pair.expiresAt": ("  到期时间 {when}", "  expires at {when}"),
     "cli.pair.enterHint": (

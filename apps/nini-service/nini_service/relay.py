@@ -49,7 +49,13 @@ from urllib.parse import urlsplit, urlunsplit
 
 from nini_service.e2e import E2EFailed, server_handshake
 from nini_service.pairing import display_pairing_code, generate_pairing_code, pairing_code_hash
-from nini_service.pairing_store import PairingEntry, PairingStore, iso_utc
+from nini_service.pairing_store import (
+    ROLE_ADMIN,
+    ROLE_MEMBER,
+    PairingEntry,
+    PairingStore,
+    iso_utc,
+)
 
 log = logging.getLogger("nini_service.relay")
 
@@ -630,14 +636,21 @@ class RelayClient:
         return self
 
     # -- §17 key material ---------------------------------------------
-    def remember_code(self, code: str, *, client_token_hash: str | None = None) -> PairingEntry:
+    def remember_code(
+        self,
+        code: str,
+        *,
+        client_token_hash: str | None = None,
+        role: str = ROLE_MEMBER,
+    ) -> PairingEntry:
         """Persist `sha256(canonical code)` so later channels can derive the key.
 
         Returns the entry so a caller that has the only plaintext copy
         (`request_pair`) can answer with the code's `id` (= digest) and
         `created_at` without a second read. Only the digest is stored.
+        T1299: `role` is used when the code creates a new user (default member).
         """
-        return self.pairing.add(code, client_token_hash=client_token_hash)
+        return self.pairing.add(code, client_token_hash=client_token_hash, role=role)
 
     def code_digests(self) -> list[bytes]:
         return self.pairing.digests()
@@ -883,14 +896,19 @@ class RelayClient:
 
     # -- pairing ------------------------------------------------------
     async def request_pair(
-        self, ttl: float | None = None, *, single_use: bool = False
+        self, ttl: float | None = None, *, single_use: bool = False, admin: bool = False
     ) -> dict[str, Any]:
         """Mint a pairing code locally, register its hash with the relay (§16).
 
         `single_use=False` by default at this layer: one code onboards CLI + web +
         mobile (`nini pair` prints it once), which is how the three-end E2E works.
         The relay's own default stays `true` when the field is omitted.
+
+        T1299: `admin=True` creates the code's new guest user with
+        `role == "admin"` (the caller, `POST /api/relay/pair`, is already
+        gated on `is_super_admin`). The response carries the effective `role`.
         """
+        role = ROLE_ADMIN if admin else ROLE_MEMBER
         base = self.config.http_base
         if not self.enabled or base is None:
             raise RelayOffline("relay is not configured")
@@ -910,11 +928,12 @@ class RelayClient:
             self._pairing_post, f"{base}{PAIRING_REGISTER_PATH}", payload, self.timeout
         )
         if status in MISSING_ROUTES:
-            return await self._legacy_pair(base, ttl)
+            return await self._legacy_pair(base, ttl, role=role)
         if status != 200:
             message = body.get("message") if isinstance(body, dict) else None
             raise RelayError(message or f"relay refused pairing (status {status})", status=status)
-        entry = self.remember_code(code)
+        entry = self.remember_code(code, role=role)
+        effective_role = self._effective_pair_role(entry, role)
         return {
             # The **only** place the plaintext code ever appears (T799): it is
             # not stored, not logged and not published on the event stream.
@@ -934,9 +953,25 @@ class RelayClient:
             "relay_url": self.agent_url,
             "machine_id": self.config.machine_id,
             "single_use": single_use,
+            "role": effective_role,
         }
 
-    async def _legacy_pair(self, base: str, ttl: float | None) -> dict[str, Any]:
+    def _effective_pair_role(self, entry: PairingEntry, requested: str) -> str:
+        """The role the minted code actually carries; refuse a silent downgrade.
+
+        `PairingStore.add` never promotes an existing user when a colliding code
+        is re-added (T1299), so an `admin=True` request that landed on an
+        existing member code must fail instead of answering a member code as if
+        it were a super-admin one.
+        """
+        actual = self.pairing.role_for_code(entry.code_sha256)
+        if requested == ROLE_ADMIN and actual != ROLE_ADMIN:
+            raise RelayError("pairing code collides with an existing non-admin entry; retry")
+        return actual
+
+    async def _legacy_pair(
+        self, base: str, ttl: float | None, *, role: str = ROLE_MEMBER
+    ) -> dict[str, Any]:
         """v1.2 relay (no `/v1/pairing/register`): let it mint the 6-digit code."""
         payload: dict[str, Any] = {
             "machine": self.config.machine_id,
@@ -950,7 +985,8 @@ class RelayClient:
         if status != 200 or not isinstance(body, dict) or not body.get("code"):
             message = body.get("message") if isinstance(body, dict) else None
             raise RelayError(message or f"relay refused pairing (status {status})", status=status)
-        entry = self.remember_code(str(body["code"]))
+        entry = self.remember_code(str(body["code"]), role=role)
+        effective_role = self._effective_pair_role(entry, role)
         return {
             "code": str(body["code"]),
             # T872: same stable addressing key as the roster; `id` is the
@@ -961,6 +997,7 @@ class RelayClient:
             "expires_at": body.get("expires_at"),
             "relay_url": self.agent_url,
             "machine_id": self.config.machine_id,
+            "role": effective_role,
         }
 
     # -- key rotation --------------------------------------------------

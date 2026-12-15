@@ -838,6 +838,77 @@ def test_pair_relay_error_passthrough(respx_mock, tmp_path: Path) -> None:
     assert "relay exploded" in result.stdout + result.stderr
 
 
+def test_pair_default_sends_empty_body_and_member_code(respx_mock, tmp_path: Path) -> None:
+    """T1299: without `--admin` the request body stays `{}` — no new field."""
+    base = "https://svc.test"
+    route = respx_mock.post(f"{base}/api/relay/pair").mock(
+        return_value=httpx.Response(200, json={"code": "MEM12-34567", "role": "member"})
+    )
+    result = runner.invoke(app, ["pair"], env=env_for(tmp_path, base))
+    assert result.exit_code == 0, result.stdout + result.stderr
+    assert json.loads(route.calls[0].request.content) == {}
+    assert t("cli.pair.code", code="MEM12-34567") in result.stdout
+    assert t("cli.pair.adminHint") not in result.stdout
+
+
+def test_pair_admin_flag_sends_admin_true_and_prints_admin_badge(
+    respx_mock, tmp_path: Path
+) -> None:
+    base = "https://svc.test"
+    route = respx_mock.post(f"{base}/api/relay/pair").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "code": "ADM12-34567",
+                "role": "admin",
+                "expires_at": "2026-12-16T06:00:00.000Z",
+                "relay_url": "wss://relay.test/v1/agent",
+                "machine_id": "mac-1",
+            },
+        )
+    )
+    result = runner.invoke(app, ["pair", "--admin"], env=env_for(tmp_path, base))
+    assert result.exit_code == 0, result.stdout + result.stderr
+    assert json.loads(route.calls[0].request.content) == {"admin": True}
+    output = result.stdout + result.stderr
+    assert t("cli.pair.adminBadge", code="ADM12-34567") in output
+    assert t("cli.pair.adminHint") in output
+    assert "超管" in output or "super-admin" in output
+
+
+def test_pair_admin_flag_refuses_service_that_ignored_admin(respx_mock, tmp_path: Path) -> None:
+    """An older service ignores the extra field and returns a member code: never
+    print that as a super-admin code."""
+    base = "https://svc.test"
+    respx_mock.post(f"{base}/api/relay/pair").mock(
+        return_value=httpx.Response(200, json={"code": "MEM12-34567"})
+    )
+    result = runner.invoke(app, ["pair", "--admin"], env=env_for(tmp_path, base))
+    assert result.exit_code != 0
+    output = result.stdout + result.stderr
+    assert t("cli.pair.adminUnsupported") in output
+    assert "MEM12-34567" not in output
+
+
+def test_pair_admin_flag_refuses_legacy_pair_fallback(respx_mock, tmp_path: Path) -> None:
+    """The legacy `/api/pair` has no admin field: refuse instead of downgrading."""
+    base = "https://svc.test"
+    respx_mock.post(f"{base}/api/relay/pair").mock(
+        return_value=httpx.Response(404, json={"detail": "Not Found"})
+    )
+    legacy = respx_mock.post(f"{base}/api/pair").mock(
+        return_value=httpx.Response(200, json={"code": "123456", "expires_in": 300})
+    )
+    result = runner.invoke(
+        app, ["pair", "--admin", "--relay", "wss://relay.test"], env=env_for(tmp_path, base)
+    )
+    assert result.exit_code == 2
+    assert not legacy.called
+    output = result.stdout + result.stderr
+    assert t("cli.pair.adminLegacyUnsupported") in output
+    assert "123456" not in output
+
+
 # --------------------------------------------------------------------- doctor
 def test_doctor_all_green(respx_mock, tmp_path: Path) -> None:
     base = "https://svc.test"
