@@ -13,6 +13,7 @@ import { ProjectFilterSheet } from '../components/ProjectFilterSheet';
 import { Toast } from '../components/Toast';
 import type { SubagentChild, SubagentSummary } from '../sessions/subagents';
 import { projectById } from '../sessions/projects';
+import { canUseAgentFilter } from '../sessions/policy';
 import { t } from '../i18n';
 import { useStore } from '../store/StoreProvider';
 import { radius, spacing, mono, useThemedStyles, type Palette } from '../theme';
@@ -71,10 +72,10 @@ export function SessionsScreen({
     sessionLoadMoreError,
     sessionsHydrated,
     canCreateSession,
-    createBlockedReason,
     clearError,
     storeBusy,
     capabilities,
+    effective,
     agents,
     selectAgent,
     projects,
@@ -166,8 +167,12 @@ export function SessionsScreen({
   const empty = guestEmpty
     ? { title: t('mobile.visitor.empty.title'), body: t('mobile.visitor.empty.body') }
     : sessionEmptyCopy(writable);
+  // T1300: echo-only callers (effective without agents.use / agents.select)
+  // get no agent filter entry at all — neither the chip nor the sheet section.
+  const showAgentFilter = canUseAgentFilter(effective);
   // ADR-0006: the chip (and the sheet) exist only on a multi-agent daemon.
-  const multi = isMultiAgent(capabilities) && (agents?.items.length ?? 0) > 0;
+  const multi =
+    showAgentFilter && isMultiAgent(capabilities) && (agents?.items.length ?? 0) > 0;
   // The chip mirrors the **session-list scope** (`?agent=`), not a separate
   // "new session" pick: picking an agent here filters the list, exactly like the
   // desktop console and the iPad sidebar.
@@ -272,23 +277,27 @@ export function SessionsScreen({
               ) : null}
             </Pressable>
           ) : null}
-          <Pressable
-            onPress={onCreate}
-            disabled={!writable || !canCreateSession}
-            accessibilityRole="button"
-            accessibilityLabel={t('mobile.sessions.new')}
-            accessibilityHint={createBlockedReason ? t(createBlockedReason) : undefined}
-            accessibilityState={{ disabled: !writable || !canCreateSession }}
-            style={({ pressed }) => [
-              styles.newButton,
-              !writable || !canCreateSession ? styles.disabled : null,
-              pressed ? styles.toolButtonPressed : null,
-            ]}
-          >
-            <Text style={styles.newButtonText} numberOfLines={1}>
-              {t('mobile.sessions.new')}
-            </Text>
-          </Pressable>
+          {/* T1300: `sessions.create` deny hides the entry entirely (not a
+              disabled button); offline-with-permission keeps the old disabled
+              state. */}
+          {canCreateSession ? (
+            <Pressable
+              onPress={onCreate}
+              disabled={!writable}
+              accessibilityRole="button"
+              accessibilityLabel={t('mobile.sessions.new')}
+              accessibilityState={{ disabled: !writable }}
+              style={({ pressed }) => [
+                styles.newButton,
+                !writable ? styles.disabled : null,
+                pressed ? styles.toolButtonPressed : null,
+              ]}
+            >
+              <Text style={styles.newButtonText} numberOfLines={1}>
+                {t('mobile.sessions.new')}
+              </Text>
+            </Pressable>
+          ) : null}
         </View>
       </View>
 
@@ -380,7 +389,7 @@ export function SessionsScreen({
           projects={projects}
           selected={selectedProjectId}
           onSelect={(projectId) => void selectProject(projectId)}
-          agents={agents?.items ?? []}
+          agents={showAgentFilter ? (agents?.items ?? []) : []}
           selectedAgent={sessionAgentFilter}
           onSelectAgent={(agentId) => void selectSessionAgentFilter(agentId)}
           projectsApply={projectsApply}

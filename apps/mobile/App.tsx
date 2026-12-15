@@ -161,6 +161,7 @@ function Shell() {
     selectModel,
     canSwitchModel,
     createSession,
+    canCreateSession,
     capabilities,
     effective,
     agents,
@@ -638,12 +639,14 @@ function Shell() {
         return;
       }
       if (action === 'newSession') {
+        // T1300: no `sessions.create` ⇒ the shortcut is a no-op (the entries are hidden).
+        if (!canCreateSession) return;
         void newSession();
         return;
       }
       if (action === 'send' || action === 'stop') dispatchChatCommand(action);
     },
-    [newSession, paletteOpen],
+    [canCreateSession, newSession, paletteOpen],
   );
 
   const shortcuts = useHardwareShortcuts(onShortcut);
@@ -654,11 +657,16 @@ function Shell() {
     // memo must rebuild when the language flips.
     const tr = (key: string) => translate(MESSAGES, lang, key);
     return [
-      {
-        id: 'new',
-        label: tr('mobile.palette.action.new'),
-        hint: shortcutLabel('newSession', shortcuts.platform),
-      },
+      // T1300: `sessions.create` deny hides the palette row entirely.
+      ...(canCreateSession
+        ? [
+            {
+              id: 'new' as const,
+              label: tr('mobile.palette.action.new'),
+              hint: shortcutLabel('newSession', shortcuts.platform),
+            },
+          ]
+        : []),
       { id: 'sessions', label: tr('mobile.palette.action.sessions') },
       { id: 'files', label: tr('mobile.palette.action.files') },
       { id: 'terminal', label: tr('mobile.palette.action.terminal') },
@@ -687,7 +695,7 @@ function Shell() {
         hint: shortcutLabel('stop', shortcuts.platform),
       },
     ];
-  }, [shortcuts.platform, lang]);
+  }, [canCreateSession, shortcuts.platform, lang]);
 
   // T826 — resolve the landing once the guest's first page has landed.
   useEffect(() => {
@@ -811,7 +819,7 @@ function Shell() {
           onOpenSession={openSession}
           onOpenTool={openTool}
           onOpenModel={openModelSheet}
-          onOpenNewSession={newSession}
+          onOpenNewSession={canCreateSession ? newSession : undefined}
         />
       );
     }

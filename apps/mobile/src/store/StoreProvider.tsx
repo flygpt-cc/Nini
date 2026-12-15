@@ -148,6 +148,7 @@ import {
   canCreateSession as canCreateSessionNow,
   createBlockedReason as createBlockedReasonNow,
   canSelectProject as canSelectProjectNow,
+  canUseAgentFilter,
 } from '../sessions/policy';
 import { parseEffectivePolicy, type EffectivePolicy } from '../sessions/effective-policy';
 import { createJobsController, hasJobsCapability, type JobsController } from '../sessions/jobs';
@@ -697,7 +698,7 @@ export interface StoreValue {
    * carries an id it cannot resolve).
    */
   sessionAgentFilter: string | null;
-  /** The agent dropdown renders only when a catalogue exists. */
+  /** The agent filter renders only when a catalogue exists and the caller may use agents (T1300). */
   agentFilterVisible: boolean;
   /** Pick 所有 agent (`null`) or one agent: resets the list, one first page. */
   selectSessionAgentFilter(agentId: string | null): Promise<boolean>;
@@ -1971,6 +1972,10 @@ export function StoreProvider({ children }: PropsWithChildren) {
       // right default list filter: elsewhere `?agent=<core>` is a 404
       // (`unknown_agent`) and the list would open empty.
       const multi = isMultiAgent(capabilitiesRef.current);
+      // T1300: an echo-only caller (effective without agents.use / agents.select)
+      // has no agent filter entry and must not send `?agent=`; keep the stored
+      // preference for a later permission grant but normalize this state to null.
+      const permitted = canUseAgentFilter(effectiveRef.current);
       setAgents(catalogue);
       setAgentsError(undefined);
       // Keep the user's pick when it still exists; otherwise start on default.
@@ -1981,7 +1986,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
       );
       // The list filter lands on the built-in engine unless the pick is still
       // in the catalogue (「Nini 主引擎」, or 所有 agent without a core row).
-      const current = sessionAgentFilterRef.current;
+      const current = permitted ? sessionAgentFilterRef.current : null;
       const keepFilter = current && catalogue.items.some((item) => item.id === current);
       // T756: the filter is per machine, so a cold start restores **this**
       // machine's pick (`nini.agent.v1.<server_id>`) instead of always opening
@@ -1991,7 +1996,9 @@ export function StoreProvider({ children }: PropsWithChildren) {
       // the fallback. A null `current` is a fresh connection: only then may the
       // saved pick decide. A stale `current` (the catalogue changed under a live
       // filter) keeps today's rule — core, not the older saved value.
-      const saved = await readAgentPick(projectScopeStorage, serverIdRef.current);
+      const saved = permitted
+        ? await readAgentPick(projectScopeStorage, serverIdRef.current)
+        : { saved: false, agent: null };
       const restored = restoredAgentFilter(catalogue, saved);
       const validated = keepFilter
         ? current
@@ -1999,7 +2006,9 @@ export function StoreProvider({ children }: PropsWithChildren) {
           ? coreAgentId(catalogue)
           : restored
             ? restored.agent // a saved 所有 agent (`null`) is a real choice too
-            : coreAgentId(catalogue);
+            : permitted
+              ? coreAgentId(catalogue)
+              : null;
       // T840: 所有 agent on a single-profile daemon — the pre-catalogue wire. Only
       // a router may default the list to its built-in engine.
       const next = multi ? validated : null;
@@ -2628,7 +2637,9 @@ export function StoreProvider({ children }: PropsWithChildren) {
         // answered; they must go — but by filtering, not by clearing the whole
         // list (clearing is the 「内容 → 空 → 加载最新内容」 flash). Both
         // dispatches land in one render.
-        const agentFilter = sessionAgentFilterRef.current;
+        const agentFilter = canUseAgentFilter(effectiveRef.current)
+          ? sessionAgentFilterRef.current
+          : null;
         if (agentFilter) {
           dispatch({ type: 'sessions-agent-scope', agentId: agentFilter });
         }
@@ -2677,7 +2688,8 @@ export function StoreProvider({ children }: PropsWithChildren) {
       isCapable: () =>
         hasProjectsCapability(capabilitiesRef.current) &&
         canSelectProjectNow(capabilitiesRef.current, transportRef.current, effectiveRef.current),
-      agentId: () => sessionAgentFilterRef.current,
+      agentId: () =>
+        canUseAgentFilter(effectiveRef.current) ? sessionAgentFilterRef.current : null,
       // T756: which machine this pick belongs to. Read per call (a machine
       // switch reuses the same scope object) and `null` while unconnected —
       // a pick made then is kept in memory but written nowhere.
@@ -2754,6 +2766,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
   const selectSessionAgentFilter = useCallback(
     async (agentId: string | null) => {
       if (!apiRef.current || !canRequest()) return false;
+      if (!canUseAgentFilter(effectiveRef.current)) return false;
       const catalogue = agents;
       if (!catalogue) return false;
       const next = agentId && catalogue.items.some((item) => item.id === agentId) ? agentId : null;
@@ -4625,7 +4638,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
       agentsError,
       selectedAgent,
       sessionAgentFilter,
-      agentFilterVisible: agents !== null,
+      agentFilterVisible: agents !== null && canUseAgentFilter(effective),
       selectSessionAgentFilter,
       loadAgents,
       selectAgent,

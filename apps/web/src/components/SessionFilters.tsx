@@ -32,7 +32,7 @@ import { t } from '../lib/i18n';
 import { isMultiAgent } from '../lib/agents';
 import { canAddProject } from '../lib/projectAdd';
 import { canSelectProject, projectSwitcherModel } from '../lib/projects';
-import { agentFilterModel } from '../lib/sessionAgentFilter';
+import { agentFilterModel, canUseAgentFilter } from '../lib/sessionAgentFilter';
 import { useStore } from '../store/useStore';
 import { ProjectAddDialog } from './ProjectAddDialog';
 import { ProjectMenu } from './ProjectSwitcher';
@@ -143,9 +143,14 @@ export function SessionFilters() {
   // `agent-chip` on the Sessions toolbar that opens `ProjectFilterSheet`. Both
   // gate on `isMultiAgent(capabilities)` and read the same catalogue; do not
   // "fix" one end to look like the other.
-  const agentModel = isMultiAgent(server?.capabilities)
-    ? agentFilterModel(agents, agentFilter)
-    : null;
+  // T1300: an echo-only caller (effective without agents.use / agents.select)
+  // has no agent filter entry — the built-in-engine default would only empty
+  // the list against an agent they cannot use. Old daemons (no `effective`)
+  // keep the pre-T1300 multi-agent + catalogue behaviour.
+  const agentModel =
+    canUseAgentFilter(server?.effective) && isMultiAgent(server?.capabilities)
+      ? agentFilterModel(agents, agentFilter)
+      : null;
   if (!projectModel && !agentModel) return null;
 
   // The trigger names the scope (the count lives in the menu rows): the sidebar

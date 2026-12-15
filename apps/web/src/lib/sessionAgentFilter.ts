@@ -33,6 +33,7 @@
 
 import { t } from './i18n';
 import { ECHO_ENGINE, type AgentCatalogue } from './agents';
+import { agentFilterAllowed } from '../../../mobile/src/sessions/effective-policy';
 
 /** Where the agent pick survives a reload. */
 export const AGENT_FILTER_STORAGE_KEY = 'nini.web.agentFilter';
@@ -50,6 +51,17 @@ export const AGENT_FILTER_ALL = '*';
 
 /** `transport` of the daemon's own in-process runtime (ADR-0006 core profile). */
 export const CORE_TRANSPORT = 'core';
+
+/**
+ * T1300 — may this caller see the session-list agent filter? Thin wrapper over
+ * the shared rule (`apps/mobile/src/sessions/effective-policy.ts`): an
+ * `/api/info.effective` snapshot without `agents.use` / `agents.select` is an
+ * echo-only caller (hidden + no `?agent=`); an old daemon without `effective`
+ * keeps the pre-T1300 multi-agent + catalogue behaviour.
+ */
+export function canUseAgentFilter(effective?: unknown): boolean {
+  return agentFilterAllowed(effective);
+}
 
 /** `?agent=` value: a non-empty trimmed id, or `null` for 所有 agent. */
 export function agentQueryValue(agent: unknown): string | null {

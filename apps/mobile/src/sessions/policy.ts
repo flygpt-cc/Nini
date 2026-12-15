@@ -23,6 +23,8 @@
 
 import { t } from '../i18n';
 import {
+  AGENTS_SELECT_CAPABILITY,
+  AGENTS_USE_CAPABILITY,
   CREATE_CAPABILITY,
   EFFECTIVE_POLICY_SOURCES,
   GUEST_DEFAULT_ALLOW,
@@ -30,6 +32,7 @@ import {
   POLICY_SNAPSHOT_CAPABILITY,
   PROJECT_SELECT_CAPABILITY,
   PROJECTS_LIST_CAPABILITY,
+  agentFilterAllowed,
   capabilityAllowed as capabilityAllowedIn,
   effectiveCapabilitiesOf,
   effectiveSourceOf,
@@ -40,6 +43,8 @@ import {
 } from './effective-policy';
 
 export {
+  AGENTS_SELECT_CAPABILITY,
+  AGENTS_USE_CAPABILITY,
   CREATE_CAPABILITY,
   EFFECTIVE_POLICY_SOURCES,
   GUEST_DEFAULT_ALLOW,
@@ -87,6 +92,15 @@ export function canCreateSession(
   effective?: unknown,
 ): boolean {
   return capabilityAllowed(capabilities, transport, CREATE_CAPABILITY, effective);
+}
+
+/**
+ * T1300 — may this caller see the session-list agent filter? Shared with the
+ * web console through `effective-policy.ts#agentFilterAllowed` (effective
+ * without `agents.use` / `agents.select` ⇒ echo-only ⇒ hidden; legacy ⇒ true).
+ */
+export function canUseAgentFilter(effective?: unknown): boolean {
+  return agentFilterAllowed(effective);
 }
 
 /**

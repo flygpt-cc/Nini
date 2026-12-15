@@ -33,6 +33,9 @@ const { coreAgentId, parseAgents } = await import(
 const { createProjectScope, fetchSessionsPage, sessionsPath } = await import(
   pathToFileURL(path.join(srcDir, 'sessions', 'projects.ts')).href
 );
+const effectivePolicy = await import(
+  pathToFileURL(path.join(srcDir, 'sessions', 'effective-policy.ts')).href
+);
 
 /** The stock daemon: built-in `nini` (transport core) + one ACP agent. */
 const CATALOGUE = parseAgents({
@@ -205,4 +208,43 @@ test('T749 切到非 core agent：仍然清空 + 只发一页，且游标不带�
   assert.equal(requests.at(-1).before, 'cur:', 'the cursor came from the unscoped page');
   assert.equal(requests.at(-1).project, null);
   assert.equal(requests.at(-1).agent, 'opencode');
+});
+
+/* -------------------------------------------------------------------------- */
+/* 5. T1300 — echo-only effective hides the agent filter                      */
+/* -------------------------------------------------------------------------- */
+
+test('T1300: effective 无 agents.use/agents.select 时过滤入口隐藏；legacy 保持', async () => {
+  assert.equal(
+    typeof effectivePolicy.agentFilterAllowed,
+    'function',
+    'agentFilterAllowed 必须存在于共享判定模块',
+  );
+  const echoOnly = { capabilities: ['sessions.list', 'info.read'], source: 'default' };
+  const withUse = { capabilities: ['sessions.list', 'agents.use'], source: 'default' };
+  const withSelect = { capabilities: ['sessions.list', 'agents.select'], source: 'host' };
+  assert.equal(effectivePolicy.agentFilterAllowed(echoOnly), false);
+  assert.equal(effectivePolicy.agentFilterAllowed(withUse), true);
+  assert.equal(effectivePolicy.agentFilterAllowed(withSelect), true);
+  assert.equal(effectivePolicy.agentFilterAllowed(undefined), true);
+  assert.equal(effectivePolicy.agentFilterAllowed(null), true);
+  assert.equal(effectivePolicy.agentFilterAllowed({}), true);
+});
+
+test('T1300: echo-only 的列表作用域不带 agent 参数（即使有持久化 pick）', async () => {
+  const requests = [];
+  const echoOnly = { capabilities: ['sessions.list'], source: 'default' };
+  const deps = {
+    isCapable: () => false,
+    limit: 30,
+    loadPage: async (query) => {
+      requests.push({ ...query });
+      return { items: [], hasMore: false, nextBefore: null };
+    },
+    agentId: () => (effectivePolicy.agentFilterAllowed(echoOnly) ? 'nini' : null),
+  };
+  const scope = createProjectScope(deps);
+  await scope.start();
+  assert.equal(requests.at(-1).agent ?? null, null, '不发 ?agent=');
+  assert.equal(scope.agentId, null);
 });
