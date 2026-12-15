@@ -369,8 +369,33 @@ def _actor_can(request: Request, capability: str) -> bool:
     return policy.state(capability, (actor or {}).get("code_id")) == gp.ALLOW
 
 
-def _effective_policy(request: Request) -> dict[str, Any]:
-    """**This** caller's effective capability bits (contract §48, T834).
+#: Policy bits whose capability depends on a daemon feature (T865).
+#:
+#: `effective` answers "what can **this caller** actually use **here**, right
+#: now": policy allow AND this daemon serves the thing. Most policy bits are
+#: backed by routes the daemon always mounts (sessions, files, git, settings…)
+#: and need no entry. The conditional ones name the `/api/info.capabilities`
+#: feature bit their routes probe — the same predicate the route itself checks,
+#: not a second guess. A policy bit missing from this map is always served.
+EFFECTIVE_DAEMON_GATES: dict[str, str] = {
+    "pty.open": "pty",
+    "shell.jobs": "shell.background",
+    "projects.list": "projects.list",
+    "media.generate": "media.generate",
+    "questions.answer": "questions",
+    "agents.manage": "agents.manage",
+    "pairing.manage": "relay.pairings",
+    "restart": RESTART_CAPABILITY,
+    "insights.read": INSIGHTS_CONTEXT,
+    "imports.run": "import.opencode",
+    "workspaces.manage": "workspaces",
+    "mcp.manage": "mcp",
+    "guest.policy": "guest.policy",
+}
+
+
+def _effective_policy(request: Request, daemon_capabilities: list[str]) -> dict[str, Any]:
+    """**This** caller's effective capability bits (contract §48, T834/T865).
 
     `/api/info.capabilities` answers "what can this *daemon* serve" (a feature
     bit list, identical for every caller). It cannot answer "may **I** create a
@@ -380,21 +405,42 @@ def _effective_policy(request: Request) -> dict[str, Any]:
     carries (`rpc.handle_rpc` → `scope["state"]["actor"]`), plus the tier they
     came from.
 
-    The machine owner is never gated: `host` gets the whole matrix. A guest gets
-    the three-tier resolution (`code > user > default`), **allow-only** because
-    the gate refuses `ask` exactly like `deny` (`rpc._guest_gate`). Nothing here
-    names another pairing: the answer is bit names and one of four tier words.
+    T865: `effective` is `policy ∩ daemon_capabilities` — a bit appears only when
+    the policy allows it **and** this daemon really serves it (e.g. `pty.open`
+    needs the `pty` feature bit; `shell.jobs` needs `shell.background`). Policy
+    is one axis, capability is another, and a client should not have to intersect
+    them itself (that is how a host was told it could open a PTY on a daemon
+    that answers 501). `source` is unchanged.
+
+    The machine owner is not policy-gated, but the daemon-capability half still
+    applies: `host` gets the whole matrix **minus** bits this daemon cannot
+    serve. A guest gets the three-tier resolution (`code > user > default`),
+    **allow-only** because the gate refuses `ask` exactly like `deny`
+    (`rpc._guest_gate`). Nothing here names another pairing: the answer is bit
+    names and one of four tier words.
     """
+    served = set(daemon_capabilities)
     actor = _actor_of(request)
     if not gp.is_guest(actor):
-        return {"capabilities": list(gp.CAPABILITIES), "source": "host"}
+        capabilities = [
+            cap
+            for cap in gp.CAPABILITIES
+            if (gate := EFFECTIVE_DAEMON_GATES.get(cap)) is None or gate in served
+        ]
+        return {"capabilities": capabilities, "source": "host"}
     policy = getattr(request.app.state, "guest_policy", None)
     if policy is None:
         # No policy object at all: fail closed (the gate refuses everything
         # except what `info.read` already allowed us to answer with).
         return {"capabilities": [], "source": "default"}
     code_id = (actor or {}).get("code_id")
-    return policy.snapshot(code_id)
+    snapshot = policy.snapshot(code_id)
+    snapshot["capabilities"] = [
+        cap
+        for cap in snapshot["capabilities"]
+        if (gate := EFFECTIVE_DAEMON_GATES.get(cap)) is None or gate in served
+    ]
+    return snapshot
 
 
 def _invalid_agent(message: str) -> ApiError:
@@ -1683,7 +1729,7 @@ async def info(request: Request) -> dict[str, Any]:
         # daemon serves": a client prefers `effective` and falls back to the
         # contract defaults only when a daemon predates it. Never names another
         # pairing (bit names + one tier word, nothing else).
-        "effective": _effective_policy(request),
+        "effective": _effective_policy(request, capabilities),
     }
     if isinstance(agents_info, dict):
         payload["agents"] = agents_info

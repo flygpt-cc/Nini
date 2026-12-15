@@ -3541,15 +3541,29 @@ T802 / §43 定义了「访客能做什么」，但客户端拿不到**自己**�
 ```
 
 - `effective.capabilities`：**能力位名**（§43.3 的 36 位之一），按矩阵顺序，**只含
-  `allow`**。
+  `allow`**，且（T865）**只含本 daemon 真正支持的位** —— 定义是
+  **`policy ∩ daemon_capabilities`**（策略允许 且 本 daemon 支持），不是纯策略投影。
+  例如 daemon 没有 `pty` 功能位时 `pty.open` 不出现、没有 `shell.background` 时
+  `shell.jobs` 不出现。客户端**不再自己求交集**：`effective` 就是「我现在真的能用的位」。
 - `effective.source`：本次快照**由哪一档决定**：`host` / `code` / `user` / `default`。
+  语义不变（仍只描述策略档位）。
 - 两个键都是必须的；`effective` 本身在老 daemon 上**不存在**（见 48.4）。
 
 ### 48.2 口径（唯一实现：`guest_policy.GuestPolicy.effective_and_source` / `.snapshot`）
 
-1. **host = 全量**：机器主人不受策略门禁（`is_super_admin` 对非 guest 恒真），
-   `effective.capabilities` 就是 §43.3 的 36 位全给（含 `agents.tools`），`source = "host"`。
-   **授权默认值不影响 host**：`default` 档只描述访客。
+1. **host = 策略全量 ∩ daemon 能力**：机器主人不受策略门禁（`is_super_admin` 对非 guest
+   恒真），但 T865 的交集对 host 同样生效：`effective.capabilities` 是 §43.3 的 36 位
+   **减去本 daemon 不支持的功能位**（`source = "host"`）。**授权默认值不影响 host**：
+   `default` 档只描述访客。
+   **条件位 → daemon 功能位**（唯一映射表，`routes.EFFECTIVE_DAEMON_GATES`；未列出的策略位
+   由始终挂载的路由承载，恒为可服务）：
+   `pty.open→pty`、`shell.jobs→shell.background`、`projects.list→projects.list`、
+   `media.generate→media.generate`、`questions.answer→questions`、
+   `agents.manage→agents.manage`、`pairing.manage→relay.pairings`、
+   `restart→service.restart`、`insights.read→insights.context`、
+   `imports.run→import.opencode`、`workspaces.manage→workspaces`、
+   `mcp.manage→mcp`、`guest.policy→guest.policy`。功能位取自同一次 `/api/info` 的
+   `capabilities` 列表（同一判定，不另写一份探测）。
 2. **guest = 三档解析**（§43.9.2）：`code 覆盖 > 用户模板 > default`。
 3. **`ask` 不算可用**：`rpc._guest_gate` 对 `decision != allow` 一律 403，所以
    `ask` 与 `deny` 一样**不出现在** `effective.capabilities` 里（否则客户端会渲染一个
@@ -3599,9 +3613,9 @@ T802 / §43 定义了「访客能做什么」，但客户端拿不到**自己**�
 ### 48.5 自检（QA 可直接抄）
 
 ```bash
-# host：全量 + source=host
+# host：策略全量 ∩ 本 daemon 支持 + source=host
 curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:4096/api/info | jq '.effective'
-# → {"capabilities": [36 位], "source": "host"}
+# → {"capabilities": [策略全量减去本 daemon 不支持的功能位], "source": "host"}
 
 # 访客（经中继 /ws）：只回自己的位
 # → {"capabilities": ["sessions.list", ...], "source": "user"}
@@ -3609,7 +3623,10 @@ curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:4096/api/info | jq '.
 
 - 给码 X 开 `sessions.create` 后，X 的 `effective.capabilities` 含该位，别的码不含；
 - 改用户模板后**不重连**，下一次 `/api/info` 即反映；
-- 响应体 `grep` 不到任何 `code_id` / `label` / 其它 pairing 的 `id`。
+- 响应体 `grep` 不到任何 `code_id` / `label` / 其它 pairing 的 `id`；
+- （T865）daemon 没有 `pty` / `shell.background` 功能位时，`effective` 里也没有
+  `pty.open` / `shell.jobs`（与同一响应里的 `capabilities` 一致，不再是「capabilities 摘掉、
+  effective 还在」）。
 
 ## 49. 配对管理 API 与超级管理员闸门（`relay.pairings`，增量，向后兼容）
 
