@@ -1745,6 +1745,16 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '请填写 relay 地址，例如默认的 relay.flygpt.cc，或你的自托管地址',
     en: 'Enter a relay URL, for example the default relay.flygpt.cc or your self-hosted one',
   },
+  // T970 ⑤ — the old relay prefilled for "pair again with a new code" is
+  // labelled as last-used and can be cleared, so a moved relay cannot hide.
+  'mobile.connect.lastUsedRelay': {
+    zh: '上次使用的地址：{url}（若已更换 relay，请改成新地址）',
+    en: 'Last used address: {url} (change it if the relay moved)',
+  },
+  'mobile.connect.clearRelay': {
+    zh: '清空',
+    en: 'Clear',
+  },
   'connect.error.retry': {
     zh: '重试',
     en: 'Retry',

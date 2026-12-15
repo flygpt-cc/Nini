@@ -63,12 +63,15 @@ const { disconnectAlertButtons, disconnectCopy } = await import(
 );
 const {
   canReconnectWith,
+  clearNewCodeRelay,
   connectFieldsFrom,
+  lastUsedRelayLabel,
+  newCodeRelayPrefill,
   DEFAULT_BASE_URL,
   DEFAULT_RELAY_HOST,
   DEFAULT_RELAY_URL,
 } = await import(pathToFileURL(path.join(outDir, 'screens', 'connect-fields.js')).href);
-const { setLang } = await import(pathToFileURL(path.join(outDir, 'i18n.js')).href);
+const { MESSAGES, setLang, t } = await import(pathToFileURL(path.join(outDir, 'i18n.js')).href);
 
 const source = (relative) => readFileSync(path.join(appRoot, relative), 'utf8');
 
@@ -229,4 +232,51 @@ test('reconnect is offered for direct/relay only', () => {
   assert.equal(canReconnectWith({ mode: 'demo' }), false);
   assert.equal(canReconnectWith(null), false);
   assert.equal(canReconnectWith(undefined), false);
+});
+
+/* ---------------------------------------------------- T970 ⑤: relay prefill */
+
+test('T970: 新码表单把旧 relay 作为「上次使用的地址」标注，并允许一键清空', () => {
+  // The old relay is still prefilled (typing a new code on the same relay stays
+  // one tap), but it is explicitly labelled as last-used and can be cleared.
+  const prefilled = newCodeRelayPrefill('  wss://old-relay.example  ');
+  assert.deepEqual(prefilled, {
+    relayUrl: 'wss://old-relay.example',
+    lastUsedRelay: 'wss://old-relay.example',
+  });
+  // The label only says "last used" while the field still holds that address;
+  // once the user types the replacement it is no longer a claim about the form.
+  assert.equal(lastUsedRelayLabel('wss://old-relay.example', 'wss://old-relay.example'), 'wss://old-relay.example');
+  assert.equal(lastUsedRelayLabel('wss://new-relay.example', 'wss://old-relay.example'), null);
+  // Cleared by the one-tap clear: blank field, no phantom label.
+  assert.deepEqual(clearNewCodeRelay(), { relayUrl: '', lastUsedRelay: null });
+  // A row without a relay has nothing to prefill or label.
+  assert.deepEqual(newCodeRelayPrefill('   '), { relayUrl: '', lastUsedRelay: null });
+  assert.equal(lastUsedRelayLabel('', null), null);
+
+  // Copy exists in both languages and the English has no CJK.
+  for (const key of ['mobile.connect.lastUsedRelay', 'mobile.connect.clearRelay']) {
+    const entry = MESSAGES[key];
+    assert.ok(entry, `missing ${key}`);
+    assert.ok(entry.zh.trim().length > 0 && entry.en.trim().length > 0, `${key} copy`);
+    assert.doesNotMatch(entry.en, /[\u4e00-\u9fff]/, `${key}.en has CJK`);
+  }
+  setLang('zh');
+  assert.match(t('mobile.connect.lastUsedRelay', { url: 'wss://old.example' }), /上次使用/);
+  assert.match(t('mobile.connect.lastUsedRelay', { url: 'wss://old.example' }), /wss:\/\/old\.example/);
+  setLang('en');
+  assert.match(t('mobile.connect.lastUsedRelay', { url: 'wss://old.example' }), /last used/i);
+  setLang(null);
+
+  const screen = source('src/screens/ConnectScreen.tsx');
+  // `beginUpdate` (the "需要新码" entry) marks the prefilled relay as last-used.
+  assert.match(screen, /newCodeRelayPrefill\(pairing\.relayUrl\)/);
+  assert.match(screen, /lastUsedRelayLabel\(relayUrl, lastUsedRelay\)/);
+  assert.match(screen, /testID="connect-relay-last-used"/);
+  assert.match(screen, /mobile\.connect\.lastUsedRelay/);
+  assert.match(screen, /testID="connect-relay-clear"/);
+  assert.match(screen, /mobile\.connect\.clearRelay/);
+  assert.match(screen, /const cleared = clearNewCodeRelay\(\)/);
+  assert.match(screen, /setRelayUrl\(cleared\.relayUrl\)/);
+  assert.match(screen, /setLastUsedRelay\(cleared\.lastUsedRelay\)/);
 });
