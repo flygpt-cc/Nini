@@ -3910,6 +3910,25 @@ class RuntimeBase:
         """Pending cards of *session* (all sessions when omitted), oldest first."""
         return await self.store.list_questions(session=session_id, status="pending")
 
+    async def _announce_question_resolved(
+        self, session: str | None, payload: dict[str, Any]
+    ) -> None:
+        """Best-effort ``question.resolved`` publish (T931).
+
+        The conditional write is the single-shot authority (contract §40.3), not
+        the publish: a refused event write is logged and swallowed so the caller
+        still wakes the one waiter this card owns. A missed event is recoverable
+        from the row/list, a stranded tool call is stuck until the 1800 s timer.
+        """
+        try:
+            await self.bus.publish("question.resolved", session, payload)
+        except Exception:  # a failed announce must not strand the waiter
+            log.warning(
+                "could not publish question.resolved for %s",
+                payload.get("request_id"),
+                exc_info=True,
+            )
+
     async def resolve_question(
         self,
         request_id: str,
@@ -3970,9 +3989,10 @@ class RuntimeBase:
             # Announce first, then wake the waiter: the event is what every
             # other client renders, and the wake makes the model continue. The
             # waiter itself does NOT publish a user answer (only system ones),
-            # so this is the single resolution event for a submission.
-            await self.bus.publish(
-                "question.resolved",
+            # so this is the single resolution event for a submission. The
+            # publish is best-effort (T931): a failed announce is logged and
+            # must not skip the wake below.
+            await self._announce_question_resolved(
                 row.get("session"),
                 {
                     "request_id": request_id,
@@ -4038,8 +4058,10 @@ class RuntimeBase:
             resolved_at=iso_now(),
         )
         if changed:
-            await self.bus.publish(
-                "question.resolved",
+            # Best-effort announce, then wake the waiter (T931): the row is
+            # already the winner's, so a publish failure must not keep the tool
+            # parked until the 1800 s deadline.
+            await self._announce_question_resolved(
                 row.get("session"),
                 {
                     "request_id": request_id,
