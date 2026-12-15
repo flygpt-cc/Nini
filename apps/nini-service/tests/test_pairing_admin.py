@@ -251,6 +251,10 @@ def test_the_roster_orders_expiry_and_keeps_revoked_rows_last(app: Any, client: 
         "revoked_at",
         "user_id",
         "user_name",
+        # T908: non-sensitive corroboration for the revoke confirmation.
+        "connected",
+        "connections",
+        "last_active_at",
     }
     assert by_id[forever.id]["expires_at"] is None
     assert by_id[forever.id]["revoked_at"] is None
@@ -552,6 +556,7 @@ def test_every_relay_route_is_in_the_admin_gate_or_explicitly_not() -> None:
 
     concrete = {
         "pairing_id": "0" * 32,
+        "ch": "ch_000001",
     }
     seen: set[tuple[str, str]] = set()
     for route in router.routes:
@@ -569,8 +574,8 @@ def test_every_relay_route_is_in_the_admin_gate_or_explicitly_not() -> None:
             else:
                 assert is_admin_only(verb, sample), f"{verb} {path} escaped the gate"
 
-    # The five pairing endpoints the contract names must all be present, so the
-    # router cannot silently lose one and make this test vacuously pass.
+    # The pairing + channel endpoints the contract names must all be present,
+    # so the router cannot silently lose one and make this test vacuously pass.
     assert seen == {
         ("POST", "/api/relay/pair"),
         ("POST", "/api/relay/rotate-key"),
@@ -579,6 +584,9 @@ def test_every_relay_route_is_in_the_admin_gate_or_explicitly_not() -> None:
         ("PATCH", "/api/relay/pairings/" + "0" * 32),
         ("DELETE", "/api/relay/pairings/" + "0" * 32),
         ("POST", "/api/relay/pairings/revoke-all"),
+        # T1247 appendix-1: presence list + single-channel close.
+        ("GET", "/api/relay/channels"),
+        ("POST", "/api/relay/channels/ch_000001/close"),
     }, seen
 
     # Reverse direction: every rule in the gate table must name a route that is

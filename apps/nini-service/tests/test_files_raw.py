@@ -317,3 +317,52 @@ def test_nul_byte_in_path_is_400_bad_path(client: TestClient) -> None:
 def test_capability_bit_is_advertised(client: TestClient) -> None:
     capabilities = client.get("/api/info").json()["capabilities"]
     assert "files.raw" in capabilities
+
+
+def test_t827_unreadable_file_is_403_before_200(client: TestClient, workspace: Path) -> None:
+    """T827: `chmod 000` must answer 403 forbidden_path, never 200 + empty body."""
+    secret = workspace / "locked.png"
+    secret.write_bytes(PNG)
+    secret.chmod(0)
+    try:
+        response = client.get("/api/files/raw", params={"path": "locked.png"})
+        assert response.status_code == 403, response.text
+        assert response.json()["code"] == "forbidden_path"
+        head = client.head("/api/files/raw", params={"path": "locked.png"})
+        assert head.status_code == 403, "HEAD must agree with GET's status code"
+    finally:
+        secret.chmod(0o644)
+
+
+def test_t827_real_empty_file_still_returns_200(client: TestClient, workspace: Path) -> None:
+    """Anti-over-blocking: a genuinely 0-byte readable file is still 200 + length 0."""
+    empty = workspace / "empty.bin"
+    empty.write_bytes(b"")
+    response = client.get("/api/files/raw", params={"path": "empty.bin"})
+    assert response.status_code == 200, response.text
+    assert response.content == b""
+    assert response.headers["content-length"] == "0"
+
+
+def test_t827_zero_bytes_read_for_nonempty_stat_is_500(
+    client: TestClient, workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Defence: `st_size > 0` but the first read yields nothing -> 500, not 200."""
+    target = workspace / "ghost.png"
+    target.write_bytes(PNG)
+
+    import io
+    from pathlib import Path as _Path
+
+    real_open = _Path.open
+
+    def fake_open(self: _Path, *args: object, **kwargs: object):
+        if self == target:
+            return io.BytesIO(b"")
+        return real_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(_Path, "open", fake_open)
+    response = client.get("/api/files/raw", params={"path": "ghost.png"})
+    assert response.status_code == 500, response.text
+    assert response.json()["code"] == "file_unreadable"
+    monkeypatch.undo()

@@ -36,6 +36,7 @@ import os
 import secrets
 import socket
 import string
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -393,6 +394,25 @@ class RelayChannel:
         self._pushed: list[bytes] = []
         self.closed = False
         self.task: asyncio.Task[None] | None = None
+        # Appendix-1 (T805/T1247): channel listing needs non-sensitive presence
+        # (established / last activity). `code_id` is set after the sealed
+        # handshake identified the pairing; it is never sent on the wire.
+        now = time.time()
+        self.created_at = now
+        self.last_activity = now
+        self.code_id: str | None = None
+
+    def snapshot(self) -> dict[str, Any]:
+        """One channel's non-sensitive presence row for `/api/relay/channels`."""
+        now = time.time()
+        return {
+            "channel": self.ch,
+            "prefix": self.ch[:6],
+            "created_at": iso_utc(self.created_at),
+            "last_activity_at": iso_utc(self.last_activity),
+            "idle_ms": max(0, int((now - self.last_activity) * 1000)),
+            "closed": bool(self.closed),
+        }
 
     async def send_json(self, data: Any) -> None:
         await self.send_payload(json.dumps(data).encode())
@@ -402,6 +422,7 @@ class RelayChannel:
 
     async def send_payload(self, payload: bytes) -> None:
         """Raw payload bytes (the client base64-encodes them inside `frame`)."""
+        self.last_activity = time.time()
         await self.client.send_payload(self.ch, payload)
 
     async def next_payload(self) -> bytes:
@@ -430,6 +451,7 @@ class RelayChannel:
     # -- relay side ----------------------------------------------------
     def feed(self, payload: bytes) -> None:
         if not self.closed:
+            self.last_activity = time.time()
             self.queue.put_nowait(payload)
 
     def shutdown(self, reason: str = "") -> None:
@@ -479,6 +501,9 @@ class RelayClient:
         self.resume_grace = float(resume_grace)
         self.timeout = float(timeout)
         self.channels: dict[str, RelayChannel] = {}
+        # Per-`code_id` visit stats (in-memory; resets on restart). Counts and
+        # timestamps only — never a digest, device name or IP (T866/T908).
+        self._pairing_visits: dict[str, dict[str, Any]] = {}
         self._task: asyncio.Task[None] | None = None
         self._stop: asyncio.Event | None = None
         self._ready: asyncio.Event | None = None
@@ -535,6 +560,51 @@ class RelayClient:
             "source": self.config.source_label,
             "default_url": self.config.uses_default_url,
         }
+
+    def channels_snapshot(self) -> list[dict[str, Any]]:
+        """Open relay channels (non-sensitive presence; host/admin only route)."""
+        rows = [channel.snapshot() for channel in self.channels.values()]
+        rows.sort(key=lambda row: (row["created_at"] or "", row["channel"]))
+        return rows
+
+    def pairing_activity(self) -> dict[str, dict[str, Any]]:
+        """`code_id -> {connected, connections, last_active_at (epoch)}`."""
+        out: dict[str, dict[str, Any]] = {}
+        for code_id, stats in self._pairing_visits.items():
+            out[code_id] = {
+                "connected": 0,
+                "connections": int(stats.get("connections") or 0),
+                "last_active_at": stats.get("last_active_at"),
+            }
+        for channel in self.channels.values():
+            code_id = getattr(channel, "code_id", None)
+            if not code_id:
+                continue
+            entry = out.setdefault(
+                code_id, {"connected": 0, "connections": 0, "last_active_at": None}
+            )
+            entry["connected"] += 1
+            last = getattr(channel, "last_activity", None)
+            if last and (not entry["last_active_at"] or last > entry["last_active_at"]):
+                entry["last_active_at"] = last
+        return out
+
+    def _note_pairing_connect(self, channel: RelayChannel, code_id: str | None) -> None:
+        if not code_id:
+            return
+        channel.code_id = code_id
+        stats = self._pairing_visits.setdefault(code_id, {"connections": 0, "last_active_at": None})
+        stats["connections"] = int(stats.get("connections") or 0) + 1
+        stats["last_active_at"] = time.time()
+
+    def _note_pairing_close(self, channel: RelayChannel) -> None:
+        code_id = getattr(channel, "code_id", None)
+        if not code_id:
+            return
+        stats = self._pairing_visits.setdefault(code_id, {"connections": 0, "last_active_at": None})
+        last = getattr(channel, "last_activity", None)
+        if last and (not stats["last_active_at"] or last > stats["last_active_at"]):
+            stats["last_active_at"] = last
 
     def pairing_count(self) -> int:
         """Live codes for this machine (what `status.pairings` reports).
@@ -687,6 +757,7 @@ class RelayClient:
         log.info("relay channel %s opened", ch)
 
     async def _serve(self, channel: RelayChannel) -> None:
+        from nini_service.guest_policy import code_id_of
         from nini_service.ws import serve_stream
 
         socket: Any = channel
@@ -698,6 +769,8 @@ class RelayClient:
                     socket = await server_handshake(channel, self.code_digests())
                 except E2EFailed:
                     return
+            digest = getattr(socket, "pairing_digest", None)
+            self._note_pairing_connect(channel, code_id_of(digest))
             since = await self._resume_since(socket)
             await serve_stream(socket, self.app, since)
         except asyncio.CancelledError:
@@ -705,6 +778,7 @@ class RelayClient:
         except Exception:  # noqa: BLE001 - one bad client never kills the relay link
             log.warning("relay channel %s session failed", channel.ch, exc_info=True)
         finally:
+            self._note_pairing_close(channel)
             self.channels.pop(channel.ch, None)
             channel.shutdown()
 

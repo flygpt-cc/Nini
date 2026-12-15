@@ -2,7 +2,7 @@
   "$defs": {
     "FileNode": {
       "additionalProperties": true,
-      "description": "Entry of ``GET /api/files/tree``.",
+      "description": "Entry of ``GET /api/files/tree``.\n\nT911: a file whose ``stat()`` failed is **not** an empty file. ``size`` is\n``null`` (not the historical ``0``) and ``error`` says why (currently\n``\"unreadable\"``); a real 0-byte file keeps ``size: 0`` with no ``error``.",
       "properties": {
         "children": {
           "anyOf": [
@@ -18,6 +18,18 @@
           ],
           "default": null,
           "title": "Children"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Error"
         },
         "name": {
           "title": "Name",

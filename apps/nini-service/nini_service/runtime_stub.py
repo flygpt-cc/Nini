@@ -1372,7 +1372,9 @@ class MemoryRuntime:
         """
         request = self._questions.get(request_id)
         if request is None:
-            raise LookupError(f"unknown question {request_id}")
+            from nini_core.errors import QuestionNotFound
+
+            raise QuestionNotFound(request_id)
         if request.status != "pending":
             return self._question_state(request)
         if by not in {"cli", "web", "mobile"}:

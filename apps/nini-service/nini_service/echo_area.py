@@ -49,6 +49,7 @@ import inspect
 import json
 import logging
 import os
+import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
@@ -65,6 +66,10 @@ FILE_NAME = "echo-area.json"
 #: two guests with different locales cannot end up describing the same row by
 #: two different titles.
 ECHO_AREA_TITLE = "访客区"
+
+#: T848: a `state="creating"` marker/claim older than this (or whose pid is
+#: gone) is a crash leftover and may be taken over. A live claim is left alone.
+CLAIM_STALE_SECONDS = 10 * 60
 
 #: How many echo rows one duplicate-guard read looks at. An echo bucket has one
 #: seeded row in practice; the cap only exists so a pathological history cannot
@@ -99,9 +104,82 @@ def _claim(path: Path) -> bool:
         # into the final receipt. Only a hard crash can leave it behind — and
         # `_marker_state` then lets the next boot finish the job instead of
         # mistaking the claim for a seeded install.
-        json.dump({"seeded": True, "state": "creating"}, handle)
+        json.dump(
+            {
+                "seeded": True,
+                "state": "creating",
+                # T848: freshness says whether this claim's owner is still alive.
+                "pid": os.getpid(),
+                "started_at": time.time(),
+            },
+            handle,
+        )
         handle.write("\n")
     return True
+
+
+def _pid_alive(pid: object) -> bool:
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:  # exists, owned by someone else
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def _fresh_claim(data: Mapping[str, Any]) -> bool:
+    """`creating` with a live pid inside the staleness window (T848)."""
+    started = data.get("started_at")
+    if not isinstance(started, (int, float)) or isinstance(started, bool):
+        return False
+    age = time.time() - float(started)
+    if age < 0 or age > CLAIM_STALE_SECONDS:
+        return False
+    return _pid_alive(data.get("pid"))
+
+
+def _takeover_lock_path(path: Path) -> Path:
+    return path.with_name(path.name + ".lock")
+
+
+def _acquire_takeover_lock(path: Path) -> bool:
+    """Serialize finishing a crash-left `creating` claim (T848).
+
+    Two daemons booting against one home both see the stale claim; only the one
+    that creates the lock file exclusively may finish it. A lock left by a dead
+    or over-age owner is taken over the same way the claim itself is.
+    """
+    lock = _takeover_lock_path(path)
+    for _ in range(2):
+        try:
+            fd = os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            try:
+                existing = json.loads(lock.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                existing = {}
+            if isinstance(existing, dict) and _fresh_claim(existing):
+                return False
+            with contextlib.suppress(OSError):
+                lock.unlink()
+            continue
+        except OSError:
+            return False
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump({"pid": os.getpid(), "started_at": time.time()}, handle)
+            handle.write("\n")
+        return True
+    return False
+
+
+def _release_takeover_lock(path: Path) -> None:
+    with contextlib.suppress(OSError):
+        _takeover_lock_path(path).unlink()
 
 
 def _field(row: Any, name: str) -> Any:
@@ -198,7 +276,9 @@ class EchoAreaSeeder:
             log.warning("echo area marker %s is corrupt; treating it as seeded", self.path)
             return "done"
         if isinstance(data, dict) and data.get("state") == "creating":
-            return "creating"
+            # T848: a live claim is mid-seed in another process; a dead/old one
+            # (or the pre-T848 marker without pid/started_at) is crash residue.
+            return "creating_live" if _fresh_claim(data) else "creating"
         return "done"
 
     def seeded(self) -> bool:
@@ -223,6 +303,9 @@ class EchoAreaSeeder:
                 )
                 return None
             state = self._marker_state()
+            if state == "creating_live":
+                # Another process is inside the seed right now (T848).
+                return None
             found = await self._find_area()
             if found is not None:
                 # The marker went missing with an older home but the row is
@@ -230,9 +313,19 @@ class EchoAreaSeeder:
                 self._remember(found, adopted=True)
                 log.info("echo area already present (%s); recorded the marker", found)
                 return None
-            if state != "creating" and not _claim(self.path):
+            takeover = state == "creating"
+            if takeover and not _acquire_takeover_lock(self.path):
+                return None  # another daemon is finishing the stale claim
+            if not takeover and not _claim(self.path):
                 return None  # another process seeded while we read the list
             try:
+                if takeover:
+                    # Re-read inside the lock: the winner may have just finished.
+                    found = await self._find_area()
+                    if found is not None:
+                        self._remember(found, adopted=True)
+                        log.info("echo area already present (%s); recorded the marker", found)
+                        return None
                 session = await self._create()
             except BaseException:
                 # Never leave a marker behind for a row that does not exist:
@@ -240,6 +333,9 @@ class EchoAreaSeeder:
                 with contextlib.suppress(OSError):
                     self.path.unlink()
                 raise
+            finally:
+                if takeover:
+                    _release_takeover_lock(self.path)
             session_id = str(_field(session, "id") or "")
             self._remember(session_id, adopted=False)
             log.info("seeded the shared visitor area as session %s", session_id)

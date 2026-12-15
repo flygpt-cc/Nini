@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from typing import Any
 
 import httpx
 
@@ -182,3 +183,26 @@ def test_capability_follows_the_runtime(client, monkeypatch) -> None:
     monkeypatch.setattr(runtime, "resolve_question", None)
     capabilities = client.get("/api/info").json()["capabilities"]
     assert "questions" not in capabilities
+
+
+def test_a_plain_key_error_from_the_store_is_500_not_404(app: Any) -> None:
+    """T901: only `QuestionNotFound` means "no such card"; a storage bug is 500.
+
+    Before the fix the route caught `(LookupError, KeyError)`, so any accidental
+    `KeyError` inside the store was rewritten into `404 unknown_question` and
+    disappeared from triage.
+    """
+    from fastapi.testclient import TestClient
+
+    async def broken_resolve(request_id: str, answers: Any, by: str = "cli", **_: Any) -> Any:
+        raise KeyError("wrong dict key inside the store")
+
+    app.state.runtime.resolve_question = broken_resolve
+    with TestClient(app, raise_server_exceptions=False) as client:
+        client.headers["Authorization"] = f"Bearer {app.state.token}"
+        response = client.post(
+            "/api/questions/qst_whatever", json={"answers": [["a"]], "by": "cli"}
+        )
+    assert response.status_code == 500, response.status_code
+    # The internal error must not be rendered as the documented 404 code.
+    assert "unknown_question" not in response.text

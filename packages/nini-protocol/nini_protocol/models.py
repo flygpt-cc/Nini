@@ -732,13 +732,19 @@ class AnswerQuestionsInput(NiniModel):
 
 
 class FileNode(NiniModel):
-    """Entry of ``GET /api/files/tree``."""
+    """Entry of ``GET /api/files/tree``.
+
+    T911: a file whose ``stat()`` failed is **not** an empty file. ``size`` is
+    ``null`` (not the historical ``0``) and ``error`` says why (currently
+    ``"unreadable"``); a real 0-byte file keeps ``size: 0`` with no ``error``.
+    """
 
     name: str
     path: str
     type: FileNodeType
     size: int | None = None
     children: list[FileNode] | None = None
+    error: str | None = None
 
 
 class FileTree(NiniModel):

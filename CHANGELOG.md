@@ -4,6 +4,23 @@
 
 ### Upgrade notes
 
+- **Guest approvals: unknown ids answer `403 host_only_approval` (was `404`), and
+  an ask nobody can attribute is host-only (T1109/T1123).** A visitor posting to
+  `POST /api/permissions/{id}` for an id the daemon does not know now gets `403`
+  instead of `404` (deliberately fail-closed, and it does not leak whether the id
+  exists). Model-initiated asks are host-only whenever the ledger cannot name
+  their initiator — including the window right after a daemon restart. The
+  refusal's `reason` is now `host_only_guest` for a visitor's own turn and
+  `host_only_unattributed` for "ledger unread / unattributed / unknown id";
+  clients should keep branching on `code: "host_only_approval"`. Host-only
+  queue approvals (T804) keep `reason: "host_only"`.
+- **`e2e=off` guest code policies are stored but never applied (T965).** With
+  sealed pairing off there is no pairing digest, so visitors are anonymous
+  (`code_id: null`) and only the default tier is consulted. `PUT
+  /api/policy/guest/<code_id>` still succeeds (so you can pre-configure), but
+  its response now says `applies: false, reason: "e2e_off"`, and
+  `GET /api/policy/guest` carries `policy_applies: {code_overrides, reason}`.
+
 - **Existing guests may need `agents.tools` after this upgrade (T1218).** Since
   T1141 a prompt on a session that can run host tools (built-in Nini, any
   configured agent; `echo` is exempt) needs the `agents.tools` capability, which
@@ -27,6 +44,39 @@
   `[[runtime.agents]]` `command` list for now.
 
 ### Fixed
+
+- **Guest management gaps closed at the service layer (T1247 appendix / T905 /
+  T908).** `GET /api/relay/channels` now lists open relay channels (opaque id,
+  display prefix, established time, last activity and idle time; host or admin
+  role only) and `POST /api/relay/channels/{ch}/close` disconnects exactly one
+  device by telling the relay to close that channel, leaving other devices
+  alone (idempotent `200 {closed:false}` when it is already gone). Pairing rows
+  in `GET /api/relay/pairings` gain non-sensitive corroboration for the revoke
+  confirmation (`connected`, `connections`, `last_active_at`; in-memory since
+  daemon start; plaintext `e2e=off` channels are not attributable). Every
+  successful policy change (`PUT /api/policy/guest`, `PUT
+  /api/policy/guest/{code_id}`) appends a `guest.policy.updated` audit row
+  (who / action / target / before / after / at), readable host-only at
+  `GET /api/policy/guest/audit`.
+
+- **The built-in `ffmpeg-video` generator now composes storyboard panels (T885).**
+  `POST /api/media/jobs {kind:"video", inputs:[...], params:{duration}}` builds a
+  real slideshow from the panel images: one `-loop 1 -t <d> -i <panel>` input per
+  panel (per-panel seconds from `params.durations` or the media-plan prompt lines
+  `1. assets/panel-01.png —— 2s`, else an equal split of the total duration),
+  `concat` with hard cuts, scaled/padded to `params.size`, h264/yuv420p, one
+  mp4. An optional subtitle file (`params.subtitle` or `字幕烧入：<path>`) is
+  muxed as a `mov_text` soft-subtitle track. Without `inputs` the generator still
+  draws its synthetic test pattern. `params.duration` now accepts fractional
+  seconds (media-plan sends e.g. `6.5`).
+
+- **`client_request_id` now survives the 24 h idempotency ledger (T1233).** The
+  key that produced a user message is persisted on the message row itself
+  (`messages.client_request_id`, schema v19; existing rows are backfilled from
+  `prompt_keys` on open). After the ledger expires or the daemon restarts, the
+  snapshot and message history still carry the original `client_request_id`, so
+  a client can still reconcile an optimistic row by key instead of falling back
+  to the text/time heuristic. Unkeyed and assistant rows still omit the field.
 
 - **a reply made in opencode's own TUI closes the Nini approval card**: the
   OpenCode HTTP adapter now consumes `permission.replied` from the shared

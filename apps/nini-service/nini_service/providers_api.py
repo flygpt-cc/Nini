@@ -26,6 +26,7 @@ from nini_core import providers as catalog
 from pydantic import BaseModel, Field
 
 from nini_service.errors import ApiError
+from nini_service.models import mask_model_pair
 
 log = logging.getLogger("nini_service.providers_api")
 
@@ -238,11 +239,14 @@ async def set_default(request: Request, body: SelectModelIn) -> dict[str, Any]:
     if not info:
         info = _runtime_info(request)
 
+    model, model_source = mask_model_pair(
+        info.get("model") or model_id, info.get("model_source", "file")
+    )
     return {
         "ok": True,
         "default": config.default,
-        "model": info.get("model") or model_id,
-        "model_source": info.get("model_source", "file"),
+        "model": model,
+        "model_source": model_source,
         "provider_id": info.get("provider_id") or provider_id,
     }
 
@@ -554,12 +558,16 @@ async def delete_provider(request: Request, provider_id: str) -> dict[str, Any]:
         _reset_runtime(request)
     info = _runtime_info(request)
     log.info("provider %s deleted%s", provider_id, " (was default)" if was_default else "")
+    # T855: deleting the default drops the runtime back to the reserved demo
+    # engine (`echo`), which `_runtime_info` reports by name. Mask it through the
+    # same shared function `/api/info` and `/api/agents` use — never a copy.
+    model, model_source = mask_model_pair(info.get("model"), info.get("model_source"))
     return {
         "ok": True,
         "deleted": provider_id,
         "default": config.default,
-        "model": info.get("model"),
-        "model_source": info.get("model_source"),
+        "model": model,
+        "model_source": model_source,
     }
 
 

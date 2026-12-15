@@ -462,3 +462,44 @@ async def test_switching_the_area_to_nini_really_calls_the_model(
         assert row["project_id"] == ECHO_PROJECT_ID, "still the shared bucket"
         guest = SessionScope(app.state, GUEST_A)
         assert await guest.may_see(area_id) is True
+
+
+async def test_t848_a_stale_claim_with_two_concurrent_seeders_inserts_one_row(
+    workspace: Path, tmp_path: Path
+) -> None:
+    """T848: crash-left `creating` + two concurrent ensure() -> exactly one row.
+
+    The stale claim may be taken over by exactly one seeder (exclusive lock);
+    the other must not insert a second echo row.
+    """
+    home = tmp_path / "home"
+    home.mkdir(parents=True)
+    marker_path(home).write_text(
+        json.dumps({"seeded": True, "state": "creating"}), encoding="utf-8"
+    )
+    runtime = core_runtime(home, workspace)
+    # Slow down the actual insert so both seeders overlap in the window.
+    # `functools.wraps` keeps the original signature so `echo_host()` still sees
+    # `agent` + `project_marker`.
+    import functools
+
+    original = runtime.create_session
+
+    @functools.wraps(original)
+    async def slow_create(*args: Any, **kwargs: Any) -> Any:
+        await asyncio.sleep(0.05)
+        return await original(*args, **kwargs)
+
+    runtime.create_session = slow_create
+    from nini_service.echo_area import EchoAreaSeeder
+
+    seeder_a = EchoAreaSeeder(runtime, home, relay_enabled=lambda: True)
+    seeder_b = EchoAreaSeeder(runtime, home, relay_enabled=lambda: True)
+    await runtime.start()
+    try:
+        await asyncio.gather(seeder_a.ensure(), seeder_b.ensure())
+        rows = await echo_rows(runtime)
+        assert len(rows) == 1, rows
+        assert seeder_a.seeded() or seeder_b.seeded()
+    finally:
+        await runtime.stop()

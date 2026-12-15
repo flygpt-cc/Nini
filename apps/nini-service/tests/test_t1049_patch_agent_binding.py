@@ -314,7 +314,14 @@ def test_router_without_a_core_profile_does_not_absorb_nini(tmp_path: Path) -> N
 
     Before the fix the row came back `200` with ``engine="nini"`` — a session the
     daemon had just written onto an engine that has no store here.
+
+    T1090 — `# defensive`: the real `AgentRouter` has **no** `bind_session_agent`;
+    only core / the stub / this test double do. Routing shape + binder + no core
+    profile is therefore not reachable from a shipped configuration today; the
+    check is an ordering defence, kept so a future router that proxies core keeps
+    the same verdict. (See contract §51.2.)
     """
+    # defensive (T1090)
     app, runtime = _router_app(tmp_path)
     with TestClient(app) as client:
         client.headers["Authorization"] = f"Bearer {app.state.token}"

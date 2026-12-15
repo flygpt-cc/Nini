@@ -1613,7 +1613,8 @@ class Agent:
         key must point at the same id the steer row gets. Omitted → a fresh id.
         """
 
-        del client_request_id  # reserved: runtime.prompt owns the prompt key
+        # T1233: the key is persisted beside the user row (the store's
+        # prompt-key claim still stays runtime.prompt's job).
         if not isinstance(text, str) or (not text.strip() and not attachments):
             raise AgentFailure("prompt text must not be empty", code="bad_request")
         if await self.store.get_session(session_id) is None:
@@ -1623,7 +1624,12 @@ class Agent:
         task = self.current_turn_task(session_id)
         if task is None or task.done():
             await self._insert_user_message(
-                session_id, text, normalized_attachments, message_id, author=author
+                session_id,
+                text,
+                normalized_attachments,
+                message_id,
+                author=author,
+                client_request_id=client_request_id,
             )
             self.start(session_id, message_id=message_id)
             return {"message_id": message_id, "delivered": "turn", "turn_id": message_id}
@@ -1649,6 +1655,7 @@ class Agent:
                 "steer_state": "pending",
             },
             author=author,
+            client_request_id=client_request_id,
         )
         item: dict[str, Any] = {
             "id": message_id,
@@ -1909,6 +1916,7 @@ class Agent:
         *,
         extra_data: dict[str, Any] | None = None,
         author: dict[str, Any] | None = None,
+        client_request_id: str | None = None,
     ) -> dict[str, Any]:
         """Persist one user message + its parts and publish ``message.created``.
 
@@ -1926,6 +1934,9 @@ class Agent:
             "data": {"attachments": attachments, **(extra_data or {})},
             "created_at": iso_now(),
         }
+        if client_request_id:
+            # T1233: the key is stored on the row, not only in the TTL ledger.
+            message["client_request_id"] = client_request_id
         await self.store.insert_message(message)
         # T816: identity beside the row, never inside it (the transcript reads
         # the row; the event carries the author for the UI). See `authors`.

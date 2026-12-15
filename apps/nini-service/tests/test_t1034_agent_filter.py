@@ -32,6 +32,7 @@ import json
 import sys
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
@@ -414,3 +415,74 @@ def test_the_echo_bucket_belongs_to_no_agent() -> None:
 
 
 pytestmark = pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+
+
+# --------------------------------------------------------------- T1106: core id
+
+
+class _CoreProfileRegistry:
+    """A router whose core profile is configured under a non-default id."""
+
+    workspace = "."
+
+    def __init__(self, core_id: str) -> None:
+        self._core_id = core_id
+
+    def describe(self) -> dict[str, Any]:
+        return {
+            "default": self._core_id,
+            "items": [
+                {
+                    "id": self._core_id,
+                    "name": "Nini",
+                    "transport": "core",
+                    "builtin": True,
+                    "default": True,
+                }
+            ],
+        }
+
+    def core_spec(self) -> Any:
+        from types import SimpleNamespace
+
+        return SimpleNamespace(id=self._core_id, transport="core")
+
+    def default_spec(self) -> Any:
+        from types import SimpleNamespace
+
+        return SimpleNamespace(id=self._core_id)
+
+    def running(self) -> list[str]:
+        return [self._core_id]
+
+    def runtime(self, agent_id: str) -> Any:
+        raise KeyError(agent_id)
+
+    def release(self, agent_id: str) -> None:
+        return None
+
+
+def test_a_core_profile_with_another_id_is_listed_and_bindable(tmp_path: Path) -> None:
+    """T1106: the directory must not offer a hard-coded `nini` row.
+
+    `[runtime.agents] id = "core" transport = "core"` is a legal layout; before
+    the fix `_ensure_builtin_agent` inserted a `nini` row that no write could
+    bind to (`422 agent_not_available`). The built-in row now names
+    `core_spec().id`, and every listed id is accepted by `POST`.
+    """
+    from nini_service.runtime_stub import MemoryRuntime
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir(parents=True, exist_ok=True)
+    runtime = MemoryRuntime(workspace=workspace)
+    runtime.registry = _CoreProfileRegistry("core")  # type: ignore[attr-defined]
+    home = _home(tmp_path, "")
+    app = create_app(settings=_settings(tmp_path, home), runtime=runtime)
+    with TestClient(app) as client:
+        client.headers["Authorization"] = f"Bearer {app.state.token}"
+        listed = _directory(client)
+        assert listed == ["core"], listed
+        assert "nini" not in listed
+        for agent_id in listed:
+            created = client.post("/api/sessions", json={"agent": agent_id, "title": "t1106"})
+            assert created.status_code == 201, (agent_id, created.text)

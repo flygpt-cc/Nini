@@ -39,6 +39,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import math
 import os
 import re
 import shutil
@@ -135,9 +136,10 @@ def default_generators() -> list[dict[str, Any]]:
     * `arkcli` (image) — a billed external call. It is usable only with a
       credential *and* a configured image resource; the probe says so.
     * `say` (audio) — local speech synthesis, no network, no credential.
-    * `ffmpeg` (video) — a real, playable mp4, but a **synthetic** picture: this
-      generator does not read `prompt` (there is no local video model on this
-      machine). The `label` says so instead of pretending.
+    * `ffmpeg` (video) — a real, playable mp4. With `inputs` (the generated
+      storyboard panels) it composes them into one video (`compose: slideshow`,
+      per-panel durations + optional subtitle track — T885); without inputs it
+      still draws a synthetic test pattern, named honestly in `label`.
     * `music` — not installed here. `enabled:false` with a reason, so the client
       renders 「需要配置音乐生成器」 instead of an entry that can only fail.
     """
@@ -186,12 +188,17 @@ def default_generators() -> list[dict[str, Any]]:
         {
             "id": "ffmpeg-video",
             "kind": "video",
-            "label": "ffmpeg（合成视频，测试图案）",
+            "label": "ffmpeg（分镜合成 / 测试图案）",
             "enabled": True,
             "requires": ["ffmpeg", "ffprobe"],
             "out_mode": "file",
             "output_ext": ".mp4",
             "timeout": 900,
+            # T885: `inputs` are the storyboard images (in order). With inputs
+            # the runner builds a `-loop 1 -t D -i panel` + `concat` filtergraph
+            # in argv form; without inputs the `argv_template` test pattern runs.
+            "accepts_inputs": True,
+            "compose": "slideshow",
             "argv_template": [
                 "ffmpeg",
                 "-y",
@@ -691,17 +698,18 @@ class MediaManager:
         generator = self._generator(kind)
         resolved_inputs: list[str] = []
         if inputs:
-            # Accepted for forward compatibility with `MediaJobSpec.inputs`
-            # (packages/nini-creative): every path must be readable inside the
-            # same root set, and each is appended as its own argv element — a
-            # generator that declares `accepts_inputs` (none of the built-ins
-            # does: none of them consumes panel files yet).
+            # `MediaJobSpec.inputs` (packages/nini-creative): every path must be
+            # readable inside the same root set. A generator that does not
+            # declare `accepts_inputs` still gets the list recorded; the video
+            # slideshow (`compose: slideshow`, T885) consumes panel files.
             if not isinstance(inputs, list):
                 raise bad_request("inputs must be an array", code="invalid_inputs")
             for item in inputs:
                 if not isinstance(item, str) or not item:
                     raise bad_request("inputs must be strings", code="invalid_inputs")
                 resolved_inputs.append(str(await self._resolve_input(clean_work, item)))
+        if generator.get("compose") == "slideshow" and resolved_inputs:
+            await self._prepare_slideshow(clean_work, clean_params, prompt, resolved_inputs)
         job = MediaJob(
             id=f"mj_{uuid.uuid4().hex[:16]}",
             kind=kind,
@@ -760,6 +768,54 @@ class MediaManager:
                 403, "path_escape", f"input {item!r} 不在工作区或已登记的项目目录内"
             ) from None
 
+    async def _prepare_slideshow(
+        self,
+        work: str | None,
+        params: dict[str, Any],
+        prompt: str,
+        inputs: list[str],
+    ) -> None:
+        """Resolve per-panel durations + optional subtitle for the video composer.
+
+        T885: `inputs` alone carries no durations on the wire (T795 sends the
+        plan's `panel-NN.png` list + total `params.duration`, and lists each
+        panel's duration in the prompt line `1. assets/panel-01.png —— 2s`).
+        Resolution order: explicit `params.durations` → prompt lines matching
+        the inputs → equal split of the total `params.duration`. Subtitle:
+        explicit `params.subtitle` → prompt line `字幕烧入：<path>`.
+        """
+        explicit = params.get("durations")
+        durations: list[float] | None = None
+        if isinstance(explicit, list):
+            durations = [float(value) for value in explicit]
+            if len(durations) != len(inputs):
+                raise bad_request(
+                    "params.durations must have one entry per input panel",
+                    code="invalid_inputs",
+                )
+        if durations is None:
+            durations = _durations_from_prompt(prompt, inputs)
+        if durations is None:
+            total = float(params["duration"])
+            durations = [total / len(inputs)] * len(inputs)
+        if any(not math.isfinite(d) or d <= 0 for d in durations):
+            raise bad_request("panel durations must be positive seconds", code="invalid_inputs")
+        params["durations"] = durations
+        params["total_duration"] = sum(durations)
+
+        subtitle = params.get("subtitle")
+        if not isinstance(subtitle, str) or not subtitle.strip():
+            subtitle = _subtitle_from_prompt(prompt)
+        if isinstance(subtitle, str) and subtitle.strip():
+            resolved = await self._resolve_input(work, subtitle.strip())
+            if not resolved.is_file():
+                raise bad_request(
+                    f"subtitle file {subtitle!r} does not exist", code="invalid_inputs"
+                )
+            params["subtitle"] = str(resolved)
+        else:
+            params["subtitle"] = None
+
     async def _root_set(self) -> RootSet:
         if self._roots is None:
             return RootSet(self.workspace)
@@ -771,10 +827,15 @@ class MediaManager:
         duration = params.get("duration", DEFAULT_DURATION)
         if duration is None:
             duration = DEFAULT_DURATION
-        if isinstance(duration, bool) or not isinstance(duration, int):
-            raise bad_request("params.duration must be an integer (seconds)", code="invalid_params")
-        if not 1 <= duration <= 3600:
-            raise bad_request("params.duration must be between 1 and 3600", code="invalid_params")
+        if isinstance(duration, bool) or not isinstance(duration, (int, float)):
+            raise bad_request("params.duration must be a number (seconds)", code="invalid_params")
+        if not math.isfinite(float(duration)) or not 0 < float(duration) <= 3600:
+            raise bad_request(
+                "params.duration must be greater than 0 and at most 3600",
+                code="invalid_params",
+            )
+        if isinstance(duration, float) and duration.is_integer():
+            duration = int(duration)
         size = params.get("size", DEFAULT_SIZE)
         if size is None:
             size = DEFAULT_SIZE
@@ -785,7 +846,33 @@ class MediaManager:
             seed = DEFAULT_SEED
         if isinstance(seed, bool) or not isinstance(seed, int):
             raise bad_request("params.seed must be an integer", code="invalid_params")
-        return {"duration": duration, "size": size, "seed": seed}
+        clean: dict[str, Any] = {"duration": duration, "size": size, "seed": seed}
+        if kind == "video":
+            durations = params.get("durations")
+            if durations is not None:
+                if not isinstance(durations, list) or not durations:
+                    raise bad_request(
+                        "params.durations must be a non-empty number array",
+                        code="invalid_params",
+                    )
+                for value in durations:
+                    if (
+                        isinstance(value, bool)
+                        or not isinstance(value, (int, float))
+                        or not math.isfinite(float(value))
+                        or float(value) <= 0
+                    ):
+                        raise bad_request(
+                            "params.durations must be positive seconds",
+                            code="invalid_params",
+                        )
+                clean["durations"] = [float(value) for value in durations]
+            subtitle = params.get("subtitle")
+            if subtitle is not None and (not isinstance(subtitle, str) or not subtitle.strip()):
+                raise bad_request("params.subtitle must be a non-empty path", code="invalid_params")
+            if isinstance(subtitle, str):
+                clean["subtitle"] = subtitle
+        return clean
 
     # ------------------------------------------------------------- scheduler
     def _kick(self) -> None:
@@ -880,10 +967,13 @@ class MediaManager:
             target_arg = str(staging)
         try:
             out.parent.mkdir(parents=True, exist_ok=True)
-            argv = _render_argv(generator["argv_template"], job, target_arg)
-            if generator.get("accepts_inputs") and job.inputs:
-                # Each input path is its own argv element (never joined).
-                argv = [*argv, *job.inputs]
+            if generator.get("compose") == "slideshow" and job.inputs:
+                argv = _slideshow_argv(job, target_arg)
+            else:
+                argv = _render_argv(generator["argv_template"], job, target_arg)
+                if generator.get("accepts_inputs") and job.inputs:
+                    # Each input path is its own argv element (never joined).
+                    argv = [*argv, *job.inputs]
             timeout = float(generator.get("timeout") or DEFAULT_TIMEOUT.get(job.kind, 300.0))
             env = {**os.environ, "TERM": "dumb", "NO_COLOR": "1"}
             try:
@@ -1109,6 +1199,106 @@ def _default_ext(kind: str) -> str:
         "video": ".mp4",
         "music": ".m4a",
     }.get(kind, ".bin")
+
+
+_PANEL_LINE_RE = re.compile(
+    r"^\s*\d+\.\s+(?P<path>.+?)\s+——\s+(?P<seconds>[0-9]+(?:\.[0-9]+)?)s\s*$"
+)
+_SUBTITLE_LINE_RE = re.compile(r"字幕烧入[：:]\s*(?P<path>.+?)\s*$")
+
+
+def _durations_from_prompt(prompt: str, inputs: list[str]) -> list[float] | None:
+    """Per-panel seconds from T795's prompt lines (`1. assets/panel-01.png —— 2s`)."""
+    by_path: dict[str, float] = {}
+    for line in prompt.splitlines():
+        match = _PANEL_LINE_RE.match(line)
+        if match:
+            by_path[match.group("path").strip()] = float(match.group("seconds"))
+    if not by_path:
+        return None
+    durations: list[float] = []
+    for path in inputs:
+        name = Path(path).name
+        seconds = by_path.get(path)
+        if seconds is None:
+            seconds = next(
+                (value for key, value in by_path.items() if Path(key).name == name), None
+            )
+        if seconds is None:
+            return None
+        durations.append(seconds)
+    return durations
+
+
+def _subtitle_from_prompt(prompt: str) -> str | None:
+    for line in reversed(prompt.splitlines()):
+        match = _SUBTITLE_LINE_RE.search(line)
+        if match:
+            return match.group("path").strip()
+    return None
+
+
+def _slideshow_argv(job: MediaJob, out_arg: str) -> list[str]:
+    """Build the ffmpeg slideshow argv (T885): one input per panel, hard cuts.
+
+    Still an argv array (``create_subprocess_exec``), never a shell: every path
+    is its own element. Per-panel `-loop 1 -framerate 30 -t <d> -i <image>`
+    inputs feed a `concat=n=N:v=1:a=0` filtergraph scaled/padded to `params.size`.
+    A subtitle file (optional) is muxed as a `mov_text` soft-subtitle track —
+    this ffmpeg build has no libass `subtitles` filter. Duration bounds: `-t
+    <sum>` so the container matches the sum of the panels.
+    """
+    width_text, height_text = str(job.params["size"]).lower().split("x", 1)
+    width = int(width_text) // 2 * 2
+    height = int(height_text) // 2 * 2
+    durations = list(job.params["durations"])
+    total = float(job.params.get("total_duration") or sum(durations))
+    subtitle = job.params.get("subtitle")
+    argv: list[str] = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error"]
+    for image, seconds in zip(job.inputs, durations, strict=True):
+        argv.extend(
+            [
+                "-loop",
+                "1",
+                "-framerate",
+                "30",
+                "-t",
+                f"{seconds:g}",
+                "-i",
+                image,
+            ]
+        )
+    if subtitle:
+        argv.extend(["-i", str(subtitle)])
+    chains: list[str] = []
+    labels: list[str] = []
+    for index, seconds in enumerate(durations):
+        chains.append(
+            f"[{index}:v]scale={width}:{height}:force_original_aspect_ratio=decrease,"
+            f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,"
+            f"trim=duration={seconds:g},setpts=PTS-STARTPTS[v{index}]"
+        )
+        labels.append(f"[v{index}]")
+    chains.append(f"{''.join(labels)}concat=n={len(labels)}:v=1:a=0[outv]")
+    argv.extend(["-filter_complex", ";".join(chains), "-map", "[outv]"])
+    if subtitle:
+        argv.extend(["-map", f"{len(durations)}:s", "-c:s", "mov_text"])
+    argv.extend(
+        [
+            "-pix_fmt",
+            "yuv420p",
+            "-c:v",
+            "libx264",
+            "-r",
+            "30",
+            "-t",
+            f"{total:g}",
+            out_arg,
+        ]
+    )
+    if Path(argv[0]).name in {"sh", "bash", "zsh", "dash"}:
+        raise ValueError("generator must not be a shell")
+    return argv
 
 
 def _render_argv(template: list[str], job: MediaJob, out_arg: str) -> list[str]:

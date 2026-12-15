@@ -320,6 +320,9 @@ ADMIN_ONLY_RULES: tuple[AdminRule, ...] = (
     _admin_rule("DELETE", r"/api/relay/pairings/[^/]+"),
     _admin_rule("POST", r"/api/relay/pairings/revoke-all"),
     _admin_rule("POST", r"/api/relay/rotate-key"),
+    # T1247 appendix-1: channel presence/close is pairing administration too.
+    _admin_rule("GET", r"/api/relay/channels"),
+    _admin_rule("POST", r"/api/relay/channels/[^/]+/close"),
 )
 
 
@@ -524,6 +527,7 @@ class GuestAudit:
         path: str | None = None,
         decision: str | None = None,
         by: str | None = None,
+        extra: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         actor = actor or {}
         entry = {
@@ -542,6 +546,10 @@ class GuestAudit:
             entry["decision"] = decision
         if by is not None:
             entry["by"] = by
+        if extra:
+            # T1247 appendix-2: policy-change rows carry who/before/after/target
+            # (and never a request body / credential).
+            entry.update(extra)
         self._records.append(entry)
         return entry
 

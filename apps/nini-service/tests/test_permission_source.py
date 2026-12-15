@@ -9,10 +9,15 @@ absent field defaults to `user` (old clients). Anything else is the documented
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC, datetime
 
 import httpx
 import pytest
-from nini_core._compat import iso_now
+
+
+def iso_now() -> str:
+    """UTC timestamp in the same ISO shape the store writes (T859: no private import)."""
+    return datetime.now(UTC).isoformat()
 
 
 def _pending_row(permission_id: str, session_id: str) -> dict:

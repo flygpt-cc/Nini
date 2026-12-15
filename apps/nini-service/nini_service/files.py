@@ -395,7 +395,12 @@ class FileService:
                 try:
                     entry["size"] = child.stat().st_size
                 except OSError:
-                    entry["size"] = 0
+                    # T911: "unreadable" is not "empty". `size: 0` here made a
+                    # stat failure indistinguishable from a 0-byte file on the
+                    # wire (and a consumer's "content first" rule rewrote the
+                    # chapter). Report `null` + an explicit error instead.
+                    entry["size"] = None
+                    entry["error"] = "unreadable"
             out.append(entry)
             if kind == "dir":
                 self._walk(child, depth - 1, out)
@@ -451,6 +456,30 @@ class FileService:
                 f"{path!r} is {stat.st_size} bytes; raw preview is capped at {MAX_RAW_BYTES} bytes",
                 details={"size": stat.st_size, "limit": MAX_RAW_BYTES},
             )
+        # T827: prove the file is readable *before* any response header goes out.
+        # The old code answered 200 and then failed inside the streaming iterator,
+        # leaving a 0-byte body that a client cannot tell from a real empty file.
+        # Open once here: permission failures are 403 forbidden_path, any other
+        # read failure is 500 file_unreadable. A 0-byte file stays a valid 200
+        # (content-length: 0); a file whose `st_size > 0` but reads empty is not.
+        try:
+            with target.open("rb") as handle:
+                if stat.st_size > 0 and not handle.read(1):
+                    raise ApiError(
+                        500,
+                        "file_unreadable",
+                        f"{path!r} is {stat.st_size} bytes but no bytes could be read",
+                    )
+        except PermissionError:
+            raise ApiError(
+                403,
+                "forbidden_path",
+                f"{path!r} exists but is not readable by the daemon",
+            ) from None
+        except ApiError:
+            raise
+        except OSError as exc:
+            raise ApiError(500, "file_unreadable", f"{path!r} could not be read: {exc}") from None
         return RawFile(
             path=target,
             size=stat.st_size,

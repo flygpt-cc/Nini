@@ -357,6 +357,9 @@ async def test_no_response_or_event_carries_a_pairing_digest(core_app: Any) -> N
             "revoked_at",
             "user_id",
             "user_name",
+            "connected",
+            "connections",
+            "last_active_at",
         }, item
     for code in (CODE_A, CODE_B):
         assert code.replace("-", "") not in json.dumps(roster)

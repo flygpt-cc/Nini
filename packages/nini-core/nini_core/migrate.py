@@ -61,7 +61,7 @@ from typing import Any
 from .roots import git_metadata as _git_metadata
 from .roots import project_id as _project_id
 from .roots import project_name as _project_name
-from .store import SCHEMA_VERSION, statements_for
+from .store import BACKFILL_V19_SQL, SCHEMA_VERSION, statements_for
 
 #: Name of the marker written into the target state directory.
 MIGRATION_MARKER = "migration.json"
@@ -1071,9 +1071,18 @@ def ensure_v5(conn: sqlite3.Connection) -> int:
             columns = {
                 "sessions": set(_columns(conn, "sessions")),
                 "console_calls": set(_columns(conn, "console_calls")),
+                "permissions": set(_columns(conn, "permissions")),
+                "messages": set(_columns(conn, "messages")),
             }
             for statement in statements_for(version, columns):
                 conn.execute(statement)
+            if (
+                version == 19
+                and conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='prompt_keys'"
+                ).fetchone()
+            ):
+                conn.execute(BACKFILL_V19_SQL)
             conn.execute(f"PRAGMA user_version={version}")
             conn.execute("COMMIT")
         except BaseException:

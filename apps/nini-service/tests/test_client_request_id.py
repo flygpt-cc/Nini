@@ -234,3 +234,46 @@ def test_core_message_created_frame_carries_the_prompt_key(workspace: Path, tmp_
         asyncio.run(scenario())
     finally:
         server.stop()
+
+
+def test_core_key_survives_ledger_expiry_and_daemon_restart(
+    workspace: Path, tmp_path: Path
+) -> None:
+    """T1233: the key comes from `messages.client_request_id`, not the 24 h ledger.
+
+    Simulates the ledger expiring/being swept and the daemon restarting against
+    the same database: `snapshot` and `GET /messages` still answer the key.
+    """
+    import sqlite3
+
+    home = tmp_path / "home"
+    key = KEY + "-persist"
+    app = _core_app(workspace, home)
+    with TestClient(app) as client:
+        client.headers["Authorization"] = f"Bearer {app.state.token}"
+        session = client.post("/api/sessions", json={"title": "persist"}).json()
+        response = client.post(
+            f"/api/sessions/{session['id']}/prompt",
+            json={"text": "persist me", "client_request_id": key},
+        )
+        assert response.status_code == 200, response.text
+        message_id = response.json()["message_id"]
+        snapshot = client.get(f"/api/sessions/{session['id']}/snapshot").json()
+        assert by_id(snapshot["messages"], message_id)["client_request_id"] == key
+
+    conn = sqlite3.connect(home / "core.db")
+    conn.execute("DELETE FROM prompt_keys")
+    conn.commit()
+    stored = conn.execute(
+        "SELECT client_request_id FROM messages WHERE id=?", (message_id,)
+    ).fetchone()
+    conn.close()
+    assert stored is not None and stored[0] == key
+
+    restarted = _core_app(workspace, home)
+    with TestClient(restarted) as client:
+        client.headers["Authorization"] = f"Bearer {restarted.state.token}"
+        snapshot = client.get(f"/api/sessions/{session['id']}/snapshot").json()
+        assert by_id(snapshot["messages"], message_id)["client_request_id"] == key
+        page = client.get(f"/api/sessions/{session['id']}/messages").json()
+        assert by_id(page["items"], message_id)["client_request_id"] == key

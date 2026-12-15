@@ -168,3 +168,19 @@ def test_diff_inside_git_repo_is_read_only(tmp_path: Path) -> None:
     assert "+print('v2')" in body["diff"]
     # Read-only: reading the diff must not stage, stash or rewrite anything.
     assert (repo / "app.py").read_text(encoding="utf-8") == "print('v2')\n"
+
+
+def test_t911_unreadable_entry_is_null_not_zero(client: TestClient, workspace: Path) -> None:
+    """T911: a stat() failure is `size: null` + `error: unreadable`, not `size: 0`.
+
+    A real empty file stays `size: 0` with no error; a broken symlink makes
+    `stat()` fail the same way a permission/IO failure does.
+    """
+    (workspace / "empty.txt").write_bytes(b"")
+    (workspace / "dangling").symlink_to(workspace / "does-not-exist")
+    body = client.get("/api/files/tree", params={"path": ".", "depth": 1}).json()
+    by_name = {entry["name"]: entry for entry in body["children"]}
+    assert by_name["empty.txt"]["size"] == 0
+    assert "error" not in by_name["empty.txt"]
+    assert by_name["dangling"]["size"] is None
+    assert by_name["dangling"]["error"] == "unreadable"

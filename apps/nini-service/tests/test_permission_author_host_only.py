@@ -185,7 +185,9 @@ def test_a_guest_cannot_approve_the_ask_its_own_prompt_caused(
             assert refused["status"] == 403, refused
             body = refused["body"]
             assert body["code"] == "host_only_approval", body
-            assert body["reason"] == "host_only", body
+            # T1123: the attributed guest branch is distinguishable from the
+            # unattributed one (restart window).
+            assert body["reason"] == "host_only_guest", body
             assert body["capability"] == tool, body
             assert body["approval_id"] == pending["id"], body
             # ...and the row is untouched: a curious click cannot close the queue.

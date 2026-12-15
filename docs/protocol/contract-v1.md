@@ -361,6 +361,10 @@ FileDiff { path, diff }
 
 - `POST /api/relay/rotate-key` → `{machine_key, rotated_at}`；service 立即持久化并重连 relay，旧连接被 relay 以 4409 顶掉。
 - relay 侧：同一 machine_id 用新 key 重注册时，旧 key 立即失效（不保留宽限期）。
+- **单通道断开（T1247 追加，§49.7）**：只想让一台设备立刻下线而不踢掉所有人时，用
+  `GET /api/relay/channels` 列出当前通道（不透明 `channel` id、前缀、建立时间、最近活动、空闲毫秒），
+  再 `POST /api/relay/channels/{ch}/close` 关闭这一条（service 取消该虚拟 `/ws` 会话并向 relay 发
+  `{"t":"close","ch":<ch>}`）。两者均为 host/admin 门禁；`rotate-key` 仍是整机动作，两者不互相替代。
 
 ## 20. registry 后端
 
@@ -1977,12 +1981,15 @@ Request = {
 //          "reason"?: "no_channel" }
 { "ok": true, "request_id": str,
   "status": "resolved" | "expired",
-  "answers": string[][], "by": str, "tool_call_id": str | null }
+  "answers": string[][], "by": str, "tool_call_id": str | null,
+  "reason": "no_channel" | null }   // T892: 回显行里实际存下的 reason
 ```
 
 - **幂等、先到先得**：第二次提交返回已存的那一份（不改写、不 `409`）。
 - 未知 id → `404 code=unknown_question`（**刻意**与 §40.5 的 `expire_question` 相反，
-  理由见本节末「两种未知 id」）。
+  理由见本节末「两种未知 id」）。T901：**404 只表示卡不存在**——路由只捕获
+  `QuestionNotFound`，存储层的普通 `KeyError` 等内部错误向上冒泡为 `500`（并记日志），
+  不会伪装成 `404 unknown_question`。
 - `answers` 形状非法（不是“数组的数组的字符串”）→ `400 code=bad_answers`。
 - `by` 只收 `cli|web|mobile`；`system` 不能由客户端声明。
 - `reason` **可选**，白名单只有一个值 `no_channel`：
@@ -2002,6 +2009,14 @@ Request = {
   - 引擎无法记录原因（例如把卡片交给远端 adapter 的部署）→ `501
     code=reason_unsupported`；客户端应退回不带 `reason` 的提交，不得把 501 当成
     答案已送达。
+  - **T892 回读与老 daemon 降级**：响应的 `reason` 字段回显**实际落库**的 reason
+    （正常回答 `null`，`no_channel` 提交为 `"no_channel"`），客户端据此确认 `reason`
+    是否生效，无需额外 GET。只认旧字段（`{answers, by}`）的老 daemon 会**静默忽略**
+    多出的 `reason` 并回 `200`（落 `resolved`、无 `reason` 字段）：**这是可接受的降级**
+    ——旧 daemon 没有该能力，客户端不得把「带 `reason` 的请求返回 200」当作 reason 已
+    落库；响应缺少 `reason`（或为 `null` 而请求带了 `no_channel`）即说明未记录。
+    当前 daemon 对未知 runtime（既不会存 reason、也没有可写收口的 seams）回 `501
+    reason_unsupported`，那才是明确的「不支持」，客户端按旧字段重发。
 - 幂等与 `reason` 无关：先带的那个提交定案（带不带 `reason` 都一样），后到的
   提交读到它，不会被改写成 `expired` 或反过来。
 
@@ -2192,8 +2207,16 @@ If-None-Match: "<etag>"        # 可选
 | 403 | `root_not_allowed` | `root=` 不在 `workspace ∪ projects.path ∪ 会话 cwd` 里（与其它文件接口一致） |
 | 404 | `not_found` | 文件不存在（私有目录里的路径也先被 403 拦下，不泄露存在性） |
 | 405 | — | `GET`/`HEAD` 以外的方法（`POST`/`PUT`/`DELETE`/`PATCH`/…）；响应带 `Allow: GET, HEAD` |
+| 403 | `forbidden_path` | 文件存在但当前进程无权读取（如 `chmod 000`）——**发响应头之前**判定（T827） |
+| 500 | `file_unreadable` | 其它读取失败（I/O 错误，或 `st_size > 0` 但首块读出 0 字节）（T827） |
 | 413 | `file_too_large` | 文件 > 10 MiB（`details: {size, limit}`）；刚好 10 MiB 允许 |
 | 416 | `range_not_satisfiable` | 见 §41.2 |
+
+- **绝不返回 `200` + 空 body**（T827）：`FileService.raw()` 在发响应头之前 `open()` 并读
+  首块；权限失败 `403 forbidden_path`、其它读失败 `500 file_unreadable`。真正 0 字节的
+  可读文件仍是 `200` + `content-length: 0`（不许误拦）。`HEAD` 与 `GET` 状态码一致。
+- 若响应**已经开始**（流式过程中文件被截断/读失败），服务端只能断开连接；客户端以
+  `content-length` 校验完整性，**截断 = 失败**，不得当成成功渲染。
 
 ### 41.5 能力位
 
@@ -2712,8 +2735,19 @@ T812 改为：
   事件只投递给触发它的访客与主机（`requested_by.id` 是配对行的稳定 id，不是码摘要）。
 - **读取队列**：`GET /api/permissions?session=` —— 主机看全量，访客**只看自己触发的**；
   行的 `host_only` 恒为 `true`，`status ∈ pending|resolved`。
+
+> T1123 行为变化（发布说明）：访客对未知审批 id 的 `POST /api/permissions/{id}` 从旧版
+> `404` 改为 `403 host_only_approval`（不泄露该 id 是否存在）；无法归因（账本缺失 / 重启
+> 窗口 / 未订阅）的模型发起审批一律 host-only，`reason:"host_only_unattributed"`。
 - **审计**：批准/拒绝都记 `permission.resolved.by` 与触发请求的 `channel`
   （`GET /api/policy/guest/denied` 可读，host-only）。
+
+> T965（策略可见性）：`GET/PUT /api/policy/guest/{code_id}` 的响应新增只读字段
+> `applies: boolean` 与 `reason: string|null`；`GET /api/policy/guest` 顶层新增
+> `policy_applies: {code_overrides: boolean, reason: string|null}`。`e2e=off`（没有 §17
+> digest，访客 `code_id` 恒为 `null`，见 §43.1）时 `applies:false, reason:"e2e_off"`——码层
+> 覆盖仍可保存（便于先配置再开密封），但接口明确告知当前配置下不会生效；不拒绝 PUT，
+> 不改默认策略与三层解析顺序。
 
 #### 43.5.3 模型发起的审批（T1028）
 
@@ -2727,7 +2761,11 @@ T812 改为：
 - **规则**：`author.kind == "guest"` ⇒ host-only。主机发起的请求**不是** host-only，持有
   `permissions.approve` 的访客仍可决议（与 T804 之前一致）；`unknown` 同理，不臆测访客。
 - **拒绝形状**与 43.5.2 相同：`403 {"code":"host_only_approval","capability":"<tool>",
-  "reason":"host_only","approval_id":"<id>"}`，且请求保持 `pending`。
+  "reason":"host_only_guest|host_only_unattributed","approval_id":"<id>"}`，且请求保持
+  `pending`。T1123 起 `reason` 区分两种情况：`host_only_guest` = 该访客自己的回合发起
+  （`permissions.author.kind == "guest"`）；`host_only_unattributed` = 账本未读到 / 适配器
+  无法归因 / 未知 id（fail-closed，不泄露存在性——未知 id 仍是 `403`，**不是** `404`）。
+  客户端按 `code`（`host_only_approval`）分支；`reason` 只用于提示与日志。
 
 #### 43.5.4 发消息 → 工具执行（T1141）
 
@@ -2919,9 +2957,11 @@ CREATE TABLE guest_policy (
 
 - 旧 daemon 没有这两张表；`GET /api/info.capabilities` 里 `guest.policy` 位不变，新客户端
   用 `GET /api/guest/users` 是否存在判断名册能力。
-- `pairing.json` / `guest-policy.json` 迁移：一个条目 → 一个 `未命名` 用户（**不编造**
-  name/email/tags），全部成功后才把文件改名为 `*.migrated.<ts>`；失败或损坏 → warning +
-  原文件原样保留 + 按空/默认继续（绝不半迁移）。
+- `pairing.json` / `guest-policy.json` 迁移：一个条目 → 一个用户；**T860 起用户名有区分度**：
+  码带非空 `label` 用该 label（重名加 `-2`/`-3` 后缀）；无 label 按导入顺序命名
+  `未命名-1` / `未命名-2`（稳定，重复导入不产生新序号）。name/email/tags 仍**不编造**
+  （email/tags 保持空）；全部成功后才把文件改名为 `*.migrated.<ts>`；失败或损坏 →
+  warning + 原文件原样保留 + 按空/默认继续（绝不半迁移）。
 - **与 §47 并存**：relay 一台机器同一时刻只有一张**活码**（再签新码会顶掉旧码）。名册允许
   一个人持有多张码，是为了「不同时间接入的设备 / 历史归属 / 配额与人绑定」，**不是**为了
   同时发放多张待用码；多端接入请按 §47.2（同一张多用途码，或 `?ct=` 重连）。
@@ -3201,6 +3241,9 @@ T803 把访客的文件根集收成「echo 桶 ∪ 自己会话的 cwd」，但 
   中继的启动时建一条 root 会话，`_find_area()`（`echo_area.py:249-286`）先按
   `project_id == "echo"` 找已有行并 adopt，marker 是
   `$NINI_HOME/echo-area.json`（`echo_area.py:76`）。已有行存在就不会再建第二条。
+  T848：`creating` claim 带 `pid` + `started_at`，活着的 claim（pid 存在且未超 10 分钟）
+  不会被另一个进程当崩溃残留接管；接管/收尾旧 claim 用独占的 `.lock` 串行化，并发
+  `ensure()` 只落一行。
 - 「一个访客区」指**一个保留的桶 id**；桶里可以有多条会话（访客各自建的 echo 会话），
   但不存在第二个保留桶名，也没有「每个 agent 一个访客区」。
 
@@ -3498,11 +3541,18 @@ schema v15）。但**管理**一个码的动作一直缺三样东西：生成时
   "pairings": [
     { "pairing_id": "<uuid>", "label": "iPhone",
       "created_at": "...", "expires_at": null, "revoked_at": null,
-      "user_id": "<guest_users.id>", "user_name": "Jerry" }
+      "user_id": "<guest_users.id>", "user_name": "Jerry",
+      "connected": 1, "connections": 3, "last_active_at": "..." }
   ],
   "capability": { "device_names": false }
 }
 ```
+
+> **T908（服务端非敏感元数据）**：行新增 `connected`（该码当前打开的通道数）、
+> `connections`（本次 daemon 启动以来累计连接次数）、`last_active_at`（最近活动时间；
+> 无则 `null`）。只在内存里统计（重启归零）；`e2e=off` 的明文通道没有 digest，无法
+> 归属到码，不计入。三者都不含凭证/设备指纹/IP/码摘要，是撤销确认弹窗可核对的辅助信息；
+> 客户端撤销弹窗文案仍归 web/mobile（不在 T1247 的 service 边界内）。
 
 - **顺序**：未撤销按 `expires_at` 升序（`null` 永不过期的排在这些之后），**已撤销排在其后**
   （已撤销组内同样按到期升序）。顺序是一份契约，不是一个实现的副作用。
@@ -3716,6 +3766,56 @@ curl -s -o /dev/null -w '%{http_code}\n' -X DELETE -H "Authorization: Bearer $TO
 - 把某个访客的用户 `role` 改成 `admin` → **不重连**，下一次即 200；
 - 把它改回 `member` → **不重连**，下一次即 403。
 
+### 49.7 通道清单与单通道断开（T1247 追加 / T905 B 服务端部分）
+
+T805 的访客权限 UI 需要「谁当前在线」的空态与「断开」动作；此前只有整机 `rotate-key`。
+新增两个路由，均与 §49 的配对管理同级：**host 或 admin 角色**（`ADMIN_ONLY_RULES` 含
+`GET /api/relay/channels` 与 `POST /api/relay/channels/{ch}/close`；`member` 访客
+`403 admin_required`，其他访客先被 `/api/relay/.*` 的 `pairing.manage` 拒绝）。
+
+#### `GET /api/relay/channels`
+
+```jsonc
+{
+  "items": [
+    { "channel": "ch_abc123",     // 不透明通道 id（close 用）
+      "prefix": "ch_abc",         // 展示用前缀
+      "created_at": "...",        // 建立时间
+      "last_activity_at": "...",  // 最近活动（收到/发出帧）
+      "idle_ms": 1234, "closed": false }
+  ],
+  "paired_clients": 1, "enabled": true, "connected": true
+}
+```
+
+- 不含 `code_id`/digest/设备名/IP/码；通道 id 是中继分配的不透明句柄，不是凭证。
+
+#### `POST /api/relay/channels/{ch}/close`
+
+- 只断开**这一条**通道：服务端取消该虚拟 `/ws` 会话，并向 relay 发送
+  `{"t":"close","ch":<ch>}`；其它设备与其他通道不受影响（对比 `rotate-key` 踢掉所有设备）。
+- 返回 `{"ok": true, "channel": "<ch>", "closed": <关闭前是否存在>}`；对不存在/已断开的
+  `ch` 幂等 `200` + `closed:false`（与 §49.2 的撤销幂等同口径）。
+- 这不是撤销配对码（§49.3 层 2）：该码仍可重新配对；要禁止重连请同时撤销/吊销该码。
+
+### 49.8 策略变更审计（T1247 追加 / T805 缺口 2）
+
+`PUT /api/policy/guest`（默认层 / approval / 一次多码）与 `PUT /api/policy/guest/{code_id}`
+每次成功写入都向既有内存审计环追加一条 `guest.policy.updated`：
+
+```jsonc
+{ "type": "guest.policy.updated", "at": "...",
+  "who": "host",                       // 改动人（当前策略 API 仅 host 可写）
+  "action": "update_guest_policy" | "update_code_policy",
+  "target": {"kind": "default"} | {"kind": "code", "code_id": "..."},
+  "before": {...}, "after": {...} }    // 深拷贝的策略快照（default/codes/approval 或该码覆盖）
+```
+
+读取接口：`GET /api/policy/guest/audit?limit=50`（host-only）→
+`{"items": [...], "total": n}`，返回环中 `type` 以 `guest.policy.` 开头的条目（含 T1218 的
+迁移授予），按时间顺序（新条目在后）。条目只含能力位/approval/时间，不含请求体、明文码或
+摘要；能力位不合法导致的 422 不写审计。
+
 ## 50. 媒体生成后端（`media.generate` / `/api/media/*`，增量，向后兼容）
 
 创作管线（`packages/nini-creative`）在 T795 已经定了「生成什么」：封面、分镜、播客片段、
@@ -3770,9 +3870,22 @@ DELETE /api/media/jobs/{id}         → job（已取消 / 已结束时的幂等�
   "prompt": "…",                    // 必填，非空，≤ 20000 字符
   "out": "assets/cover.png",        // 必填；相对 work 目录，或绝对路径（须在 root 集内）
   "params": {"duration": 5, "size": "1024x1024", "seed": 0},
+  "inputs": ["assets/panel-01.png", "assets/panel-02.png"],  // 可选；见下
   "session": "ses_…"                // 可选；GET /api/media/jobs?session= 用它过滤
 }
 ```
+
+- `params.duration` 接受数字（整数或小数秒，`0 < d ≤ 3600`；T885 起以对上 media-plan 的
+  `6.5` 等值）。
+- `inputs`（T885）：按顺序的输入文件路径（每个都要在 root 集内，否则 `403
+  path_escape`）。`ffmpeg-video`（`compose: "slideshow"`）把它当分镜图：每张图按自己的
+  时长 `-loop 1 -t <d> -i` 进入 `concat` 滤镜，输出一个 mp4（硬切、`params.size` 缩放
+  补边、h264/yuv420p、帧率 30）。每格时长取值顺序：`params.durations`（与 `inputs`
+  等长，否则 `400 invalid_inputs`）→ prompt 里的 media-plan 行
+  `1. assets/panel-01.png —— 2s` → 按 `params.duration` 均分。可选字幕：`params.subtitle`
+  或 prompt 行 `字幕烧入：assets/episode.srt`，作为 `mov_text` 软字幕轨（`-map N:s
+  -c:s mov_text`）封进 mp4（本机 ffmpeg 无 libass `subtitles` 滤镜，不烧入画面）；文件
+  不存在 `400 invalid_inputs`。没有 `inputs` 时仍用 `argv_template` 的测试图案。
 
 `job`：`job_id` / `kind` / `work` / `out`（**原样回显调用者的键**）/ `path`（解析后的
 绝对真实路径）/ `session` / `status` / `exit_code` / `duration_ms` / `bytes` /
@@ -3795,7 +3908,7 @@ DELETE /api/media/jobs/{id}         → job（已取消 / 已结束时的幂等�
 | --- | --- | --- |
 | image | `arkcli-image` | `arkcli` 存在 **且** `arkcli auth status` 有 API Key **且** profile 解析到图像资源（platform 类型） |
 | audio | `say-speech` | `/usr/bin/say` + `ffmpeg` |
-| video | `ffmpeg-video` | `ffmpeg` + `ffprobe`（内置行是**合成测试图案**，不吃 prompt，label 写明） |
+| video | `ffmpeg-video` | `ffmpeg` + `ffprobe`（有 `inputs` 时按分镜图 + 每格时长 + 可选字幕合成；无 `inputs` 时仍是合成测试图案，label 写明） |
 | music | `music-local` | `enabled:false` + reason「需要配置音乐生成器」——**不许假装有** |
 
 - `arkcli --version` 通过**不是**可用性证据：凭证与默认图像资源都要真的读到，否则
@@ -3909,6 +4022,13 @@ core 之后把单 agent 列表清空（T840 的教训）。
 > `nini` 行是 T812 的「主引擎」行：单 adapter 部署下它**不是**「本 daemon 的默认引擎」
 > 的别名，而是「内建 core 引擎」这个**引擎本身**。没有 core store 的 daemon 上它不可服务
 > （见 51.2 第三行），这是 T1034 推翻的旧语义（旧实现把 `agent:"nini"` 静默当成默认引擎）。
+
+> **T1106 补充：内置行的 id 来自 core profile，不是写死的 `nini`。** 当 router 的 core
+> profile 配成别的 id（例如 `id = "core"` + `transport = "core"`）时，目录里的内置行
+> 必须是 `core_spec().id`（`core`），而不是再硬插一行永远绑不上的 `nini`
+> （`422 agent_not_available`）。`_builtin_agent_ids` 与 `_ensure_builtin_agent` 读同一处
+> `core_spec()`；只有没有 core profile 的 runtime 才用常量 `nini`。目录里每个列出的 id
+> 都由 `POST /api/sessions {"agent": id}` 在可服务时 `201` 接受。
 
 ### 51.2 判定表（三个判定 × 三个入口）
 
@@ -4204,3 +4324,41 @@ grep -oE 'database is locked|store\.busy_write\{phase=(locked|retry|recovered|ex
 | 旧客户端 | 三个新事件按未知类型忽略；`GET /api/skills` 旧字段不变（新增 `permission`） |
 | `@skill:` 语义 | 语法保留；从「急切注入正文」升级为「引导调用 `skill` 工具」 |
 | 旧 opencode 技能目录 | 不再自动加载；按 §53.1 迁移到 `NINI_HOME/skills` 或项目 `.nini/skills` |
+
+---
+
+## 54. Service 通用补充（T829 / T911，增量，向后兼容）
+
+### 53.1 `DELETE /api/identity`（T829）
+
+`GET/PUT /api/identity` 编辑 `$NINI_HOME` 下的四个工作区身份文件
+`IDENTITY.md` / `SOUL.md` / `USER.md` / `MEMORY.md`（`packages/nini-core/nini_core/
+identity_prompt.py` 的 `IDENTITY_FILES`）。「删除身份」是**真删除**，不是把四个文件
+`PUT` 成空：
+
+- `DELETE /api/identity`（host-only；访客 `403 guest_forbidden`）→ **`unlink`** 已存在的
+  文件，响应 `{"ok": true, "removed": <删掉的文件数>, "files": [<name>…]}`。
+- 幂等：没有可删文件 → `200 {"ok": true, "removed": 0, "files": []}`。
+- 删除后立刻刷新进程内身份缓存（`runtime.refresh_identity()`，`/api/info.identity` 变为
+  全部 `skipped_missing` / `chars: 0`，下次回合的 system prompt 不再含旧文本），并发布
+  既有的 `file.changed` 事件（`kind: "deleted"`）让各端重新读取。
+- **`/api/info.user_id` 不变**：那是机器身份（主机 + OS 账户指纹，`docs/IDENTITY.md`），
+  设计上稳定；删除工作区身份文件不改变它。
+
+### 53.2 `GET /api/files/tree` 的不可读条目（T911）
+
+条目新增可选字段 `error: string | null`。文件 `stat()` 失败时 **`size: null` +
+`error: "unreadable"`**，不再写成 `size: 0`；真正 0 字节文件仍是 `size: 0` 且无 `error`。
+消费方据此区分「空文件」与「读不到」（读不到 → 跳过，不判为待写）。`FileNode` model 已
+同步（schema 重新导出）。
+
+
+### 53.3 `Message.client_request_id` 的持久化（T1233）
+
+`messages.client_request_id`（schema v19，nullable）保存产生该用户消息的幂等键；
+`prompt_keys` 仍是 24h 幂等的唯一权威。读路径（`snapshot` / `GET /messages` /
+`message.created`）优先读 `messages.client_request_id`，缺失时回退只读反查
+`prompt_keys`。因此：**24h TTL 过期、账本清理或 daemon 重启后，旧消息的
+`client_request_id` 仍在**（`GET /messages` 与 `snapshot` 都返回该字段）；无 key 的
+prompt、assistant 行仍**不带**该字段。v19 迁移把账本中已有的 key 反向回填到
+`messages`（`SELECT key ... ORDER BY created_at LIMIT 1`），不改动幂等/409 语义。
