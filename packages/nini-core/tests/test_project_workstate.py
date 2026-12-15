@@ -20,7 +20,10 @@ already wrote is not repeated from the archive.
 from __future__ import annotations
 
 import json
+import os
 import stat
+import subprocess
+import sys
 
 import pytest
 from core_helpers import wait_until
@@ -487,3 +490,64 @@ def test_legacy_projects_archive_is_read_but_never_rewritten(tmp_path):
     assert [item["text"] for item in merged["facts"]] == ["old fact", "new fact"]
     # preserved, byte for byte, and still on the old path only
     assert legacy.read_text(encoding="utf-8") == legacy_text
+
+
+# ------------------------------------------------------- cross-process merge
+_ARCHIVE_WRITER = r"""
+import sys
+import time
+from pathlib import Path
+
+import nini_core.project_workstate as pw
+
+root = Path(sys.argv[1])
+fact = sys.argv[2]
+delay = float(sys.argv[3])
+real_read = pw.read_archive
+
+
+def slow_read(root_, **kwargs):
+    value = real_read(root_, **kwargs)
+    time.sleep(delay)
+    return value
+
+
+pw.read_archive = slow_read
+pw.write_archive(
+    root,
+    {
+        "facts": [{"text": fact, "at": "2026-12-15T00:00:00+00:00", "hits": 1}],
+        "dead_ends": [],
+    },
+    at="2026-12-15T00:00:01+00:00",
+)
+"""
+
+
+def test_concurrent_processes_merging_one_archive_lose_no_conclusion(tmp_path, monkeypatch):
+    """T878: two processes sharing ``NINI_HOME`` must serialize read-merge-write.
+
+    Without a cross-process lock both children read the same (empty) archive,
+    pause on the injected slow-read seam, then each writes its own payload —
+    the later write replaces the earlier one and one conclusion is lost. The
+    file lock wraps read + merge + atomic replace, so the second child reads
+    the first child's result and merges instead.
+    """
+    home = tmp_path / "shared-home"
+    monkeypatch.setenv("NINI_HOME", str(home))
+    root = tmp_path / "proj"
+    root.mkdir(parents=True, exist_ok=True)
+    procs = [
+        subprocess.Popen(
+            [sys.executable, "-c", _ARCHIVE_WRITER, str(root), fact, "0.8"],
+            env={**os.environ, "NINI_HOME": str(home)},
+        )
+        for fact in ("fact-A", "fact-B")
+    ]
+    for proc in procs:
+        assert proc.wait(timeout=30) == 0
+
+    archived = read_archive(root)
+    assert archived is not None
+    texts = {entry["text"] for entry in archived["facts"]}
+    assert texts == {"fact-A", "fact-B"}, f"lost a concurrent conclusion: {texts}"
