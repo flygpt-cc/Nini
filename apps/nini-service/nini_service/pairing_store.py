@@ -70,7 +70,8 @@ PLACEHOLDER_NAME = "未命名"
 """A migrated user's name. Never invented: the old file carried no names."""
 ROLE_MEMBER = "member"
 ROLE_ADMIN = "admin"
-ROLES = (ROLE_MEMBER, ROLE_ADMIN)
+ROLE_HOST = "host"
+ROLES = (ROLE_MEMBER, ROLE_ADMIN, ROLE_HOST)
 NAME_MAX = 64
 NOTE_MAX = 2000
 EMAIL_MAX = 254
@@ -518,9 +519,10 @@ class PairingStore:
         or merges it afterwards.
 
         T1299: `role` applies to a **new** user only. Re-adding an existing
-        code never changes its user's role — an `admin` flag on a colliding
+        code never changes its user's role — a privileged flag on a colliding
         code must not promote somebody else's member user (the caller checks
-        the effective role). The default stays `member`.
+        the effective role). T1303 adds `ROLE_HOST` to the accepted roles, with
+        the same new-user-only rule. The default stays `member`.
         """
         target_role = _role(role)
         key = code_sha256(code)
@@ -736,8 +738,15 @@ class PairingStore:
         return updated
 
     def set_role(self, user_id: str, role: Any) -> GuestUser:
-        """Promote/demote a user; the **last** admin cannot be demoted (409)."""
+        """Promote/demote a user; the **last** admin cannot be demoted (409).
+
+        T1303: `host` is minted only through `nini pair --host`; the roster
+        role endpoint keeps accepting `member` / `admin` only, so a host-level
+        role cannot be granted (or handed out casually) through the API.
+        """
         target = _role(role)
+        if target == ROLE_HOST:
+            raise GuestStoreError(f"role must be one of {[ROLE_MEMBER, ROLE_ADMIN]}")
         now = self._now()
         with self._lock, guest_db.txn(self._conn):
             user = self._require_user(user_id)
@@ -909,7 +918,7 @@ class PairingStore:
         return None if found is None else found[0].id
 
     def role_for_code(self, code_id: str | None) -> str:
-        """`admin` / `member` for the user behind a digest (never a digest back).
+        """`host` / `admin` / `member` for the user behind a digest (never a digest back).
 
         A **disabled** user answers `member`: their codes are out of the
         handshake list, so an already-open channel must not keep super-admin
@@ -1193,6 +1202,7 @@ __all__ = [
     "PairingStore",
     "ROLES",
     "ROLE_ADMIN",
+    "ROLE_HOST",
     "ROLE_MEMBER",
     "UnknownUser",
     "UserHasActiveCodes",

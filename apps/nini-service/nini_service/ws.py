@@ -39,6 +39,7 @@ from nini_service.errors import ApiError
 from nini_service.guest_policy import (
     actor_from_socket,
     is_guest,
+    is_host_access,
     record_denial,
     resolve_actor,
 )
@@ -345,7 +346,7 @@ async def _prompt(
     scope: SessionScope | None = None,
 ) -> None:
     state = app.state
-    if is_guest(actor):
+    if is_guest(actor) and not is_host_access(actor):
         decision = state.guest_policy.state("sessions.prompt", actor.get("code_id"))
         if decision == "ask":
             # T804: an `ask` bit becomes a host-only approval; only a grant the
@@ -385,7 +386,7 @@ async def _prompt(
     # T1141: the socket is a prompt door, so the tool gate has to be here too —
     # a bit enforced on only one door is not enforced. Same visibility order as
     # REST (404 first, then the 403), shared `tools_decision`, no second rule.
-    if is_guest(actor):
+    if is_guest(actor) and not is_host_access(actor):
         decision, approval_id = await tools_decision(
             state,
             actor,
@@ -522,7 +523,7 @@ class PtyBridge:
         # The interactive shell is the most dangerous bit on this layer (it is
         # equivalent to ssh-ing into the host). A guest never reaches `_open`
         # unless the host explicitly set `pty.open` to `allow`.
-        if is_guest(self.actor):
+        if is_guest(self.actor) and not is_host_access(self.actor):
             decision = self.state.guest_policy.state("pty.open", self.actor.get("code_id"))
             if decision == "ask":
                 decision, approval_id = await gate_decision(

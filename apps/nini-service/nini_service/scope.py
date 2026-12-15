@@ -71,7 +71,7 @@ from nini_core.authors import author_matches
 
 from nini_service import approvals as approvals_mod
 from nini_service.errors import not_found
-from nini_service.guest_policy import is_guest
+from nini_service.guest_policy import is_guest, is_host_access
 from nini_service.models import ECHO_ENGINE, ECHO_PROJECT_ID
 from nini_service.redaction import sanitize_permission_event
 
@@ -178,7 +178,11 @@ class SessionScope:
         self.state = state
         self.actor = actor
         self.runtime = getattr(state, "runtime", None)
-        self.code_id = (actor or {}).get("code_id") if is_guest(actor) else None
+        # T1303: a host-level guest goes through the host branch everywhere
+        # below (see `is_guest`); keeping `code_id` unset for it is the same
+        # host behaviour the machine owner has.
+        self._restricted_guest = is_guest(actor) and not is_host_access(actor)
+        self.code_id = (actor or {}).get("code_id") if self._restricted_guest else None
         #: The PTY ids *this connection* opened (`pty.data`/`pty.exit` carry a
         #: `pty_id` instead of a session, so they cannot be scoped by session).
         self._pty_ids = pty_ids
@@ -200,7 +204,15 @@ class SessionScope:
     # ------------------------------------------------------------------ identity
     @property
     def is_guest(self) -> bool:
-        return is_guest(self.actor)
+        """True for a *restricted* guest; a host-level guest is treated as host.
+
+        T1303: `SessionScope`'s host branch is exactly "everything visible,
+        every event delivered, nothing redacted". A host-role guest is
+        host-equivalent for data/events, so it takes that branch too — the
+        only two APIs that stay local-only refuse it in their own `_require_host`
+        via `guest_policy.is_guest`.
+        """
+        return self._restricted_guest
 
     def guest_identity(self) -> str | None:
         """This guest's pairing entry id (never the digest), or `None`.

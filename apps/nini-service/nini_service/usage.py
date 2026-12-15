@@ -31,7 +31,7 @@ from typing import Any
 from nini_core.usage_stats import USAGE_KEYS
 
 from nini_service.errors import ApiError
-from nini_service.guest_policy import is_guest
+from nini_service.guest_policy import is_guest, is_host_access
 
 log = logging.getLogger("nini_service.usage")
 
@@ -169,7 +169,7 @@ async def prompt_quota_refusal(state: Any, actor: dict[str, Any] | None) -> ApiE
     Host actors and guests whose code is not attached to any user row are not
     limited; `NULL` quota is unlimited.
     """
-    if not is_guest(actor):
+    if not is_guest(actor) or is_host_access(actor):
         return None
     code_id = (actor or {}).get("code_id")
     pairing = getattr(getattr(state, "relay", None), "pairing", None)

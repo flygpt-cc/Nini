@@ -45,7 +45,7 @@ from typing import Any
 from nini_core.authors import author_matches
 
 from nini_service import guest_policy as gp
-from nini_service.guest_policy import is_guest
+from nini_service.guest_policy import is_guest, is_host_access
 from nini_service.models import iso
 
 log = logging.getLogger("nini_service.approvals")
@@ -93,7 +93,9 @@ def requester_identity(state: Any, actor: Mapping[str, Any] | None) -> dict[str,
     code is unknown to the store keeps `id: None` — an id nobody can join back
     to a person is worse than none, and the event filter then fails closed.
     """
-    code_id = (actor or {}).get("code_id") if is_guest(actor) else None
+    code_id = (
+        (actor or {}).get("code_id") if is_guest(actor) and not is_host_access(actor) else None
+    )
     pairing = getattr(getattr(state, "relay", None), "pairing", None)
     entry = pairing.entry_for(code_id) if pairing is not None and code_id else None
     return {
@@ -307,7 +309,7 @@ def may_answer_question(
     Callers pass the *row*, so the answer is a function of the ledger. There is
     no second copy of "who asked this" anywhere in the service.
     """
-    if not is_guest(actor):
+    if not is_guest(actor) or is_host_access(actor):
         return True
     author = row.get("author") if isinstance(row, Mapping) else None
     if not initiated_by_guest(author):
@@ -444,7 +446,7 @@ class HostOnlyApprovals:
             for request in self._requests.values()
             if session is None or request.session == session
         ]
-        if is_guest(actor):
+        if is_guest(actor) and not is_host_access(actor):
             code_id = (actor or {}).get("code_id")
             rows = [request for request in rows if code_id and request.code_id == code_id]
         return [request.view() for request in rows]
@@ -470,7 +472,9 @@ class HostOnlyApprovals:
         # Lazy sweep first: a queue nobody reads must not grow for ever, and a
         # pending row past its window must not swallow this new ask by dedupe.
         await self.expire_due()
-        code_id = (actor or {}).get("code_id") if is_guest(actor) else None
+        code_id = (
+            (actor or {}).get("code_id") if is_guest(actor) and not is_host_access(actor) else None
+        )
         for existing in self.pending(session=session):
             if existing.code_id == code_id and existing.capability == capability:
                 return existing
