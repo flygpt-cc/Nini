@@ -358,6 +358,10 @@ FileDiff { path, diff }
 
 - `POST /api/relay/rotate-key` → `{machine_key, rotated_at}`；service 立即持久化并重连 relay，旧连接被 relay 以 4409 顶掉。
 - relay 侧：同一 machine_id 用新 key 重注册时，旧 key 立即失效（不保留宽限期）。
+- **单通道断开（T1247 追加，§49.7）**：只想让一台设备立刻下线而不踢掉所有人时，用
+  `GET /api/relay/channels` 列出当前通道（不透明 `channel` id、前缀、建立时间、最近活动、空闲毫秒），
+  再 `POST /api/relay/channels/{ch}/close` 关闭这一条（service 取消该虚拟 `/ws` 会话并向 relay 发
+  `{"t":"close","ch":<ch>}`）。两者均为 host/admin 门禁；`rotate-key` 仍是整机动作，两者不互相替代。
 
 ## 20. registry 后端
 
