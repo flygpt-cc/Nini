@@ -381,10 +381,19 @@ def test_a_request_nobody_can_attribute_is_host_only() -> None:
         # …and one that named the owner is not: T1028's rule, unchanged.
         by_host = _State(_Ledger({"tool": "write", "author": {"kind": "host"}, "attributed": True}))
         assert await host_only_for_request(by_host, "perm_x") is None
-        # A local ledger's "unknown" (a direct `start()`) stays settleable — the
-        # exception T1028 pinned, which the `attributed` default keeps for core.
-        local = _State(_Ledger({"tool": "write", "author": {"kind": "unknown"}}))
+        # A local ledger's "unknown" (a direct `start()`) stays settleable **when
+        # it is positively attributed** — the row core's `permission_row` must
+        # mark explicitly (T1121; a service-side normalisation covers a core
+        # runtime that owns a store, see `approvals.permission_row`).
+        local = _State(
+            _Ledger({"tool": "write", "author": {"kind": "unknown"}, "attributed": True})
+        )
         assert await host_only_for_request(local, "perm_x") is None
+        # T1121: a row that omits `attributed` and does not come from a ledger
+        # this process owns is fail-closed — "forgot the marker" must not open
+        # the door.
+        unmarked = _State(_Ledger({"tool": "write", "author": {"kind": "unknown"}}))
+        assert await host_only_for_request(unmarked, "perm_x") == ("write", {})
 
     asyncio.run(scenario())
 

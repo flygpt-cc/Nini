@@ -736,6 +736,84 @@ def test_guest_cannot_raise_pty_via_the_code_endpoint(workspace: Path, tmp_path:
     asyncio.run(scenario())
 
 
+# ------------------------------------------------------- T1131 / T1253 / T1029
+def test_permissions_approve_is_denied_by_default_and_gated(
+    workspace: Path, tmp_path: Path
+) -> None:
+    """T1131: the default-deny of `permissions.approve` is pinned *and exercised*.
+
+    The e2e step 4 probe now answers `403 host_only_approval` before the
+    capability map is consulted (T1109/T1123), so the bit's own default needs a
+    direct assertion: a guest with a host-attributed (settleable) pending ask
+    and no `permissions.approve` grant gets `guest_forbidden / deny`; after the
+    host grants the bit the very same call answers 200.
+    """
+
+    async def scenario() -> None:
+        async with guest_harness(workspace, tmp_path / "home") as b:
+            policy = b.app.state.guest_policy
+            assert policy.default()["permissions.approve"] == DENY
+            runtime = b.app.state.runtime
+            pending = await runtime.create_permission("ses_t1131", "write")
+
+            denied = await b.rpc(
+                "POST",
+                f"/api/permissions/{pending.id}",
+                {"decision": "allow", "by": "web"},
+            )
+            assert denied["status"] == 403, denied
+            assert denied["body"]["code"] == "guest_forbidden", denied
+            assert denied["body"]["capability"] == "permissions.approve", denied
+            assert denied["body"]["reason"] == "deny", denied
+            # The refusal did not settle anything.
+            still = await runtime.pending_permissions("ses_t1131")
+            assert [row["id"] for row in still] == [pending.id], still
+
+            policy.set_default({"permissions.approve": ALLOW})
+            allowed = await b.rpc(
+                "POST",
+                f"/api/permissions/{pending.id}",
+                {"decision": "allow", "by": "web"},
+            )
+            assert allowed["status"] == 200, allowed
+            assert allowed["body"]["decision"] == "allow", allowed
+
+    asyncio.run(scenario())
+
+
+def test_guest_refusal_body_carries_english_copy(workspace: Path, tmp_path: Path) -> None:
+    """T1253 (T1227 residual): the service's readable refusal is bilingual."""
+
+    async def scenario() -> None:
+        async with guest_harness(workspace, tmp_path / "home") as b:
+            denied = await b.rpc("POST", "/api/sessions", {"title": "x"})
+            assert denied["status"] == 403, denied
+            body = denied["body"]
+            assert body["capability"] == "sessions.create", body
+            assert "请主机" in body["message"], body
+            assert body["message_en"].startswith("Visitors cannot start a new session"), body
+
+    asyncio.run(scenario())
+
+
+def test_guest_prompt_ask_frame_carries_retry_message(workspace: Path, tmp_path: Path) -> None:
+    """T1029: the WS prompt door says the same "re-run once approved" thing."""
+
+    async def scenario() -> None:
+        policy = {cap: DENY for cap in CAPABILITIES}
+        policy["sessions.prompt"] = "ask"
+        async with guest_harness(workspace, tmp_path / "home", default=policy) as b:
+            b.push({"type": "prompt", "session": "ses_ask", "text": "hi"})
+            error = await b.wait_frame(lambda f: f.get("type") == "error")
+            assert error["code"] == "guest_forbidden", error
+            assert error["reason"] == "ask", error
+            assert "重新执行" in error["message"], error
+            assert "re-run" in error["message_en"], error
+            assert isinstance(error.get("approval_id"), str), error
+
+    asyncio.run(scenario())
+
+
 # --------------------------------------------------------- unit: the policy
 def test_default_matrix_is_conservative(tmp_path: Path) -> None:
     policy = GuestPolicy(tmp_path / "nini.db").load()

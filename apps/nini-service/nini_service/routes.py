@@ -14,6 +14,7 @@ from fastapi import APIRouter, Query, Request, Response
 from fastapi.responses import StreamingResponse
 from nini_adapter.signature import declares, note_drop, takes
 from nini_adapter.signature import params as signature_params
+from nini_core.authors import author_matches
 from nini_core.errors import QuestionNotFound
 from nini_core.roots import real_path
 from nini_protocol import PROTOCOL_VERSION
@@ -50,6 +51,7 @@ from nini_service.models import (
 )
 from nini_service.paging import InvalidCursor, decode_before, encode_session_cursor
 from nini_service.pairing_store import iso_utc
+from nini_service.redaction import sanitize_text
 from nini_service.relay import RelayError, RelayOffline
 from nini_service.restart_api import RESTART_CAPABILITY, restart_info
 from nini_service.runtime_stub import Runtime
@@ -3527,8 +3529,65 @@ async def list_permissions(
     # lazy sweep a resolve does, so a queued ask cannot outlive its window just
     # because no host clicked.
     await approvals.expire_due()
-    items = approvals.visible(request.app.state, _actor_of(request), session=session)
+    actor = _actor_of(request)
+    items = approvals.visible(request.app.state, actor, session=session)
+    # T929: the *runtime* ledger's pending approvals are the other truth a
+    # reconnecting client has to be able to pull (`GET` used to answer only the
+    # host-only queue, so a lost `permission.requested` was unrecoverable and a
+    # replay could redraw a card the row had already closed). Only **pending**
+    # rows are listed here, so a settled one disappears on the next resync.
+    runtime = getattr(request.app.state, "runtime", None)
+    lister = getattr(runtime, "pending_permissions", None)
+    if callable(lister):
+        scope = scope_of(request)
+        rows = await lister(session)
+        for row in rows or []:
+            rid = row.get("id")
+            if not isinstance(rid, str) or not rid:
+                continue
+            if gp.is_guest(actor):
+                # Same caller-identity filter as the host-only queue: a visitor
+                # sees the requests its own turn opened, never another's.
+                if not _pending_row_owned_by_guest(row, scope.guest_identity()):
+                    continue
+            view = await approvals_mod.pending_permission_view(request.app.state, row)
+            items.append(_runtime_permission_view(view, host_only=bool(view.get("host_only"))))
     return {"items": items, "total": len(items)}
+
+
+def _wire_ts(value: Any) -> str | None:
+    """A ledger timestamp as the wire ISO string (``None`` stays ``None``)."""
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return iso(value)
+    if isinstance(value, str):
+        try:
+            return iso(parse_ts(value))
+        except ValueError:
+            return value
+    return None
+
+
+def _pending_row_owned_by_guest(row: Mapping[str, Any], identity: str | None) -> bool:
+    """Does this ledger row's `author` name the calling visitor (T1137 set)?"""
+    return author_matches(row.get("author"), identity)
+
+
+def _runtime_permission_view(row: Mapping[str, Any], *, host_only: bool) -> dict[str, Any]:
+    """One pending runtime approval row in the §21 read shape."""
+    return {
+        "id": row.get("id"),
+        "session": row.get("session"),
+        "message_id": row.get("message_id"),
+        "tool": row.get("tool"),
+        "title": row.get("title") or "",
+        "payload": row.get("payload") or {},
+        "status": row.get("status") or "pending",
+        "host_only": bool(host_only),
+        "created_at": _wire_ts(row.get("created_at")),
+        "expires_at": _wire_ts(row.get("expires_at")),
+    }
 
 
 @router.post("/permissions/{request_id}")
@@ -3552,7 +3611,10 @@ async def resolve_permission(
                 403,
                 "host_only_approval",
                 "only the host may resolve a host-only approval",
-                extra={"request_id": request_id, "capability": host_only.capability},
+                extra={
+                    "request_id": request_id,
+                    "capability": sanitize_text(host_only.capability),
+                },
             )
         row = await approvals.resolve(request_id, body.decision, body.by, source=source)
         effective = row.view() if row is not None else host_only.view()
@@ -3589,7 +3651,7 @@ async def resolve_permission(
                 "only the host may resolve an approval the visitor's own turn triggered",
                 extra={
                     "request_id": request_id,
-                    "capability": tool,
+                    "capability": sanitize_text(tool) if tool else tool,
                     "reason": "host_only_guest" if author else "host_only_unattributed",
                 },
             )
@@ -3609,16 +3671,20 @@ async def resolve_permission(
     # (or conflicting) decision must not be echoed back as if it had applied.
     effective = row if isinstance(row, dict) else {}
     decision = effective.get("decision") or body.decision
-    # §23: the effective scope is only meaningful for an allow; a deny grants
-    # nothing, so its scope is not echoed as if it had been stored.
-    scope = body.scope if decision == "allow" else "once"
+    # §23 / T966 / T936: the effective scope is only meaningful for an allow, a
+    # deny grants nothing, and the core runtime now says what it actually stored
+    # (`scope`) plus an explicit downgrade when a `turn`/`session` request had
+    # no live waiter (or the scope could not be stored). Echo *that*, not the
+    # caller's requested scope — otherwise a UI shows a standing rule that was
+    # never created.
+    scope = (effective.get("scope") or body.scope) if decision == "allow" else "once"
     # Echo the tool the grant actually covers. The caller may omit it (`null` means
     # "this request's own tool"), so read it back from the stored row instead of
     # answering `null` to a UI that has to render "allowed for …".
     tool = None
     if decision == "allow":
         tool = body.tool or effective.get("tool") or None
-    return {
+    response: dict[str, Any] = {
         "ok": True,
         "request_id": request_id,
         "decision": decision,
@@ -3628,6 +3694,11 @@ async def resolve_permission(
         "tool": tool,
         "source": effective.get("resolved_by_source") or source,
     }
+    if decision == "allow":
+        for key in ("downgraded_from", "downgrade_reason", "downgrade_message"):
+            if effective.get(key) is not None:
+                response[key] = effective[key]
+    return response
 
 
 # --------------------------------------------------------------------- questions

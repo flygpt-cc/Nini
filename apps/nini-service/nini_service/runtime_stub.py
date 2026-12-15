@@ -1271,6 +1271,34 @@ class MemoryRuntime:
             "resolved_by_source": source,
         }
 
+    async def pending_permissions(self, session_id: str | None = None) -> list[dict[str, Any]]:
+        """Pending approvals in the same shape core's store returns (T929)."""
+        rows: list[dict[str, Any]] = []
+        for request in self._permissions.values():
+            if self._decisions.get(request.id) is not None:
+                continue
+            if session_id is not None and request.session != session_id:
+                continue
+            created = request.created_at
+            expires = request.expires_at
+            rows.append(
+                {
+                    "id": request.id,
+                    "session": request.session,
+                    "message_id": request.message_id,
+                    "tool": request.tool,
+                    "title": request.title,
+                    "payload": dict(request.payload or {}),
+                    "status": "pending",
+                    "created_at": created if isinstance(created, str) else iso(created),
+                    "expires_at": None
+                    if expires is None
+                    else (expires if isinstance(expires, str) else iso(expires)),
+                    "author": {"kind": "unknown"},
+                }
+            )
+        return rows
+
     # -------------------------------------------------------------- questions
     @staticmethod
     def _question_view(request: QuestionRequest) -> dict[str, Any]:

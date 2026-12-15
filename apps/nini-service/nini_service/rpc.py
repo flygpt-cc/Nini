@@ -26,6 +26,7 @@ from urllib.parse import urlsplit
 
 from nini_service import guest_policy as gp
 from nini_service.approvals import host_only_for_request, session_engine, session_from_path
+from nini_service.redaction import sanitize_text
 from nini_service.scope import SessionScope
 
 # Contract §15 caps the RPC `body` at 8 MiB. The relay's bridged-payload cap is
@@ -60,6 +61,29 @@ GUEST_REFUSAL_MESSAGES: dict[str, str] = {
     "sessions.create": "访客默认不能新建会话，请主机在访客权限里开启",
     "agents.tools": "访客默认不能驱动会执行主机工具的 agent，请主机在访客权限里开启",
 }
+
+#: T1227/T1253 — the same refusal sentences in English, shipped beside the
+#: Chinese ones (``message_en``) so an English client is not left rendering a
+#: Chinese sentence or falling back to the bare code. Existing clients keep
+#: reading ``message`` unchanged.
+GUEST_REFUSAL_MESSAGES_EN: dict[str, str] = {
+    "files.write": "Visitors are read-only: cannot write host files",
+    "files.upload": "Visitors are read-only: cannot upload files to the host",
+    "sessions.create": (
+        "Visitors cannot start a new session by default; ask the host to enable it "
+        "in guest permissions"
+    ),
+    "agents.tools": (
+        "Visitors cannot drive an agent that runs host tools by default; ask the host to "
+        "enable it in guest permissions"
+    ),
+}
+
+#: T1029 — an `ask` refusal means "the host has been asked", not "it failed".
+#: The refused call is already over (nothing waits in the service queue), so the
+#: client is told the approval releases the **next** attempt.
+ASK_MESSAGE = "已提交主机批准；主机批准后请重新执行该操作"
+ASK_MESSAGE_EN = "Approval requested from the host; re-run the action once it is approved"
 
 
 class RpcRejected(Exception):
@@ -383,9 +407,12 @@ def _forbidden(
     code: str = "guest_forbidden",
     approval_id: str | None = None,
 ) -> dict[str, Any]:
+    # T1144: the capability is quoted back to a guest, so it is a public field:
+    # a host path an adapter derived a tool name from is reduced to its basename.
+    public_capability = sanitize_text(capability) if isinstance(capability, str) else capability
     body: dict[str, Any] = {
         "code": code,
-        "capability": capability,
+        "capability": public_capability,
         "reason": reason,
     }
     # T804: the guest that was refused may look its own request up
@@ -397,9 +424,17 @@ def _forbidden(
     message = GUEST_REFUSAL_MESSAGES.get(capability or "")
     if message and reason == "deny":
         body["message"] = message
+        english = GUEST_REFUSAL_MESSAGES_EN.get(capability or "")
+        if english:
+            body["message_en"] = english
+    if reason == "ask":
+        # T1029: tell the visitor the next attempt is what the approval unlocks.
+        body["message"] = ASK_MESSAGE
+        body["message_en"] = ASK_MESSAGE_EN
     if reason == "admin_required":
         # T799: the client hides the pairing entry when it reads this.
         body["message"] = "只有主机或管理员可以管理配对"
+        body["message_en"] = "Only the host or an administrator can manage pairing"
     return _result(frame_id, 403, body)
 
 

@@ -39,6 +39,7 @@ from nini_service.guest_policy import ALLOW
 from nini_service.relay import RelayClient
 from nini_service.rpc import handle_rpc
 from nini_service.runtime_stub import MemoryRuntime
+from nini_service.scope import SessionScope
 
 CODE_A = "AAAAA-BBBBB"
 CODE_B = "CCCCC-DDDDD"
@@ -357,5 +358,112 @@ def test_the_wire_never_carries_the_author(workspace: Path, tmp_path: Path) -> N
             }
             assert state["id_a"] not in json.dumps(item)
             assert card.id == item["id"]
+
+    asyncio.run(scenario())
+
+
+# ------------------------------------------------------------------ T1255
+def test_a_multi_steer_card_is_answerable_by_every_steering_visitor(
+    workspace: Path, tmp_path: Path
+) -> None:
+    """T1137: `authors` is a set for permission — the primary id is only last."""
+
+    async def scenario() -> None:
+        async with cards(workspace, tmp_path / "home") as state:
+            card = await _card(
+                state,
+                author={
+                    "kind": "guest",
+                    "id": state["id_b"],
+                    "label": "访客 B",
+                    "authors": [
+                        {"kind": "guest", "id": state["id_a"], "label": "访客 A"},
+                        {"kind": "guest", "id": state["id_b"], "label": "访客 B"},
+                    ],
+                },
+            )
+            answered = await rpc(
+                state,
+                state["a"],
+                "POST",
+                f"/api/questions/{card.id}",
+                {"answers": [["Option A"]], "by": "web"},
+            )
+            assert answered["status"] == 200, answered
+            assert answered["body"]["status"] == "resolved", answered
+
+    asyncio.run(scenario())
+
+
+def test_question_events_are_delivered_only_to_the_asking_visitor(
+    workspace: Path, tmp_path: Path
+) -> None:
+    """T1136: the echo bucket is shared, but a card nobody else can answer is
+    not pushed to every guest's socket (no modal that can only 403)."""
+
+    async def scenario() -> None:
+        async with cards(workspace, tmp_path / "home") as state:
+            card = await _card(
+                state, author={"kind": "guest", "id": state["id_a"], "label": "访客 A"}
+            )
+            requested = {
+                "type": "question.requested",
+                "session": state["session"],
+                "data": {"request": {"id": card.id}},
+            }
+            resolved = {
+                "type": "question.resolved",
+                "session": state["session"],
+                "data": {"request_id": card.id},
+            }
+            scope_a = SessionScope(state["app"].state, state["a"])
+            scope_b = SessionScope(state["app"].state, state["b"])
+            host = SessionScope(state["app"].state, None)
+            assert await scope_a.delivers(requested) is True
+            assert await scope_a.delivers(resolved) is True
+            assert await scope_b.delivers(requested) is False
+            assert await scope_b.delivers(resolved) is False
+            assert await scope_b.prepare(requested) is None
+            assert await host.delivers(requested) is True
+
+            # A host-asked card is never delivered to a visitor (they may not
+            # answer it — T1124 — so pushing it is the same dead modal).
+            host_card = await _card(state, author={"kind": "host"})
+            host_event = {
+                "type": "question.requested",
+                "session": state["session"],
+                "data": {"request": {"id": host_card.id}},
+            }
+            assert await scope_a.delivers(host_event) is False
+
+            # Unattributed cards are host-only (fail closed).
+            orphan = await _card(state, author=None)
+            orphan_event = {
+                "type": "question.requested",
+                "session": state["session"],
+                "data": {"request": {"id": orphan.id}},
+            }
+            assert await scope_a.delivers(orphan_event) is False
+
+            # Multi-steer card: every steering visitor receives it.
+            multi = await _card(
+                state,
+                author={
+                    "kind": "guest",
+                    "id": state["id_b"],
+                    "label": "访客 B",
+                    "authors": [
+                        {"kind": "guest", "id": state["id_a"], "label": "访客 A"},
+                        {"kind": "guest", "id": state["id_b"], "label": "访客 B"},
+                    ],
+                },
+            )
+            multi_event = {
+                "type": "question.requested",
+                "session": state["session"],
+                "data": {"request": {"id": multi.id}},
+            }
+            assert await scope_a.delivers(multi_event) is True
+            assert await scope_b.delivers(multi_event) is True
 
     asyncio.run(scenario())

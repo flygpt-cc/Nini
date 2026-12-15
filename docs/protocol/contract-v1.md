@@ -405,6 +405,20 @@ FileDiff { path, diff }
   + 可读 `downgrade_message`（不静默吞掉）；有活 waiter 时 `session`/`turn` 照常生效。
   **T936**：120s 超时与 REST 决议同 tick 竞争、REST 赢下条件写时，等待者输掉写入但该行的授予
   仍在内存作用域表里，唯一的那条 `permission.resolved` 必须回显赢家实际存下的 `scope`/`tool`。
+  **T1255 路由透传**：`POST /api/permissions/{id}` 的回执同样回显赢家 `scope` 与
+  `downgraded_from`/`downgrade_reason`/`downgrade_message`（deny 时不回显 scope / 降级字段）。
+- **T929 审批读取口径（resync 以服务端为准）**：`GET /api/permissions?session=` 合并两类行：
+  ① §43.5.2 的 host-only 队列可见行（主机全量、访客仅自己触发，`status ∈ pending|resolved`）；
+  ② 运行时账本的 **pending** 审批行（core `permissions` 表 / 适配器上报；形状
+  `{id, session, message_id, tool, title, payload, status:"pending", host_only, created_at, expires_at}`）。
+  已处理（resolved / deny / timeout）的账本行不再返回；访客只看到 `author` 命中自己的运行时行。
+  客户端重连或收到 `resync.required` 后应**拉一次并用返回结果覆盖本地待办集合**（不叠加、不保留
+  未出现的旧卡），避免 replay 的旧 `permission.requested` 重画已关闭的卡。
+- **T1030 时间口径**：`resolved_at` 是**结算时刻**（惰性 sweep，无人读时可能晚于到期）；`expires_at`
+  才是到期时刻。审计/UI 展示「到期时间」必须用 `expires_at`，不得把 `resolved_at` 当到期时间。
+- **T1212 HTTP 路径无人应答**：`auto_approve` 关闭且无人点击时，超时按本节收口为
+  `{decision:"deny", by:"system", reason:"timeout"}`，工具结果 `denied`（`permission denied`），
+  回合以 `turn.finished{reason:"completed"}` 结束（不是通用 `error`）。
 - **T1111**：`PermissionManager.request()` 的 `author` 是**必填 keyword-only**（没有默认值）；
   漏传/传非 mapping 直接 `TypeError`，不再静默退化成 `unknown`→非 guest。直接 `start()` /
   pre-v14 归因显式传 `{"kind":"unknown"}`（由 `turn_author(...)` 产出）。
@@ -1984,6 +1998,11 @@ Request = {
 `question.resolved` 是**恰好一条**（首答者胜）：重复提交、abort 扫尾、超时自动收口
 都不会再发第二条。
 
+**T1136 事件投递按作者**：`question.requested` / `question.resolved` 只投递给主机与该卡
+`questions.author` 名下的访客集合（多访客 steer 按 `authors` 集合判定）；主机发起或无法归因的
+卡**不投递给访客**（避免「能看见但点了才 403」的死人卡）。注意：`GET /api/questions` 的列表
+可见性不变（§45.3 共享区），只是事件不推给无权回答的访客。
+
 `reason="no_channel"` 有两条来源，事件形状相同：引擎自己判定无人可答（子代理 / `/loop`，
 §40.5），或客户端在提交时声明（§40.4）。后者 `by` 记提交方（`cli|web|mobile`），
 `status` 记 `expired` —— 客户端**按 `status`/`reason` 渲染「无人可答」，不要按 `by`
@@ -2755,7 +2774,27 @@ T812 改为：
   `{host_only:true, capability, requested_by:{id,label,channel}, request:{id,session,title,...}}`；
   事件只投递给触发它的访客与主机（`requested_by.id` 是配对行的稳定 id，不是码摘要）。
 - **读取队列**：`GET /api/permissions?session=` —— 主机看全量，访客**只看自己触发的**；
-  行的 `host_only` 恒为 `true`，`status ∈ pending|resolved`。
+  host-only 队列行的 `host_only` 恒为 `true`，`status ∈ pending|resolved`；另合并运行时账本的
+  **pending** 审批行（§21 T929）。客户端 resync 时以该读取覆盖本地待办，而不是叠加。
+- **T1029 批准=放行下一次重试**：host-only 队列没有等待者，被拒那次调用已经结束。`ask` 拒绝体
+  带 `message` / `message_en`（「已提交主机批准；主机批准后请重新执行该操作」/「Approval requested
+  from the host; re-run the action once it is approved」）；批准后的 `permission.resolved` 带
+  `retry:true` 与 `message` / `message_en`（「已批准，可重试」/「Approved — retry the action」）。
+- **T1253 双语拒绝文案**：`guest_forbidden`（含 `agent_tools_denied`）与 `admin_required` 的
+  拒绝体除中文 `message` 外附 `message_en`（旧客户端忽略该新字段）。
+- **T1121 `attributed` 缺省 fail-closed**：服务端读到的 `permission_row` 缺 `attributed` 时视为
+  `false`（host-only）；只有本进程自有 core 账本（runtime 带 store，服务端标为 `true`）或显式
+  `attributed:true`（stub / 适配器）才按 `author` 身份判定。
+- **T1143 运行时审批 `host_only`**：运行时（core / 适配器）发出的 `permission.requested` /
+  `permission.resolved` 若未带 `host_only`，由服务在投递前调用 `host_only_for_request` 计算并
+  写入连接副本；`host_only:true` 时只投递给发起者访客（`author` 集合）与主机，无法归因的只给主机。
+- **T1144 服务端出口脱敏**：访客连接收到的审批事件副本由服务端统一脱敏：绝对路径转相对/
+  basename，剥离 `rawInput/input/arguments/diff/content/command/output/metadata` 等正文；主机侧
+  事件保持原文。403 体中的 `capability` 同样不引用主机绝对路径。
+- **T1241 预设透传 `--auto-approve`**：`POST /api/agents` 接受
+  `{"preset":"opencode","auto_approve":true}`（缺省 false，保持 T1210 的 ask-by-default），写出
+  `nini-opencode-http ... --auto-approve`；其它 preset 或自定义 command 传 `auto_approve:true`
+  返回 `422`。
 
 > T1123 行为变化（发布说明）：访客对未知审批 id 的 `POST /api/permissions/{id}` 从旧版
 > `404` 改为 `403 host_only_approval`（不泄露该 id 是否存在）；无法归因（账本缺失 / 重启
