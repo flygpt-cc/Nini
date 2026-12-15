@@ -39,9 +39,13 @@ class FakeRelayWS:
     def __init__(self) -> None:
         self.inbound: asyncio.Queue[str | None] = asyncio.Queue()
         self.sent: list[dict[str, Any]] = []
+        # T1184: waiters on `sent` wait for a product-sent frame instead of
+        # polling a fixed wall-clock window. `send` is the endpoint.
+        self.received = asyncio.Event()
 
     async def send(self, text: str) -> None:
         self.sent.append(json.loads(text))
+        self.received.set()
 
     def __aiter__(self) -> FakeRelayWS:
         return self

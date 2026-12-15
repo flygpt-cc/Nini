@@ -114,14 +114,50 @@ class Bridge:
     def push_bytes(self, payload: bytes, ch: str = CH) -> None:
         self.socket.push(_frame(ch, payload))
 
-    async def wait_payloads(self, count: int, ch: str = CH, timeout: float = 3.0) -> list[bytes]:
+    async def _wait_sent(
+        self,
+        ready: Any,
+        *,
+        timeout: float,
+        failure: Any,
+    ) -> Any:
+        """T1184: wait until the socket *sends* a frame the predicate accepts.
+
+        The old `while time.monotonic() < deadline: ...; sleep(0.01)` was a fixed
+        3 s window: a loaded runner where the daemon answers in 3.5 s turned it
+        red for a reason that had nothing to do with the RPC (the result always
+        arrives). `FakeRelayWS.send` now sets `received`; we wake on the product's
+        own frame and re-check. `timeout` is only the safety ceiling for a
+        genuine never-arrives bug, not a race budget.
+        """
+        socket = self.socket
         deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            got = self.payloads(ch)
-            if len(got) >= count:
-                return got
-            await asyncio.sleep(0.01)
-        raise AssertionError(f"expected {count} payloads on {ch}, got {len(self.payloads(ch))}")
+        while True:
+            value = ready()
+            if value:
+                return value
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise AssertionError(failure())
+            event = getattr(socket, "received", None)
+            if event is None:  # a socket double without the event: still bounded
+                await asyncio.sleep(0.01)
+                continue
+            event.clear()
+            if ready():
+                continue
+            try:
+                await asyncio.wait_for(event.wait(), timeout=remaining)
+            except TimeoutError:
+                raise AssertionError(failure()) from None
+
+    async def wait_payloads(self, count: int, ch: str = CH, timeout: float = 30.0) -> list[bytes]:
+        # `_wait_sent` expects a sync predicate; the payload list is sync.
+        return await self._wait_sent(
+            lambda: got if len(got := self.payloads(ch)) >= count else None,
+            timeout=timeout,
+            failure=lambda: f"expected {count} payloads on {ch}, got {len(self.payloads(ch))}",
+        )
 
     async def handshake(self, code: str = CODE, ch: str = CH) -> tuple[E2EClient, dict]:
         hello = json.loads((await self.wait_payloads(1, ch))[0])
@@ -134,6 +170,16 @@ class Bridge:
         assert client.verify_ok(ok), "server proof must verify"
         return client, hello
 
+    def _find_result(self, client: E2EClient, frame_id: str, ch: str) -> dict[str, Any] | None:
+        for payload in self.payloads(ch):
+            try:
+                event = client.open_json(payload, aad=ch)
+            except Exception:  # noqa: BLE001 - handshake/other frames are not ours
+                continue
+            if event.get("type") == "rpc.result" and event.get("id") == frame_id:
+                return event
+        return None
+
     async def rpc(
         self,
         client: E2EClient,
@@ -143,22 +189,17 @@ class Bridge:
         body: Any = None,
         *,
         ch: str = CH,
+        timeout: float = 30.0,
     ) -> dict[str, Any]:
         request: dict[str, Any] = {"type": "rpc", "id": frame_id, "method": method, "path": path}
         if body is not None:
             request["body"] = body
         self.push_bytes(client.seal_json(request, aad=ch), ch)
-        deadline = time.monotonic() + 3.0
-        while time.monotonic() < deadline:
-            for payload in self.payloads(ch):
-                try:
-                    event = client.open_json(payload, aad=ch)
-                except Exception:  # noqa: BLE001 - handshake/other frames are not ours
-                    continue
-                if event.get("type") == "rpc.result" and event.get("id") == frame_id:
-                    return event
-            await asyncio.sleep(0.01)
-        raise AssertionError(f"no rpc.result for {frame_id}")
+        return await self._wait_sent(
+            lambda: self._find_result(client, frame_id, ch),
+            timeout=timeout,
+            failure=lambda: f"no rpc.result for {frame_id}",
+        )
 
     async def wait_closed(self, timeout: float = 3.0) -> None:
         deadline = time.monotonic() + timeout
