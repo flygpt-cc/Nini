@@ -516,21 +516,25 @@ async function main() {
 
   const service = new FakeUploadService();
   const port = await freePort();
-  const server = await startStaticServer({
-    port,
-    distDir: DIST,
-    handleRequest: (req, res, url) => service.handle(req, res, url),
-  });
-  service.attachWebSocket(server);
-  const base = `http://127.0.0.1:${port}`;
-
-  const chrome = await startChrome();
-  const cdp = await connectCdp(chrome.wsUrl);
-  const page = await openPage(cdp, `${base}/connect`);
-  const must = makeMust(runner, page.waitFor);
-  const { evaluate } = page;
-
+  let server;
+  let chrome;
+  let cdp;
+  let page;
   try {
+    server = await startStaticServer({
+      port,
+      distDir: DIST,
+      handleRequest: (req, res, url) => service.handle(req, res, url),
+    });
+    service.attachWebSocket(server);
+    const base = `http://127.0.0.1:${port}`;
+
+    chrome = await startChrome();
+    cdp = await connectCdp(chrome.wsUrl);
+    page = await openPage(cdp, `${base}/connect`);
+    const must = makeMust(runner, page.waitFor);
+    const { evaluate } = page;
+
     await must('连接页渲染', `!!document.querySelector('.mode-switch')`);
     await evaluate(setterExpression('input[name="baseUrl"]', ''));
     await evaluate(setterExpression('input[name="token"]', TOKEN));
@@ -763,13 +767,16 @@ async function main() {
     if (failed > 0) process.exitCode = 1;
   } catch (error) {
     runner.check('scenario', false, error instanceof Error ? error.message : String(error));
-    await captureFailure(cdp, page.sessionId);
+    if (cdp && page) await captureFailure(cdp, page.sessionId);
     runner.summary('e2e-upload');
     process.exitCode = 1;
   } finally {
-    cdp.close();
-    chrome.proc.kill('SIGTERM');
-    await new Promise((resolve) => server.close(resolve));
+    // T1102：try/finally 前移到 listen() 之前 —— 起 Chrome / 连 CDP 失败也要
+    // 收掉监听中的 server 与 Chrome 子进程，否则 main().catch() 只设了
+    // exitCode，事件循环被 server 永远占着（本机实测挂满 per-script 180s）。
+    if (cdp) cdp.close();
+    if (chrome) chrome.proc.kill('SIGTERM');
+    if (server) await new Promise((resolve) => server.close(resolve));
   }
 }
 

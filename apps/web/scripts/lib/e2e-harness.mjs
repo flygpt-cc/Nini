@@ -145,6 +145,14 @@ export async function startStaticServer({ port, distDir, handleRequest }) {
     }
   });
   await new Promise((resolve) => server.listen(port, '127.0.0.1', resolve));
+  // T1102 — a script that throws between `listen()` and its `try/finally`
+  // (e.g. `startChrome()` refusing to launch under memory pressure) used to
+  // stay alive forever: `main().catch()` set `exitCode = 1`, but this listening
+  // socket kept the event loop open until the suite's 180 s per-script timeout
+  // SIGKILLed it. The request handler still keeps running while anything else
+  // (Chrome, CDP socket, a timer) holds the loop; `unref()` only stops the
+  // socket itself from being the thing that keeps a dead run alive.
+  server.unref();
   return server;
 }
 
@@ -277,17 +285,34 @@ export async function startChrome() {
   const errors = [];
   proc.stderr.on('data', (chunk) => errors.push(chunk.toString()));
   const deadline = Date.now() + 20000;
-  for (;;) {
-    try {
-      const { status, body } = await httpJson(`http://127.0.0.1:${port}/json/version`);
-      if (status === 200 && body.webSocketDebuggerUrl) {
-        return { proc, port, userDataDir, wsUrl: body.webSocketDebuggerUrl };
+  try {
+    for (;;) {
+      try {
+        const { status, body } = await httpJson(`http://127.0.0.1:${port}/json/version`);
+        if (status === 200 && body.webSocketDebuggerUrl) {
+          return { proc, port, userDataDir, wsUrl: body.webSocketDebuggerUrl };
+        }
+      } catch {
+        /* not up yet */
       }
-    } catch {
-      /* not up yet */
+      if (Date.now() > deadline) throw new Error(`Chrome 没起来：${errors.join('').slice(-400)}`);
+      await sleep(200);
     }
-    if (Date.now() > deadline) throw new Error(`Chrome 没起来：${errors.join('').slice(-400)}`);
-    await sleep(200);
+  } catch (error) {
+    // T1102: a Chrome that did not come up must not stay as an orphan child
+    // holding the event loop open (the script's `main().catch()` only sets
+    // exitCode; a live child process would hang until the suite timeout).
+    try {
+      proc.kill('SIGKILL');
+    } catch {
+      /* already gone */
+    }
+    try {
+      rmSync(userDataDir, { recursive: true, force: true });
+    } catch {
+      /* best effort */
+    }
+    throw error;
   }
 }
 
