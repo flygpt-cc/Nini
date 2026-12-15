@@ -1,7 +1,7 @@
 # CLI 与各端能力矩阵
 
 - 状态：现行（对应 ADR-0003「桌面端与 CLI 功能对等」）
-- 日期：2026-12-03
+- 日期：2026-12-15
 - 依据：代码实测（`apps/nini-cli`、`apps/web`、`apps/mobile`、`apps/desktop`、`apps/nini-service`、`packages/nini-core`）
 
 本文件登记每一项**能力**在各端是否存在可达路径。ADR-0003 的要求是「能力对等、交互不同」：
@@ -21,6 +21,7 @@
 | 全文搜索（`GET /api/search`） | ✅ `nini search "<关键词>" [--limit N] [--cursor C] [--json]`（服务端索引，**不**自动启动 daemon） | ✅ 内嵌 web 的「联网搜索全部」（与 Web 同一条路径） | ✅ `SessionLocalSearch`：本地子集 + 「联网搜索全部」走 `/api/search` | ⚠️ 仅本地搜索（`apps/mobile` 无 `/api/search` 调用） |
 | 中途投递（`queue` / `steer` / `break`，契约 §36） | ✅ 运行中 `Enter` = 插话、`ctrl+x Enter` = 强制排队、`Esc`（有文本）= 打断、`↑`（空输入）取回待投递消息；芯片五态见下 | ✅ 内嵌 web 的 `Composer`：`Enter` 插话、`ctrl+Enter` 排队、`Stop`（有文本）打断、芯片切换 / 撤回 | ✅ `Composer`：`Enter` 插话、`ctrl+Enter` 排队、`Stop` 打断、`SteerChip` 切换 / 撤回 | ✅ 点发送（有草稿）插话、长按发送排队、`Stop`（有文本）打断、`SteerChip` 切换 / 撤回 |
 | 审批 | ✅ `run` / `attach` 交互式 allow/deny，以及 `a`/`t`/`A` 三种批量授权（契约 §23）；`--yes` 全放行、`--no-input` 全拒绝 | ✅ `PermissionModal` + `notification` 横幅 | ✅ `PermissionModal`（`permission.requested` → 决策） | ✅ `PermissionBar` |
+| 开放 Skill 工程 / AGENTS.md | ✅ `nini skill list/validate/new`（`init` 同义）、`nini agents init/validate`（本地工程工具链，不走 daemon/网络，见「开放 Skill 工程与 AGENTS.md」）；TUI `@` 面板按 project > nini > remote 排序 | ⚠️ 无专用 UI（skill 目录与 AGENTS.md 直接用编辑器/文件系统维护） | ⚠️ `@` 面板可列出/插入 `@skill:`（排序未做 project 优先，跨模块缺口） | ⚠️ 仅列表/输入 `@skill:`（同 Web） |
 | 文件 | ⚠️ 无独立 `nini file` 子命令；会话内由 agent 的 `read`/`write`/`edit` 工具间接读写。`TODO(N24)` 文件浏览/编辑命令 | ✅ `FilePanel`（预览 / 编辑 / diff） | ✅ `FilePanel`：树、内容、`PUT` 保存、diff | ⚠️ `FilesScreen` 只读浏览；`TODO(N24)` 移动端编辑 |
 | 终端（PTY） | `TODO(N24)` 无本地 PTY 子命令（`attach` 是对话，不是 shell） | ✅ `TerminalPanel`（直连 `/api/pty`；中继走桥接 WS 的 `pty.*`） | ✅ `TerminalPanel`：直连 `/api/pty` 或中继 WS `pty.*`（§18） | `TODO(N24)` 无终端页 |
 | 工作区 | ✅ `nini workspace ls/new/use/rm/current`（profile）；`nini workspace list/add/remove`（daemon 可写项目根，R4）；`nini identity show/edit`；与桌面共用 `$NINI_HOME/workspaces/` | ✅ 托盘「工作区」（切换 / 新建）+ 身份编辑器；`src-tauri/src/workspace.rs`，同一布局 | ⚠️ 顶栏只显示工作区名；`TODO(N24)` 切换器 | `TODO(N24)` |
@@ -539,6 +540,40 @@ python scripts/migrate_v5.py --apply --yes --target /tmp/merged/nini.db
 - `doctor`：逐 agent 检查 `command[0]`、`--acp-command` 第一段是否可执行，配置能否解析；
   daemon 在跑时再查 `GET /api/agents` 是否列出该 id（不在就提示「未重启 / 启动失败」）。
   全 OK = 0，有失败 = 1；daemon 未运行时只提示、不判失败。
+
+### 开放 Skill 工程与 AGENTS.md（T1287 / T1288）
+
+**来源与格式（ADR-0004 §53）**
+
+- 来源优先级（同名 first-wins）：`project`（`<项目根>/.nini/skills/<name>/SKILL.md`）>
+  `nini`（`<NINI_HOME>/skills/<name>/SKILL.md`）> `remote`（http(s) `manifest.json` 目录）。
+  **不再扫描 `~/.config/opencode/skills`**（`NINI_OPENCODE_SKILLS` 忽略）：把旧目录复制到
+  `NINI_HOME/skills` 或项目 `.nini/skills` 即可。
+- `SKILL.md` frontmatter：`name` / `description` / `triggers` / 可选
+  `permission: allow|ask|deny`（缺省 `ask`；运行时遇到非法值按安全缺省 `ask` 并记 WARNING；
+  `nini skill validate` 则把非法值当错误）。正文经 `skill` 工具按需加载，单条上限 4096 bytes；
+  常驻 system prompt 的技能索引 ≤300 tokens（超限按 LRU 裁剪）。
+- `@skill:<name>` 是**引导式**：只注入「调用 `skill(name=…)`」的短引导，不注入正文；
+  未知 → `400 skill_not_found`，`permission: deny` → `400 skill_denied`。
+
+**`nini skill` 工程命令（本地执行，不连 daemon、不联网、不改用户配置）**
+
+| 命令 | 行为 | 退出码 |
+| --- | --- | --- |
+| `nini skill list [--project DIR] [--json]` | 列出项目 `.nini/skills`（`source=project`）与全局 `<NINI_HOME>/skills`（`source=nini`），输出 `name/source/permission/description/path`；`--json` 输出 `{items,count,project,home}` | `0` |
+| `nini skill validate [PATH...] [--json]` | 校验 SKILL.md：frontmatter 存在且 `name`（安全字符集）/`description` 必填、`permission` 只能取 `allow`/`ask`/`deny`、正文 ≤4096 bytes、扫描范围内同名冲突（`duplicate_name`）、路径安全（符号链接/目录逃出扫描根 → `path_unsafe`）。`PATH` 可为 `SKILL.md`、单个 skill 目录或 skills 根目录；省略时校验项目 `.nini/skills`（不存在则 `<NINI_HOME>/skills`）。`--json` 输出 `{ok, skills, errors}` | 有 finding → `1`；缺路径/无可校验 → `1` |
+| `nini skill new <name>` / `nini skill init <name>` | 在 `<root>/.nini/skills/<name>/SKILL.md` 写脚手架（`--root` 默认当前目录；`--description`、`--permission` 默认 `ask`；`--force` 才覆盖）。默认**不覆盖已有文件**（`skill_exists`） | 成功 `0`；已存在 `1`；非法 name/permission `2` |
+
+**`nini agents` 工程命令（AGENTS.md 模板 / 校验，最小可行）**
+
+| 命令 | 行为 | 退出码 |
+| --- | --- | --- |
+| `nini agents init [--root DIR] [--force]` | 在 `<root>/AGENTS.md`（默认当前目录）写模板；默认不覆盖已有文件（`agents_exists`） | 成功 `0`；已存在 `1` |
+| `nini agents validate [PATH] [--json]` | 校验 AGENTS.md：存在（`agents_missing`）、普通文件（`not_a_file`）、UTF-8（`not_utf8`）、非空（`agents_empty`）、单文件 ≤8192 bytes（`agents_too_large`）、符号链接不逃出所在目录（`path_unsafe`） | 有 finding → `1` |
+
+`AGENTS.md` 运行时行为：全局 `<NINI_HOME>/AGENTS.md` + 项目根边界内到 session `cwd` 的各级文件，
+按「全局 → 最外层 → 最内层」合并进 system prompt；单文件 8192 bytes / 单会话 24576 bytes 预算；
+每回合重新解析、回合内字节稳定、不进入消息历史；详见 [`docs/AGENTS.md`](./AGENTS.md) 与契约 §55。
 
 ### computer-use
 

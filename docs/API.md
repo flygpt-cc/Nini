@@ -3356,7 +3356,7 @@ p95 在 load 12–27 的机器上抖动明显，所以判据取同轮 p50 比值
 
 ---
 
-## Skills API 与技能级权限（T1287，ADR-0004）
+## Skills API 与技能级权限（T1287/T1288，ADR-0004）
 
 - **`GET /api/skills`** 响应向后兼容：`{items, count, generated_at}` 与旧的
   `name/description/source/path/triggers/stale` 字段不变；每个 item 新增 `permission`
@@ -3364,12 +3364,29 @@ p95 在 load 12–27 的机器上抖动明显，所以判据取同轮 p50 比值
   （`<NINI_HOME>/skills`）、远程目录 id。**不再扫描 `~/.config/opencode/skills`**，
   迁移方式：把目录复制到 `<NINI_HOME>/skills/<name>/SKILL.md` 或
   `<project>/.nini/skills/<name>/SKILL.md`。
+- **envelope 观测字段（T1288 增量）**：
+  - `stale: bool`（顶层，远程缓存离线时 true）、`unavailable_sources: [id…]`（失败且无缓存的远程）；
+  - `sources: [{source, kind: "local"|"remote", count, stale, available}]`：本地 `project` / `nini`
+    恒列出，随后每个远程目录；`available=false` 即无缓存失败；
+  - `index: {tokens_est, max_tokens: 300, included: [name…], trimmed: [name…]}`：常驻 system prompt
+    技能索引账本（`included ∪ trimmed` = 完整目录，互斥；`?q=` 只过滤 `items`，不影响 `index`）。
+  ```json
+  {
+    "items": [{"name": "demo", "description": "…", "source": "project",
+               "path": "/proj/.nini/skills/demo/SKILL.md", "triggers": [],
+               "stale": false, "permission": "ask"}],
+    "count": 1, "generated_at": "…GMT", "stale": false, "unavailable_sources": [],
+    "sources": [{"source": "project", "kind": "local", "count": 1, "stale": false, "available": true}],
+    "index": {"tokens_est": 12.5, "max_tokens": 300, "included": ["demo"], "trimmed": []}
+  }
+  ```
 - **来源优先级**（同名 first-wins）：`project > nini > remote`。`project` 按 session cwd 的
   项目根解析、session 间隔离、下一轮生效（`PATCH /api/sessions/{id} {"cwd":…}` 后新 cwd 的项目技能
   生效）。
 - **`@skill:<name>` 引导式**：`POST /api/sessions/{id}/prompt` 只校验名称/权限并注入短引导，
   不注入正文。未知名称 → `400 {"code":"skill_not_found"}`；`permission: deny` →
-  `400 {"code":"skill_denied"}`（均在消息落库前失败）。
+  `400 {"code":"skill_denied"}`（均在消息落库前失败；core `SkillDenied` 映射到 400 已由
+  service 错误处理器统一处理并在测试中钉住）。
 - **`skill` 工具**：模型调用 `skill(name="…")` 按需加载正文（≤4096 bytes，截断附 `read offset=…`
   与未读章节地图）。技能级权限：`allow` 直通、`ask` 走权限审批
   （`permission.requested` 的 `tool:"skill"`，无人值守立即 `no_approval_channel` 拒绝）、
@@ -3377,5 +3394,27 @@ p95 在 load 12–27 的机器上抖动明显，所以判据取同轮 p50 比值
 - **事件**（增量、旧客户端可忽略）：`skill.index.loaded` / `skill.body.loaded` / `skill.denied`。
 - **只读豁免**：本回合引用/加载的本地 skill 基础目录在 `readable_roots` 内只读放行
   （`read`/`grep`/`glob` 不弹外部路径审批）；`write`/`edit`/`bash` 仍走审批，回合结束清除。
-- **接线状态**：core（`packages/nini-core`）与 protocol/契约/文档在 T1287 落地；
-  `apps/nini-service` 的路由/错误码映射与 TUI/web picker 的 `project` 来源排序由 T1288 接线。
+- **`GET /api/info.skills`**：同样的观测对象
+  `{count, stale, unavailable_sources, sources, index, recent}`（`recent` = 最近经 `skill` 工具
+  加载或 `@skill:` 引用过的技能名，最近优先）。
+- **能力位**：`GET /api/info.capabilities` 在 live runtime 支持时含 `skills.project`
+  （project/nini/remote registry 与按会话解析）与 `instructions.agents`（`instructions` 观测）。
+  缺位旧 daemon 按「无 project 来源 / 无项目指令层」降级。
+- **TUI/Web**：TUI `@` 面板排序已含 `project` 来源（project > nini > remote，T1288）；
+  web / mobile picker 的 `project` 标注与排序不在 T1288 边界内（见任务报告跨模块缺口）。
+- **接线状态**：core / protocol / 契约在 T1287，service 路由、错误码映射、`/api/info` 观测与
+  CLI 工程工具链在 T1288 落地。
+
+## 运行时 `AGENTS.md` 指令与 `/api/info.instructions`（T1286/T1288）
+
+- 来源：全局 `<NINI_HOME>/AGENTS.md` + 项目根边界内到 session `cwd` 的各级 `AGENTS.md`
+  （全局 → 最外层 → 最内层合并进 system prompt；规范见 [`docs/AGENTS.md`](./AGENTS.md)）。
+- 预算：单文件 ≤8192 bytes（截断附原长度与路径），单会话总计 ≤24576 bytes；每回合重新解析、
+  回合内字节稳定（`prefix cache` 友好）；不进入消息历史/事件日志、不重放。
+- 显式 `system_prompt` 时默认不加载（`instructions=True/False` 可覆盖）。
+- **`GET /api/info.instructions`** 恒为对象：`{"files": [{name, path, source, status, bytes}], "chars": N}`；
+  `status ∈ loaded|truncated|skipped_missing|skipped_empty|skipped_not_file|skipped_unreadable|skipped_budget|skipped_outside`。
+  **只返回元数据，不返回正文**（与 `/api/info.identity` 同口径）。
+- 能力位 `instructions.agents`（core runtime 才有；stub/adapter 为 `{"files": [], "chars": 0}` 且无此位）。
+- CLI：`nini agents init [--root DIR] [--force]` 生成模板（默认不覆盖），
+  `nini agents validate [PATH] [--json]` 校验存在/普通文件/UTF-8/非空/≤8192 bytes。

@@ -1260,8 +1260,9 @@ at 模式：     up/down 移动 · tab/enter 插入 @path(空格) / @dir/(保持
     `~/.nini/skills/<name>/SKILL.md` 或项目 `.nini/skills/<name>/SKILL.md` 即可；不迁移不报错，只是不出现。
 - `SKILL.md` frontmatter：`name` / `description` / `triggers` / 可选 `permission: allow|ask|deny`（缺省 `ask`；
   非法值按安全缺省 `ask` 并记 WARNING）。损坏文件（非 UTF-8 / 读不了）跳过，不 500。
-- `GET /api/skills` → `{items:[{name,description,source,path,triggers,stale,permission}],count,generated_at}`；
-  `?q=` 过滤；旧字段全部保留，`permission` 是新增字段（旧客户端可忽略）。
+- `GET /api/skills` → `{items:[{name,description,source,path,triggers,stale,permission}],count,generated_at,stale,unavailable_sources,sources,index}`；
+  `?q=` 过滤；旧字段全部保留（envelope 新增 `sources` / `index` 观测与 `stale`/`unavailable_sources`，见契约 §53.6）；
+  TUI `@` 面板按 `project > nini > remote` 排序（T1288）。
 - **常驻索引**（≤300 tokens，按 `tokens_est_hi` 计）：每轮把可见技能的
   `name [source/permission]: description (triggers: …)` 放进 system prompt；超限按**最近使用（LRU）**
   裁剪（最近通过 `skill` 工具加载或 `@skill:` 引用过的优先保留，冷启动按名字顺序稳定打底），

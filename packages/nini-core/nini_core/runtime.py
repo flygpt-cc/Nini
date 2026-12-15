@@ -2451,6 +2451,16 @@ class RuntimeBase:
         self._skill_recent.insert(0, name)
         del self._skill_recent[50:]
 
+    @property
+    def skills_recent(self) -> list[str]:
+        """Recently loaded/referenced skill names (most recent first).
+
+        Public observation for the LRU index trimming and `/api/info.skills`:
+        the index keeps these entries when the ≤300-token budget forces a trim.
+        """
+
+        return list(self._skill_recent)
+
     async def _localize_skill(self, skill: Skill) -> Skill:
         """Materialize one remote skill's body into its cache file."""
 

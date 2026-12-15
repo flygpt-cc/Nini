@@ -284,6 +284,10 @@ PTY 是真 shell。直连走 `POST /api/pty` 加独立 PTY WebSocket；中继走
 一个工作区 profile 是 `~/.nini/workspaces/<name>` 下的目录，带自己的 token、sqlite 与身份
 文件（`IDENTITY.md`、`SOUL.md`、`USER.md`、`MEMORY.md`）。每个项目还可以带 `AGENTS.md`
 指令文件（全局 home、项目根与到会话 cwd 的各级子目录，见 [`docs/AGENTS.md`](./docs/AGENTS.md)）。
+开放 skill 放在项目的 `.nini/skills/<name>/SKILL.md` 或 `<NINI_HOME>/skills/<name>/SKILL.md`
+（优先级 `project > nini > remote`，不再导入 opencode）；`@skill:<name>` 只引导模型调用
+`skill` 工具按需加载正文，`nini skill list|validate|new` 与 `nini agents init|validate`
+在本地管理两者（见 [`docs/CLI.md`](./docs/CLI.md)）。
 切换工作区就是用新的 `NINI_HOME`
 重启 daemon；CLI 与 macOS 外壳读写同一套布局。这是文件系统隔离，不是账号系统。
 
@@ -324,8 +328,8 @@ MCP 连接器由 daemon 管理（`/api/mcp/**`、`~/.nini/mcp.json`，0600），
 输入框是一条命令行，不是一张表单。`/` 在输入框上方内联列出命令（`/new`、`/model`、
 `/sessions`、`/clear`、`/stop`、`/import`…），`@` 列出文件，`!cmd` 在当前会话的 PTY 里
 执行一次性命令。列表贴在输入框上方、不是模态窗口，`Esc` 收起；`Enter` 发送，
-`Shift+Enter` 换行。在 TUI 里 `@` 还会列出 **Skills**，`@skill:<name>` 把对应的
-`SKILL.md` 作为**本轮** system 追加注入；`#note` 追加到工作区的 `MEMORY.md`。
+`Shift+Enter` 换行。在 TUI 里 `@` 还会列出 **Skills**，`@skill:<name>` 只注入一条
+「调用 `skill` 工具」的短引导（正文按需加载，不再急切注入）；`#note` 追加到工作区的 `MEMORY.md`。
 
 <p align="center">
   <img src="./docs/assets/readme/web-at.png" alt="网页输入框上方的 @ 文件内联列表：目录、文件与键位提示" width="860">

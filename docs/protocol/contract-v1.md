@@ -4271,8 +4271,11 @@ grep -oE 'database is locked|store\.busy_write\{phase=(locked|retry|recovered|ex
 
 ## 53. Skill 机制：渐进披露 / 来源分层 / 技能级权限（增量，向后兼容）
 
-> 落地 ADR-0004（T1287）。协议增量只有三个事件类型与 `GET /api/skills` item 的新字段
-> `permission`；旧客户端忽略未知事件/字段即可，既有 REST 形状与 `@skill:` 语法保留。
+> 落地 ADR-0004（T1287 运行时主链，T1288 service 接线与观测）。协议增量：三个事件类型、
+> `GET /api/skills` item 的新字段 `permission`、envelope 的 `stale` /
+> `unavailable_sources` / `sources` / `index`，以及 `/api/info` 的
+> `instructions` / `skills` 观测对象与 `skills.project` / `instructions.agents`
+> 能力位；旧客户端忽略未知事件/字段即可，既有 REST 形状与 `@skill:` 语法保留。
 
 ### 53.1 来源与格式
 
@@ -4321,9 +4324,58 @@ grep -oE 'database is locked|store\.busy_write\{phase=(locked|retry|recovered|ex
 
 | 消费者 | 影响 |
 | --- | --- |
-| 旧客户端 | 三个新事件按未知类型忽略；`GET /api/skills` 旧字段不变（新增 `permission`） |
+| 旧客户端 | 三个新事件按未知类型忽略；`GET /api/skills` 旧字段不变（新增 `permission` 及 envelope 增量）；`/api/info` 新增 `instructions` / `skills` 字段可忽略 |
 | `@skill:` 语义 | 语法保留；从「急切注入正文」升级为「引导调用 `skill` 工具」 |
 | 旧 opencode 技能目录 | 不再自动加载；按 §53.1 迁移到 `NINI_HOME/skills` 或项目 `.nini/skills` |
+
+### 53.6 服务端接线与观测（T1288，增量）
+
+- **`GET /api/skills` envelope**（旧字段 `items` / `count` / `generated_at` 与 item 的
+  `name/description/source/path/triggers/stale` 全部保留；item 另带 `permission`）：
+
+  ```json
+  {
+    "items": [
+      {"name": "demo", "description": "…", "source": "project",
+       "path": "/proj/.nini/skills/demo/SKILL.md", "triggers": ["…"],
+       "stale": false, "permission": "ask"}
+    ],
+    "count": 1,
+    "generated_at": "…GMT",
+    "stale": false,
+    "unavailable_sources": [],
+    "sources": [
+      {"source": "project", "kind": "local", "count": 1, "stale": false, "available": true},
+      {"source": "nini", "kind": "local", "count": 0, "stale": false, "available": true},
+      {"source": "catalog-id", "kind": "remote", "count": 2, "stale": true, "available": true}
+    ],
+    "index": {
+      "tokens_est": 42.5, "max_tokens": 300,
+      "included": ["demo"], "trimmed": []
+    }
+  }
+  ```
+
+  - `sources` 中本地 `project` / `nini` 恒列出（`count` 可为 0），随后是每个远程目录：
+    `available=false` 表示该远程失败且无缓存（同时出现在 `unavailable_sources`），
+    `stale=true` 表示条目来自离线缓存；`stale` / `unavailable_sources` 顶层字段保留以兼容旧客户端。
+  - `index` 是常驻 system prompt 的技能索引账本（`tokens_est_hi ≤ max_tokens=300`；
+    `included` 与 `trimmed` 互斥、并集为完整目录，与 `?q=` 过滤无关）；`?q=` 只过滤 `items`。
+  - stub / 未带 registry 的 runtime 回退扫描 `<NINI_HOME>/skills` 与 `<workspace>/.nini/skills`。
+- **错误映射**：`@skill:<name>` 引用 `permission: deny` 的 skill 时 service 返回
+  `400 {"code":"skill_denied"}`（core `SkillDenied` → HTTP 400，与未知名称
+  `400 {"code":"skill_not_found"}` 一样在消息落库前失败）。
+- **`GET /api/info.instructions`**（T1286 核心 + T1288 接线）：恒为对象，
+  `{"files": [{name, path, source, status, bytes}], "chars": N}`；`files/chars` 来自
+  `runtime.info()["instructions"]`，stub/adapter 无该字段时为 `{"files": [], "chars": 0}`。
+  **只含元数据，永不含文件正文**。详见 §55。
+- **`GET /api/info.skills`**（T1288）：恒为对象，
+  `{count, stale, unavailable_sources, sources, index, recent}`（`sources` / `index` 形状同上；
+  `recent` 是最近经 `skill` 工具加载或 `@skill:` 引用过的技能名，按最近优先）。
+- **能力位**：`GET /api/info.capabilities` 在 live runtime 真正支持时追加
+  `skills.project`（runtime 拥有的 project/nini/remote registry 与按会话解析）与
+  `instructions.agents`（`runtime.info()` 携带 `instructions` 对象）；缺位的旧 daemon
+  按「无项目指令层 / 无 project 技能来源」降级。
 
 ---
 

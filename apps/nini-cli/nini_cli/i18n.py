@@ -735,6 +735,21 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
         "接入 ACP agent（workbuddy / opencode）：add/list/remove/doctor。",
         "Add ACP agents (workbuddy / opencode): add / list / remove / doctor.",
     ),
+    "cli.help.skill": (
+        "Skills 工程：list/validate/new（项目与全局）。",
+        "Skill toolchain: list / validate / new (project and global).",
+    ),
+    "cli.help.agents": (
+        "AGENTS.md 项目指令：init/validate。",
+        "AGENTS.md project instructions: init / validate.",
+    ),
+    "cli.skill.created": ("已创建 skill：{path}", "Created skill: {path}"),
+    "cli.skill.next": (
+        "下一步：编辑 {path}，然后运行 `nini skill validate`。",
+        "Next: edit {path}, then run `nini skill validate`.",
+    ),
+    "cli.agents.created": ("已创建 AGENTS.md：{path}", "Created AGENTS.md: {path}"),
+    "cli.agents.valid": ("AGENTS.md 校验通过：{path}", "AGENTS.md is valid: {path}"),
     "cli.help.restart": (
         "停止并重启 nini-service（沿用记录的端口与工作区）。",
         "Stop and restart nini-service (reusing its port and workspace).",

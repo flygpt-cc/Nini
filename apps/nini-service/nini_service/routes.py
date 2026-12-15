@@ -55,6 +55,7 @@ from nini_service.restart_api import RESTART_CAPABILITY, restart_info
 from nini_service.runtime_stub import Runtime
 from nini_service.scope import scope_of
 from nini_service.search_api import search_capabilities, search_status
+from nini_service.skills_api import skills_observation
 
 log = logging.getLogger("nini_service.routes")
 
@@ -1341,6 +1342,21 @@ def _agent_history_supported(runtime: Any) -> bool:
     return callable(getattr(runtime, "remote_sessions", None))
 
 
+def _supports_project_skills(runtime: Any) -> bool:
+    """True when the runtime resolves project skills per session (core registry).
+
+    The service fallback can still read ``<workspace>/.nini/skills`` for a
+    stub/adapter; the bit says the live runtime owns the full ``project > nini >
+    remote`` registry (per-session cwd isolation, LRU index). A capability probe
+    must never raise.
+    """
+
+    try:
+        return callable(getattr(runtime, "reload_skills", None)) or hasattr(runtime, "skills")
+    except (AttributeError, TypeError):
+        return False
+
+
 @router.get("/info")
 async def info(request: Request) -> dict[str, Any]:
     settings = request.app.state.settings
@@ -1551,6 +1567,15 @@ async def info(request: Request) -> dict[str, Any]:
     # routes enforce.
     if agents_manage_supported(request):
         capabilities.append(AGENTS_MANAGE_CAPABILITY)
+    # T1288: open skill engineering system. `skills.project` says the live
+    # runtime resolves project `.nini/skills` (per session cwd) and exposes the
+    # ≤300-token index/trim observability; `instructions.agents` says
+    # `/api/info.instructions` carries the AGENTS.md file statuses. Both are
+    # advertised only when the live runtime really produces them.
+    if _supports_project_skills(runtime):
+        capabilities.append("skills.project")
+    if isinstance(runtime_info.get("instructions"), dict):
+        capabilities.append("instructions.agents")
     # T844: the reserved demo engine's name never reaches a client. With no
     # provider configured the runtime reports `model="echo"` (EchoProvider's own
     # name) and `model_source="echo"`, and both are rendered as a *model* by the
@@ -1575,6 +1600,16 @@ async def info(request: Request) -> dict[str, Any]:
             "files": list((runtime_info.get("identity") or {}).get("files") or []),
             "chars": int((runtime_info.get("identity") or {}).get("chars") or 0),
         },
+        # Runtime AGENTS.md project instructions (docs/AGENTS.md, T1286/T1288):
+        # file metadata only (name/path/source/status/bytes + chars), never the
+        # body. Always an object so a client can render "no files" without null.
+        "instructions": {
+            "files": list((runtime_info.get("instructions") or {}).get("files") or []),
+            "chars": int((runtime_info.get("instructions") or {}).get("chars") or 0),
+        },
+        # Skills observability (T1288): count / stale / unavailable sources /
+        # per-source status / ≤300-token index included+trimmed / LRU recent.
+        "skills": skills_observation(request),
         "capabilities": capabilities,
         # Transcript search, as the runtime serves it *now* (§25.7, T670):
         # `{available, mode, minChars, maxLimit}`. Computed per request, never

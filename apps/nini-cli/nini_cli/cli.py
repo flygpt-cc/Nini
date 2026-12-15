@@ -69,6 +69,8 @@ _COMMANDS: tuple[tuple[str, str, str, str, bool], ...] = (
     ("provider", "nini_cli.commands.provider_cmd", "app", "cli.help.provider", True),
     ("model", "nini_cli.commands.provider_cmd", "model_app", "cli.help.model", True),
     ("agent", "nini_cli.commands.agent_cmd", "app", "cli.help.agent", True),
+    ("skill", "nini_cli.commands.skill_cmd", "app", "cli.help.skill", True),
+    ("agents", "nini_cli.commands.agents_cmd", "app", "cli.help.agents", True),
     ("config", "nini_cli.commands.config_cmd", "app", "cli.help.config", True),
 )
 
