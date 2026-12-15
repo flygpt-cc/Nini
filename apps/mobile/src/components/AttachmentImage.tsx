@@ -29,6 +29,15 @@ export function AttachmentImage({ state }: { state: Record<string, unknown> | nu
   // One source object per (attachment, connection): the URL is now token-free, so
   // re-renders hand `<Image>` the same `uri` and RN reuses one cache entry
   // instead of kicking off a reload (T1056).
+  //
+  // T1079 on-device measurement (2026-12-15): one upload as the thumbnail plus
+  // 8 fresh full-screen mounts (open/close the viewer each time, same URL +
+  // Authorization header):
+  //   · iOS 27.2 simulator — Expo Go 58.0.7 (SDK 58): 1 GET /api/uploads/{id} total
+  //   · Android 16 / API 36 emulator — debug build (RN 0.88.1): 1 GET total
+  // So on both platforms headers do not defeat the native cache key: repeated
+  // renders reuse the cached bytes instead of re-fetching. (URL stability across
+  // token rotation is pinned by `scripts/upload.test.mjs`.)
   const connection = useMemo(() => imageConnectionFrom(config), [config]);
   const source = useMemo(() => imageSourceFor(state, connection), [state, connection]);
 
