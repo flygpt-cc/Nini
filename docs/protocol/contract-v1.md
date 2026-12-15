@@ -551,6 +551,12 @@ adapter 主动向 host 推送（stdio 时同样是 JSON-RPC notification）：
 
 - 事件类型沿用 §2 全表；adapter 负责 `seq` 单调递增与持久化（重启续号）。
 - host 收到后原样进入 service 事件总线，并由其分配 wire `seq`（两套序号互不影响：adapter 序号用于 `since` 请求，wire 序号用于客户端重放）。
+- **终态顺序（T1190，必须）**：adapter **必须在发出某回合终态 `message.completed` 之前完成该回合的全部副作用**
+  （工具写盘、文件修改、外部调用等）。`message.completed` 是「这一轮已经做完/没做」的判据
+  —— 客户端与测试会在收到它之后断言「某文件不存在 / 某操作未发生」；若 adapter 先报完成
+  再落盘，否定断言会在写盘前通过（假绿），而正效应还没发生。回合被 `abort`/失败结束的
+  终态同样先收尾已开始的副作用再发终态事件。core 引擎遵循同一顺序（`_complete_message`
+  在写盘之后发布）。
 
 ### 职责边界
 
