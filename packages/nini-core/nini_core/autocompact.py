@@ -9,8 +9,11 @@ commands it had already handled.
 
 This module holds the pure parts of the automatic layer:
 
-* the **trigger** knobs — ``NINI_AUTOCONTEXT`` (default on) and
-  ``NINI_COMPACT_TRIGGER_RATIO`` (default ``0.5`` of ``budget.chars``);
+* the **trigger** knobs — ``NINI_AUTOCOMPACT`` (default on, background
+  compaction only), ``NINI_AUTOCONTEXT`` (default on, cross-session project
+  inheritance only; when set *alone* it remains the legacy alias that turns both
+  off, T879), and ``NINI_COMPACT_TRIGGER_RATIO`` (default ``0.5`` of
+  ``budget.chars``);
 * the **bounded step** — at most :data:`COMPACT_MAX_UNITS_PER_CALL` request
   units are folded into one summary per background call, so a huge backlog is
   compacted over several turn boundaries instead of one giant request;
@@ -34,9 +37,11 @@ from typing import Any
 log = logging.getLogger("nini_core.autocompact")
 
 ENV_AUTOCONTEXT = "NINI_AUTOCONTEXT"
+ENV_AUTOCOMPACT = "NINI_AUTOCOMPACT"
 ENV_COMPACT_TRIGGER_RATIO = "NINI_COMPACT_TRIGGER_RATIO"
 
-#: Automatic background compaction is on unless ``NINI_AUTOCONTEXT=0``. The
+#: Automatic background compaction is on unless ``NINI_AUTOCOMPACT=0`` (or the
+#: legacy alias ``NINI_AUTOCONTEXT=0`` when ``NINI_AUTOCOMPACT`` is unset). The
 #: ledger injection (T807) is a separate layer and is *not* affected by this.
 DEFAULT_AUTOCONTEXT = True
 #: Compact once the next request is estimated above this fraction of
@@ -104,24 +109,48 @@ def _environ() -> dict[str, str]:
     return dict(os.environ)
 
 
-def resolve_autocontext(env: dict[str, str] | None = None) -> bool:
-    """``NINI_AUTOCONTEXT`` as a bool; unset/invalid means *on*.
-
-    ``0 / false / off / no`` disable the automatic layer. The ledger injection
-    is deliberately outside this switch: turning compaction off must not also
-    remove the runtime-observed facts.
-    """
-    source = env if env is not None else _environ()
-    raw = str(source.get(ENV_AUTOCONTEXT) or "").strip().lower()
+def _resolve_switch(source: dict[str, str], name: str) -> bool | None:
+    """One env switch as a bool, or ``None`` when it is not set at all."""
+    raw = str(source.get(name) or "").strip().lower()
     if not raw:
-        return DEFAULT_AUTOCONTEXT
+        return None
     if raw in {"0", "false", "off", "no"}:
         return False
     if raw in {"1", "true", "on", "yes"}:
         return True
-    log.warning(
-        "invalid %s value %r; falling back to %s", ENV_AUTOCONTEXT, raw, DEFAULT_AUTOCONTEXT
-    )
+    log.warning("invalid %s value %r; falling back to %s", name, raw, DEFAULT_AUTOCONTEXT)
+    return DEFAULT_AUTOCONTEXT
+
+
+def resolve_autocontext(env: dict[str, str] | None = None) -> bool:
+    """``NINI_AUTOCONTEXT`` as a bool; unset/invalid means *on*.
+
+    T879: this switch now names **cross-session project inheritance** only. The
+    ledger injection is deliberately outside it, and background compaction has
+    its own switch (:func:`resolve_autocompact`).
+    """
+    source = env if env is not None else _environ()
+    value = _resolve_switch(source, ENV_AUTOCONTEXT)
+    return DEFAULT_AUTOCONTEXT if value is None else value
+
+
+def resolve_autocompact(env: dict[str, str] | None = None) -> bool:
+    """``NINI_AUTOCOMPACT`` as a bool; unset/invalid means *on*.
+
+    T879 (A): background compaction has its own switch. For compatibility,
+    ``NINI_AUTOCONTEXT`` used to control both compaction and inheritance; when
+    the new variable is unset, an explicit old value still drives compaction
+    too ("``NINI_AUTOCONTEXT=0`` turns both off"). Set both explicitly to
+    separate them: ``NINI_AUTOCOMPACT=1 NINI_AUTOCONTEXT=0`` leaves compaction
+    on while inheritance is off.
+    """
+    source = env if env is not None else _environ()
+    explicit = _resolve_switch(source, ENV_AUTOCOMPACT)
+    if explicit is not None:
+        return explicit
+    legacy = _resolve_switch(source, ENV_AUTOCONTEXT)
+    if legacy is not None:
+        return legacy
     return DEFAULT_AUTOCONTEXT
 
 
@@ -316,6 +345,7 @@ __all__ = [
     "COMPLETED_KEEP",
     "DEFAULT_AUTOCONTEXT",
     "DEFAULT_COMPACT_TRIGGER_RATIO",
+    "ENV_AUTOCOMPACT",
     "ENV_AUTOCONTEXT",
     "ENV_COMPACT_TRIGGER_RATIO",
     "SKIP_ALREADY_RUNNING",
@@ -328,6 +358,7 @@ __all__ = [
     "merge_summary",
     "parse_summary",
     "render_protected_sections",
+    "resolve_autocompact",
     "resolve_autocontext",
     "resolve_trigger_ratio",
     "summary_sections_of",

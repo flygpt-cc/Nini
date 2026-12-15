@@ -551,3 +551,47 @@ def test_concurrent_processes_merging_one_archive_lose_no_conclusion(tmp_path, m
     assert archived is not None
     texts = {entry["text"] for entry in archived["facts"]}
     assert texts == {"fact-A", "fact-B"}, f"lost a concurrent conclusion: {texts}"
+
+
+@pytest.mark.asyncio
+async def test_autocompact_and_inheritance_switches_are_wired_separately(tmp_path):
+    """T879 (A): turning compaction off must not lose inheritance, and vice versa."""
+    root = (tmp_path / "ws").resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    write_archive(
+        root,
+        state_with(facts=[{"text": "INHERITED-FACT", "at": "2026-12-01T00:00:00+00:00"}]),
+        at="2026-12-01T00:00:01+00:00",
+    )
+
+    # compaction off, inheritance on
+    provider = EchoProvider([text_turn("ok")])
+    runtime, _ = await make_runtime(
+        tmp_path,
+        provider,
+        env={"NINI_AUTOCOMPACT": "0", "NINI_AUTOCONTEXT": "1"},
+        name="one.db",
+    )
+    session = await runtime.create_session("inherit-only", cwd=str(root))
+    try:
+        assert (runtime.agent.autocompact, runtime.agent.autocontext) == (False, True)
+        await prompt_and_wait(runtime, session.id, "go")
+        assert "INHERITED-FACT" in system_of(provider.calls[-1])
+    finally:
+        await runtime.stop()
+
+    # compaction on, inheritance off
+    provider2 = EchoProvider([text_turn("ok")])
+    runtime2, _ = await make_runtime(
+        tmp_path,
+        provider2,
+        env={"NINI_AUTOCOMPACT": "1", "NINI_AUTOCONTEXT": "0"},
+        name="two.db",
+    )
+    session2 = await runtime2.create_session("compact-only", cwd=str(root))
+    try:
+        assert (runtime2.agent.autocompact, runtime2.agent.autocontext) == (True, False)
+        await prompt_and_wait(runtime2, session2.id, "go")
+        assert "INHERITED-FACT" not in system_of(provider2.calls[-1])
+    finally:
+        await runtime2.stop()

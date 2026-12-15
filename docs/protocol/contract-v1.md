@@ -2382,7 +2382,7 @@ GET /api/files/raw?path=assets/cover.png&mt=<media token>
 ```
 
 - `too_small`：可压缩段不足 2 个 unit；
-- `disabled`：`NINI_AUTOCONTEXT=0`；
+- `disabled`：`NINI_AUTOCOMPACT=0`（或旧别名 `NINI_AUTOCONTEXT=0` 且未设 `NINI_AUTOCOMPACT`）；
 - `already_running`：同 session 已有压缩（后台任务或手动 `/compact`）持锁；
 - `failed`：模型调用失败 / 空摘要 / 合并失败 / session 正在删除。
 
@@ -2391,8 +2391,11 @@ GET /api/files/raw?path=assets/cover.png&mt=<media token>
 
 ### 42.7 开关与能力位
 
-- `NINI_AUTOCONTEXT=0/1`（默认 **1**）。关闭 → 回到旧行为：只有手动 `/compact`，
-  撞线时仍丢最老 unit；**账本注入（`## 工作台状态`，T807）不受此开关影响**。
+- `NINI_AUTOCOMPACT=0/1`（默认 **1**，T879）。关闭 → 回到旧行为：只有手动 `/compact`，
+  撞线时仍丢最老 unit；**账本注入（`## 工作台状态`，T807）与项目归档继承（见
+  `docs/WORKSTATE.md §2.6`）不受该开关影响**。旧变量 `NINI_AUTOCONTEXT` 单独设置时
+  仍是「压缩 + 继承两个都关」的兼容别名（默认都是开）；两个开关拆开后的语义见
+  `docs/WORKSTATE.md §2.6`。
 - `GET /api/info.capabilities` 增加 `"context.autocompact"`。老 daemon 没有该位；
   客户端不据此改变请求行为，只用于展示/诊断。未知事件类型仍按 §7 容忍
   （`Event.known == false`），新增事件不改既有事件形状。
@@ -2404,7 +2407,7 @@ GET /api/files/raw?path=assets/cover.png&mt=<media token>
 | 新客户端 + 新 daemon | 收到 `context.compacted` 可画分隔线；忽略 `context.compact_skipped` 也不影响会话 |
 | 老客户端 + 新 daemon | 不认识两个事件 → 按 §7 忽略；手动 `/compact`、摘要注入照旧 |
 | 新客户端 + 老 daemon | `/api/info` 没有 `context.autocompact` → 不展示自动压缩状态；不调用任何新接口 |
-| `NINI_AUTOCONTEXT=0` | 后台层关闭；手动 `/compact`、摘要注入、账本注入全部照旧 |
+| `NINI_AUTOCOMPACT=0`（或单独设 `NINI_AUTOCONTEXT=0` 的旧别名） | 后台自动压缩关闭；手动 `/compact`、摘要注入、账本注入全部照旧 |
 
 ## 43. 访客身份与能力位策略（`guest-policy`，增量，向后兼容）
 

@@ -54,6 +54,7 @@ from .autocompact import (
     SUMMARY_SYSTEM,
     merge_summary,
     render_protected_sections,
+    resolve_autocompact,
     resolve_autocontext,
     resolve_trigger_ratio,
 )
@@ -760,9 +761,11 @@ class Agent:
         self._project_root: dict[str, Path | None] = {}
         self._project_archive: dict[str, dict[str, Any] | None] = {}
         self._project_signature: dict[str, str] = {}
-        # T808: automatic background compaction. Resolved once at construction
-        # (a shell typo must not flip mid-run); the ledger injection above is
-        # independent of this switch.
+        # T808/T879: automatic background compaction and cross-session project
+        # inheritance are two independent switches, resolved once at construction
+        # (a shell typo must not flip mid-run). The ledger injection above is
+        # independent of both.
+        self.autocompact = resolve_autocompact(env)
         self.autocontext = resolve_autocontext(env)
         self.compact_trigger_ratio = resolve_trigger_ratio(env)
         # One background task per session. A task is *not* a turn: it never
@@ -993,8 +996,8 @@ class Agent:
         # session's own ledger. Rendered from the per-turn view so a text this
         # session already recorded is not repeated from a previous session
         # (`render_inherited` de-dupes by text). Absent when there is no
-        # archive, when `NINI_AUTOCONTEXT=0`, or when everything in it is
-        # already in the ledger.
+        # archive, when `NINI_AUTOCONTEXT=0` (the inheritance switch, T879), or
+        # when everything in it is already in the ledger.
         inherited = render_inherited(
             self._project_archive.get(session_id),
             own=self._workstate_view.get(session_id),
@@ -2047,8 +2050,9 @@ class Agent:
         # session (the first turn) and kept for the rest of the session, so the
         # injected block cannot drift between turns; the ledger write-back below
         # is what keeps it current for the *next* session. `NINI_AUTOCONTEXT=0`
-        # disables inheritance only — the archive is still written, exactly like
-        # the ledger injection is independent of the compaction switch.
+        # disables inheritance; the archive is still written regardless, exactly
+        # like the ledger injection is independent of both switches (T879:
+        # compaction has its own `NINI_AUTOCOMPACT`).
         self._project_root[session_id] = resolve_project_root(
             (session or {}).get("cwd") if session is not None else None,
             workspace=self.workspace,
@@ -4208,7 +4212,7 @@ class Agent:
         ``keep + COMPACT_MIN_DROPPED`` units) is never "due": a background call
         there could only answer ``too_small``.
         """
-        if not self.autocontext:
+        if not self.autocompact:
             return False, 0
         cached = self._context_estimate.get(session_id)
         if cached is not None and cached.get("history_chars") is not None:
@@ -4239,7 +4243,7 @@ class Agent:
         per-session estimate cache, which reads just the rows after the last id
         it saw.
         """
-        if not self.autocontext or session_id in self._closing:
+        if not self.autocompact or session_id in self._closing:
             return
         running = self._auto_compact_tasks.get(session_id)
         if running is not None and not running.done():
@@ -4311,7 +4315,7 @@ class Agent:
         try:
             # Coalesce back-to-back turns before paying for a summary call.
             await asyncio.sleep(AUTO_COMPACT_DEBOUNCE_SECONDS)
-            if not self.autocontext or session_id in self._closing:
+            if not self.autocompact or session_id in self._closing:
                 return
             await self.auto_compact_once(session_id)
         except asyncio.CancelledError:
@@ -4328,7 +4332,7 @@ class Agent:
         ``{"status": "skipped", "reason": ...}``. Every skip/failure publishes a
         typed ``context.compact_skipped`` so "nothing happened" is never silent.
         """
-        if not self.autocontext:
+        if not self.autocompact:
             return await self._publish_compact_skipped(session_id, SKIP_DISABLED)
         if session_id in self._closing:
             return await self._publish_compact_skipped(session_id, SKIP_FAILED, "session closing")
