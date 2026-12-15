@@ -144,6 +144,28 @@ variables, missing `goto` targets, regex/`pattern`/`anyOf`/`$ref` in answer
 schemas, URL schemes, absolute paths, `../` traversal, control characters,
 script tags, strings over their documented length.
 
+## Pack author requirements: declare `requires_model` explicitly
+
+Every pack — built-in or external — **must** set `requires_model` to an explicit
+`true` or `false`:
+
+- `true`: the pack has a model path (`ask` / model-bound answers);
+- `false`: the pack is fully local (for example `idiom-chain` after T810).
+
+Omitting the field is **not** a neutral default. Card/cost code treats
+`requires_model === false` as the only "offline" signal (so an omitted field
+behaves as "needs a model"), while the anti-drift tests pin the equivalence in
+both directions with strict equality: `card.calls > 0 ⇔ requires_model === true`
+and `card.offline ⇔ requires_model === false`. Those tests live in
+`apps/web/scripts/entertainment.test.mjs` and
+`apps/mobile/scripts/entertainment.test.mjs` (T880/T900). A pack that omits
+`requires_model` therefore makes them fail — that is **deliberate**: it forces
+an explicit statement and prevents a pack from claiming to be offline while
+calling a model (or the reverse). Do not loosen the assertion to `!= false`;
+declare the field in the pack instead. The runtime types/validator keep the
+field optional so old fixtures still parse — this is a pack-author contract, not
+a parse-time check.
+
 ## Design-doc differences (implementation decisions)
 
 The doc is the source of truth; where it contradicts itself or the schema, the

@@ -462,6 +462,22 @@ worktree, a fresh `git worktree add`, and a feature worktree: all report
   on an ancestor — but nothing equivalent exists for the JS members outside the
   `main` tier of `--fast`.
 
+## Commit messages and the arch audit log (T1179)
+
+* **Multi-line commit messages always use `git commit -F <file>`, never `-m`.**
+  In zsh a backtick inside a double-quoted `-m` is command substitution: T1173's
+  first commit (`14ac8ac9`) had its message truncated and also created a stray
+  file named `=`. The same message was then amended to `ed6c6a95` (which removed
+  `=` and appended the audit row, so the tree also changed).
+* **An amend leaves the old hash in `docs/arch-log/changes.jsonl`.** The row
+  written by `version.sh` is a snapshot of the commit at the time; if the commit
+  is later amended, fix **that one row** (hash → the real commit, summary → the
+  real `git show -s --format=%B`) and never batch-rewrite history entries.
+  T1276 corrected the T1173 row from `14ac8ac9` to `ed6c6a95`. A hash check by
+  `git cat-file -e` alone is not enough: an amended commit can remain as a
+  dangling object; reachability from a ref (`git branch -a --contains`, or
+  `git merge-base --is-ancestor <hash> HEAD`) is the real test.
+
 ## Escape hatches
 
 | how | logged where | who sees it |

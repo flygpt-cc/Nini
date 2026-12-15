@@ -337,9 +337,18 @@ daemon 的 home 是 `~/.nini/workspaces/<name>`。常见文件：
 | `mcp.json` | MCP 连接器配置 | 0600；由 service 拥有，CLI/桌面只经 API 读写 |
 | `server_id` | `server.hello.server_id` | 变了客户端会认为换了机器 |
 | `identity.json` | `user_id`、`platform`、`platform_source`、`created_at` | 0600；**OS 用户级**（不随 `NINI_HOME`/workspace 变）；只存 hash 结果与平台名，不含原始 UUID/用户名；见 [`IDENTITY.md`](IDENTITY.md) |
+| `agents.json` | 多 agent 路由表：`session id → agent id`（`SessionBindings`） | 与 `agent_sessions.json` 同目录；丢了会话仍会列出，但绑定需手工恢复（缓存行里的 `agent` 可作兜底） |
+| `agent_sessions.json` | 多 agent 会话的本地 UI 元数据（置顶、用户改名、会话级 model、访客归属；不含消息正文） | 0600；与 `agents.json` 同目录；原子写；损坏则忽略并告警；删掉只丢本地 UI 元数据，会话本身仍在 agent 里 |
+| `agent_sessions.json.lock` | 写者 claim（`pid` / `host` / `claimed_at`，POSIX 持 `flock`），只用于向同一 home 的第二个写者告警（`session_cache.foreign_writer`） | 0600；**不是数据锁、不是状态文件，可删可重建**（停服后下次构造 cache / 重启 daemon 时重建）；进程运行时删除会立即丢掉它的写者声明、且不会马上重建，削弱对第二个写者的告警，建议停服后清；残留文件无害，锁随进程退出自动释放 |
 | `service.pid` | 后台 service 的 pid | `nini serve --detach` 写 |
 | `logs/service.log` | 后台 service 日志 | 桌面托盘「打开日志」也指向这里 |
 | `workspaces/<name>/IDENTITY.md` 等 | 工作区身份四件套 | 0600，`nini identity` 编辑 |
+
+`agent_sessions.json.lock` 的写者 claim 假定**一个 home 只被一个 daemon 使用**
+（§6.1 的「一个工作区 = 一个 `NINI_HOME`」；拓扑前提见 [`ADAPTER.md`](ADAPTER.md) §10）。
+它只报告第二个写者，不做互斥；若将来支持同一 home 多 daemon，需先回答「另一个进程的内存视图
+何时刷新」（`agent_sessions.json` 读路径不回盘的残余，见 T1087 与契约 §25「会话元数据：写合并不等于读最新」），
+否则这条警告会变成常态噪音。
 
 relay 不需要备份：它无库、无 volume、无 payload。备份与迁移见
 [`OPERATIONS.md`](OPERATIONS.md) §4.8。
