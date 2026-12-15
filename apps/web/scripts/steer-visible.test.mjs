@@ -132,7 +132,10 @@ const envelope = (seq, type, data) => ({
 
 /** `part.updated` frame exactly as the wire sends it (runtime.py `_add_part`). */
 const partUpdated = (seq, messageId, part) =>
-  envelope(seq, 'part.updated', { message_id: messageId, part: { message_id: messageId, ...part } });
+  envelope(seq, 'part.updated', {
+    message_id: messageId,
+    part: { message_id: messageId, ...part },
+  });
 
 const apply = (state, event) => {
   const patch = applyEvent(state, event);
@@ -148,10 +151,7 @@ test('the optimistic part yields to the real text part (one bubble, one copy)', 
   let state = optimistic(emptyState(), MID, '你好');
   assert.deepEqual(orderOf(state, MID), [P0], 'the prompt is on screen before the event');
 
-  state = apply(
-    state,
-    partUpdated(7, MID, { id: 'part_real', type: 'text', text: '你好' }),
-  );
+  state = apply(state, partUpdated(7, MID, { id: 'part_real', type: 'text', text: '你好' }));
 
   assert.deepEqual(orderOf(state, MID), ['part_real'], '`:p0` must not survive next to it');
   assert.equal(state.partById[P0], undefined, 'no `:p0` residue in partById');

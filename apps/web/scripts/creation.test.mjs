@@ -28,14 +28,7 @@
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import {
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -253,7 +246,10 @@ test('work.json is the truth: card projection, meta optional, bad files degrade'
   assert.equal(works.parseWorkCard({ slug: 'x', workText: '{not json' }), null);
   assert.equal(works.parseWorkCard({ slug: 'x', workText: '' }), null);
   assert.equal(
-    works.parseWorkCard({ slug: 'x', workText: JSON.stringify({ title: 'x', form: 'nope', chapters: [] }) }),
+    works.parseWorkCard({
+      slug: 'x',
+      workText: JSON.stringify({ title: 'x', form: 'nope', chapters: [] }),
+    }),
     null,
     'an unknown form is a broken work.json, not a card',
   );
@@ -277,7 +273,10 @@ test('work.json is the truth: card projection, meta optional, bad files degrade'
   });
   assert.equal(finished.done, true);
   assert.deepEqual(works.segmentCounts([card, finished]), { all: 2, active: 1, done: 1 });
-  assert.deepEqual(works.filterWorkCards([card, finished], 'done').map((row) => row.slug), ['w_2-ab']);
+  assert.deepEqual(
+    works.filterWorkCards([card, finished], 'done').map((row) => row.slug),
+    ['w_2-ab'],
+  );
   assert.equal(works.filterWorkCards([card, finished], 'active').length, 1);
   assert.equal(works.filterWorkCards([card, finished], 'all').length, 2);
 });
@@ -391,7 +390,8 @@ test('the index distinguishes "no works yet" from "cannot read the directory"', 
     client(async (method, path) => {
       if (path.startsWith('/api/files/tree')) return tree(['w_1-ab', 'w_2-cd', 'not-a-work']);
       const target = decodeURIComponent(new URL(`http://x${path}`).searchParams.get('path') ?? '');
-      if (files[target] === undefined) throw Object.assign(new Error('文件不存在'), { status: 404 });
+      if (files[target] === undefined)
+        throw Object.assign(new Error('文件不存在'), { status: 404 });
       return { path: target, content: files[target], hash: 'h' };
     }),
   );
@@ -447,7 +447,10 @@ test('creating a work writes the three contract files, nothing else', async () =
     'exactly the three contract files (work.json / meta.json / CONTRACT.md)',
   );
   for (const row of writes) {
-    assert.ok(row.path.startsWith('nini-works/w_test-雾港手记/'), `outside the work dir: ${row.path}`);
+    assert.ok(
+      row.path.startsWith('nini-works/w_test-雾港手记/'),
+      `outside the work dir: ${row.path}`,
+    );
   }
   const work = JSON.parse(writes[0].content);
   assert.equal(work.form, 'storyboard');
@@ -498,7 +501,11 @@ test('one chapter = one prompt, and the guard refuses a two-chapter prompt', asy
   assert.equal(fake.calls.prompts[0].sessionId, 'ses_creation_1');
   assert.deepEqual(creative.chapterMarkers(fake.calls.prompts[0].text), [5]);
   assert.equal(fake.calls.created.length, 1);
-  assert.equal(fake.calls.created[0].cwd, '/tmp/ws/nini-works/w_1-ab', 'the session is bound to the work dir');
+  assert.equal(
+    fake.calls.created[0].cwd,
+    '/tmp/ws/nini-works/w_1-ab',
+    'the session is bound to the work dir',
+  );
   assert.equal(turn.snapshot.promptCalls, 1);
   assert.equal(turn.snapshot.phase, 'running');
 
@@ -598,7 +605,11 @@ test('cancel while the session is still opening: abort on arrival, prompt never 
   const result = await pending;
   assert.equal(result.ok, false);
   assert.equal(fake.calls.prompts.length, 0, 'a stopped turn never sends its prompt');
-  assert.deepEqual(fake.calls.aborts, [{ sessionId: 'ses_creation_1' }], 'the session is aborted as soon as it exists');
+  assert.deepEqual(
+    fake.calls.aborts,
+    [{ sessionId: 'ses_creation_1' }],
+    'the session is aborted as soon as it exists',
+  );
   assert.equal(turn.snapshot.phase, 'stopped');
 });
 
@@ -692,9 +703,7 @@ test('usage comes from console-log records, or it says it could not get them', (
   assert.equal(usageLib.usageFromConsoleLog(undefined), null);
 
   // 老 provider：有调用、没有 usage 上报 → 仍然是「没拿到」，不是 0。
-  const silent = usageLib.sumUsage([
-    { usage: { input: 0, output: 0, cached: 0, reasoning: 0 } },
-  ]);
+  const silent = usageLib.sumUsage([{ usage: { input: 0, output: 0, cached: 0, reasoning: 0 } }]);
   assert.equal(silent, null);
 
   const usage = usageLib.sumUsage([
@@ -860,7 +869,11 @@ test('home renders the works, the segments with counts, and an empty state', () 
   assert.match(html, /data-testid="creation-work-w_x7k2-雨夜书店"/);
   assert.match(html, /data-testid="creation-work-w_2-周报模板包"/);
   assert.match(html, /data-testid="creation-segment-active"/);
-  assert.equal((html.match(/class="cr-segment-count"/g) ?? []).length, 3, 'every segment shows a count');
+  assert.equal(
+    (html.match(/class="cr-segment-count"/g) ?? []).length,
+    3,
+    'every segment shows a count',
+  );
   assert.ok(html.includes('第 4/12 章'), 'the progress is the real chapter list');
   assert.ok(html.includes('424k'), 'the token count is the real one from meta.json');
   assert.ok(html.includes('模板包'), 'the form label is the contract form');
@@ -918,8 +931,15 @@ test('new-work lists exactly the four contract forms and says what a missing gen
   for (const form of creative.WORK_FORMS) {
     assert.ok(html.includes(`data-testid="creation-form-${form}"`), `missing form ${form}`);
   }
-  assert.equal((html.match(/data-testid="creation-form-/g) ?? []).length, 4, 'no fifth form is invented');
-  assert.ok(html.includes(t('creation.new.mediaMissing')), 'a missing generator is stated, not hidden');
+  assert.equal(
+    (html.match(/data-testid="creation-form-/g) ?? []).length,
+    4,
+    'no fifth form is invented',
+  );
+  assert.ok(
+    html.includes(t('creation.new.mediaMissing')),
+    'a missing generator is stated, not hidden',
+  );
   assert.match(html, /data-testid="creation-length-medium"/);
   assert.match(html, /data-testid="creation-start"/);
 
@@ -959,7 +979,11 @@ test('the running screen says 已停止 · N tokens · chapters kept — never �
     createElement(CreationRun, { ...base, phase: 'running', usage: null }),
   );
   assert.match(running, /data-testid="creation-run-stop"/);
-  assert.match(running, /data-testid="creation-run-next"[^>]*disabled=""/, 'no second prompt while running');
+  assert.match(
+    running,
+    /data-testid="creation-run-next"[^>]*disabled=""/,
+    'no second prompt while running',
+  );
   assert.ok(running.includes(t('creation.run.stateRunning')));
 
   const stopped = renderToStaticMarkup(
@@ -976,7 +1000,11 @@ test('the running screen says 已停止 · N tokens · chapters kept — never �
   assert.equal(stopped.includes('未产生费用'), false, 'abort does not refund tokens');
   assert.doesNotMatch(stopped, /[¥￥]/);
   assert.match(stopped, /data-testid="creation-run-next"/);
-  assert.doesNotMatch(stopped, /data-testid="creation-run-next"[^>]*disabled=""/, 'continue is enabled when idle');
+  assert.doesNotMatch(
+    stopped,
+    /data-testid="creation-run-next"[^>]*disabled=""/,
+    'continue is enabled when idle',
+  );
 });
 
 test('the work detail has text / assets / deliver, and never a fake version tab', () => {
@@ -1006,7 +1034,11 @@ test('the work detail has text / assets / deliver, and never a fake version tab'
   assert.match(text, /data-testid="creation-chapter-1"/);
   assert.match(text, /data-testid="creation-chapter-2"/);
   assert.match(text, /data-testid="creation-tab-text"/);
-  assert.equal((text.match(/data-testid="creation-tab-/g) ?? []).length, 3, 'three sections, not four');
+  assert.equal(
+    (text.match(/data-testid="creation-tab-/g) ?? []).length,
+    3,
+    'three sections, not four',
+  );
   assert.equal(text.includes(t('creation.work.tab.assets')), true);
   assert.equal((text.match(/role="tab"/g) ?? []).length, 3, 'three tabs, no phantom version tab');
 
@@ -1047,7 +1079,10 @@ test('?tab=creation deep link works, and a wide window never renders the pane', 
   assert.match(layout, /tabFromQuery\(window\.location\.search\)/, 'the tab reads the query once');
   assert.match(layout, /isNarrow && activeTab === 'creation'/, 'the pane is gated on narrow');
   assert.match(layout, /isNarrow && creationMounted &&/, 'nothing renders on a wide window');
-  assert.match(layout, /<CreationPane active=\{creationActive\} onScreenChange=\{setCreationScreen\} \/>/);
+  assert.match(
+    layout,
+    /<CreationPane active=\{creationActive\} onScreenChange=\{setCreationScreen\} \/>/,
+  );
   assert.match(layout, /showsNarrowChrome\([\s\S]*creationScreen,/);
   assert.doesNotMatch(layout, /tab-blank/, 'the skeleton pane is gone');
   assert.equal(bottom.blankPane, undefined, 'the blank pane API is gone');
@@ -1156,5 +1191,9 @@ test('every creation copy key is bilingual, money-free, and keeps the honest wor
     true,
     'a missing generator is reported as "will not produce", not as a failure',
   );
-  assert.equal(MESSAGES['creation.empty.title'], undefined, 'the "coming soon" skeleton copy is gone');
+  assert.equal(
+    MESSAGES['creation.empty.title'],
+    undefined,
+    'the "coming soon" skeleton copy is gone',
+  );
 });

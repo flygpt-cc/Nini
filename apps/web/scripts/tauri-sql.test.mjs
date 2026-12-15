@@ -143,9 +143,7 @@ test('a rejected invoke becomes an Error naming the command, with the cause kept
   assert.equal(error.cause, failure);
 
   // Tauri rejects a command with `Err(String)` — a bare string, not an Error.
-  const stringExec = createTauriSqlExecutor(
-    fake(async () => Promise.reject('database is locked')),
-  );
+  const stringExec = createTauriSqlExecutor(fake(async () => Promise.reject('database is locked')));
   const stringError = await stringExec.exec('BEGIN IMMEDIATE').then(
     () => assert.fail('must reject'),
     (rejected) => rejected,

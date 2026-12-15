@@ -184,10 +184,7 @@ test('the bar carries exactly ● · connection · ★ · ⋯ · ⚙ (and nothin
   const moreAt = body.indexOf('<NarrowMoreMenu');
   const settingsAt = body.indexOf('data-slot="settings"');
   assert.ok(
-    connectionAt > 0 &&
-      favoritesAt > connectionAt &&
-      moreAt > favoritesAt &&
-      settingsAt > moreAt,
+    connectionAt > 0 && favoritesAt > connectionAt && moreAt > favoritesAt && settingsAt > moreAt,
     'left→right order',
   );
   // 收藏入口直达浮窗，并且带数量徽标（0 条时不画徽标，避免一个空圈）。
@@ -200,7 +197,10 @@ test('the bar carries exactly ● · connection · ★ · ⋯ · ⚙ (and nothin
   assert.ok(!barSrc.includes('data-slot="back"'));
   assert.ok(!barSrc.includes('screen-back'));
   // 在线状态点：复用同一个 StatusPill（颜色/动画 token 不重写）。
-  assert.match(barSrc, /<StatusPill status=\{status\} seq=\{lastSeq\} detail=\{statusTooltip\} \/>/);
+  assert.match(
+    barSrc,
+    /<StatusPill status=\{status\} seq=\{lastSeq\} detail=\{statusTooltip\} \/>/,
+  );
   // 连接名可截断：CSS 的 `.screen-conn-name` 负责 ellipsis。
   assert.match(barSrc, /<span className="screen-conn-name">\{name\}<\/span>/);
   assert.match(barSrc, /data-testid="narrow-connection"/);
@@ -208,13 +208,10 @@ test('the bar carries exactly ● · connection · ★ · ⋯ · ⚙ (and nothin
   // ⚙ 沿用桌面顶栏的 testid，e2e 的选择器不分端。
   assert.match(barSrc, /data-testid="settings-open"/);
   // 顺序常量与组件一致（同一个清单，两处消费者：这里与测试）。
-  assert.deepEqual([...shell.NARROW_BAR_SLOTS], [
-    'status',
-    'connection',
-    'favorites',
-    'more',
-    'settings',
-  ]);
+  assert.deepEqual(
+    [...shell.NARROW_BAR_SLOTS],
+    ['status', 'connection', 'favorites', 'more', 'settings'],
+  );
 });
 
 test('theme / language / model / brand never come back to the narrow bar', () => {
@@ -266,21 +263,33 @@ test('AppLayout gates the shell on the narrow query (desktop renders nothing new
   assert.match(layoutSrc, /data-narrow=\{isNarrow \? activeScreen : undefined\}/);
   // 顶栏：窄屏 + 列表页才渲染（宽屏连 DOM 节点都没有）。
   // T772：外壳判定多一格「娱乐栈在第几屏」（首页 = 列表页，对局 = 详情页）。
-  assert.match(layoutSrc, /const narrowChrome = showsNarrowChrome\(\s*view,\s*activeScreen,\s*activeTab,/);
+  assert.match(
+    layoutSrc,
+    /const narrowChrome = showsNarrowChrome\(\s*view,\s*activeScreen,\s*activeTab,/,
+  );
   assert.match(layoutSrc, /\{isNarrow && narrowChrome && \(\s*<NarrowTopBar/);
   // 底栏：`!isNarrow ||` 保证宽屏照旧渲染那一个节点（CSS 收起来），桌面 DOM 不变。
-  assert.match(layoutSrc, /\{\(!isNarrow \|\| narrowChrome\) && <BottomTabs active=\{activeTab\} onChange=\{changeTab\} \/>\}/);
+  assert.match(
+    layoutSrc,
+    /\{\(!isNarrow \|\| narrowChrome\) && <BottomTabs active=\{activeTab\} onChange=\{changeTab\} \/>\}/,
+  );
   // 设置 / 洞察在对话屏里，⚙ 从列表页点也不落空。
   assert.match(layoutSrc, /onOpenSettings=\{\(\) => openSettings\(\)\}/);
 });
 
 test('list → chat is a local screen switch; the list is hidden, never unmounted', () => {
   // 选中会话：收起抽屉 + 进对话屏（同一个 handler 给行点击与洞察入口）。
-  assert.match(layoutSrc, /const pickSession = useCallback\(\(\) => \{\s*setDrawerOpen\(false\);\s*if \(isNarrow\) setNarrowScreen\('chat'\);/);
+  assert.match(
+    layoutSrc,
+    /const pickSession = useCallback\(\(\) => \{\s*setDrawerOpen\(false\);\s*if \(isNarrow\) setNarrowScreen\('chat'\);/,
+  );
   // 「打开会话列表」的两条老路径（顶栏 ☰ / `nini:open-sessions`）在窄屏落到列表屏。
   assert.match(layoutSrc, /if \(isNarrow && drawerOpen\) setNarrowScreen\('list'\);/);
   // 返回：回列表屏、关抽屉、收右栏。
-  assert.match(layoutSrc, /const backToList = useCallback\(\(\) => \{\s*setNarrowScreen\('list'\);/);
+  assert.match(
+    layoutSrc,
+    /const backToList = useCallback\(\(\) => \{\s*setNarrowScreen\('list'\);/,
+  );
   // 列表头部的 × 与行点击是同一个函数：窄屏都回对话屏。
   assert.match(layoutSrc, /<SessionList onPick=\{pickSession\} onClose=\{pickSession\} \/>/);
   // `.sessions.is-open` 在窄屏表示「列表那一屏在前面」（同一个状态，两副外壳）。
@@ -314,7 +323,10 @@ test('detail pages carry their own back entry (no chrome there)', () => {
   assert.match(chat, /className="chat-head chat-head-empty"/);
   assert.match(layoutSrc, /onBack=\{isNarrow \? backToList : undefined\}/);
   // `‹ 会话` 走的是同一条「回列表屏」的实现。
-  assert.match(layoutSrc, /const backToList = useCallback\(\(\) => \{\s*setNarrowScreen\('list'\);/);
+  assert.match(
+    layoutSrc,
+    /const backToList = useCallback\(\(\) => \{\s*setNarrowScreen\('list'\);/,
+  );
   // 设置页与洞察页各有一处返回（不需要外壳）。
   assert.match(read('components/SettingsPage.tsx'), /data-testid="settings-back"/);
   assert.match(read('components/InsightsPage.tsx'), /data-testid="insights-back"/);
@@ -485,7 +497,10 @@ test('CSS T708: 窄屏「加载更多」的反馈换到列表右上角，不静�
   const wrap = list.indexOf('className="session-scroll-wrap"');
   const sync = list.indexOf('session-narrow-sync');
   const scroll = list.indexOf('data-testid="session-scroll"');
-  assert.ok(wrap > 0 && sync > wrap && scroll > sync, 'the overlay lives in the scroller positioning box');
+  assert.ok(
+    wrap > 0 && sync > wrap && scroll > sync,
+    'the overlay lives in the scroller positioning box',
+  );
   // 宽屏：base 规则 `display: none`（DOM 多一个不渲染的 span，像素不变）。
   assert.match(css, /\n\.session-narrow-sync \{\n {2}display: none;\n\}/);
   const block = narrowBlocks(css).find((item) => item.includes('.screen-topbar'));
@@ -499,12 +514,18 @@ test('CSS T708: 窄屏「加载更多」的反馈换到列表右上角，不静�
 
 test('CSS: 44px touch targets for the bar itself', () => {
   const block = narrowBlocks(css).find((item) => item.includes('.screen-topbar'));
-  assert.match(block, /\.screen-back,\n {2}\.screen-icon-btn \{[\s\S]*?min-width: 44px;\n {4}height: 44px;/);
+  assert.match(
+    block,
+    /\.screen-back,\n {2}\.screen-icon-btn \{[\s\S]*?min-width: 44px;\n {4}height: 44px;/,
+  );
   assert.match(block, /\.screen-status \.pill \{\n {4}min-width: 44px;\n {4}min-height: 44px;/);
   assert.match(block, /\.screen-menu-item \{\n {4}display: flex;[\s\S]*?min-height: 44px;/);
   assert.match(block, /\.screen-conn-name \{[\s\S]*?text-overflow: ellipsis;/);
   // 详情页自己的返回同样是 44px 触控目标，且和标题同一行。
-  assert.match(block, /\.chat-back \{\n {4}display: inline-flex;[\s\S]*?min-width: 44px;\n {4}height: 44px;/);
+  assert.match(
+    block,
+    /\.chat-back \{\n {4}display: inline-flex;[\s\S]*?min-width: 44px;\n {4}height: 44px;/,
+  );
   assert.match(block, /\.chat-head\.has-back \.chat-title \{\n {4}flex: 1 1 auto;\n {2}\}/);
 });
 

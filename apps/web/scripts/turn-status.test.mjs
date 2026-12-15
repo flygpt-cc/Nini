@@ -96,11 +96,11 @@ test('1. 界面与 i18n 不再出现「第 N 步」（数据不动，只是不�
   // 渲染：推理只写「推理」；chip / checkpoint 的 step 只作数据。
   assert.match(reasoningBlock, /const label = t\('chat\.reasoning'\);/);
   assert.doesNotMatch(reasoningBlock, /chat\.reasoning\.step/);
-  assert.equal(checkpoint.markerTitle({ messageId: 'm', attempt: 2, step: 64, at: 0 }), '第 2 次自动继续');
-  const consumed = steer.steerChipLabel(
-    { state: 'consumed', step: 7, confirmedStep: 7 },
-    t,
+  assert.equal(
+    checkpoint.markerTitle({ messageId: 'm', attempt: 2, step: 64, at: 0 }),
+    '第 2 次自动继续',
   );
+  const consumed = steer.steerChipLabel({ state: 'consumed', step: 7, confirmedStep: 7 }, t);
   assert.equal(consumed, '▸ 已插话');
   const pendingTools = steer.steerChipLabel(
     { state: 'pending', step: 3, elapsedSeconds: 4, phase: 'tools' },
@@ -171,9 +171,18 @@ test('3. 会话在跑但没有 streaming 消息 → 回合进行中 + 旋转环�
 test('4. 两态互斥：同一时刻只有一个状态、一种指示器', () => {
   const both = turnStatus.resolveTurnState({ sessionStatus: 'running', streamingMessage: true });
   assert.equal(both, 'streaming', 'streaming 优先，不会同时报两态');
-  assert.equal(turnStatus.resolveTurnState({ sessionStatus: 'running', streamingMessage: false }), 'running');
-  assert.equal(turnStatus.resolveTurnState({ sessionStatus: 'idle', streamingMessage: false }), 'idle');
-  assert.equal(turnStatus.resolveTurnState({ sessionStatus: 'error', streamingMessage: false }), 'idle');
+  assert.equal(
+    turnStatus.resolveTurnState({ sessionStatus: 'running', streamingMessage: false }),
+    'running',
+  );
+  assert.equal(
+    turnStatus.resolveTurnState({ sessionStatus: 'idle', streamingMessage: false }),
+    'idle',
+  );
+  assert.equal(
+    turnStatus.resolveTurnState({ sessionStatus: 'error', streamingMessage: false }),
+    'idle',
+  );
 
   // 指示器与状态的映射是函数：一个状态只对应一个指示器，永不并集。
   const seen = new Set();
@@ -188,7 +197,11 @@ test('4. 两态互斥：同一时刻只有一个状态、一种指示器', () =>
 
   // 组件只有一个根 `data-turn-status`，三个分支各自互斥。
   assert.equal((component.match(/data-turn-status=\{view\.state\}/g) ?? []).length, 1);
-  assert.equal((component.match(/view\.indicator === '/g) ?? []).length, 3, 'dots / ring / dot 三分支');
+  assert.equal(
+    (component.match(/view\.indicator === '/g) ?? []).length,
+    3,
+    'dots / ring / dot 三分支',
+  );
   assert.match(component, /className="turn-status"/);
 });
 

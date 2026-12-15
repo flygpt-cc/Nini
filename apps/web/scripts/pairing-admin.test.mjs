@@ -74,9 +74,13 @@ writeFileSync(
   }),
 );
 
-execFileSync(path.join(repoRoot, 'node_modules', '.bin', 'tsc'), ['-p', path.join(outDir, 'tsconfig.json')], {
-  stdio: 'inherit',
-});
+execFileSync(
+  path.join(repoRoot, 'node_modules', '.bin', 'tsc'),
+  ['-p', path.join(outDir, 'tsconfig.json')],
+  {
+    stdio: 'inherit',
+  },
+);
 
 const nodeModules = path.join(outDir, 'node_modules');
 mkdirSync(nodeModules, { recursive: true });
@@ -295,7 +299,10 @@ test('ready roster: status row, expiry wording, revoke + rotate + honest note', 
       rows: [
         makeRow(), // expiresAt: null ⇒ 本机未记录（T1014: 不是「长期有效」）
         makeRow({ pairingId: ID_B, label: '', expiresAt: '2026-12-13T08:00:00Z' }),
-        makeRow({ pairingId: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', revokedAt: '2026-12-13T07:00:00Z' }),
+        makeRow({
+          pairingId: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+          revokedAt: '2026-12-13T07:00:00Z',
+        }),
       ],
     }),
   });
@@ -335,7 +342,11 @@ test('E. revocation copy (T875): open channels kept, reconnect refused', () => {
   assert.match(revoke, /已经连上的设备不会被断开/);
   assert.match(revoke, /断线后重连会被拒绝/);
   assert.match(revoke, /需要重新配对/);
-  assert.equal(/所有已连接设备都会断开/.test(revoke), false, 'revoke must not claim to drop devices');
+  assert.equal(
+    /所有已连接设备都会断开/.test(revoke),
+    false,
+    'revoke must not claim to drop devices',
+  );
 
   const rotate = t('settings.pairing.rotateHint');
   assert.match(rotate, /所有已连接设备都会断开/);
@@ -379,7 +390,10 @@ test('F. copy exists in both languages for every pairing key', () => {
     assert.equal(typeof entry?.en, 'string', `${key} needs en`);
   }
   assert.equal(MESSAGES['settings.pairing.forever'].zh, '本机未记录到期 · 实际由中继决定');
-  assert.equal(MESSAGES['settings.pairing.expiresRelay'].zh, '{when} 到期（本机记录，实际由中继决定）');
+  assert.equal(
+    MESSAGES['settings.pairing.expiresRelay'].zh,
+    '{when} 到期（本机记录，实际由中继决定）',
+  );
   assert.equal(MESSAGES['settings.pairing.empty'].zh, '没有待使用的码');
   // T1014: no pairing copy may promise 长期 / No expiry / Long-lived.
   for (const [key, entry] of Object.entries(MESSAGES)) {
@@ -418,7 +432,6 @@ test('F2. SettingsPage: block in 服务, old exit renamed 「远程机器」, on
   assert.equal(page.includes('settings-quick-pairing'), false);
 });
 
-
 /* ------------------------------------------- T1226 named service failures */
 
 test('T1226: store_busy is not relay_offline; name/code conflicts name the object', () => {
@@ -429,7 +442,10 @@ test('T1226: store_busy is not relay_offline; name/code conflicts name the objec
   assert.equal(pairingFailureKind({ status: 409, code: 'name_taken' }), 'name_taken');
   assert.equal(pairingFailureKind({ status: 409, code: 'code_taken' }), 'code_taken');
   assert.equal(pairingFailureKind({ status: 409, code: 'conflict' }), 'conflict');
-  assert.equal(pairingFailureKind({ status: 403, code: 'host_only_approval' }), 'host_only_approval');
+  assert.equal(
+    pairingFailureKind({ status: 403, code: 'host_only_approval' }),
+    'host_only_approval',
+  );
   assert.equal(pairingFailureKind({ status: 403, code: 'http_403' }), 'admin_required');
 
   for (const [kind, expect] of [
@@ -443,9 +459,6 @@ test('T1226: store_busy is not relay_offline; name/code conflicts name the objec
     assert.match(t(key), expect);
   }
   setLang('en');
-  assert.equal(
-    t(PAIRING_FAILURE_COPY.host_only_approval),
-    'Only the host can approve this action',
-  );
+  assert.equal(t(PAIRING_FAILURE_COPY.host_only_approval), 'Only the host can approve this action');
   setLang('zh');
 });

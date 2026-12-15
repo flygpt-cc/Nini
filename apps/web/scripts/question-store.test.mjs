@@ -72,9 +72,7 @@ function request(overrides = {}) {
     tool_call_id: 'call_1',
     created_at: '2026-12-13T00:00:00.000Z',
     expires_at: '2026-12-13T00:30:00.000Z',
-    questions: [
-      { question: '用哪种写法？', header: '实现', options: OPTIONS, multiple: false },
-    ],
+    questions: [{ question: '用哪种写法？', header: '实现', options: OPTIONS, multiple: false }],
     ...overrides,
   };
 }
@@ -84,9 +82,7 @@ function secondRequest(overrides = {}) {
     id: 'qst_b',
     tool_call_id: 'call_2',
     created_at: '2026-12-13T00:02:00.000Z',
-    questions: [
-      { question: '要动哪些目录？', header: '范围', options: OPTIONS, multiple: true },
-    ],
+    questions: [{ question: '要动哪些目录？', header: '范围', options: OPTIONS, multiple: true }],
     ...overrides,
   });
 }
@@ -241,7 +237,13 @@ test('a retry after a failure submits again and can succeed', async () => {
       error.code = 'unknown_question';
       throw error;
     }
-    return { ok: true, request_id: 'qst_a', status: 'resolved', answers: [['保持现状']], by: 'web' };
+    return {
+      ok: true,
+      request_id: 'qst_a',
+      status: 'resolved',
+      answers: [['保持现状']],
+      by: 'web',
+    };
   });
   reset(transport);
   deliver('question.requested', { request: request() });

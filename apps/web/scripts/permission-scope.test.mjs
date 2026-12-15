@@ -57,7 +57,9 @@ execFileSync(
   { stdio: ['ignore', 'ignore', 'inherit'] },
 );
 
-const { applyEvents } = await import(pathToFileURL(path.join(outDir, 'apps/web/src/store/events.js')).href);
+const { applyEvents } = await import(
+  pathToFileURL(path.join(outDir, 'apps/web/src/store/events.js')).href
+);
 const {
   buildPermissionBody,
   permissionKeyAction,

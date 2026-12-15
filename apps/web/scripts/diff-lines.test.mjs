@@ -73,7 +73,10 @@ test('文件级元信息都是 meta', () => {
     'rename to src/b.ts',
     'Binary files a/x.png and b/x.png differ',
   ];
-  assert.deepEqual(kinds(meta.join('\n')), meta.map(() => 'meta'));
+  assert.deepEqual(
+    kinds(meta.join('\n')),
+    meta.map(() => 'meta'),
+  );
 });
 
 test('CRLF：不残留 \\r，分类与 LF 完全一致', () => {

@@ -55,7 +55,11 @@ test('the Markdown keeps the text verbatim and adds the turn header', () => {
 
 test('favorites are unique, removable and bounded', () => {
   assert.match(favorites, /export function toggleFavorite/);
-  assert.match(favorites, /items\.filter\(\(item\) => item\.id !== turn\.id\)/, 'a second toggle removes');
+  assert.match(
+    favorites,
+    /items\.filter\(\(item\) => item\.id !== turn\.id\)/,
+    'a second toggle removes',
+  );
   assert.match(favorites, /FAVORITES_LIMIT = 200/, 'bounded list');
   assert.match(favorites, /nini\.web\.favorites/, 'persisted locally');
 });

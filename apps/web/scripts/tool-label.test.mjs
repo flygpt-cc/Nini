@@ -161,4 +161,3 @@ test('object-form parts recover arguments from `tool.input`', () => {
   });
   assert.deepEqual(both.state.input, { command: 'from-state' });
 });
-

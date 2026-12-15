@@ -114,7 +114,11 @@ function ruleBody(source, selector, from = 0, { topLevel = false } = {}) {
   return null;
 }
 
-const norm = (body) => body.replace(/\s+/g, ' ').replace(/\s*;\s*/g, ';').trim();
+const norm = (body) =>
+  body
+    .replace(/\s+/g, ' ')
+    .replace(/\s*;\s*/g, ';')
+    .trim();
 
 /** `padding: 8px 12px` → [8, 12]; single value repeats. */
 function pxList(body, property) {
@@ -184,7 +188,10 @@ test('1. 会话行高 60px：App 的 12 + 标题 18 + gap 4 + 元信息 14 + 12'
   assert.match(APP_ROW, /^ {2}title: \{\n {4}flex: 1,\n {4}fontSize: 15,\n {4}fontWeight: '600',/m);
   assert.match(APP_ROW, /^ {2}meta: \{\n {4}flex: 1,\n {4}fontSize: 11,/m);
   assert.match(APP_ROW, /^ {2}time: \{\n {4}fontSize: 10,/m);
-  assert.match(APP_ROW, /^ {2}row: \{\n {4}padding: spacing\.md,\n {4}marginBottom: spacing\.sm,\n {4}borderRadius: radius\.lg,/m);
+  assert.match(
+    APP_ROW,
+    /^ {2}row: \{\n {4}padding: spacing\.md,\n {4}marginBottom: spacing\.sm,\n {4}borderRadius: radius\.lg,/m,
+  );
 });
 
 test('2. 行尾只留一个 44px 操作槽位（App paddingRight 44）', () => {
@@ -201,12 +208,17 @@ test('2. 行尾只留一个 44px 操作槽位（App paddingRight 44）', () => {
   assert.match(dots, /right: 0/);
   assert.match(dots, /height: auto/);
   assert.match(dots, /transform: none/);
-  assert.match(APP_ROW, /actionButton: \{[\s\S]*?right: 0,\s*\n\s*top: 0,\s*\n\s*bottom: 0,\s*\n\s*width: 44,/);
+  assert.match(
+    APP_ROW,
+    /actionButton: \{[\s\S]*?right: 0,\s*\n\s*top: 0,\s*\n\s*bottom: 0,\s*\n\s*width: 44,/,
+  );
 });
 
 test('3. 当前项指示 = 2px indigo 竖条 + 底色，竖条上下各内缩 8px', () => {
   const block = narrowBlock();
-  const rail = norm(ruleBody(block, '.shell[data-narrow] .session-row.is-active .session-item::before'));
+  const rail = norm(
+    ruleBody(block, '.shell[data-narrow] .session-row.is-active .session-item::before'),
+  );
   assert.match(rail, /top: 8px/);
   assert.match(rail, /bottom: 8px/);
   assert.match(rail, /border-radius: 1px/);
@@ -226,14 +238,20 @@ test('4. 两行结构 = 标题 + 元信息行（相对时间 + 项目）；不�
   // 不为了「看起来一致」把一边的字段搬过去。
   assert.match(SESSION_LIST, /<span className="session-title" title=\{session\.title\}>/);
   assert.match(SESSION_LIST, /<span className="session-meta">/);
-  assert.match(SESSION_LIST, /<span className="session-time">\{formatClock\(session\.updated_at\)\}<\/span>/);
+  assert.match(
+    SESSION_LIST,
+    /<span className="session-time">\{formatClock\(session\.updated_at\)\}<\/span>/,
+  );
   assert.match(SESSION_LIST, /<span className="session-project">\{sessionProject\}<\/span>/);
   // App 的 footer 是 cwd/model + 相对时间。
   // T818 口径变更：App 行的元信息走 `sessionRowMeta(session, projectVisible)`
   // ——无 `projects.select` 时不再显示 cwd（项目标记隐藏），改显示 model。
   // 因此这里断言的是**调用点 + 该 helper 的真实实现**，而不是过期的字段拼接：
   //   有项目：返回 cwd；无项目：返回 model（最后兜底 '—'）。
-  assert.match(APP_ROW, /<Text style=\{styles\.meta\} numberOfLines=\{1\}>\s*\n\s*\{sessionRowMeta\(session, projectVisible\) \|\| '—'\}/);
+  assert.match(
+    APP_ROW,
+    /<Text style=\{styles\.meta\} numberOfLines=\{1\}>\s*\n\s*\{sessionRowMeta\(session, projectVisible\) \|\| '—'\}/,
+  );
   assert.match(
     APP_ENGINE,
     /if \(projectVisible && !isEchoSession\(session\)\) \{\s*\n\s*const cwd = text\(session\?\.cwd\);\s*\n\s*if \(cwd\) return cwd;\s*\n\s*\}/,
@@ -249,7 +267,9 @@ test('4. 两行结构 = 标题 + 元信息行（相对时间 + 项目）；不�
   assert.match(APP_ROW, /formatRelative\(session\.updated_at \|\| session\.created_at \|\| ''\)/);
   // 第二行的分工：元信息在左、时间在右（App footer: `meta { flex: 1 }` + `time`），
   // 窄屏用 `order` 换位 —— DOM 顺序不动，读屏顺序仍是「时间 → 项目」。
-  const metaProject = norm(ruleBody(narrowBlock(), '.shell[data-narrow] .session-meta .session-project'));
+  const metaProject = norm(
+    ruleBody(narrowBlock(), '.shell[data-narrow] .session-meta .session-project'),
+  );
   assert.match(metaProject, /order: 1/);
   assert.match(metaProject, /flex: 1 1 auto/);
   const metaTime = norm(ruleBody(narrowBlock(), '.shell[data-narrow] .session-time'));
@@ -266,7 +286,10 @@ test('5. 删除入口位置：行尾 `⋯` → `role="menu"`（与 App 的动作
   // Web 的删除是 `⋯` 菜单里的一项（不是行内的常驻 ⌫），菜单项带 `role="menuitem"`。
   assert.match(SESSION_LIST, /className="session-action session-dots"[\s\S]*?aria-haspopup="menu"/);
   assert.match(SESSION_LIST, /role="menu"/);
-  assert.match(SESSION_LIST, /role="menuitem"[\s\S]*?data-testid=\{`session-delete-\$\{session\.id\}`\}/);
+  assert.match(
+    SESSION_LIST,
+    /role="menuitem"[\s\S]*?data-testid=\{`session-delete-\$\{session\.id\}`\}/,
+  );
   // App 的入口是行尾 44×整行高的 `⋯` + 动作表。
   assert.match(APP_ROW, /testID=\{`session-actions-\$\{session\.id\}`\}/);
   assert.match(APP_ROW, /delayLongPress=\{350\}/);
@@ -277,7 +300,10 @@ test('5. 删除入口位置：行尾 `⋯` → `role="menu"`（与 App 的动作
 test('6. 对话页：消息区左右 16 / 消息间距 12（App row paddingHorizontal / marginBottom）', () => {
   const block = narrowBlock();
   const scroll = norm(ruleBody(block, '.shell[data-narrow] .chat-scroll'));
-  assert.match(scroll, /padding: 16px 16px calc\(var\(--composer-dock-h, var\(--composer-h, 84px\)\) \+ 12px\)/);
+  assert.match(
+    scroll,
+    /padding: 16px 16px calc\(var\(--composer-dock-h, var\(--composer-h, 84px\)\) \+ 12px\)/,
+  );
   assert.equal(spacing('lg'), 16, 'App row paddingHorizontal = spacing.lg');
   assert.equal(spacing('md'), 12, 'App row marginBottom = spacing.md');
   assert.equal(px(ruleBody(block, '.shell[data-narrow] .msg'), 'margin-bottom'), 12);
@@ -300,7 +326,10 @@ test('7. 用户气泡 88% / 8·12 / 圆角 16（右上 8）；助理侧没有容
   assert.equal(spacing('md'), 12, 'App user bubble paddingHorizontal = spacing.md');
   assert.equal(radius('lg'), 16, 'App bubble radius = radius.lg');
   assert.equal(radius('sm'), 8, 'App bubble top-right = radius.sm');
-  assert.match(APP_BUBBLE, /userBubble: \{[\s\S]*?borderRadius: radius\.lg,\s*\n\s*borderTopRightRadius: radius\.sm,\s*\n\s*paddingHorizontal: spacing\.md,\s*\n\s*paddingVertical: spacing\.sm,/);
+  assert.match(
+    APP_BUBBLE,
+    /userBubble: \{[\s\S]*?borderRadius: radius\.lg,\s*\n\s*borderTopRightRadius: radius\.sm,\s*\n\s*paddingHorizontal: spacing\.md,\s*\n\s*paddingVertical: spacing\.sm,/,
+  );
   // 助理侧没有底色 / 边框（两端同一套「容器就是角色的区别」）。
   assert.match(APP_BUBBLE, /bubble: \{\s*\n\s*gap: spacing\.sm,\s*\n\s*\}/);
 });
@@ -312,8 +341,14 @@ test('8. 角色标签 11/700（只有助理侧），头部到正文 8px', () => 
   assert.match(role, /font-weight: 700/);
   assert.equal(px(ruleBody(block, '.shell[data-narrow] .msg-head'), 'margin-bottom'), 8);
   // Web：user 行不画标签（与 App 一致）。
-  assert.match(CHAT_VIEW, /\{message\.role !== 'user' && \(\s*\n\s*<span className=\{clsx\('msg-role', `is-\$\{message\.role\}`\)\}>/);
-  assert.match(APP_BUBBLE, /\{isUser \? null : <Text style=\{styles\.role\}>\{t\('mobile\.chat\.assistant'\)\}<\/Text>\}/);
+  assert.match(
+    CHAT_VIEW,
+    /\{message\.role !== 'user' && \(\s*\n\s*<span className=\{clsx\('msg-role', `is-\$\{message\.role\}`\)\}>/,
+  );
+  assert.match(
+    APP_BUBBLE,
+    /\{isUser \? null : <Text style=\{styles\.role\}>\{t\('mobile\.chat\.assistant'\)\}<\/Text>\}/,
+  );
   assert.match(APP_BUBBLE, /role: \{\s*\n\s*fontSize: 11,\s*\n\s*fontWeight: '700',/);
 });
 
@@ -337,19 +372,28 @@ test('9. 工具卡：圆角 12 / 头部 8·12 / 名字 13 / 状态是纯文字�
 
   // App：radius.md = 12、header padding 8·12、tool 13、status 11/600 纯着色。
   assert.equal(radius('md'), 12);
-  assert.match(APP_TOOL, /header: \{\s*\n\s*flexDirection: 'row',\s*\n\s*alignItems: 'center',\s*\n\s*gap: spacing\.sm,\s*\n\s*paddingHorizontal: spacing\.md,\s*\n\s*paddingVertical: spacing\.sm,/);
+  assert.match(
+    APP_TOOL,
+    /header: \{\s*\n\s*flexDirection: 'row',\s*\n\s*alignItems: 'center',\s*\n\s*gap: spacing\.sm,\s*\n\s*paddingHorizontal: spacing\.md,\s*\n\s*paddingVertical: spacing\.sm,/,
+  );
   assert.match(APP_TOOL, /tool: \{\s*\n\s*flexShrink: 1,\s*\n\s*fontSize: 13,/);
   assert.match(APP_TOOL, /status: \{\s*\n\s*fontSize: 11,\s*\n\s*fontWeight: '600',/);
   // 桌面（≥901）仍是圆角 8 + 描边胶囊：那两条只在 base 规则里。
   assert.match(norm(ruleBody(CSS, '.tool', 0, { topLevel: true })), /border-radius: 8px/);
-  assert.match(norm(ruleBody(CSS, '.tool-status', 0, { topLevel: true })), /border: 1px solid var\(--border-strong\)/);
+  assert.match(
+    norm(ruleBody(CSS, '.tool-status', 0, { topLevel: true })),
+    /border: 1px solid var\(--border-strong\)/,
+  );
 });
 
 test('10. 工具卡默认折叠 + 滚动到底行为：语义两端一致，阈值随端不同（有理由）', () => {
   // 折叠态：App 默认全折叠；Web 只在 error / denied 时默认展开（用户靠它看失败
   // 原因）。这一处**保留差异**，写在报告里，不在窄屏偷偷改 JS 行为。
   assert.match(APP_TOOL, /const \[expanded, setExpanded\] = useState\(false\)/);
-  assert.match(TOOL_CARD, /useState\(part\.state\.status === 'error' \|\| part\.state\.status === 'denied'\)/);
+  assert.match(
+    TOOL_CARD,
+    /useState\(part\.state\.status === 'error' \|\| part\.state\.status === 'denied'\)/,
+  );
 
   // 贴底跟随：两端都是「在底部才跟随、上滑只加徽标」。
   const stable = read('src/lib/stableView.ts');
@@ -370,13 +414,21 @@ test('17. 空态语义：首屏在飞 / 搜索筛空 / 过滤空 / 确实为空 
   }
   // 四个分支的文案各是一条（不是一句「暂无数据」）。
   const zh = read('src/lib/i18n.ts');
-  for (const key of ['session.search.empty', 'session.filter.empty', 'session.empty', 'session.local.unsynced']) {
+  for (const key of [
+    'session.search.empty',
+    'session.filter.empty',
+    'session.empty',
+    'session.local.unsynced',
+  ]) {
     assert.ok(zh.includes(`'${key}':`), `web 缺少空态文案 ${key}`);
   }
   // App：`sessionEmptyCopy(writable)` 把「没连上」和「确实为空」分成两套（同上）。
   const appList = appRead('components/SessionList.tsx');
   assert.match(appList, /export const sessionEmptyCopy = \(writable: boolean\) => \(\{/);
-  assert.match(appList, /title: writable \? t\('empty\.sessions\.title'\) : t\('mobile\.sessions\.waiting\.title'\)/);
+  assert.match(
+    appList,
+    /title: writable \? t\('empty\.sessions\.title'\) : t\('mobile\.sessions\.waiting\.title'\)/,
+  );
   // `lib/sessionListPlaceholder.ts` 有单测（`session-list-loading.test.mjs`），
   // 这里只钉「窄屏没有另造一套空态」。
   assert.match(SESSION_LIST, /placeholder === 'empty'/);
@@ -394,7 +446,10 @@ test('11. 连接配对：tab 顺序 / 字段顺序两端同一套（直连 → �
     CONNECT_PAGE.indexOf('<div className="mode-switch"'),
     CONNECT_PAGE.indexOf('<form onSubmit={submit}'),
   );
-  assert.ok(tabs.indexOf("t('connect.mode.direct')") < tabs.indexOf("t('connect.mode.relay')"), '直连在前');
+  assert.ok(
+    tabs.indexOf("t('connect.mode.direct')") < tabs.indexOf("t('connect.mode.relay')"),
+    '直连在前',
+  );
   assert.match(CONNECT_PAGE, /<span>\{t\('connect\.field\.baseUrl'\)\}<\/span>/);
   assert.match(CONNECT_PAGE, /<span>\{t\('connect\.field\.token'\)\}<\/span>/);
   assert.match(CONNECT_PAGE, /<span>\{t\('connect\.field\.relayUrl'\)\}<\/span>/);
@@ -435,7 +490,10 @@ test('12. 连接配对：卡片 16 / 圆角 16，标签 11·700 大写，输入�
   const field = norm(ruleBody(block, '.connect-card .field'));
   assert.doesNotMatch(field, /text-transform/);
   assert.doesNotMatch(field, /letter-spacing/);
-  assert.match(APP_CONNECT, /label: \{\s*\n\s*marginTop: spacing\.xs,\s*\n\s*fontSize: 11,\s*\n\s*fontWeight: '700',\s*\n\s*textTransform: 'uppercase',\s*\n\s*letterSpacing: 0.6,/);
+  assert.match(
+    APP_CONNECT,
+    /label: \{\s*\n\s*marginTop: spacing\.xs,\s*\n\s*fontSize: 11,\s*\n\s*fontWeight: '700',\s*\n\s*textTransform: 'uppercase',\s*\n\s*letterSpacing: 0.6,/,
+  );
 
   const input = norm(ruleBody(block, '.connect-card .field input'));
   assert.match(input, /min-height: 44px/);
@@ -450,7 +508,10 @@ test('12. 连接配对：卡片 16 / 圆角 16，标签 11·700 大写，输入�
   assert.match(code, /font-family: var\(--mono\)/);
   assert.match(code, /font-size: 18px/);
   assert.match(code, /letter-spacing: 2px/);
-  assert.match(APP_CONNECT, /codeInput: \{\s*\n\s*fontFamily: mono,\s*\n\s*fontSize: 18,\s*\n\s*letterSpacing: 2,/);
+  assert.match(
+    APP_CONNECT,
+    /codeInput: \{\s*\n\s*fontFamily: mono,\s*\n\s*fontSize: 18,\s*\n\s*letterSpacing: 2,/,
+  );
 
   // 768–900 这一段没有 ≤767 那条全局 `.btn { min-height: 44px }`，这里补上。
   assert.match(norm(ruleBody(block, '.connect-card .btn')), /min-height: 44px/);
@@ -510,15 +571,24 @@ test('15. 所有 T714 规则只在 ≤900 的块里；宽屏的旧数值一条�
     '.shell[data-narrow] .msg-user .msg-frame',
     '.shell[data-narrow] .tool-status',
   ]) {
-    assert.ok(!new RegExp(`(?:^|\\n)[ \\t]*${escapeRe(selector)} \\{`).test(outside), `${selector} 必须在 ≤900 块内`);
+    assert.ok(
+      !new RegExp(`(?:^|\\n)[ \\t]*${escapeRe(selector)} \\{`).test(outside),
+      `${selector} 必须在 ≤900 块内`,
+    );
   }
   assert.ok(!CSS.includes('@media (min-width: 901px)'), '不需要桌面覆盖块');
 
   // 桌面的 base 规则原样：行 48 / 标题 13 / 气泡 78% · 12 / 工具卡 8 / 消息区 24。
   assert.match(norm(ruleBody(CSS, '.session-item', 0, { topLevel: true })), /min-height: 48px/);
   assert.match(norm(ruleBody(CSS, '.session-title', 0, { topLevel: true })), /font-size: 13px/);
-  assert.match(norm(ruleBody(CSS, '.msg-user .msg-frame', 0, { topLevel: true })), /max-width: 78%/);
-  assert.match(norm(ruleBody(CSS, '.msg-user .msg-frame', 0, { topLevel: true })), /border-radius: 12px/);
+  assert.match(
+    norm(ruleBody(CSS, '.msg-user .msg-frame', 0, { topLevel: true })),
+    /max-width: 78%/,
+  );
+  assert.match(
+    norm(ruleBody(CSS, '.msg-user .msg-frame', 0, { topLevel: true })),
+    /border-radius: 12px/,
+  );
   assert.match(norm(ruleBody(CSS, '.msg', 0, { topLevel: true })), /margin: 0 auto 14px/);
   assert.match(norm(ruleBody(CSS, '.connect-card', 0, { topLevel: true })), /padding: 22px 24px/);
   assert.match(norm(ruleBody(CSS, '.field input', 0, { topLevel: true })), /font-size: 13px/);
@@ -533,7 +603,11 @@ test('16. 数据语义没有跨端替换：web 留分支 chip / 项目名，App 
   // 「有项目 → cwd，无项目 → model」，所以这里断言调用点 + 两条分支，
   // 比原来的字段字面量更强（不替换字段，只是把项目标记的可见性收进同一个判据）。
   assert.match(APP_ROW, /sessionRowMeta\(session, projectVisible\)/);
-  assert.match(APP_ENGINE, /if \(projectVisible && !isEchoSession\(session\)\)/, '有项目走 cwd 分支');
+  assert.match(
+    APP_ENGINE,
+    /if \(projectVisible && !isEchoSession\(session\)\)/,
+    '有项目走 cwd 分支',
+  );
   assert.match(APP_ENGINE, /if \(cwd\) return cwd;/, '有项目返回 cwd');
   assert.match(APP_ENGINE, /return text\(session\?\.model\);/, '无项目返回 model');
   assert.doesNotMatch(APP_ROW, /session\.cwd \|\| session\.model/, 'App 行不再直接拼字段');

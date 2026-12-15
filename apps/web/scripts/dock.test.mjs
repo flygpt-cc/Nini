@@ -218,7 +218,10 @@ test('4. 上下文行 1px 分隔线、14px 内缩、chip 去胶囊', () => {
   const hoverRule = /button\.context-chip:hover,[\s\S]*?\{([\s\S]*?)\}/.exec(CSS);
   assert.ok(hoverRule, '找不到 button.context-chip:hover 规则');
   assert.match(norm(hoverRule[1]), /background: var\(--bg-hover\)/);
-  assert.match(norm(ruleBody(CSS, ':root', 0, { topLevel: true })), /--bg-hover: var\(--bg-selected\)/);
+  assert.match(
+    norm(ruleBody(CSS, ':root', 0, { topLevel: true })),
+    /--bg-hover: var\(--bg-selected\)/,
+  );
 
   // 三项之间的 `·` 挂在每项末尾（换行不产生行首孤点），最后一项（模型）不带。
   const sep = norm(
@@ -249,7 +252,10 @@ test('5. 表面是 raised-2 + 渐变，阴影两层（深色另有顶部内高�
   assert.match(norm(dark[1]), /0 0 0 1px rgb\(255 255 255 \/ 4%\)/);
 
   const light = norm(ruleBody(CSS, ":root[data-theme='light']", 0, { topLevel: true }));
-  assert.match(light, /--dock-sheen: linear-gradient\(180deg, rgb\(0 0 0 \/ 1\.5%\), transparent 60%\)/);
+  assert.match(
+    light,
+    /--dock-sheen: linear-gradient\(180deg, rgb\(0 0 0 \/ 1\.5%\), transparent 60%\)/,
+  );
   assert.match(
     light,
     /--dock-shadow: 0 1px 2px rgb\(0 0 0 \/ 4%\), 0 10px 28px rgb\(0 0 0 \/ 8%\)/,
@@ -275,7 +281,10 @@ test('6. 激活态是整圈 indigo 边框；focus 另加外环 + 光晕，不与
   );
   assert.match(focus, /box-shadow: 0 0 0 2px var\(--indigo-dim\), 0 0 22px -8px/);
   assert.match(focus, /var\(--dock-shadow\)/);
-  assert.match(norm(ruleBody(CSS, ':root', 0, { topLevel: true })), /--indigo-dim: rgb\(91 91 245 \/ 45%\)/);
+  assert.match(
+    norm(ruleBody(CSS, ':root', 0, { topLevel: true })),
+    /--indigo-dim: rgb\(91 91 245 \/ 45%\)/,
+  );
   // 过渡只动 border-color / box-shadow，不是全局 all。
   assert.match(
     norm(ruleBody(CSS, '.composer', 0, { topLevel: true })),
@@ -399,7 +408,9 @@ test('12. 发送按钮是 32px 圆形（44 命中区），实底 / 禁用 / 停�
     /border-radius: 50%/,
   );
 
-  const dim = norm(ruleBody(CSS, ".composer .composer-send[data-tone='dim']", 0, { topLevel: true }));
+  const dim = norm(
+    ruleBody(CSS, ".composer .composer-send[data-tone='dim']", 0, { topLevel: true }),
+  );
   assert.match(dim, /color: var\(--text-faint\)/);
   assert.match(
     norm(ruleBody(CSS, ".composer .composer-send[data-tone='dim']::after", 0, { topLevel: true })),
@@ -407,14 +418,20 @@ test('12. 发送按钮是 32px 圆形（44 命中区），实底 / 禁用 / 停�
     '禁用是透明底 + 1px 描边（画在圆上）',
   );
 
-  const filled = norm(ruleBody(CSS, ".composer .composer-send[data-tone='filled']", 0, { topLevel: true }));
+  const filled = norm(
+    ruleBody(CSS, ".composer .composer-send[data-tone='filled']", 0, { topLevel: true }),
+  );
   assert.match(filled, /color: #ffffff/, '实底上是白色箭头');
   assert.match(
-    norm(ruleBody(CSS, ".composer .composer-send[data-tone='filled']::after", 0, { topLevel: true })),
+    norm(
+      ruleBody(CSS, ".composer .composer-send[data-tone='filled']::after", 0, { topLevel: true }),
+    ),
     /background: var\(--indigo\)/,
   );
 
-  const stop = norm(ruleBody(CSS, ".composer .composer-send[data-tone='stop']", 0, { topLevel: true }));
+  const stop = norm(
+    ruleBody(CSS, ".composer .composer-send[data-tone='stop']", 0, { topLevel: true }),
+  );
   assert.match(stop, /color: #ffffff/);
   assert.match(
     norm(ruleBody(CSS, ".composer .composer-send[data-tone='stop']::after", 0, { topLevel: true })),
@@ -453,13 +470,13 @@ test('14. 只有「运行中 && 有草稿 && 支持 steer」才在上下文行�
   assert.equal(showSteerHint({ running: true, hasDraft: true, steer: false }), false);
 
   // 组件接线：Composer 计算 boolean → ContextBar 只在 true 时渲染。
-  assert.match(COMPOSER, /const steerHint = showSteerHint\(\{ running, hasDraft, steer: steerOn \}\)/);
-  // 2026-12-08：同一行还要传「该 agent 不支持运行中插话」的解释位
-  // （opencode / workbuddy：daemon 支持、agent 不支持 → 回车排队）。
   assert.match(
     COMPOSER,
-    /const steerUnavailable = showQueueFallbackHint\(\{/,
+    /const steerHint = showSteerHint\(\{ running, hasDraft, steer: steerOn \}\)/,
   );
+  // 2026-12-08：同一行还要传「该 agent 不支持运行中插话」的解释位
+  // （opencode / workbuddy：daemon 支持、agent 不支持 → 回车排队）。
+  assert.match(COMPOSER, /const steerUnavailable = showQueueFallbackHint\(\{/);
   assert.match(COMPOSER, /steerQueue=\{queueOn\}/);
   assert.match(COMPOSER, /steerUnavailable=\{steerUnavailable\}/);
   // 行尾提示仍然只在判据为 true 时渲染（现在是「解释位 / 插话提示 / 无」三选一）。
@@ -468,8 +485,14 @@ test('14. 只有「运行中 && 有草稿 && 支持 steer」才在上下文行�
   assert.match(CONTEXT_BAR, /data-composer-steer-hint="1"/);
   assert.match(CONTEXT_BAR, /data-composer-steer-hint="unavailable"/);
   // 行尾一句 11px 弱化文案。
-  assert.match(norm(ruleBody(CSS, '.context-steer-hint', 0, { topLevel: true })), /font-size: 11px/);
-  assert.match(norm(ruleBody(CSS, '.context-steer-hint', 0, { topLevel: true })), /margin-left: auto/);
+  assert.match(
+    norm(ruleBody(CSS, '.context-steer-hint', 0, { topLevel: true })),
+    /font-size: 11px/,
+  );
+  assert.match(
+    norm(ruleBody(CSS, '.context-steer-hint', 0, { topLevel: true })),
+    /margin-left: auto/,
+  );
 });
 
 test('15. placeholder 缩短为中英短句，禁用态那句保留', () => {

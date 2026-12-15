@@ -176,17 +176,16 @@ async function fakeFetch(url, init) {
     return jsonResponse({ items: [], has_more: false, oldest_seq: null });
   }
   if (/^\/api\/sessions\/[^/]+\/prompt$/.test(pathname) && method === 'POST') {
-    return jsonResponse(promptAnswer?.body ?? { session: SESSION_A, message_id: 'msg_1' },
-      promptAnswer?.status ?? 200);
+    return jsonResponse(
+      promptAnswer?.body ?? { session: SESSION_A, message_id: 'msg_1' },
+      promptAnswer?.status ?? 200,
+    );
   }
   const remove = /^\/api\/sessions\/([^/]+)\/queue\/([^/]+)$/.exec(pathname);
   if (remove && method === 'DELETE') {
     const answer = deleteAnswers.get(decodeURIComponent(remove[2]));
     if (!answer) return jsonResponse({ removed: true });
-    return jsonResponse(
-      { code: answer.code, message: answer.message },
-      answer.status,
-    );
+    return jsonResponse({ code: answer.code, message: answer.message }, answer.status);
   }
   if (/^\/api\/sessions\/[^/]+\/queue$/.test(pathname)) {
     return jsonResponse({ items: serviceQueue });
@@ -261,10 +260,7 @@ const { showQueueFallbackHint } = await import(
 const { hasSessionAgentCap } = await import(
   pathToFileURL(path.join(buildDir, 'apps/web/src/lib/agentCaps.js')).href
 );
-const QUEUE_BAR_SRC = readFileSync(
-  path.join(webDir, 'src/components/QueueBar.tsx'),
-  'utf8',
-);
+const QUEUE_BAR_SRC = readFileSync(path.join(webDir, 'src/components/QueueBar.tsx'), 'utf8');
 const sdk = await import(
   pathToFileURL(path.join(buildDir, 'packages/nini-sdk-ts/src/index.js')).href
 );
@@ -632,7 +628,11 @@ test('an agent session without prompt.steer explains that Enter queues', async (
     default: 'nini',
     items: [
       { id: 'nini', name: 'nini', capabilities: { 'prompt.steer': true, 'prompt.queue': true } },
-      { id: 'opencode', name: 'opencode', capabilities: { 'prompt.steer': false, 'prompt.queue': true } },
+      {
+        id: 'opencode',
+        name: 'opencode',
+        capabilities: { 'prompt.steer': false, 'prompt.queue': true },
+      },
     ],
   };
   const nini = { agent: 'nini' };

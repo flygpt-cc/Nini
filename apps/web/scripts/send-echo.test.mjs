@@ -131,7 +131,9 @@ function scriptedTransport(script) {
           const step = script[Math.min(index, script.length - 1)] ?? {};
           index += 1;
           if (step.error) return Promise.reject(step.error);
-          return Promise.resolve(step.result ?? { message_id: `msg_srv_${index}`, session: SESSION });
+          return Promise.resolve(
+            step.result ?? { message_id: `msg_srv_${index}`, session: SESSION },
+          );
         }
         return Promise.resolve({});
       },
@@ -232,7 +234,12 @@ test('3. network failure keeps the row failed; retry reuses client_request_id', 
 
 test('4. a 4xx withdraws the local row and puts the body back in the composer', async () => {
   const { transport } = scriptedTransport([
-    { error: Object.assign(new Error('session not found'), { status: 404, code: 'session_not_found' }) },
+    {
+      error: Object.assign(new Error('session not found'), {
+        status: 404,
+        code: 'session_not_found',
+      }),
+    },
   ]);
   reset(transport);
   assert.equal(await get().sendPrompt('gone'), 'failed');
@@ -561,8 +568,7 @@ test('13. T1228 — a message.created frame after a network failure absorbs the 
   assert.deepEqual(state.parts['msg_srv_13'], ['prt_13'], 'placeholder yields to the real part');
   assert.equal(state.partById['msg_srv_13:p0'], undefined);
   assert.equal(state.partById[`${localId}:p0`], undefined);
-  const userTexts = state.messages[SESSION]
-    .map((id) => state.messageById[id])
+  const userTexts = state.messages[SESSION].map((id) => state.messageById[id])
     .filter((message) => message?.role === 'user')
     .map((message) =>
       (state.parts[message.id] ?? [])
@@ -754,7 +760,11 @@ test('15. T1228 — resync folds a sending local echo the snapshot already conta
     assert.equal(get().outbound[localId]?.status, 'sending');
     await get().resync();
     const state = get();
-    assert.deepEqual(state.messages[SESSION], ['msg_srv_15'], 'sending echo folded into snapshot row');
+    assert.deepEqual(
+      state.messages[SESSION],
+      ['msg_srv_15'],
+      'sending echo folded into snapshot row',
+    );
     assert.equal(state.messageById[localId], undefined);
     assert.equal(state.outbound[localId], undefined);
     assert.equal(state.outbound['msg_srv_15']?.status, 'synced');
@@ -783,7 +793,11 @@ test('16. T1228 — an old identical snapshot row is not claimed by a new failed
   assert.match(localId, /^local:/);
   await get().resync();
   const state = get();
-  assert.equal(state.messageById[localId]?.role, 'user', 'yesterday’s row does not absorb the echo');
+  assert.equal(
+    state.messageById[localId]?.role,
+    'user',
+    'yesterday’s row does not absorb the echo',
+  );
   assert.equal(state.outbound[localId]?.status, 'failed', 'the failed echo is restored as before');
   assert.ok(state.messageById['msg_srv_old'], 'the old server row stays');
 });
@@ -855,7 +869,6 @@ test('12. two identical texts in flight — each ack renames its own local row',
   assert.equal(state.outbound['msg_srv_12b']?.status, 'synced');
 });
 
-
 /* -------------------------------------------------------------------------
  * 10c–10f. T1226 — named server refusals on the prompt path
  * ---------------------------------------------------------------------- */
@@ -910,10 +923,13 @@ test('10d. host_only_approval names the host-only rule, not a generic 403', asyn
 test('10e. store_busy 503 shows the store copy instead of raw HTTP 503', async () => {
   const { transport } = scriptedTransport([
     {
-      error: Object.assign(new Error('the session store is busy; nothing was written — retry the request'), {
-        status: 503,
-        code: 'store_busy',
-      }),
+      error: Object.assign(
+        new Error('the session store is busy; nothing was written — retry the request'),
+        {
+          status: 503,
+          code: 'store_busy',
+        },
+      ),
     },
   ]);
   reset(transport);

@@ -55,7 +55,9 @@ const {
   projectMovePlan,
   runProjectMove,
 } = bar;
-const i18n = await import(new URL(`file://${path.join(build.outDir, 'apps/web/src/lib/i18n.js')}`).href);
+const i18n = await import(
+  new URL(`file://${path.join(build.outDir, 'apps/web/src/lib/i18n.js')}`).href
+);
 
 test.after(() => build.cleanup());
 
@@ -138,7 +140,13 @@ const PROJECTS = [
   { id: 'prj_nini', name: 'nini', path: '/w/nini', sessions: 3 },
   { id: 'prj_other', name: 'other', path: '/w/other', sessions: 0 },
 ];
-const CAPABILITIES = ['files', 'sessions.model', 'projects.list', 'projects.select', 'agents.multi'];
+const CAPABILITIES = [
+  'files',
+  'sessions.model',
+  'projects.list',
+  'projects.select',
+  'agents.multi',
+];
 
 class FakeWebSocket {
   static instances = [];

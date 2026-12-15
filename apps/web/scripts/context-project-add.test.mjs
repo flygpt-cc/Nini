@@ -81,7 +81,11 @@ test('the composer menu receives onAddProject only with the workspaces bit', () 
     'one gate, computed from the capabilities the bar already selects',
   );
   // …and only that boolean decides whether the prop exists at all.
-  assert.match(BAR, /onAddProject=\{\s*\n?\s*canAdd\s*\n?\s*\?/, 'the prop is `canAdd ? … : undefined`');
+  assert.match(
+    BAR,
+    /onAddProject=\{\s*\n?\s*canAdd\s*\n?\s*\?/,
+    'the prop is `canAdd ? … : undefined`',
+  );
   assert.match(barAddProp, /: undefined/, 'no capability ⇒ the prop is absent, not a no-op');
   // `onAddProject` reaches `<ProjectMenu>` (the same menu the sidebar renders).
   assert.match(BAR, /<ProjectMenu[\s\S]*onAddProject=/, 'ProjectMenu is the receiver');
@@ -136,7 +140,10 @@ test('picking 新建项目 closes the popover and mounts the dialog outside it',
   const popAt = BAR.indexOf('className="context-pop"');
   const addBlockAt = BAR.indexOf('{adding && (');
   const dialogAt = BAR.indexOf('<ProjectAddDialog');
-  assert.ok(popAt > 0 && addBlockAt > popAt && dialogAt > addBlockAt, 'popover < add block < dialog');
+  assert.ok(
+    popAt > 0 && addBlockAt > popAt && dialogAt > addBlockAt,
+    'popover < add block < dialog',
+  );
   assert.match(BAR, /^ {6}\{adding && \($/m, 'sibling of the bar, not inside `.context-pop`');
   assert.match(BAR, /^ {8}<ProjectAddDialog$/m, 'mounted one level under the wrapper');
   // The dialog is NOT inside the popover body (`{picking && ( … )}`).
@@ -183,10 +190,7 @@ test('success re-opens the menu once and leaves the session where it was', () =>
   );
   // A brand-new project has zero sessions, i.e. it lives behind 「▸ 无会话」:
   // the re-opened picker unfolds that group once, or the row is one click buried.
-  assert.ok(
-    added.includes('setRevealNew(true)'),
-    'the re-opened menu shows the 无会话 group',
-  );
+  assert.ok(added.includes('setRevealNew(true)'), 'the re-opened menu shows the 无会话 group');
   assert.match(BAR, /initialEmptyOpen=\{revealNew\}/, 'the flag reaches the menu');
   assert.match(MENU, /useState\(initialEmptyOpen\)/, 'the disclosure starts unfolded');
 
@@ -205,7 +209,11 @@ test('success re-opens the menu once and leaves the session where it was', () =>
     /if \(match && input\.select !== false\) await get\(\)\.selectProject\(match\.id\)/,
     'the store honours it (omitted ⇒ select, unchanged for every other caller)',
   );
-  assert.match(STORE, /addProject\(input: \{\s*\n\s*path: string;\s*\n\s*name\?: string;/, 'the type');
+  assert.match(
+    STORE,
+    /addProject\(input: \{\s*\n\s*path: string;\s*\n\s*name\?: string;/,
+    'the type',
+  );
   // … which is enough: the refreshed row is a menu row with zero extra work.
   const model = projectSwitcherModel({
     capabilities: CAPS,
@@ -217,7 +225,10 @@ test('success re-opens the menu once and leaves the session where it was', () =>
   });
   assert.ok(model, 'the switcher model exists with projects.list');
   assert.deepEqual(
-    switcherOptions(model, true).map((row) => row.value).filter(Boolean).sort(),
+    switcherOptions(model, true)
+      .map((row) => row.value)
+      .filter(Boolean)
+      .sort(),
     ['prj_foo', 'prj_nini'],
     'the brand-new (zero-session) row is in the menu, behind the disclosure at most',
   );
@@ -237,7 +248,10 @@ test('the sidebar filter row keeps its add entry and passes no onAdded', () => {
   );
   // The dialog still lives outside the dropdown, and the close-only call shape
   // is exactly what it was — a new optional prop changes no existing caller.
-  assert.match(FILTERS, /\{adding && <ProjectAddDialog onClose=\{\(\) => setAdding\(false\)\} \/>\}/);
+  assert.match(
+    FILTERS,
+    /\{adding && <ProjectAddDialog onClose=\{\(\) => setAdding\(false\)\} \/>\}/,
+  );
   assert.equal(/onAdded/.test(FILTERS), false, 'the sidebar does not opt in');
   assert.equal(/onAdded/.test(MENU), false, 'the menu never renders the dialog itself');
 });

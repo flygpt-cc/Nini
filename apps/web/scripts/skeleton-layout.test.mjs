@@ -35,7 +35,10 @@ const chatView = readFileSync(path.join(webSrc, 'components/ChatView.tsx'), 'utf
 function skeletonRegion() {
   const start = css.indexOf('/* 2026-12-12（T696 §8）');
   assert.ok(start >= 0, 'the T696 skeleton comment must exist');
-  const end = css.indexOf('/* ----------------------------------------------------------------- panels */', start);
+  const end = css.indexOf(
+    '/* ----------------------------------------------------------------- panels */',
+    start,
+  );
   assert.ok(end > start, 'the skeleton block must end before the panels section');
   return css.slice(start, end);
 }
@@ -60,7 +63,11 @@ function hasDecl(decls, prop, value) {
 test('骨架容器：无 padding、880 栏宽、居中、段距 14', () => {
   const decls = block('.chat-skeleton');
   assert.ok(decls, '.chat-skeleton must exist');
-  assert.equal(/padding\s*:/.test(decls), false, 'P1-5: the container must NOT set padding (reuse .chat-scroll)');
+  assert.equal(
+    /padding\s*:/.test(decls),
+    false,
+    'P1-5: the container must NOT set padding (reuse .chat-scroll)',
+  );
   assert.ok(hasDecl(decls, 'max-width', '880px'), 'column width is 880px');
   assert.ok(hasDecl(decls, 'margin', '0 auto 14px'), 'centred with a 14px tail');
   assert.ok(hasDecl(decls, 'gap', '14px'), 'block gap is 14px');
@@ -94,9 +101,17 @@ test('文本条：10px / r5 / 间距 12（窄 13）/ --muted 14%', () => {
   const line = block('.chat-skeleton-line');
   assert.ok(hasDecl(line, 'height', '10px'), 'text bar is 10px tall');
   assert.ok(hasDecl(line, 'border-radius', '5px'), 'text bar radius is 5px');
-  assert.match(line, /color-mix\(in srgb, var\(--muted\) 14%, transparent\)/, 'existing tier colour, no new token');
+  assert.match(
+    line,
+    /color-mix\(in srgb, var\(--muted\) 14%, transparent\)/,
+    'existing tier colour, no new token',
+  );
   const narrow = region.slice(region.indexOf('@media (max-width: 767px)'));
-  assert.match(narrow, /\.chat-skeleton-lines,\s*\.chat-skeleton-bubble\s*\{\s*gap:\s*13px/, 'narrow line gap is 13px');
+  assert.match(
+    narrow,
+    /\.chat-skeleton-lines,\s*\.chat-skeleton-bubble\s*\{\s*gap:\s*13px/,
+    'narrow line gap is 13px',
+  );
 });
 
 test('用户气泡：9px 13px / r12 / 1px --line-strong / --bg-raised-2（light --bg-raised）', () => {
@@ -120,6 +135,10 @@ test('骨架无 animation / @keyframes（截图与回归稳定）', () => {
 
 test('ChatView 4 块 data-role 交替：assistant / user / assistant / user', () => {
   const roles = [...chatView.matchAll(/data-role="(assistant|user)"/g)].map((match) => match[1]);
-  assert.deepEqual(roles.slice(0, 4), ['assistant', 'user', 'assistant', 'user'], 'A/U/A/U alternating blocks');
+  assert.deepEqual(
+    roles.slice(0, 4),
+    ['assistant', 'user', 'assistant', 'user'],
+    'A/U/A/U alternating blocks',
+  );
   assert.match(chatView, /aria-hidden="true"/, 'skeleton blocks are decorative');
 });

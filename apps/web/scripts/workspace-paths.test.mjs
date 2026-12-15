@@ -133,7 +133,8 @@ function workspaceImportsOf(sourceFile) {
 function relativeSpecifiersOf(sourceFile) {
   const out = new Set();
   const visit = (node) => {
-    const specifier = ts.isImportDeclaration(node) || ts.isExportDeclaration(node) ? node.moduleSpecifier : null;
+    const specifier =
+      ts.isImportDeclaration(node) || ts.isExportDeclaration(node) ? node.moduleSpecifier : null;
     if (specifier && ts.isStringLiteral(specifier) && specifier.text.startsWith('.')) {
       out.add(specifier.text);
     }
@@ -154,8 +155,17 @@ function relativeSpecifiersOf(sourceFile) {
 
 function resolveModule(fromDir, specifier) {
   const base = path.resolve(fromDir, specifier);
-  const candidates = [base, `${base}.ts`, `${base}.tsx`, `${base}.d.ts`, path.join(base, 'index.ts'), path.join(base, 'index.tsx')];
-  return candidates.find((candidate) => existsSync(candidate) && /\.(ts|tsx)$/.test(candidate)) ?? null;
+  const candidates = [
+    base,
+    `${base}.ts`,
+    `${base}.tsx`,
+    `${base}.d.ts`,
+    path.join(base, 'index.ts'),
+    path.join(base, 'index.tsx'),
+  ];
+  return (
+    candidates.find((candidate) => existsSync(candidate) && /\.(ts|tsx)$/.test(candidate)) ?? null
+  );
 }
 
 /**
@@ -277,7 +287,10 @@ function evaluator(scriptPath, sourceFile) {
 const propertyOf = (objectLiteral, name) => {
   if (!objectLiteral || !ts.isObjectLiteralExpression(objectLiteral)) return null;
   for (const property of objectLiteral.properties) {
-    if (ts.isPropertyAssignment(property) && property.name.getText().replace(/^['"]|['"]$/g, '') === name) {
+    if (
+      ts.isPropertyAssignment(property) &&
+      property.name.getText().replace(/^['"]|['"]$/g, '') === name
+    ) {
       return property.initializer;
     }
   }
@@ -294,7 +307,9 @@ const propertyNodeOf = (objectLiteral, name, declared) => {
   for (const property of objectLiteral.properties) {
     if (ts.isPropertyAssignment(property)) {
       if (property.name.getText().replace(/^['"]|['"]$/g, '') !== name) continue;
-      return ts.isIdentifier(property.initializer) ? declared(property.initializer.text) : property.initializer;
+      return ts.isIdentifier(property.initializer)
+        ? declared(property.initializer.text)
+        : property.initializer;
     }
     if (ts.isShorthandPropertyAssignment(property) && property.name.text === name) {
       return declared(name);
@@ -343,7 +358,11 @@ function unitsOf(scriptPath) {
       const callee = node.expression.getText();
       if (callee === 'writeFileSync') {
         const payload = node.arguments[1];
-        if (payload && ts.isCallExpression(payload) && payload.expression.getText() === 'JSON.stringify') {
+        if (
+          payload &&
+          ts.isCallExpression(payload) &&
+          payload.expression.getText() === 'JSON.stringify'
+        ) {
           const object = payload.arguments[0];
           // Only a tsconfig-shaped object is a compile unit; other `JSON.stringify`
           // writes (fixtures, data) are none of this rule's business.
@@ -356,7 +375,10 @@ function unitsOf(scriptPath) {
           }
           const include = arrayOf(propertyNodeOf(object, 'include', declared));
           if (!include) {
-            units.push({ kind: 'unreadable', reason: 'its `include` list is not an array literal' });
+            units.push({
+              kind: 'unreadable',
+              reason: 'its `include` list is not an array literal',
+            });
           } else {
             const compilerOptions = propertyOf(object, 'compilerOptions');
             const pathsNode = propertyOf(compilerOptions, 'paths');
@@ -383,7 +405,10 @@ function unitsOf(scriptPath) {
       } else if (callee === 'compileForNode') {
         const list = arrayOf(node.arguments[0]);
         if (!list) {
-          units.push({ kind: 'unreadable', reason: 'its compileForNode() entry list is not an array literal' });
+          units.push({
+            kind: 'unreadable',
+            reason: 'its compileForNode() entry list is not an array literal',
+          });
         } else {
           units.push({
             kind: 'compileForNode',
@@ -400,7 +425,8 @@ function unitsOf(scriptPath) {
           for (const element of argv.elements) {
             const value = attempt(element);
             if (value === '--noCheck') noCheck = true;
-            if (typeof value === 'string' && /\.(ts|tsx)$/.test(value) && existsSync(value)) files.push(value);
+            if (typeof value === 'string' && /\.(ts|tsx)$/.test(value) && existsSync(value))
+              files.push(value);
           }
           if (files.length > 0) {
             units.push({
@@ -459,10 +485,16 @@ for (const name of scripts) {
     }
     const closure = closureOf(unit.entries.resolved, cache);
     const where =
-      unit.kind === 'project' ? 'project' : unit.kind === 'compileForNode' ? 'compileForNode() call' : 'tsc file list';
+      unit.kind === 'project'
+        ? 'project'
+        : unit.kind === 'compileForNode'
+          ? 'compileForNode() call'
+          : 'tsc file list';
 
     const needed = [...closure.workspace].filter(([, kind]) => kind === 'value' || unit.typeChecks);
-    const missing = needed.filter(([specifier]) => !(unit.mapping?.specifiers ?? []).includes(specifier));
+    const missing = needed.filter(
+      ([specifier]) => !(unit.mapping?.specifiers ?? []).includes(specifier),
+    );
     if (missing.length > 0) {
       const what = missing.map(([specifier, kind]) => `${specifier} (${kind} import)`).join(', ');
       const onlyShared = missing.every(([specifier]) => SHARED_SPECIFIERS.includes(specifier));
@@ -497,7 +529,9 @@ for (const name of scripts) {
       } else if (!unit.mapping?.shared) {
         storeProblems.push(
           `${name}: compiles src/store/useStore.ts with ${
-            unit.mapping ? `a private \`paths\` map (${unit.mapping.specifiers.join(', ')})` : 'no `paths`'
+            unit.mapping
+              ? `a private \`paths\` map (${unit.mapping.specifiers.join(', ')})`
+              : 'no `paths`'
           }.\n` +
             '    Use the shared `WORKSPACE_PATHS`: the store is where workspace imports land\n' +
             '    (T732 added @nini/client-data), and a copy cannot follow the next one.',
@@ -514,19 +548,35 @@ for (const name of scripts) {
 test('a type-only import is told apart from one that reaches the emit', () => {
   const parse = (source) =>
     ts.createSourceFile('inline.ts', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
-  assert.equal(workspaceImportsOf(parse(`import type { A } from '@nini/sdk-ts';`)).get('@nini/sdk-ts'), 'type');
   assert.equal(
-    workspaceImportsOf(parse(`import { type A, type B } from '@nini/client-data';`)).get('@nini/client-data'),
+    workspaceImportsOf(parse(`import type { A } from '@nini/sdk-ts';`)).get('@nini/sdk-ts'),
     'type',
   );
   assert.equal(
-    workspaceImportsOf(parse(`import { type A, B } from '@nini/client-data';`)).get('@nini/client-data'),
+    workspaceImportsOf(parse(`import { type A, type B } from '@nini/client-data';`)).get(
+      '@nini/client-data',
+    ),
+    'type',
+  );
+  assert.equal(
+    workspaceImportsOf(parse(`import { type A, B } from '@nini/client-data';`)).get(
+      '@nini/client-data',
+    ),
     'value',
   );
   assert.equal(workspaceImportsOf(parse(`import '@nini/sdk-ts';`)).get('@nini/sdk-ts'), 'value');
-  assert.equal(workspaceImportsOf(parse(`import * as ns from '@nini/sdk-ts';`)).get('@nini/sdk-ts'), 'value');
-  assert.equal(workspaceImportsOf(parse(`import def from '@nini/sdk-ts';`)).get('@nini/sdk-ts'), 'value');
-  assert.equal(workspaceImportsOf(parse(`import type * as ns from '@nini/sdk-ts';`)).get('@nini/sdk-ts'), 'type');
+  assert.equal(
+    workspaceImportsOf(parse(`import * as ns from '@nini/sdk-ts';`)).get('@nini/sdk-ts'),
+    'value',
+  );
+  assert.equal(
+    workspaceImportsOf(parse(`import def from '@nini/sdk-ts';`)).get('@nini/sdk-ts'),
+    'value',
+  );
+  assert.equal(
+    workspaceImportsOf(parse(`import type * as ns from '@nini/sdk-ts';`)).get('@nini/sdk-ts'),
+    'type',
+  );
 });
 
 test('the scanner still sees the harnesses it is meant to police', () => {

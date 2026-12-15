@@ -204,8 +204,8 @@ test('only unfinished items count (completed / error / queued / exited are exclu
     assert.equal(isRunningJob(job('j', status)), false, `${status} is not running`);
   }
 
-  const children = ['running', 'streaming', 'done', 'completed', 'error', 'queued'].map((status, i) =>
-    child(`c${i}`, status),
+  const children = ['running', 'streaming', 'done', 'completed', 'error', 'queued'].map(
+    (status, i) => child(`c${i}`, status),
   );
   const jobs = ['running', 'exited', 'failed', 'done'].map((status, i) => job(`j${i}`, status));
   assert.deepEqual(

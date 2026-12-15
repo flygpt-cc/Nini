@@ -36,10 +36,7 @@ const WEB_DIR = path.resolve(HERE, '..');
 const REPO_ROOT = path.resolve(WEB_DIR, '../..');
 
 const CSS = readFileSync(path.join(WEB_DIR, 'src', 'index.css'), 'utf8');
-const COMPOSER_TSX = readFileSync(
-  path.join(WEB_DIR, 'src', 'components', 'Composer.tsx'),
-  'utf8',
-);
+const COMPOSER_TSX = readFileSync(path.join(WEB_DIR, 'src', 'components', 'Composer.tsx'), 'utf8');
 const WEB_I18N = readFileSync(path.join(WEB_DIR, 'src', 'lib', 'i18n.ts'), 'utf8');
 const APP_LAYOUT = readFileSync(
   path.join(REPO_ROOT, 'apps', 'mobile', 'src', 'composer', 'card-layout.ts'),
@@ -235,7 +232,9 @@ test('3. 窄屏发送圆视觉 32 + 命中区 44（= App COMPOSER_SEND_SIZE / _H
   assert.match(base, /background: none/, '44 盒本身不能有底色');
   assert.match(base, /border: 0/, '44 盒本身不能有描边');
   assert.match(
-    norm(ruleBody(CSS, ".composer .composer-send[data-tone='filled']::after", 0, { topLevel: true })),
+    norm(
+      ruleBody(CSS, ".composer .composer-send[data-tone='filled']::after", 0, { topLevel: true }),
+    ),
     /background: var\(--indigo\)/,
     '实底色画在圆上（::after）',
   );
@@ -249,8 +248,16 @@ test('3. 窄屏发送圆视觉 32 + 命中区 44（= App COMPOSER_SEND_SIZE / _H
   assert.match(norm(ring), /transform: translate\(-50%, -50%\)/);
 
   // App 的两个数字：视觉 32 / 命中 44，一端漂了另一条就红。
-  assert.equal(pxValue(ring, 'width'), appConst(APP_LAYOUT, 'COMPOSER_SEND_SIZE'), '视觉尺寸必须等于 App');
-  assert.equal(pxValue(send, 'width'), appConst(APP_LAYOUT, 'COMPOSER_SEND_HIT'), '命中区必须等于 App');
+  assert.equal(
+    pxValue(ring, 'width'),
+    appConst(APP_LAYOUT, 'COMPOSER_SEND_SIZE'),
+    '视觉尺寸必须等于 App',
+  );
+  assert.equal(
+    pxValue(send, 'width'),
+    appConst(APP_LAYOUT, 'COMPOSER_SEND_HIT'),
+    '命中区必须等于 App',
+  );
   assert.ok(pxValue(send, 'width') >= 44, '命中区必须 ≥ 44px 触控目标');
 
   // 命中形状按 App 的 hitSlop（方形），不能是 50% —— 圆形的四角点不到。
@@ -353,10 +360,7 @@ test('7. 卡片骨架（圆角 / 四边 1px / 内边距）与 App 同一口径',
   const card = norm(ruleBody(CSS, '.composer', 0, { topLevel: true }));
   assert.match(card, /border: 1px solid var\(--border\)/);
   assert.match(card, /border-radius: var\(--dock-radius\)/);
-  assert.match(
-    card,
-    /padding: var\(--dock-pad\) var\(--dock-pad\) var\(--dock-pad-bottom\)/,
-  );
+  assert.match(card, /padding: var\(--dock-pad\) var\(--dock-pad\) var\(--dock-pad-bottom\)/);
 
   // 三个 token = App 的三个常量（22 / 1 / 14 / 10）。
   assert.match(CSS, /--dock-radius: 22px/);

@@ -125,8 +125,16 @@ test('a part with no name falls back to copy, never the literal `tool`', () => {
 
 test('every real argument shape reads as one line, not a JSON dump', () => {
   const cases = [
-    { tool: 'subagent', input: { agent: 'dev', description: '修工具卡', prompt: '…' }, want: '修工具卡' },
-    { tool: 'question', input: { questions: [{ question: '要不要继续？' }] }, want: '要不要继续？' },
+    {
+      tool: 'subagent',
+      input: { agent: 'dev', description: '修工具卡', prompt: '…' },
+      want: '修工具卡',
+    },
+    {
+      tool: 'question',
+      input: { questions: [{ question: '要不要继续？' }] },
+      want: '要不要继续？',
+    },
     { tool: 'skill', input: { id: 'task-management' }, want: 'task-management' },
     { tool: 'websearch', input: { query: 'iOS 开发者模式' }, want: 'iOS 开发者模式' },
   ];

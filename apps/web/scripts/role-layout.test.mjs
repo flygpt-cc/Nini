@@ -52,7 +52,11 @@ function ruleBody(source, selector) {
 
 test('a user row is right-aligned, an assistant row is left-aligned', () => {
   assert.match(firstRuleBody(css, '.msg'), /display:\s*flex;/, '.msg must be a flex row');
-  assert.match(ruleBody(css, '.msg-user'), /justify-content:\s*flex-end;/, 'user hugs the right edge');
+  assert.match(
+    ruleBody(css, '.msg-user'),
+    /justify-content:\s*flex-end;/,
+    'user hugs the right edge',
+  );
   assert.match(
     ruleBody(css, '.msg-assistant'),
     /justify-content:\s*flex-start;/,
@@ -61,7 +65,11 @@ test('a user row is right-aligned, an assistant row is left-aligned', () => {
   // The row still carries the shared 880px column; width now lives on the frame,
   // or the two roles could not align differently.
   assert.match(firstRuleBody(css, '.msg'), /max-width:\s*880px;/, 'the content column stays 880px');
-  assert.match(firstRuleBody(css, '.msg-frame'), /flex-direction:\s*column;/, 'inner frame is a column');
+  assert.match(
+    firstRuleBody(css, '.msg-frame'),
+    /flex-direction:\s*column;/,
+    'inner frame is a column',
+  );
 });
 
 /* ------------------------------------- 2. 用户是气泡，助手没有气泡 */
@@ -90,7 +98,9 @@ test('light theme lifts the user bubble to pure white; dark keeps raised-2', () 
   // 浅色 #fafaf8 贴页底 #f4f4f0 只差 6 个 8-bit 色阶 / 对比 1.055:1；改用纯白
   // 后差 11 阶 / 1.103:1（相对亮度 0.9022 → 1.000），与深色 raised-2 在纯黑上
   // 的 1.104:1 持平。用户口径「2 阶变 6 阶」= 同一件事：亮度台阶接近翻倍。
-  const lightScoped = [...css.matchAll(/\n[ \t]*:root\[data-theme='light'\] \.msg-user \.msg-frame \{([^}]*)\}/g)];
+  const lightScoped = [
+    ...css.matchAll(/\n[ \t]*:root\[data-theme='light'\] \.msg-user \.msg-frame \{([^}]*)\}/g),
+  ];
   assert.equal(lightScoped.length, 1, '恰好一条浅色作用域的覆盖规则');
   assert.match(lightScoped[0][1], /background:\s*var\(--bg-raised\);/, '浅色 → 纯白');
 
@@ -119,7 +129,8 @@ test('light theme lifts the user bubble to pure white; dark keeps raised-2', () 
   };
   const luminance = (hex) =>
     [1, 3, 5].reduce(
-      (sum, i) => sum + [0.2126, 0.7152, 0.0722][(i - 1) / 2] * channel(parseInt(hex.slice(i, i + 2), 16)),
+      (sum, i) =>
+        sum + [0.2126, 0.7152, 0.0722][(i - 1) / 2] * channel(parseInt(hex.slice(i, i + 2), 16)),
       0,
     );
   const contrast = (a, b) => {

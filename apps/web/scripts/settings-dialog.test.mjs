@@ -95,7 +95,10 @@ test('the top bar enters the /settings page instead of opening a dialog', () => 
   assert.doesNotMatch(layout, /connectors-open/, 'the connectors button is replaced');
   assert.match(layout, /t\('settings\.short'\)/, 'the label is 设置');
   assert.match(layout, /navigate\(settingsPath\)/, '⚙ is a route change, not local state');
-  assert.match(layout, /const settingsPath = mode === 'mock' \? '\/settings\?mock=1' : '\/settings'/);
+  assert.match(
+    layout,
+    /const settingsPath = mode === 'mock' \? '\/settings\?mock=1' : '\/settings'/,
+  );
 });
 
 test('the settings route is real: deep link + browser back', () => {
@@ -141,7 +144,10 @@ test('6 sections in one ordered list (same order as the App); ?tab= falls back t
     ['storage'],
   );
   // 页面读的是 `lib/settingsSections.ts` 那一份清单（`?tab=` 的解析也在这里）。
-  assert.match(page, /import \{[^}]*sectionFrom[^}]*SETTINGS_SECTIONS[^}]*\} from '\.\.\/lib\/settingsSections'/);
+  assert.match(
+    page,
+    /import \{[^}]*sectionFrom[^}]*SETTINGS_SECTIONS[^}]*\} from '\.\.\/lib\/settingsSections'/,
+  );
   assert.doesNotMatch(page, /const SECTIONS: readonly SectionLink\[\] = \[/, 'no second list');
   assert.doesNotMatch(page, /type Section = 'appearance'/, 'no second section type');
 });
@@ -172,8 +178,15 @@ test('one control per setting on the page: theme / language render exactly once'
   const serviceStart = page.indexOf("section === 'service'");
   const pairingAt = page.indexOf('data-testid="settings-pairing-row"');
   assert.ok(serviceStart > 0 && pairingAt > serviceStart, 'pairing entry must live in 服务');
-  assert.equal((page.match(/data-testid="settings-pairing-row"/g) ?? []).length, 1, 'one pairing entry');
-  assert.match(page, /data-testid="settings-pairing-row"[\s\S]{0,300}onClick=\{\(\) => onOpenPairing\?\.\(\)\}/);
+  assert.equal(
+    (page.match(/data-testid="settings-pairing-row"/g) ?? []).length,
+    1,
+    'one pairing entry',
+  );
+  assert.match(
+    page,
+    /data-testid="settings-pairing-row"[\s\S]{0,300}onClick=\{\(\) => onOpenPairing\?\.\(\)\}/,
+  );
   assert.match(layout, /onOpenPairing=\{\(\) => openPairingForm\(\)\}/);
 });
 
@@ -239,7 +252,10 @@ test('danger / low-frequency items live in the section the App puts them in, eac
 
   // 清空主机清单（App 无此项）→ 连接器段，紧挨主机列表。
   const connectorsStart = page.indexOf("section === 'connectors'");
-  const connectors = page.slice(connectorsStart, page.indexOf("section === 'import'", connectorsStart));
+  const connectors = page.slice(
+    connectorsStart,
+    page.indexOf("section === 'import'", connectorsStart),
+  );
   assert.match(connectors, /testId="settings-hosts-clear"/);
   assert.match(connectors, /data-testid="settings-hosts"/, 'the clear sits by the host list');
 
@@ -258,7 +274,12 @@ test('danger / low-frequency items live in the section the App puts them in, eac
 
 test('InfoHint: one line by default, long explanation behind a closed ⓘ', () => {
   const closed = markup(
-    h(info.InfoHint, { summary: '一行说明', detail: '很长的解释', moreLabel: '详细说明', testId: 'hint' }),
+    h(info.InfoHint, {
+      summary: '一行说明',
+      detail: '很长的解释',
+      moreLabel: '详细说明',
+      testId: 'hint',
+    }),
   );
   assert.match(closed, /一行说明/);
   assert.ok(!closed.includes('很长的解释'), 'the detail must be folded by default');
@@ -356,7 +377,10 @@ test('CSS: the settings page never scrolls sideways at 1024 or 390', () => {
   assert.match(css, /\.settings-sections \{[\s\S]*?flex-wrap: wrap;/);
   assert.match(css, /\.settings-hint-line \{[\s\S]*?text-overflow: ellipsis;/);
   assert.match(css, /\.settings-hint-detail \{/);
-  assert.match(css, /@media \(max-width: 900px\) \{\s*\.settings-layout \{\s*flex-direction: column;/);
+  assert.match(
+    css,
+    /@media \(max-width: 900px\) \{\s*\.settings-layout \{\s*flex-direction: column;/,
+  );
 });
 
 test('CSS: 窄屏单列按页宽排版，危险提示可折行（T1045）', () => {

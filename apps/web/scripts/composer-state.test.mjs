@@ -97,10 +97,7 @@ test('one closed edge: idle border, indigo on focus / draft / running, line offl
   assert.ok(lit, 'focus / has-text / running must share the indigo edge rule');
   assert.match(lit[1], /border-color:\s*var\(--indigo\)/);
   assert.doesNotMatch(lit[1], /border-bottom-color/, '不能只改底边');
-  assert.match(
-    rule(".composer[data-state='offline']"),
-    /border-color:\s*var\(--line\)/,
-  );
+  assert.match(rule(".composer[data-state='offline']"), /border-color:\s*var\(--line\)/);
 });
 
 test('focus adds the ring + halo without eating the dock shadow; draft only recolours', () => {

@@ -69,7 +69,13 @@ test('六态全序：content > empty > offline > failed > stalled > skeleton', (
   // 有消息永远赢。
   assert.equal(transcriptPlaceholder({ messageCount: 1, historyReady: false }), 'content');
   assert.equal(
-    transcriptPlaceholder({ messageCount: 37, historyReady: false, offline: true, failed: true, stalled: true }),
+    transcriptPlaceholder({
+      messageCount: 37,
+      historyReady: false,
+      offline: true,
+      failed: true,
+      stalled: true,
+    }),
     'content',
   );
   // 读完了确实为空：empty 赢过其它未读态。
@@ -79,7 +85,13 @@ test('六态全序：content > empty > offline > failed > stalled > skeleton', (
   );
   // 离线优先于失败/超时。
   assert.equal(
-    transcriptPlaceholder({ messageCount: 0, historyReady: false, offline: true, failed: true, stalled: true }),
+    transcriptPlaceholder({
+      messageCount: 0,
+      historyReady: false,
+      offline: true,
+      failed: true,
+      stalled: true,
+    }),
     'offline',
   );
   // 失败优先于超时。
@@ -87,7 +99,10 @@ test('六态全序：content > empty > offline > failed > stalled > skeleton', (
     transcriptPlaceholder({ messageCount: 0, historyReady: false, failed: true, stalled: true }),
     'failed',
   );
-  assert.equal(transcriptPlaceholder({ messageCount: 0, historyReady: false, stalled: true }), 'stalled');
+  assert.equal(
+    transcriptPlaceholder({ messageCount: 0, historyReady: false, stalled: true }),
+    'stalled',
+  );
   // 唯一允许画骨架的位置。
   assert.equal(transcriptPlaceholder({ messageCount: 0, historyReady: false }), 'skeleton');
 });
@@ -97,7 +112,11 @@ test('六态全序：content > empty > offline > failed > stalled > skeleton', (
 const chatView = read('components', 'ChatView.tsx');
 
 test('ChatView 没有 chat-loading 整屏空态，改用 chat-skeleton 4 块骨架', () => {
-  assert.doesNotMatch(chatView, /data-testid="chat-loading"/, 'the full-screen loading state must be gone');
+  assert.doesNotMatch(
+    chatView,
+    /data-testid="chat-loading"/,
+    'the full-screen loading state must be gone',
+  );
   assert.doesNotMatch(chatView, /className="chat-loading"/, 'no chat-loading block either');
   assert.match(chatView, /data-testid="chat-skeleton"/, 'the skeleton container must exist');
   const blocks = chatView.match(/data-testid="chat-skeleton-block"/g) ?? [];
@@ -121,11 +140,19 @@ test('ChatView 用六态分支，且保留 empty.messages 与历史分页', () =
   assert.match(chatView, /placeholder === 'empty' \? \(/, 'empty branch');
   assert.match(chatView, /retryFirstFrame\(session\.id\)/, 'stalled/failed offer a retry');
   // 「确实没有消息」的原语义还在。
-  assert.match(chatView, /<p className="muted">\{t\('empty\.messages'\)\}<\/p>/, 'empty.messages stays');
+  assert.match(
+    chatView,
+    /<p className="muted">\{t\('empty\.messages'\)\}<\/p>/,
+    'empty.messages stays',
+  );
   // 历史分页（加载更早的消息）不受影响。
   assert.match(chatView, /data-testid="chat-load-older"/, 'older-page button stays');
   assert.match(chatView, /history\.loading/, 'the paging spinner state stays');
-  assert.match(chatView, /const added = await loadOlder\(id\)/, 'scroll-to-top still pages older history');
+  assert.match(
+    chatView,
+    /const added = await loadOlder\(id\)/,
+    'scroll-to-top still pages older history',
+  );
 });
 
 /* --------------------------------------- 3. the store: what the first frame sees */
@@ -173,9 +200,7 @@ rewriteWorkspaceSpecifiers(path.join(buildDir, 'apps'), buildDir);
 const { useStore } = await import(
   pathToFileURL(path.join(buildDir, 'apps/web/src/store/useStore.js')).href
 );
-const tap = await import(
-  pathToFileURL(path.join(buildDir, 'apps/web/src/lib/localTap.js')).href
-);
+const tap = await import(pathToFileURL(path.join(buildDir, 'apps/web/src/lib/localTap.js')).href);
 
 test.after(() => {
   helperBuild.cleanup();
@@ -245,7 +270,8 @@ function makeTransport({ targetId, hangSnapshot = false } = {}) {
           if (hangSnapshot) return new Promise((resolve) => pending.push(resolve));
           return Promise.resolve(snapshotPayload());
         }
-        if (/\/messages/.test(pathname)) return Promise.resolve({ messages: [], parts: [], has_more: false });
+        if (/\/messages/.test(pathname))
+          return Promise.resolve({ messages: [], parts: [], has_more: false });
         return Promise.resolve({ items: [] });
       },
     },
@@ -274,7 +300,12 @@ function seed({ active, transport, target, body = active }) {
     ? Object.fromEntries(
         ['m1', 'm2'].map((suffix, index) => [
           `${body}_${suffix}`,
-          { id: `${body}_${suffix}`, session: body, role: index ? 'assistant' : 'user', created_at: NOW },
+          {
+            id: `${body}_${suffix}`,
+            session: body,
+            role: index ? 'assistant' : 'user',
+            created_at: NOW,
+          },
         ]),
       )
     : {};
@@ -282,12 +313,14 @@ function seed({ active, transport, target, body = active }) {
     ? Object.fromEntries(
         ['m1', 'm2'].map((suffix) => [
           `${body}_${suffix}`,
-          [{
-            id: `${body}_${suffix}_p`,
-            message_id: `${body}_${suffix}`,
-            type: 'text',
-            text: suffix === 'm1' ? '缓存里的问题' : '缓存里的回答',
-          }],
+          [
+            {
+              id: `${body}_${suffix}_p`,
+              message_id: `${body}_${suffix}`,
+              type: 'text',
+              text: suffix === 'm1' ? '缓存里的问题' : '缓存里的回答',
+            },
+          ],
         ]),
       )
     : {};
@@ -371,13 +404,19 @@ test('B1 缓存命中：点进会话的同步 state 就有消息 → content，�
 
   await pending;
 
-  assert.deepEqual(historyReads(net.log), [], `a loaded session must not re-read history (${JSON.stringify(net.log)})`);
+  assert.deepEqual(
+    historyReads(net.log),
+    [],
+    `a loaded session must not re-read history (${JSON.stringify(net.log)})`,
+  );
   assert.deepEqual(
     useStore.getState().messages[SESSION],
     ['ses_cached_m1', 'ses_cached_m2'],
     'cached body survives untouched',
   );
-  console.log(`[首帧-B1] 同步 state = ${JSON.stringify(frame)} · 历史读 ${historyReads(net.log).length} 次`);
+  console.log(
+    `[首帧-B1] 同步 state = ${JSON.stringify(frame)} · 历史读 ${historyReads(net.log).length} 次`,
+  );
 });
 
 // 定性更正（ADR §9.1 #5）：这条没有装本地 provider → `localRead()` 为 null，
@@ -404,8 +443,15 @@ test('#5 本地库未 open：立即切换 → skeleton（不是 empty.messages�
 
   await pending;
 
-  assert.equal(snapshots(net.log).length, 1, `exactly one snapshot read, got ${JSON.stringify(net.log)}`);
-  console.log(`[首帧-#5] 同步 state = ${JSON.stringify(frame)} · snapshot ${snapshots(net.log).length} 次`);});
+  assert.equal(
+    snapshots(net.log).length,
+    1,
+    `exactly one snapshot read, got ${JSON.stringify(net.log)}`,
+  );
+  console.log(
+    `[首帧-#5] 同步 state = ${JSON.stringify(frame)} · snapshot ${snapshots(net.log).length} 次`,
+  );
+});
 
 /* ------------------------------------------------------- T696 主用例 */
 // 本地命中 500ms 延时：await 前 active 仍是 OTHER（上一会话 content），await 后
@@ -435,11 +481,27 @@ test('主用例：本地命中 500ms 延时 → 原子落地，0 请求、0 中�
 
     await sleep(250);
     // 本地还在读：画面必须仍是上一会话（content），高亮已落到 target。
-    assert.equal(useStore.getState().activeSessionId, OTHER, 'active stays on the previous session while the local read runs (I4)');
-    assert.equal(useStore.getState().pendingSessionId, TARGET, 'the highlight follows the pending target');
+    assert.equal(
+      useStore.getState().activeSessionId,
+      OTHER,
+      'active stays on the previous session while the local read runs (I4)',
+    );
+    assert.equal(
+      useStore.getState().pendingSessionId,
+      TARGET,
+      'the highlight follows the pending target',
+    );
     const before = firstFrame();
-    assert.deepEqual(before, { messageCount: 2, historyReady: true }, 'the first frame is the previous session content');
-    assert.equal(transcriptPlaceholder(before), 'content', 'no skeleton before the local read resolves');
+    assert.deepEqual(
+      before,
+      { messageCount: 2, historyReady: true },
+      'the first frame is the previous session content',
+    );
+    assert.equal(
+      transcriptPlaceholder(before),
+      'content',
+      'no skeleton before the local read resolves',
+    );
 
     const result = await Promise.race([
       pending.then(() => 'settled'),
@@ -448,28 +510,44 @@ test('主用例：本地命中 500ms 延时 → 原子落地，0 请求、0 中�
     assert.equal(result, 'settled', 'the selectSession promise must settle (not freeze)');
 
     const after = firstFrame();
-    assert.equal(useStore.getState().activeSessionId, TARGET, 'the target becomes active after the local read');
+    assert.equal(
+      useStore.getState().activeSessionId,
+      TARGET,
+      'the target becomes active after the local read',
+    );
     assert.deepEqual(
       useStore.getState().messages[TARGET],
       [`${TARGET}_m1`, `${TARGET}_m2`],
       'the local body lands together with the switch',
     );
-    assert.equal(useStore.getState().historyLoaded[TARGET], true, 'historyLoaded lands in the same set');
+    assert.equal(
+      useStore.getState().historyLoaded[TARGET],
+      true,
+      'historyLoaded lands in the same set',
+    );
     assert.equal(after.messageCount, 2);
     assert.equal(transcriptPlaceholder(after), 'content');
 
     // P2-D：任何一帧都不允许「已切到 target 但正文与 loaded 皆空」。
-    const emptyTargetFrames = frames.filter((frame) => frame.id === TARGET && frame.count === 0 && !frame.loaded);
+    const emptyTargetFrames = frames.filter(
+      (frame) => frame.id === TARGET && frame.count === 0 && !frame.loaded,
+    );
     assert.equal(
       emptyTargetFrames.length,
       0,
       `no intermediate "switched but empty" tick (0 skeleton frames), got ${JSON.stringify(emptyTargetFrames)}`,
     );
 
-    assert.deepEqual(historyReads(net.log), [], `a local hit must cost 0 history reads (${JSON.stringify(net.log)})`);
+    assert.deepEqual(
+      historyReads(net.log),
+      [],
+      `a local hit must cost 0 history reads (${JSON.stringify(net.log)})`,
+    );
     const fakeSnapshots = net.log.filter((entry) => /\/snapshot/.test(entry));
     assert.equal(fakeSnapshots.length, 0, '/snapshot must be 0');
-    console.log(`[主用例] 本地命中 500ms · 中间空帧 ${emptyTargetFrames.length} · 历史读 ${historyReads(net.log).length} 次`);
+    console.log(
+      `[主用例] 本地命中 500ms · 中间空帧 ${emptyTargetFrames.length} · 历史读 ${historyReads(net.log).length} 次`,
+    );
   } finally {
     unsubscribe();
   }
@@ -509,7 +587,11 @@ test('本地永不 resolve：T_localGuard(2000ms) 到点按 miss 处理，不冻
     const pending = useStore.getState().selectSession(TARGET);
     // Sync: the guard has not fired, the switch is deferred.
     await Promise.resolve();
-    assert.equal(useStore.getState().activeSessionId, OTHER, 'the switch is deferred while the local read hangs');
+    assert.equal(
+      useStore.getState().activeSessionId,
+      OTHER,
+      'the switch is deferred while the local read hangs',
+    );
 
     // Sweep to just before the guard, then past it.
     mock.timers.tick(1_999);
@@ -523,12 +605,21 @@ test('本地永不 resolve：T_localGuard(2000ms) 到点按 miss 处理，不冻
         return 'microtask';
       })(),
     ]);
-    assert.ok(result === 'settled' || result === 'microtask', 'guard fired, the selector continues');
+    assert.ok(
+      result === 'settled' || result === 'microtask',
+      'guard fired, the selector continues',
+    );
     await pending;
 
-    assert.equal(useStore.getState().activeSessionId, TARGET, 'after the guard it behaves as a miss → switches');
+    assert.equal(
+      useStore.getState().activeSessionId,
+      TARGET,
+      'after the guard it behaves as a miss → switches',
+    );
     assert.equal(snapshots(net.log).length, 1, 'and reads the network once');
-    console.log(`[本地挂起] 2000ms 安全阀 → active=${useStore.getState().activeSessionId} · snapshot ${snapshots(net.log).length} 次`);
+    console.log(
+      `[本地挂起] 2000ms 安全阀 → active=${useStore.getState().activeSessionId} · snapshot ${snapshots(net.log).length} 次`,
+    );
   } finally {
     mock.timers.reset();
   }
@@ -540,7 +631,10 @@ test('last-wins：连点 B、C，B 迟到的结果被丢弃（B 从不成为 act
   const net = makeTransport({ targetId: C });
   seed({ active: OTHER, transport: net.client, target: B });
   // C must also be a row in the list.
-  useStore.setState((state) => ({ sessions: { ...state.sessions, [C]: SESSION_ROW(C) }, sessionOrder: [OTHER, B, C] }));
+  useStore.setState((state) => ({
+    sessions: { ...state.sessions, [C]: SESSION_ROW(C) },
+    sessionOrder: [OTHER, B, C],
+  }));
   const fake = fakeProvider({ bundles: { [B]: localBundle(B) }, delayMs: 120 });
   tap.setLocalReadProvider(fake.provider);
 
@@ -557,10 +651,20 @@ test('last-wins：连点 B、C，B 迟到的结果被丢弃（B 从不成为 act
 
     assert.equal(useStore.getState().activeSessionId, C, 'the last click owns the screen');
     assert.equal(useStore.getState().messages[B], undefined, "B's late body must be dropped");
-    assert.equal(useStore.getState().historyLoaded[B], undefined, "B's late load flag must be dropped");
+    assert.equal(
+      useStore.getState().historyLoaded[B],
+      undefined,
+      "B's late load flag must be dropped",
+    );
     const bActiveFrames = frames.filter((id) => id === B);
-    assert.equal(bActiveFrames.length, 0, `B never becomes active (got ${bActiveFrames.length} frames)`);
-    console.log(`[last-wins] B→C · active=${useStore.getState().activeSessionId} · B 的 active 帧 ${bActiveFrames.length}`);
+    assert.equal(
+      bActiveFrames.length,
+      0,
+      `B never becomes active (got ${bActiveFrames.length} frames)`,
+    );
+    console.log(
+      `[last-wins] B→C · active=${useStore.getState().activeSessionId} · B 的 active 帧 ${bActiveFrames.length}`,
+    );
   } finally {
     unsubscribe();
   }
@@ -593,6 +697,10 @@ test('B2 不 abort：目标已在 historyHydrating → 只切换，AbortControll
 
   net.releaseSnapshots();
   await first;
-  assert.equal(useStore.getState().historyLoaded[TARGET], true, 'the in-flight hydrate still lands');
+  assert.equal(
+    useStore.getState().historyLoaded[TARGET],
+    true,
+    'the in-flight hydrate still lands',
+  );
   console.log(`[B2] 在途 hydrate 未被 abort · abort ${aborts} 次 · hydrate 仍落地`);
 });

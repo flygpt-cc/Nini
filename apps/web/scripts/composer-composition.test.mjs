@@ -143,7 +143,11 @@ test('6. 不在组词时外部写入立即生效（不会因为排队变慢）',
 
 test('7. canContinue：暂停记录在 + 无在途 + 回合没在跑，才允许发', () => {
   assert.equal(canContinue({ paused: false, inFlight: false, status: 'idle' }), false);
-  assert.equal(canContinue({ paused: true, inFlight: true, status: 'idle' }), false, '在途时第二次点击必须被忽略');
+  assert.equal(
+    canContinue({ paused: true, inFlight: true, status: 'idle' }),
+    false,
+    '在途时第二次点击必须被忽略',
+  );
   assert.equal(canContinue({ paused: true, inFlight: false, status: 'running' }), false);
   assert.equal(canContinue({ paused: true, inFlight: false, status: 'idle' }), true);
   // 202 排队之后 status 会被 restoreStatus 退回 idle —— 锁不能看 status。
@@ -198,7 +202,10 @@ test('9. 组件真的用了这些判定，且没有引入防抖/新依赖', () =
   assert.match(composerSrc, /pendingWriteRef\.current = outcome\.pending/);
   assert.match(composerSrc, /const outcome = finishComposition\(/);
   // onChange 仍更新 state（受控组件跟上 IME 中间态），但不算外部写入。
-  assert.match(composerSrc, /if \(composingRef\.current\) \{\s*\n\s*setTrigger\(null\);\s*\n\s*return;/);
+  assert.match(
+    composerSrc,
+    /if \(composingRef\.current\) \{\s*\n\s*setTrigger\(null\);\s*\n\s*return;/,
+  );
   assert.doesNotMatch(composerSrc, /use-debounce|from 'lodash|lodash\.debounce/);
 
   // ChatView：ref + state 双锁，禁用态走 canContinue，finally 释放。

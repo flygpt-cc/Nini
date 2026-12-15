@@ -82,8 +82,7 @@ symlinkSync(path.join(repoRoot, 'node_modules'), path.join(storeBuild, 'node_mod
 // compiled sources of the same program (`@nini/sdk-ts`, `@nini/client-data`).
 rewriteWorkspaceSpecifiers(path.join(storeBuild, 'apps'), storeBuild);
 
-const importBuilt = (relative) =>
-  import(pathToFileURL(path.join(storeBuild, relative)).href);
+const importBuilt = (relative) => import(pathToFileURL(path.join(storeBuild, relative)).href);
 
 const { useStore } = await importBuilt('apps/web/src/store/useStore.js');
 const tap = await importBuilt('apps/web/src/lib/localTap.js');
@@ -408,7 +407,11 @@ test('C1. 改设置后同一 run 内第二次 purge 用新值（不重开库、�
   // 改成 3 个月：立即对已打开的库生效（同一次运行，无刷新）。
   const saved = await useStore.getState().setLocalRetention(3);
   assert.equal(saved.ok, true);
-  assert.equal((await local.layer.readSession(A)).messages.length, 0, '新值立即淘汰 4 个月前的正文');
+  assert.equal(
+    (await local.layer.readSession(A)).messages.length,
+    0,
+    '新值立即淘汰 4 个月前的正文',
+  );
   assert.equal(local.layer.syncPolicy.retentionMonths, 6, '仍然是同一个打开着的库');
 
   // 反向：改成 permanent 后，再放 120 个月也不淘汰。
@@ -463,11 +466,7 @@ test('D1. 设置面板有「本地保留期」入口，UI 把 <3 的拒绝文案
     /testId="settings-retention-permanent"/,
     '永久保留控件在 storage 段里',
   );
-  assert.match(
-    dialog,
-    /settings\.localRetention\.belowMin/,
-    '拒绝时用点名下限的文案（UI 层校验）',
-  );
+  assert.match(dialog, /settings\.localRetention\.belowMin/, '拒绝时用点名下限的文案（UI 层校验）');
   assert.match(dialog, /settings\.danger\.permanentHint/, 'permanent 说明体积上限仍生效');
   // UI 的保存入口就是那个会拒绝的 store action（不是直接把 1 写成 3）。
   assert.match(dialog, /setLocalRetention\(/);
@@ -484,5 +483,9 @@ test('D2. 启动时把设置注入 syncPolicy；两种语言的文案都在', ()
     /'settings\.localRetention\.belowMin': \{\s*zh: '本地保留期不能少于 \{min\} 个月',\s*en: 'Local retention cannot be shorter than \{min\} months',/,
     '错误文案两种语言都说清下限',
   );
-  assert.match(copy, /'settings\.localRetention\.permanentHint'[\s\S]{0,200}体积上限/, 'permanent 说明体积上限');
+  assert.match(
+    copy,
+    /'settings\.localRetention\.permanentHint'[\s\S]{0,200}体积上限/,
+    'permanent 说明体积上限',
+  );
 });

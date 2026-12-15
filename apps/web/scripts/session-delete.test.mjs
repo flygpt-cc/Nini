@@ -34,10 +34,7 @@ test('idle session: titled copy, permanent-loss body, no running warning', () =>
   setLang('zh');
   const copy = sessionDeleteCopy({ title: '重构支付模块', status: 'idle' });
   assert.equal(copy.title, '删除会话「重构支付模块」？');
-  assert.equal(
-    copy.body,
-    '将从本机数据库永久删除该会话的消息、工具记录、审批与事件，无法恢复。',
-  );
+  assert.equal(copy.body, '将从本机数据库永久删除该会话的消息、工具记录、审批与事件，无法恢复。');
   assert.equal(copy.running, null);
 });
 
