@@ -15,7 +15,7 @@
  * stays, with the plain backdrop accepted.
  */
 
-import { useMemo, useRef, type ReactNode } from 'react';
+import { useCallback, useMemo, useRef, type ReactNode } from 'react';
 import { Animated, PanResponder, StyleSheet, View } from 'react-native';
 
 import {
@@ -51,7 +51,9 @@ export function SwipeBack({
   // responder re-creates when the width changes (rotation / Split View).
   const screenWidth = useRef(0);
 
-  const springBack = () => {
+  // T1000: stable callback so the PanResponder memo can list it without
+  // re-registering the handlers on every render (translateX is a stable ref).
+  const springBack = useCallback(() => {
     Animated.spring(translateX, {
       toValue: 0,
       damping: 22,
@@ -59,7 +61,7 @@ export function SwipeBack({
       mass: 0.8,
       useNativeDriver: true,
     }).start();
-  };
+  }, [translateX]);
 
   const panResponder = useMemo(
     () =>
@@ -100,8 +102,9 @@ export function SwipeBack({
         },
         onPanResponderTerminate: springBack,
       }),
-    // `enabled` changes must re-register (or drop) the handlers.
-    [enabled, translateX],
+    // `enabled` changes must re-register (or drop) the handlers; `springBack`
+    // is a useCallback keyed on the stable `translateX`.
+    [enabled, springBack, translateX],
   );
 
   const backdropOpacity = translateX.interpolate({

@@ -195,7 +195,10 @@ test('enabled={false} 不注册任何 hander（也没有遮罩）', () => {
   );
   assert.match(swipeBack, /\{enabled \? \(\s*<Animated\.View/);
   // panResponder 也要随 enabled 重建，否则关掉后旧 handler 还活着。
-  assert.match(swipeBack, /\[enabled, translateX\]/);
+  // T1000: `springBack` 现在是 `useCallback`（只依赖稳定的 `translateX`），
+  // 列进 deps 后既保留「enabled 变化重建」的语义，也消除了 exhaustive-deps warning。
+  assert.match(swipeBack, /const springBack = useCallback\(/);
+  assert.match(swipeBack, /\[enabled, springBack, translateX\]/);
 });
 
 test('不引入新依赖：仍是 PanResponder + Animated', () => {

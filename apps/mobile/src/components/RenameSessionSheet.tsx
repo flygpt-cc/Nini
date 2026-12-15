@@ -61,12 +61,20 @@ export function RenameSessionSheet({
   const [value, setValue] = useState('');
   const [focused, setFocused] = useState(false);
 
+  const sessionId = session?.id;
+  const sessionTitle = session?.title;
+
   // Prefill from the row each time it opens (never while the user types).
+  // T1000: depend on the two scalars instead of `session` — the object identity
+  // changes on list refreshes while the user is typing, and re-running on that
+  // would overwrite the draft. The previous `[session?.id, session?.title]`
+  // already had this narrow intent; reading only the scalars inside keeps it
+  // without a suppression comment.
   useEffect(() => {
-    if (!session) return;
-    setValue(session.title ?? '');
+    if (sessionId === undefined && sessionTitle === undefined) return;
+    setValue(sessionTitle ?? '');
     setFocused(false);
-  }, [session?.id, session?.title]);
+  }, [sessionId, sessionTitle]);
 
   const canSave = canSubmitSessionTitle(value) && !saving;
   const submit = () => {

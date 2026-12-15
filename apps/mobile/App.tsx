@@ -79,7 +79,7 @@ import { useHardwareShortcuts } from './src/shortcuts/useHardwareShortcuts';
 import { StoreProvider, useStore } from './src/store/StoreProvider';
 import { sortedSessions } from './src/store/selectors';
 import type { Session } from './src/api/types';
-import { t } from './src/i18n';
+import { MESSAGES, translate, t } from './src/i18n';
 import { hydrateLang, refreshLang } from './src/lang/runtime';
 import { useLang } from './src/lang/useLang';
 import {
@@ -276,22 +276,26 @@ function Shell() {
   const seenSessions = useRef(false);
   const scopeKey = selectedProjectId ?? '';
   const scopeKeyRef = useRef(scopeKey);
+  const sessions = state.sessions;
   useEffect(() => {
     const switchedScope = scopeKeyRef.current !== scopeKey;
     scopeKeyRef.current = scopeKey;
-    if (Object.keys(state.sessions).length > 0) seenSessions.current = true;
+    if (Object.keys(sessions).length > 0) seenSessions.current = true;
     if (!seenSessions.current) return;
     setScreen((current) => {
       if (current.name !== 'chat') return current;
       // A read-only sub-session is not part of the root list; its row arrives
       // from the snapshot, so "not in state" must not bounce the user out.
       if (current.readOnly) return current;
-      if (state.sessions[current.sessionId]) return current;
+      if (sessions[current.sessionId]) return current;
       if (switchedScope) return { name: 'sessions' };
-      const next = sortedSessions(state)[0];
+      // T1000: depend on the `sessions` map itself (the only field read);
+      // `sortedSessions` takes a `{ sessions }` slice so the effect does not
+      // have to depend on the whole `state` object.
+      const next = sortedSessions({ sessions })[0];
       return next ? { name: 'chat', sessionId: next.id } : { name: 'sessions' };
     });
-  }, [state.sessions, scopeKey]);
+  }, [sessions, scopeKey]);
 
   const headerLabel = useMemo(() => (config ? describeConfig(config) : undefined), [config]);
   const openModelSheet = useCallback(() => {
@@ -644,21 +648,25 @@ function Shell() {
 
   const shortcuts = useHardwareShortcuts(onShortcut);
 
-  const paletteActions = useMemo<PaletteAction[]>(
-    () => [
+  const paletteActions = useMemo<PaletteAction[]>(() => {
+    // T1000: pass the subscribed `lang` explicitly (`translate` instead of
+    // module-global `t()`), so the dependency is both real and visible; the
+    // memo must rebuild when the language flips.
+    const tr = (key: string) => translate(MESSAGES, lang, key);
+    return [
       {
         id: 'new',
-        label: t('mobile.palette.action.new'),
+        label: tr('mobile.palette.action.new'),
         hint: shortcutLabel('newSession', shortcuts.platform),
       },
-      { id: 'sessions', label: t('mobile.palette.action.sessions') },
-      { id: 'files', label: t('mobile.palette.action.files') },
-      { id: 'terminal', label: t('mobile.palette.action.terminal') },
-      { id: 'model', label: t('mobile.palette.action.model') },
+      { id: 'sessions', label: tr('mobile.palette.action.sessions') },
+      { id: 'files', label: tr('mobile.palette.action.files') },
+      { id: 'terminal', label: tr('mobile.palette.action.terminal') },
+      { id: 'model', label: tr('mobile.palette.action.model') },
       {
         id: 'theme',
-        label: t('mobile.palette.action.theme'),
-        hint: t('mobile.palette.action.themeHint'),
+        label: tr('mobile.palette.action.theme'),
+        hint: tr('mobile.palette.action.themeHint'),
         // Searchable in both languages from either UI language.
         keywords: [
           'theme',
@@ -675,13 +683,11 @@ function Shell() {
       },
       {
         id: 'stop',
-        label: t('mobile.palette.action.stop'),
+        label: tr('mobile.palette.action.stop'),
         hint: shortcutLabel('stop', shortcuts.platform),
       },
-    ],
-    // `t()` inside the memo: the labels must be rebuilt when the language flips.
-    [shortcuts.platform, lang],
-  );
+    ];
+  }, [shortcuts.platform, lang]);
 
   // T826 — resolve the landing once the guest's first page has landed.
   useEffect(() => {
