@@ -308,6 +308,22 @@ async def test_at_with_empty_query_groups_files_and_skills() -> None:
         assert len(options) <= app.file_complete.MAX_ROWS
 
 
+async def test_match_skills_ranks_project_and_nini_before_remote() -> None:
+    fake = FakeClient()
+    fake.skill_items = [
+        {"name": "aaa-remote", "description": "remote", "source": "remote-x"},
+        {"name": "zzz-project", "description": "project", "source": "project"},
+        {"name": "mmm-nini", "description": "nini", "source": "nini"},
+    ]
+    async with tui(fake) as (app, pilot):
+        app._skills = await app._load_skills()
+        assert [item["name"] for item in app._skill_matches("")] == [
+            "zzz-project",
+            "mmm-nini",
+            "aaa-remote",
+        ]
+
+
 async def test_skills_are_loaded_lazily_not_at_boot() -> None:
     fake = FakeClient()
     async with tui(fake) as (app, pilot):

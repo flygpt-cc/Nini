@@ -305,6 +305,11 @@ A workspace profile is a directory under `~/.nini/workspaces/<name>` with its ow
 sqlite database and identity files (`IDENTITY.md`, `SOUL.md`, `USER.md`, `MEMORY.md`).
 Each project can also carry `AGENTS.md` instruction files (global home, project root,
 subdirectories up to the session cwd); see [`docs/AGENTS.md`](./docs/AGENTS.md).
+Open skills live in the project's `.nini/skills/<name>/SKILL.md` or
+`<NINI_HOME>/skills/<name>/SKILL.md` (priority `project > nini > remote`, no opencode
+import); `@skill:<name>` only guides the model to load the body through the `skill`
+tool, and `nini skill list|validate|new` plus `nini agents init|validate` manage both
+locally (see [`docs/CLI.md`](./docs/CLI.md)).
 Switching a workspace means restarting the daemon against that `NINI_HOME`; the CLI and the
 macOS shell read the same layout. This is file-system isolation, not an account system.
 
@@ -352,8 +357,8 @@ The composer is a command line, not a form. `/` lists commands inline (`/new`, `
 `/sessions`, `/clear`, `/stop`, `/import`…), `@` lists files, and `!cmd` runs a one-shot
 command in the session's PTY. The list sits above the input, is never modal, and closes on
 `Esc`; `Enter` sends, `Shift+Enter` adds a line. In the TUI, `@` also lists **Skills**, and
-`@skill:<name>` injects that `SKILL.md` as a one-turn system appendix; `#note` appends to
-the workspace `MEMORY.md`.
+`@skill:<name>` injects a short guide to call the `skill` tool (the body is loaded on
+demand, never injected eagerly); `#note` appends to the workspace `MEMORY.md`.
 
 <p align="center">
   <img src="./docs/assets/readme/web-at.png" alt="Web composer with an inline @ file list showing directories, files and keyboard hints" width="860">

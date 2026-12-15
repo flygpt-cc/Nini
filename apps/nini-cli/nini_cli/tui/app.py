@@ -3713,10 +3713,12 @@ class NiniTUIApp(App[None]):
             prefix = bool(needle) and name.lower().startswith(needle)
             if needle and needle not in haystack and not prefix:
                 continue
-            # Name-prefix matches first, then Nini's own skills, then scan order:
-            # `@sk` must surface `skill-runner` even when 40 imported skills also
-            # contain the letters "sk" somewhere in their description.
-            own = 0 if skill.get("source") == "nini" else 1
+            # Name-prefix matches first, then local sources (project > nini),
+            # then remote: `@sk` must surface `skill-runner` even when 40
+            # imported skills also contain the letters "sk" somewhere in their
+            # description.
+            source_rank = {"project": 0, "nini": 1}
+            own = source_rank.get(str(skill.get("source") or ""), 2)
             ranked.append((0 if prefix else 1, own, name, skill))
         ranked.sort(key=lambda row: (row[0], row[1], row[2]))
         return [row[3] for row in ranked]

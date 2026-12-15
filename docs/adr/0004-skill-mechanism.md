@@ -76,8 +76,8 @@ Nini 的 skill 机制边界与依赖方向。
 | `infra.skill-loader-http`（manifest + TTL + 离线缓存 + permission 字段） | `skill_remote.py`（`HttpSkillSource`、`_to_skills` 带 permission） | 已实现 |
 | 渐进披露与引导式 `@skill:` | `skills.py`（`render_skill_index`、`expand_skills`）、`runtime.py`（prompt 引导校验）、`agent.py`（系统提示注入索引、`skill` 工具调用） | 已实现 |
 | 事件 `skill.index.loaded` / `skill.body.loaded` / `skill.denied` | `packages/nini-protocol/nini_protocol/models.py` + `schema/*.json`（`export_schema.py` 生成）；`runtime.py` / `tools/skill.py` 发布 | 已实现 |
-| `api.skills`（`GET /api/skills` 的 source/permission/stale 与 400 skill_denied 映射） | `apps/nini-service` 接线留给 T1288（core `SkillDenied` 已导出，`Skill.as_dict()` 已带 `permission`） | 待 T1288 |
-| `api.cli`（TUI `@` 面板对 `project` 来源的排序/展示） | `apps/nini-cli` 接线留给 T1288 | 待 T1288 |
+| `api.skills`（`GET /api/skills` 的 source/permission/stale 与 400 skill_denied 映射） | `apps/nini-service/nini_service/skills_api.py` + `routes.py`（envelope `sources`/`index`/`unavailable_sources`、`/api/info.instructions`/`skills`、`SkillDenied` 400 映射测试） | 已实现（T1288） |
+| `api.cli`（TUI `@` 面板对 `project` 来源的排序/展示） | `apps/nini-cli/nini_cli/tui/app.py`（`project > nini > remote` 排序）+ `commands/skill_cmd.py` / `commands/agents_cmd.py` 工程工具链 | 已实现（T1288） |
 
 兼容与迁移：`@skill:` 语法保留但升级为引导式（不再注入正文，正文统一走 `skill` 工具）；
 `GET /api/skills` 旧字段保留并新增 `permission`；旧 `~/.config/opencode/skills` 不自动加载，
