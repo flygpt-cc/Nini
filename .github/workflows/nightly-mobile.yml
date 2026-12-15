@@ -1,0 +1,67 @@
+# Nightly gate for Metro resolution (T945).
+#
+# `expo export --platform ios` is the only check that runs the *real Metro*
+# resolver over `apps/mobile` (the node tests only pin the Node resolver, which
+# has different `exports`/conditions behaviour — T941). It was run by hand
+# twice (T826, T941), so a regression could land and stay green until someone
+# remembered to run it.
+#
+# This is a **nightly** job on purpose: it never runs on a PR and is not a
+# required check (`schedule` has no PR context), so a red run does not slow the
+# development loop — it is there for the next morning. Measured locally on an
+# M-series Mac with a warm install: 1105 modules bundled in ~18 s; on a cold
+# GitHub runner expect ~1-2 min for `pnpm install --frozen-lockfile` + ~20-40 s
+# for the export, well inside the 20-minute timeout.
+#
+# No app code and no Xcode are needed: the iOS export is a JS/Hermes bundle.
+name: nightly-mobile
+
+on:
+  schedule:
+    # 18:17 UTC daily (02:17 Asia/Shanghai) — after the day's merges.
+    - cron: '17 18 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-mobile-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  expo-export-ios:
+    name: mobile (expo export --platform ios)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.34.5
+          run_install: false
+
+      - name: Install Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Point pnpm at a mirror (optional)
+        if: ${{ vars.NPM_REGISTRY != '' }}
+        run: pnpm config set registry "$NPM_REGISTRY"
+
+      - name: Install dependencies (frozen lockfile)
+        run: pnpm install --frozen-lockfile
+
+      - name: Metro iOS bundle (expo export)
+        env:
+          CI: '1'
+          EXPO_NO_TELEMETRY: '1'
+        run: |
+          set -euo pipefail
+          OUT="$(mktemp -d)"
+          pnpm -C apps/mobile exec expo export --platform ios --output-dir "$OUT"
+          ls -l "$OUT/_expo/static/js/ios/"
