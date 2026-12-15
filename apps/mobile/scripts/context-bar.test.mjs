@@ -47,6 +47,7 @@ execFileSync(
   tscBin,
   [
     path.join(appRoot, 'src/sessions/context-bar.ts'),
+    path.join(appRoot, 'src/sessions/session-agent.ts'),
     path.join(appRoot, 'src/sessions/projects.ts'),
     path.join(appRoot, 'src/sessions/model.ts'),
     path.join(appRoot, 'src/layout/details.ts'),
@@ -86,6 +87,16 @@ const {
 const { MODEL_CAPABILITY, planModelSwitch } = await import(
   pathToFileURL(path.join(outDir, 'sessions', 'model.js')).href
 );
+const {
+  AGENT_NOT_AVAILABLE,
+  AGENT_SWITCH_UNSUPPORTED,
+  switchAgentFailure,
+  switchAgentOptions,
+  switchSessionAgentOnServer,
+} = await import(pathToFileURL(path.join(outDir, 'sessions', 'session-agent.js')).href);
+const { parseAgents } = await import(
+  pathToFileURL(path.join(outDir, 'agents', 'agents.js')).href
+);
 const { setLang, t } = await import(pathToFileURL(path.join(outDir, 'i18n.js')).href);
 
 /* --------------------------------------------------------------- fixtures */
@@ -110,6 +121,16 @@ const PROJECTS = [
 ];
 
 const CAPS = ['projects.list', 'sessions.model'];
+
+const CATALOGUE = parseAgents({
+  items: [
+    { id: 'nini', name: 'Nini', transport: 'core', builtin: true, default: true, running: true },
+    { id: 'plan', name: 'Plan', transport: 'stdio', running: true },
+    { id: 'claude', name: 'Claude', transport: 'stdio', running: true },
+    { id: 'opencode', name: 'OpenCode', transport: 'stdio', running: true },
+  ],
+  default: 'nini',
+});
 
 function session(extra = {}) {
   return {
@@ -277,9 +298,9 @@ test('403 / 404 / 501 / 422 are readable; a failed move returns no row', async (
   assert.equal(applyMovedSession(session(), outcome.row), null);
 });
 
-/* ------------------------------- 6. agent chip is a hint, never a request */
+/* ---------------------- 6. T1091: agent chip switches (501/422 separated) */
 
-test('agent chip only explains; it cannot send anything', () => {
+test('T1091: agent switch classifies 501/422 and the sheet offers one-click picks', async () => {
   const chips = contextBarChips({
     capabilities: [],
     session: session({ agent: 'plan' }),
@@ -290,12 +311,119 @@ test('agent chip only explains; it cannot send anything', () => {
   assert.ok(agent, 'the agent chip is always rendered');
   assert.equal(agent.label, 'plan');
 
+  setLang('zh');
+  // The selectable rows come from /api/agents (built-in first) without the
+  // current agent, so the menu is a switch rather than a "re-pick the same".
+  const choices = switchAgentOptions(CATALOGUE, 'plan');
+  assert.deepEqual(
+    choices.map((choice) => choice.id),
+    ['nini', 'claude', 'opencode'],
+  );
+  assert.equal(choices[0].label, t('mobile.context.agent.primary'));
+  assert.equal(choices[0].core, true);
+  assert.equal(choices[1].label, 'Claude');
+  assert.equal(switchAgentOptions(null, 'plan').length, 1, 'no catalogue still offers built-in');
+
+  // One PATCH {agent}; a blank id never reaches the wire.
+  const client = fakeClient({
+    'PATCH /api/sessions/ses_1': { session: session({ agent: 'claude', engine: 'claude' }) },
+  });
+  const row = await switchSessionAgentOnServer(client, 'ses_1', 'claude');
+  assert.equal(client.calls.length, 1);
+  assert.deepEqual(client.calls[0], {
+    method: 'PATCH',
+    path: '/api/sessions/ses_1',
+    body: { agent: 'claude' },
+  });
+  assert.equal(row.agent, 'claude');
+  assert.equal(await switchSessionAgentOnServer(client, 'ses_1', '   '), null);
+  assert.equal(client.calls.length, 1, 'blank id sends nothing');
+
+  // 501: no rebind hook — one sentence, no options, no retry action.
+  const unsupported = switchAgentFailure(apiError(501, AGENT_SWITCH_UNSUPPORTED), {
+    catalogue: CATALOGUE,
+    targetId: 'claude',
+  });
+  assert.equal(unsupported.ok, false);
+  assert.equal(unsupported.kind, 'unsupported');
+  assert.match(unsupported.message, /不支持切换 agent/);
+  assert.equal(unsupported.options, undefined);
+  assert.equal(
+    switchAgentFailure({ status: 501 }, { catalogue: CATALOGUE, targetId: 'claude' }).kind,
+    'unsupported',
+    'a bare 501 is the same unsupported state',
+  );
+  setLang('en');
+  assert.match(
+    switchAgentFailure(apiError(501, AGENT_SWITCH_UNSUPPORTED), {
+      catalogue: CATALOGUE,
+      targetId: 'claude',
+    }).message,
+    /cannot switch agents/,
+  );
+  setLang('zh');
+
+  // 422 agent_not_available: the failed agent is excluded; the rest are one-click.
+  const notAvailable = switchAgentFailure(apiError(422, AGENT_NOT_AVAILABLE), {
+    catalogue: CATALOGUE,
+    targetId: 'opencode',
+  });
+  assert.equal(notAvailable.kind, 'not_available');
+  assert.match(notAvailable.message, /不可用/);
+  assert.deepEqual(
+    notAvailable.options.map((option) => option.id),
+    ['nini', 'plan', 'claude'],
+  );
+
+  // Any other failure keeps the server's own sentence.
+  const failed = switchAgentFailure(Object.assign(new Error('boom'), { status: 500 }), {
+    catalogue: CATALOGUE,
+    targetId: 'claude',
+  });
+  assert.equal(failed.kind, 'failed');
+  assert.match(failed.message, /boom/);
+
+  // The component has no client at all; the screen owns the request and the
+  // sheet separates 501 (no controls) from 422 (options only).
   const bar = source(BAR_SRC);
-  assert.match(bar, /Alert\.alert/);
-  assert.match(bar, /mobile\.context\.agent\.body/);
-  // The component has no client at all, so a tap cannot smuggle a request.
+  assert.match(bar, /onAgentPress/);
   assert.doesNotMatch(bar, /transport\.request/);
   assert.doesNotMatch(bar, /from '\.\.\/store/);
+  const chat = source(CHAT_SRC);
+  assert.match(chat, /<AgentSwitchSheet/);
+  assert.match(chat, /onAgentPress=\{openAgentSwitch\}/);
+  assert.match(chat, /switchSessionAgent\(session\.id/);
+  const sheet = source('src/components/AgentSwitchSheet.tsx');
+  assert.match(sheet, /testID="agent-switch-menu"/);
+  assert.match(sheet, /testID="agent-switch-options"/);
+  assert.match(sheet, /agent-switch-option-\$\{choice\.id\}/);
+  assert.match(sheet, /agent-switch-\$\{outcome\.kind\}/);
+  assert.match(sheet, /outcome\.kind === 'not_available'/);
+  assert.match(sheet, /testID="agent-switch-available"/);
+  assert.match(sheet, /agent-switch-pick-\$\{option\.id\}/);
+  assert.match(sheet, /!outcome \|\| outcome\.kind === 'failed'/);
+  assert.doesNotMatch(sheet, /重试|retry/i, '501 has no retry control');
+  const storeSource = source('src/store/StoreProvider.tsx');
+  assert.match(storeSource, /switchSessionAgentOnServer\(http, sessionId, clean\)/);
+  assert.match(storeSource, /switchAgentFailure\(error, \{ catalogue/);
+  assert.match(
+    storeSource,
+    /dispatch\(\{ type: 'session', session: \{ \.\.\.current, \.\.\.row \} as Session \}\)/,
+  );
+
+  // Copy exists in both languages (same sentences as the web console).
+  setLang('zh');
+  assert.equal(t('mobile.context.agent.switchTitle'), '切换 agent');
+  assert.equal(t('mobile.context.agent.switched', { agent: 'Claude' }), '已切换到 Claude');
+  assert.equal(t('mobile.context.agent.switching'), '正在切换…');
+  assert.match(t('mobile.context.agent.unsupported.title'), /不支持切换 agent/);
+  assert.match(t('mobile.context.agent.notAvailable.title'), /不可用/);
+  assert.match(t('mobile.context.agent.failed', { message: 'boom' }), /切换 agent 失败：boom/);
+  setLang('en');
+  assert.equal(t('mobile.context.agent.switchTitle'), 'Switch agent');
+  assert.match(t('mobile.context.agent.switching'), /Switching/);
+  assert.match(t('mobile.context.agent.failed', { message: 'boom' }), /Could not switch agent: boom/);
+  setLang('zh');
 });
 
 /* ----------------------------------- 7. model chip → sheet → session PATCH */

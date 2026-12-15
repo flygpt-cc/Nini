@@ -237,13 +237,13 @@ test('the three chips keep their exact handlers and wiring', () => {
   const bar = source(BAR_SRC);
   assert.match(bar, /onPress=\{\(\) => press\(chip\)\}/);
   assert.match(bar, /if \(chip\.kind === 'project'\)[\s\S]*?onOpenProjects\(\)/);
-  assert.match(bar, /if \(chip\.kind === 'agent'\)[\s\S]*?onAgentHint\(\)/);
+  assert.match(bar, /if \(chip\.kind === 'agent'\)[\s\S]*?onAgentPress\(\)/);
   assert.match(bar, /if \(chip\.interactive\) onOpenModel\?\.\(\)/);
 
   const chat = source(CHAT_SRC);
   assert.match(chat, /onOpenProjects=\{\(\) => setProjectSheetOpen\(true\)\}/);
   assert.match(chat, /onOpenModel=\{onOpenModel\}/);
-  assert.match(chat, /onAgentHint=\{showAgentHint\}/);
+  assert.match(chat, /onAgentPress=\{openAgentSwitch\}/);
 });
 
 /* ----------------------- 6. keyboard lifts both the reserve and chrome */

@@ -42,6 +42,7 @@ execFileSync(
   tscBin,
   [
     path.join(appRoot, 'src/service/restart.ts'),
+    path.join(appRoot, 'src/lib/error-banner.ts'),
     path.join(appRoot, 'src/i18n.ts'),
     '--outDir',
     outDir,
@@ -340,4 +341,67 @@ test('409 and last_error are states, not failures; the drop is not a banner', as
   assert.match(provider, /client\.info\(\{ cache: false \}\)/, 'polling must bypass the 5 s cache');
   const moduleSource = source('src/service/restart.ts');
   assert.doesNotMatch(moduleSource, /new WebSocket|reconnectTimer|setInterval/);
+});
+
+
+/* ------------------------------------- 8. T1235: known error code → copy */
+
+test('T1235: a failed restart maps known server error codes to localized copy', async () => {
+  setLang('zh');
+  const helper = fakeFlow({
+    post: async () => {
+      throw apiError(500, 'restart_helper_failed');
+    },
+  });
+  await helper.flow.start();
+  assert.equal(helper.flow.state.phase, 'failed');
+  const zh = restartStatus(helper.flow.state);
+  assert.equal(zh.tone, 'error');
+  assert.match(zh.text, /重启助手启动失败/);
+  assert.match(zh.text, /手动重启/);
+  assert.notEqual(zh.text, '重启请求没有成功，请检查连接后重试');
+
+  setLang('en');
+  assert.equal(
+    restartStatus(helper.flow.state).text,
+    'Restart helper failed · The restart helper could not start; restart the service on the host manually.',
+  );
+  setLang('zh');
+
+  // The code may sit inside the error body instead of on the error itself.
+  const nested = fakeFlow({
+    post: async () => {
+      throw { status: 500, body: { code: 'restart_helper_failed' } };
+    },
+  });
+  await nested.flow.start();
+  assert.match(restartStatus(nested.flow.state).text, /重启助手启动失败/);
+
+  // Unknown codes keep the old path: never 「未知错误」 or a raw English code.
+  const unknown = fakeFlow({
+    post: async () => {
+      throw apiError(500, 'mystery_failure');
+    },
+  });
+  await unknown.flow.start();
+  assert.equal(unknown.flow.state.phase, 'failed');
+  assert.equal(restartStatus(unknown.flow.state).text, '重启请求没有成功，请检查连接后重试');
+  assert.equal(restartStatus(unknown.flow.state).tone, 'error');
+
+  // A POST that resolves without `restarting:true` is the same generic failure.
+  const unaccepted = fakeFlow({ post: async () => ({ ok: true }) });
+  await unaccepted.flow.start();
+  assert.equal(restartStatus(unaccepted.flow.state).text, '重启请求没有成功，请检查连接后重试');
+
+  // 409 is a state, never classified as the failed copy.
+  const busy = fakeFlow({
+    post: async () => {
+      throw apiError(409, 'restart_in_progress');
+    },
+  });
+  await busy.flow.start();
+  assert.equal(busy.flow.state.phase, 'in_progress');
+  assert.equal(restartStatus(busy.flow.state).text, '另一个重启正在进行');
+
+  assert.match(source('src/service/restart.ts'), /serviceErrorCopy\(/);
 });

@@ -30,6 +30,7 @@
  */
 
 import { t } from '../i18n';
+import { serviceErrorCopy } from '../lib/error-banner';
 
 /** `/api/info.capabilities` entry that makes the restart entry meaningful. */
 export const RESTART_CAPABILITY = 'service.restart';
@@ -69,6 +70,12 @@ export interface RestartState {
   version?: string | null;
   /** `/api/info.restart.last_error` from the latest read (old failure). */
   lastError?: string | null;
+  /**
+   * T1235 — the POST failure that ended in `failed`, kept whole so the copy
+   * layer can name a known server code (`restart_helper_failed`, …) instead of
+   * a fixed “failed” line. Unknown errors keep the old line.
+   */
+  error?: unknown;
 }
 
 /** The state before anything was asked. */
@@ -230,8 +237,15 @@ export function restartStatus(state: RestartState, port?: number | null): Restar
         tone: 'error',
         command: recoveryCommand(port),
       };
-    case 'failed':
-      return { text: t('mobile.restart.failed'), tone: 'error' };
+    case 'failed': {
+      // T1235 — a known server code gets its localized sentence (title · body),
+      // exactly like the web RestartPanel; unknown failures keep the old line.
+      const copy = serviceErrorCopy(state.error);
+      return {
+        text: copy ? `${copy.title} · ${copy.hint}` : t('mobile.restart.failed'),
+        tone: 'error',
+      };
+    }
     case 'idle':
     default:
       return null;
@@ -351,7 +365,7 @@ export function createRestartFlow(deps: RestartFlowDeps): RestartFlow {
       if (isRestartInProgress(error)) {
         return commit({ phase: 'in_progress', lastError: state.lastError ?? null });
       }
-      return commit({ phase: 'failed', lastError: state.lastError ?? null });
+      return commit({ phase: 'failed', lastError: state.lastError ?? null, error });
     }
     if (!isRestartAccepted(body)) {
       return commit({ phase: 'failed', lastError: state.lastError ?? null });

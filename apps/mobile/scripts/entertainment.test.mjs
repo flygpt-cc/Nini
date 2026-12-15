@@ -377,17 +377,49 @@ test('a card never claims a model the pack does not need (copy ⇔ requires_mode
     (pack.requires_model === false ? offlineTitles : modelTitles).push(pack.title);
   }
   // Both directions of the footnote: every offline pack is named, no model pack is.
-  const note = i18n.t('entertainment.home.offlineNote');
+  // T899: the footnote is built from the cards' `offline` flag, not from a
+  // second hand-written list of pack titles in the copy.
+  const cards = catalog.packCards();
+  const note = i18n.t('entertainment.home.offlineNote', {
+    packs: catalog.offlinePackList(cards, 'zh'),
+  });
   for (const title of offlineTitles) {
     assert.ok(note.includes(title), `offline footnote must name 「${title}」, got: ${note}`);
   }
   for (const title of modelTitles) {
     assert.ok(!note.includes(title), `offline footnote must not call 「${title}」 fully local`);
   }
-  assert.ok(
-    i18n.MESSAGES['entertainment.home.offlineNote'].en.includes('Idiom Chain'),
-    'the English footnote must name Idiom Chain too',
-  );
+  // A fake offline pack joins the footnote; a model pack never does.
+  const fakeOffline = { ...cards[0], id: 'fake-offline', title: '假离线包', offline: true, calls: 0 };
+  const withFake = i18n.t('entertainment.home.offlineNote', {
+    packs: catalog.offlinePackList([...cards, fakeOffline], 'zh'),
+  });
+  assert.ok(withFake.includes('假离线包'), 'a fake offline pack joins the footnote');
+  const fakeModel = { ...cards[0], id: 'fake-model', title: '假模型包', offline: false, calls: 1 };
+  const withModel = i18n.t('entertainment.home.offlineNote', {
+    packs: catalog.offlinePackList([...cards, fakeModel], 'zh'),
+  });
+  assert.ok(!withModel.includes('假模型包'), 'a model pack is never called fully local');
+
+  // The template carries `{packs}` and no hardcoded pack title in either language.
+  const template = i18n.MESSAGES['entertainment.home.offlineNote'];
+  assert.ok(template.zh.includes('{packs}') && template.en.includes('{packs}'));
+  for (const title of [...offlineTitles, ...modelTitles]) {
+    assert.equal(template.zh.includes(title), false, `zh template hardcodes ${title}`);
+    assert.equal(template.en.includes(title), false, `en template hardcodes ${title}`);
+  }
+
+  i18n.setLang('en');
+  const enNote = i18n.t('entertainment.home.offlineNote', {
+    packs: catalog.offlinePackList(cards, 'en'),
+  });
+  for (const title of offlineTitles) {
+    assert.ok(enNote.includes(title), `English footnote must name 「${title}」, got: ${enNote}`);
+  }
+  for (const title of modelTitles) {
+    assert.ok(!enNote.includes(title), `English footnote must not call 「${title}」 fully local`);
+  }
+  i18n.setLang('zh');
 });
 
 /* ------------------------------------------------------------------- cost */
@@ -764,6 +796,9 @@ test('the screens are wired to the session, not to the engine', () => {
 
   // Home: 8 cards + continue + played, and the cost sheet is the only gate.
   assert.match(home, /packCards\(/);
+  assert.match(home, /offlinePackList\(cards, lang\)/);
+  assert.match(home, /useLang\(\)/);
+  assert.match(home, /entertainment\.home\.offlineNote', \{ packs:/);
   assert.match(home, /testID="entertainment-home"/);
   assert.match(home, /testID="entertainment-continue"/);
   assert.match(home, /testID="entertainment-played"/);

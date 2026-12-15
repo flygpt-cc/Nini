@@ -59,13 +59,16 @@ const { MESSAGES, setLang, t } = await import(pathToFileURL(path.join(outDir, 'i
 
 const {
   PAIRING_FAILURE_COPY,
+  PAIRING_RETRY_DELAY_MS,
+  PAIRING_RETRY_LIMIT,
   PAIRING_TAB_KEY,
   RELAY_PAIRINGS_CAPABILITY,
   canManagePairings,
+  liveCodeCount,
   normalizeActorRole,
   pairingFailure,
+  pairingPollDelay,
   parsePairCode,
-  parseRelayStatus,
   parseRevokedCount,
   parseRoster,
   parseRotateResult,
@@ -199,23 +202,41 @@ test('T801: a row named only by a digest is dropped, not rendered with a dead bu
   assert.equal(roster.rows[0].pairingId, PAIRING_ID);
 });
 
-test('T801: relay status reports the live-code count and a switched-off relay', () => {
-  const status = parseRelayStatus({
-    enabled: false,
+test('T910: live-code count comes from the one roster response', () => {
+  const now = Date.parse('2026-12-15T12:00:00Z');
+  const roster = parseRoster({
+    enabled: true,
     connected: false,
-    relay_url: null,
+    relay_url: 'wss://relay.example',
     machine_id: 'machine-1',
-    pairings: 3,
-    source: 'off',
+    paired_clients: 0,
+    pairings: [
+      { pairing_id: 'a'.repeat(32), label: 'forever', revoked_at: null, expires_at: null },
+      {
+        pairing_id: 'b'.repeat(32),
+        label: 'later',
+        revoked_at: null,
+        expires_at: '2026-12-15T12:30:00Z',
+      },
+      {
+        pairing_id: 'c'.repeat(32),
+        label: 'expired',
+        revoked_at: null,
+        expires_at: '2026-12-15T11:59:59Z',
+      },
+      {
+        pairing_id: 'd'.repeat(32),
+        label: 'revoked',
+        revoked_at: '2026-12-15T11:00:00Z',
+        expires_at: null,
+      },
+    ],
   });
-  assert.equal(status.enabled, false);
-  assert.equal(status.connected, false);
-  assert.equal(status.liveCodes, 3);
-  assert.equal(status.source, 'off');
-  // Missing fields never throw and never render `undefined`.
-  const empty = parseRelayStatus(null);
-  assert.equal(empty.liveCodes, 0);
-  assert.equal(empty.enabled, false);
+  assert.equal(roster.enabled, true);
+  assert.equal(roster.connected, false);
+  assert.equal(liveCodeCount(roster, now), 2, 'live = unrevoked and unexpired');
+  assert.equal(liveCodeCount(null, now), 0);
+  assert.equal(liveCodeCount(parseRoster({}), now), 0, 'missing fields never throw');
 });
 
 test('T801: revoke-all reads the count it killed', () => {
@@ -479,4 +500,40 @@ test('T909: SettingsScreen wires the 403 refresh and the store re-reads /api/inf
   // T909: no polling timer was added for this refresh.
   assert.doesNotMatch(storeSource, /setInterval\([^)]*refreshActorRole/);
   assert.doesNotMatch(settings, /setInterval\([^)]*refreshActorRole/);
+});
+
+
+/* ---------------------------------------------------------------- T910 */
+
+test('T910: pairing tab reads one GET; disconnected relay re-polls at most 3 × 5s', () => {
+  // 计数与列表来自同一个 `GET /api/relay/pairings`；不再单独请求 /api/relay/status。
+  assert.equal(settings.includes('/api/relay/status'), false, 'no second status request');
+  assert.equal(
+    (settings.match(/request\('GET', '\/api\/relay\/pairings'\)/g) ?? []).length,
+    1,
+    'exactly one pairings read',
+  );
+  assert.match(settings, /parseRoster\(await request\('GET', '\/api\/relay\/pairings'\)\)/);
+
+  assert.equal(PAIRING_RETRY_DELAY_MS, 5000);
+  assert.equal(PAIRING_RETRY_LIMIT, 3);
+  const disconnected = {
+    enabled: true,
+    connected: false,
+    relayUrl: null,
+    machineId: null,
+    pairedClients: 0,
+    rows: [],
+    deviceNames: false,
+  };
+  assert.equal(pairingPollDelay(disconnected, 0), 5000);
+  assert.equal(pairingPollDelay(disconnected, 1), 5000);
+  assert.equal(pairingPollDelay(disconnected, 2), 5000);
+  assert.equal(pairingPollDelay(disconnected, 3), null, 'stops after 3 retries');
+  assert.equal(pairingPollDelay({ ...disconnected, connected: true }, 0), null);
+  assert.equal(pairingPollDelay({ ...disconnected, enabled: false }, 0), null);
+  assert.equal(pairingPollDelay(null, 0), null);
+  assert.match(settings, /pairingPollDelay\(roster, pairingPollRetries\)/);
+  assert.match(settings, /setPairingPollRetries\(0\)/, 'manual refresh resets the budget');
+  assert.match(settings, /PAIRING_RETRY_DELAY_MS/);
 });
