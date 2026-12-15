@@ -1,11 +1,17 @@
-"""Host-only policy API for guest capabilities (contract §43).
+"""Host-only policy API for guest capabilities (contract §43.6 / §44.3).
 
-`GET/PUT /api/policy/guest` and `GET/PUT /api/policy/guest/{code_id}` let the
+`GET/PUT /api/policy/guest` and `GET/PUT /api/policy/guest/{entry_id}` let the
 machine owner widen or narrow what a pairing code may do. They are **host
 only**: a guest that could rewrite its own policy would escalate in one
 request, so a guest is refused here even if some capability were mistakenly set
 to `allow`. The RPC gate already treats `/api/policy/**` as host-only; the
 explicit check below is the second lock.
+
+**T918:** a code is addressed on the wire by its stable `PairingEntry.id`
+(`entry_id`, uuid) — never by its digest. The digest stays inside the daemon as
+the `guest_policy` code-tier ref and the KDF key; every response, path
+parameter, audit target and migration record translates it through the pairing
+store, and an unresolved digest is omitted rather than leaked.
 """
 
 from __future__ import annotations
@@ -17,7 +23,8 @@ from fastapi import APIRouter, Query, Request
 
 from nini_service import guest_policy as gp
 from nini_service.approvals import MODES, ApprovalPolicy
-from nini_service.errors import ApiError
+from nini_service.errors import ApiError, not_found
+from nini_service.pairing_store import PairingStore
 
 router = APIRouter(prefix="/api/policy")
 
@@ -43,6 +50,39 @@ def _policy(request: Request) -> gp.GuestPolicy:
     return request.app.state.guest_policy
 
 
+def _store(request: Request) -> PairingStore | None:
+    pairing = getattr(getattr(request.app.state, "relay", None), "pairing", None)
+    return pairing if isinstance(pairing, PairingStore) else pairing
+
+
+def _entry_id_for_digest(request: Request, digest: str | None) -> str | None:
+    if not digest:
+        return None
+    store = _store(request)
+    if store is None:
+        return None
+    entry = store.entry_for(digest)
+    return entry.id if entry is not None and entry.id else None
+
+
+def _digest_for_entry_id(request: Request, entry_id: str) -> str:
+    store = _store(request)
+    entry = store.by_id(entry_id) if store is not None else None
+    if entry is None:
+        raise not_found(f"unknown pairing {entry_id}")
+    return entry.code_sha256
+
+
+def _public_codes(request: Request, policy: gp.GuestPolicy) -> dict[str, dict[str, str]]:
+    """`guest_policy` code overrides keyed by `entry_id` (never by digest)."""
+    out: dict[str, dict[str, str]] = {}
+    for digest, override in policy.codes().items():
+        entry_id = _entry_id_for_digest(request, digest)
+        if entry_id is not None:
+            out[entry_id] = override
+    return out
+
+
 def _snapshot(request: Request) -> dict[str, Any]:
     """Current policy tiers (deep copy) for the audit's `before`/`after`."""
     policy = _policy(request)
@@ -50,7 +90,7 @@ def _snapshot(request: Request) -> dict[str, Any]:
     return copy.deepcopy(
         {
             "default": policy.default(),
-            "codes": policy.codes(),
+            "codes": _public_codes(request, policy),
             "approval": approvals.policy.as_json() if approvals is not None else None,
         }
     )
@@ -68,7 +108,7 @@ def _audit_change(
 
     Lands in the existing host-only `guest_audit` ring as
     `guest.policy.updated` (read by `GET /api/policy/guest/audit`). Carries only
-    capability maps / mode / timestamps — no request body, code or digest.
+    capability maps / mode / timestamps / `entry_id` — no request body or digest.
     """
     audit = getattr(request.app.state, "guest_audit", None)
     if audit is None:
@@ -105,22 +145,49 @@ def _applies(request: Request) -> tuple[bool, str | None]:
     return False, "e2e_off"
 
 
+def _public_migrations(request: Request, policy: gp.GuestPolicy) -> list[dict[str, Any]]:
+    """T918: migration records name `entry_id`; the stored digest never goes out."""
+    out: list[dict[str, Any]] = []
+    for item in getattr(policy, "migrations", []):
+        digest = str(item.get("code_id") or "")
+        public = {key: value for key, value in item.items() if key != "code_id"}
+        public["entry_id"] = _entry_id_for_digest(request, digest)
+        out.append(public)
+    return out
+
+
+def _public_audit_item(request: Request, item: dict[str, Any]) -> dict[str, Any]:
+    """Translate an internal audit row's digest to `entry_id` on the wire (T918)."""
+    public = dict(item)
+    digest = public.pop("code_id", None)
+    if "entry_id" not in public:
+        public["entry_id"] = _entry_id_for_digest(request, digest)
+    return public
+
+
 def _payload(request: Request) -> dict[str, Any]:
     policy = _policy(request)
-    codes = policy.codes()
     approvals = getattr(request.app.state, "approvals", None)
     applies, reason = _applies(request)
+    public_codes: dict[str, dict[str, str]] = {}
+    effective: dict[str, dict[str, str]] = {}
+    for digest, override in policy.codes().items():
+        entry_id = _entry_id_for_digest(request, digest)
+        if entry_id is None:
+            continue
+        public_codes[entry_id] = override
+        effective[entry_id] = policy.effective(digest)
     return {
         "default": policy.default(),
-        "codes": codes,
-        "effective": {code_id: policy.effective(code_id) for code_id in codes},
+        "codes": public_codes,
+        "effective": effective,
         # T965: visible on the main payload too — the host can tell at a glance
         # that per-code overrides are stored but not in force right now.
         "policy_applies": {"code_overrides": applies, "reason": reason},
         "capabilities": list(gp.CAPABILITIES),
         # T1218: what the one-time upgrade migration auto-granted this boot so
         # the host UI can show "升级自动授予，可关闭" instead of a silent change.
-        "migrations": list(getattr(policy, "migrations", [])),
+        "migrations": _public_migrations(request, policy),
         # T804: `policy.approval` — who answers an `ask` bit. Readable here so a
         # host UI can show "guest asks go to you" vs "guest asks are refused".
         "approval": approvals.policy.as_json() if approvals is not None else None,
@@ -169,8 +236,15 @@ async def put_guest_policy(
         if "default" in body or "codes" in body:
             codes = body.get("codes")
             if codes is not None and not isinstance(codes, dict):
-                raise gp.PolicyError("codes must be an object of {code_id: overrides}")
-            policy.apply(default=body.get("default"), codes=codes or {})
+                raise gp.PolicyError("codes must be an object of {entry_id: overrides}")
+            translated: dict[str, dict[str, str]] = {}
+            for entry_id, overrides in (codes or {}).items():
+                store = _store(request)
+                entry = store.by_id(entry_id) if store is not None else None
+                if entry is None:
+                    raise gp.PolicyError(f"unknown entry_id {entry_id!r}")
+                translated[entry.code_sha256] = overrides
+            policy.apply(default=body.get("default"), codes=translated)
         elif "approval" not in body:
             policy.apply(default=body)
     except gp.PolicyError as exc:
@@ -192,7 +266,8 @@ async def get_guest_denied(
 ) -> dict[str, Any]:
     _require_host(request)
     audit = getattr(request.app.state, "guest_audit", None)
-    items = audit.recent(limit) if audit is not None else []
+    raw = audit.recent(limit) if audit is not None else []
+    items = [_public_audit_item(request, item) for item in raw]
     return {"items": items, "total": len(audit) if audit is not None else 0}
 
 
@@ -213,20 +288,21 @@ async def get_policy_audit(
         if audit is not None
         else []
     )
-    items = all_items[-limit:] if limit else []
+    items = [_public_audit_item(request, item) for item in (all_items[-limit:] if limit else [])]
     return {"items": items, "total": len(all_items)}
 
 
-@router.get("/guest/{code_id}")
-async def get_code_policy(request: Request, code_id: str) -> dict[str, Any]:
+@router.get("/guest/{entry_id}")
+async def get_code_policy(request: Request, entry_id: str) -> dict[str, Any]:
     _require_host(request)
     policy = _policy(request)
-    override = policy.codes().get(code_id, {})
+    digest = _digest_for_entry_id(request, entry_id)
+    override = policy.codes().get(digest, {})
     applies, reason = _applies(request)
     return {
-        "code_id": code_id,
+        "entry_id": entry_id,
         "override": override,
-        "effective": policy.effective(code_id),
+        "effective": policy.effective(digest),
         # T965: read-only visibility — `applies:false` + reason `e2e_off` when
         # the current configuration can never reach the code tier.
         "applies": applies,
@@ -234,31 +310,32 @@ async def get_code_policy(request: Request, code_id: str) -> dict[str, Any]:
     }
 
 
-@router.put("/guest/{code_id}")
+@router.put("/guest/{entry_id}")
 async def put_code_policy(
     request: Request,
-    code_id: str,
+    entry_id: str,
     body: dict[str, Any],
 ) -> dict[str, Any]:
     _require_host(request)
     policy = _policy(request)
-    before = copy.deepcopy(policy.codes().get(code_id, {}))
+    digest = _digest_for_entry_id(request, entry_id)
+    before = copy.deepcopy(policy.codes().get(digest, {}))
     try:
-        override = policy.set_code(code_id, gp.validate_states(body))
+        override = policy.set_code(digest, gp.validate_states(body))
     except gp.PolicyError as exc:
         raise ApiError(422, "invalid_policy", str(exc)) from None
     _audit_change(
         request,
         "update_code_policy",
-        target={"kind": "code", "code_id": code_id},
+        target={"kind": "code", "entry_id": entry_id},
         before=before,
         after=copy.deepcopy(override),
     )
     applies, reason = _applies(request)
     return {
-        "code_id": code_id,
+        "entry_id": entry_id,
         "override": override,
-        "effective": policy.effective(code_id),
+        "effective": policy.effective(digest),
         "applies": applies,
         "reason": reason,
     }

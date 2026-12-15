@@ -252,6 +252,9 @@ def session_wire(session: Any) -> dict[str, Any]:
     an agent or model name.
     """
     payload = dump(session) if isinstance(session, BaseModel) else dict(session)
+    # T918: `owner_code_id` is the pairing digest (credential material, §44.3);
+    # it stays in the stored row / scope rule and never travels on the wire.
+    payload.pop("owner_code_id", None)
     agent = payload.get("agent")
     engine = payload.get("engine") or (
         ECHO_ENGINE if agent == ECHO_ENGINE else (agent or NINI_ENGINE)

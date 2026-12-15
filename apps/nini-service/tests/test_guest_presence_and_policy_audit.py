@@ -90,9 +90,10 @@ def test_channels_presence_close_and_pairing_activity(workspace: Path, tmp_path:
 
 
 def test_policy_changes_are_audited_with_who_before_after(app: Any, client: Any) -> None:
+    entry = app.state.relay.pairing.add("AAAAA-BBBBB")
     put = client.put("/api/policy/guest", json={"default": {"files.write": "allow"}})
     assert put.status_code == 200, put.text
-    put_code = client.put("/api/policy/guest/code-x", json={"files.write": "deny"})
+    put_code = client.put(f"/api/policy/guest/{entry.id}", json={"files.write": "deny"})
     assert put_code.status_code == 200, put_code.text
 
     audit = client.get("/api/policy/guest/audit")
@@ -109,13 +110,15 @@ def test_policy_changes_are_audited_with_who_before_after(app: Any, client: Any)
     assert last_default["before"] != last_default["after"]
 
     last_code = next(
-        item for item in reversed(items) if item["target"] == {"kind": "code", "code_id": "code-x"}
+        item for item in reversed(items) if item["target"] == {"kind": "code", "entry_id": entry.id}
     )
     assert last_code["action"] == "update_code_policy"
     assert last_code["before"] == {}
     assert last_code["after"] == {"files.write": "deny"}
-    assert "code-x" in json.dumps(last_code["target"])
-    # The audit never carries a request body or code material.
+    assert entry.id in json.dumps(last_code["target"])
+    # The audit never carries a request body or code material (T918: no digest either).
     raw = audit.text
     assert CODE.replace("-", "") not in raw
+    assert code_sha256(CODE) not in raw
+    assert "code_id" not in raw
     assert "password" not in raw.lower()

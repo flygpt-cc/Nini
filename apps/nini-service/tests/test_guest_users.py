@@ -864,7 +864,9 @@ def test_deleting_a_user_forgets_their_template_and_their_codes_policy(
     # T871): the test supplies the code, so it can compute the key itself.
     code_id = code_sha256(CODE_A)
     guest_client.put(f"/api/guest/users/{user['id']}/template", json={"pty.open": "allow"})
-    guest_client.put(f"/api/policy/guest/{code_id}", json={"files.write": "allow"})
+    put = guest_client.put(f"/api/policy/guest/{entry_id}", json={"files.write": "allow"})
+    assert put.status_code == 200, put.text
+    assert code_id not in put.text
     policy = guest_app.state.guest_policy
     assert policy.user_template(user["id"]) == {"pty.open": "allow"}
     assert policy.codes() == {code_id: {"files.write": "allow"}}

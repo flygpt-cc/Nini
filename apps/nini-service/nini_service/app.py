@@ -32,7 +32,7 @@ from nini_service.favorites_api import router as favorites_router
 from nini_service.files import FileService
 from nini_service.git_api import router as git_router
 from nini_service.guest_api import router as guest_router
-from nini_service.guest_policy import GuestAudit, GuestPolicy
+from nini_service.guest_policy import GuestAudit, GuestPolicy, check_admin_rule_coverage
 from nini_service.guest_policy_api import router as guest_policy_router
 from nini_service.identity_api import router as identity_router
 from nini_service.imports import ImportManager
@@ -239,6 +239,8 @@ def create_app(
         max_age=600,
     )
     app.include_router(api_router)
+    # T897: one admin table for RPC + REST; a relay route outside it fails boot.
+    check_admin_rule_coverage(api_router.routes)
     # `GET /api/search` (transcript full-text search). Its own module because it
     # needs a store-level index, not another CRUD route; the path is new, so it
     # collides with nothing in `api_router`.

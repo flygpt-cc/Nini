@@ -283,6 +283,34 @@ async def test_another_codes_session_is_404_not_403(app: Any) -> None:
     assert shared_read["status"] == 200, shared_read
 
 
+async def test_a_guest_reads_a_file_under_another_guests_echo_session(app: Any) -> None:
+    """T1002 permanent assertion: the echo bucket is **shared** (2026-12-13 拍板 A).
+
+    `sees_echo_bucket()` opens the whole `$NINI_HOME/echo` root (`_guest_files_of`
+    uses `echo_root`, not a per-session subdirectory), so guest B reading a path
+    while naming guest A's echo session gets the same 200 as no `?session=`.
+    Flipping the product choice to per-session isolation would require making
+    this assertion 404 on purpose — it is deliberately named so a reviewer sees
+    which choice is in force.
+    """
+    _seed_bucket(app)
+    bucket = _home(app) / "echo"
+    (bucket / "a-echo.txt").write_text("A's shared creation\n", encoding="utf-8")
+    app.state.guest_policy.set_code("code-A", {"sessions.create": "allow"})
+    made = await _call(app, "POST", "/api/sessions", {"title": "A echo"}, actor=GUEST_A)
+    assert made["status"] == 201, made
+    a_session = made["body"]["id"]
+
+    read = await _call(
+        app,
+        "GET",
+        f"/api/files/content?path=a-echo.txt&session={a_session}",
+        actor=GUEST_B,
+    )
+    assert read["status"] == 200, read
+    assert read["body"]["content"] == "A's shared creation\n"
+
+
 async def test_guest_can_read_the_bucket_through_its_own_echo_session(app: Any) -> None:
     """A guest's own echo session names the shared bucket — same answer as no id."""
     _seed_bucket(app)

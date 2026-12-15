@@ -359,7 +359,7 @@ FileDiff { path, diff }
 
 ## 19. machine_key 轮换
 
-- `POST /api/relay/rotate-key` → `{machine_key, rotated_at}`；service 立即持久化并重连 relay，旧连接被 relay 以 4409 顶掉。
+- `POST /api/relay/rotate-key` → `{rotated_at}`（T907：**响应不再回传新的 `machine_key`**；那是与密码同级的凭据，已由 daemon 自己持久化到 `machine.json`，客户端不使用它。旧客户端忽略缺失字段即可）；service 立即持久化并重连 relay，旧连接被 relay 以 4409 顶掉。
 - relay 侧：同一 machine_id 用新 key 重注册时，旧 key 立即失效（不保留宽限期）。
 - **单通道断开（T1247 追加，§49.7）**：只想让一台设备立刻下线而不踢掉所有人时，用
   `GET /api/relay/channels` 列出当前通道（不透明 `channel` id、前缀、建立时间、最近活动、空闲毫秒），
@@ -2802,7 +2802,7 @@ T812 改为：
 - **审计**：批准/拒绝都记 `permission.resolved.by` 与触发请求的 `channel`
   （`GET /api/policy/guest/denied` 可读，host-only）。
 
-> T965（策略可见性）：`GET/PUT /api/policy/guest/{code_id}` 的响应新增只读字段
+> T965（策略可见性）：`GET/PUT /api/policy/guest/{entry_id}` 的响应新增只读字段
 > `applies: boolean` 与 `reason: string|null`；`GET /api/policy/guest` 顶层新增
 > `policy_applies: {code_overrides: boolean, reason: string|null}`。`e2e=off`（没有 §17
 > digest，访客 `code_id` 恒为 `null`，见 §43.1）时 `applies:false, reason:"e2e_off"`——码层
@@ -2875,19 +2875,29 @@ T812 改为：
   的 agent"。二者正交：补上前者不会让后者成立，反之亦然。
 
 ### 43.6 策略 API（host-only）
-- `GET /api/policy/guest` → `{default, codes, effective, capabilities}`
-- `PUT /api/policy/guest` → 接受 `{"default": {...}, "codes": {...}}` 或扁平的 default map；
-  校验能力位名与取值（非法 → `422 invalid_policy`），原子写 + 0600。
-- `GET/PUT /api/policy/guest/{code_id}` → 单张码覆盖 `{code_id, override, effective}`；
-  `PUT` 只存与 default 不同的项。
-- `GET /api/policy/guest/denied?limit=N` → 最近 N 条审计。
+- `GET /api/policy/guest` → `{default, codes, effective, capabilities, policy_applies, approval, migrations}`；
+  `codes` / `effective` **以 `entry_id`（稳定 uuid）为键**（T918），不再以摘要为键。
+- `PUT /api/policy/guest` → 接受 `{"default": {...}, "codes": {...}}`（`codes` 以 `entry_id` 为键；
+  未知 `entry_id` → `422 invalid_policy`）或扁平的 default map；校验能力位名与取值
+  （非法 → `422 invalid_policy`），原子写 + 0600。
+- `GET/PUT /api/policy/guest/{entry_id}` → 单张码覆盖 `{entry_id, override, effective, applies, reason}`；
+  `PUT` 只存与 default 不同的项；未知 `entry_id` → `404 not_found`（不再接受摘要路径）。
+- `GET /api/policy/guest/denied?limit=N` → 最近 N 条审计；条目里的摘要位（内部仍记摘要）
+  在出网前翻译为 `entry_id`（解析不到时为 `null`），不再带 `code_id`（T918）。
 - 能力位 `guest.policy` 进 `GET /api/info.capabilities`。
+- **T918 唯一口径**：库内 `guest_policy` 的码层 ref 继续用摘要（KDF/存储用途），
+  但**任何响应/路径/审计都不出现摘要**——对外一律 `entry_id`；`migrations[]` 也以
+  `entry_id` 命名码（不再回显 `code_id`）。注册表式遍历测试
+  `test_t1252_digest_registry.py` 覆盖 `/api/guest`、`/api/policy`、`/api/relay`、
+  `/api/sessions` 四个前缀：新增端点必须登记，否则测试红。
 
 ### 43.7 审计
 
-每次拒绝 / 待批发一个内存事件（不入事件流、不落盘），payload 只含
-`type`（`guest.denied` / `guest.ask`）、`code_id`、`channel`、`capability`、`method`、
-`path`、`at`；**不含请求体**。环缓冲区保留最近 200 条。
+每次拒绝 / 待批发一个内存事件（不入事件流、不落盘），内部 payload 只含
+`type`（`guest.denied` / `guest.ask`）、`code_id`（内部摘要）、`channel`、`capability`、`method`、
+`path`、`at`；**不含请求体**。环缓冲区保留最近 200 条。对外读取
+（`GET /api/policy/guest/denied`、`GET /api/policy/guest/audit`）在出网前把摘要
+翻译为 `entry_id`，不含 `code_id`（T918）。
 
 ### 43.8 兼容性
 
@@ -2916,7 +2926,7 @@ CREATE TABLE guest_users (
   email           TEXT,
   tags            TEXT NOT NULL DEFAULT '[]',   -- JSON 字符串数组
   enabled         INTEGER NOT NULL DEFAULT 1,
-  token_quota_in  INTEGER,                      -- NULL = 不限（本版只存不扣，见 43.9.7）
+  token_quota_in  INTEGER,                      -- NULL = 不限（执行口径见 43.9.8）
   token_quota_out INTEGER,
   codes           TEXT NOT NULL DEFAULT '[]',   -- 见下
   role            TEXT NOT NULL DEFAULT 'member',
@@ -2983,10 +2993,10 @@ CREATE TABLE guest_policy (
 
 | 方法 / 路径 | 说明 |
 | --- | --- |
-| `GET /api/policy/guest`、`PUT /api/policy/guest`、`GET/PUT /api/policy/guest/{code_id}` | 形状不变（43.6），后端换成表 |
+| `GET /api/policy/guest`、`PUT /api/policy/guest`、`GET/PUT /api/policy/guest/{entry_id}` | 形状见 43.6；T918 起地址键为 `entry_id`（uuid），不再用摘要 |
 | `GET /api/guest/users` | `{items, total}` 名册 |
 | `POST /api/guest/users` | 建人（`name`/`note`/`avatar`/`email`/`tags`/`enabled`/`token_quota_*`） |
-| `GET /api/guest/users/{id}` | 单人 |
+| `GET /api/guest/users/{id}` | 单人 + `quota{in:{limit,used},out:{limit,used}}` + `quota_excluded`（§43.9.8） |
 | `PATCH /api/guest/users/{id}` | 改名/备注/配额/启停；重名 → **409 `name_taken`** |
 | `DELETE /api/guest/users/{id}` | 有可用码 → **409 `codes_active`** |
 | `PUT /api/guest/users/{id}/template` | 用户模板（中间档）；`GET` 同名返回 `{override, effective}` |
@@ -3029,7 +3039,35 @@ CREATE TABLE guest_policy (
   一个人持有多张码，是为了「不同时间接入的设备 / 历史归属 / 配额与人绑定」，**不是**为了
   同时发放多张待用码；多端接入请按 §47.2（同一张多用途码，或 `?ct=` 重连）。
 - `NINI_E2E=off`（`persist=False`）：配对存储走内存库，**不写库、不迁移**。
-- `token_quota_in` / `token_quota_out` 本版**只存不执行**（扣减是后续任务）。
+- `token_quota_in` / `token_quota_out` 的**执行**见 §43.9.8（T825）。
+
+#### 43.9.8 token 配额执行（T825）
+
+- **用户级**：配额属于 `guest_users` 行；同一用户的多个码合并计算
+  （`console_calls.session → sessions.owner_code_id → guest_users.codes[].code_id`）。
+  `NULL` = 不限（不是 0 = 不限）。
+- **唯一聚合**：`nini_service.usage.console_usage_for_codes()` / `user_token_usage()`
+  从 `console_calls.usage_json` 汇总（`input`/`output`/`cached`/`reasoning`）；
+  T823 的 `/api/usage/stats` 复用同一函数，不许另读 `messages.data.usage` 形成两套数字。
+- **判定点**：访客发起 prompt 的**两个入口**——REST `POST /api/sessions/{id}/prompt`
+  与 WS `prompt` 帧——都调用 `usage.prompt_quota_refusal()`；host actor 永不限制。
+  `used_in >= quota_in` 或 `used_out >= quota_out` → **429**：
+
+  ```json
+  {"code": "quota_exceeded", "message": "…",
+   "dimension": "in|out", "limit": 100, "used": 100,
+   "cached": 0, "reasoning": 0,
+   "reason": "not incremental cost: input includes the cache hit, output includes reasoning"}
+  ```
+
+  `cached` / `reasoning` 不计入配额（不是新增成本口径：`input` 已含 cache hit、`output` 已含
+  reasoning），但显式单独给出并说明原因。响应示例里的可选 `resets_at` 本版不提供（配额无
+  自动重置周期）。
+- **已开始的回合不打断**：判定只在 prompt 入口；超限拒绝**新** prompt，正在跑的回合继续跑完。
+- **可见性**：`GET /api/guest/users/{id}` 返回
+  `quota{in:{limit,used},out:{limit,used}}` 与 `quota_excluded{cached,reasoning,reason}`。
+- 测试：`apps/nini-service/tests/test_guest_quota.py`（NULL／刚好到限／两码合并／host／
+  cached+reasoning／运行中不打断／WS 帧同一判定／GET user 可见性／坏 usage_json 读 0）。
 
 ## 44. 消息发送人身份（`message_authors`，增量，向后兼容）
 
@@ -3115,14 +3153,13 @@ CREATE INDEX idx_message_authors_session ON message_authors(session);
   拿摘要当路径参数（摘要路径 → `404`）。守卫是逐端点的反向断言：按测试自己给的明文算出每
   张活码的摘要，再断言整段 `json.dumps` 里一个都不出现
   （`test_guest_users.py::test_no_guest_endpoint_body_carries_a_code_digest`）。
-- **同类出口仍有三处没归零**（各自要改的契约形状不同，T871 没有静默改；按卡处理）：
-  1. `GET/PUT /api/policy/guest` 的 `codes` / `effective` 以 `code_id`（摘要）为键，
-     `GET/PUT /api/policy/guest/{code_id}` 还把摘要当路径参数并在正文回显
-     （`guest_policy_api.py:49-50`、`:93-113`）。改成按 `id` 寻址要动 §43.6 的形状。
-  2. `GET /api/policy/guest/denied` 的审计条目带 `code_id`（`guest_policy.py:461`）。
-  3. `GET/POST/PATCH /api/sessions*` 在访客建的会话上带 `owner_code_id`
-     （`models.py:125`，T803 的主机审计位）。
-  三处的共同解法都是「对外用 `PairingEntry.id`，库内 ref 不动」，但都超出 §43.9.5 的边界。
+- **T918 把 T871 列的同类出口三处收口**（共同解法：对外一律 `PairingEntry.id` / `entry_id`，
+  库内 ref 不动）：
+  1. `GET/PUT /api/policy/guest*` 的 `codes`/`effective`/单码端点的键与路径参数改成 `entry_id`
+     （§43.6）；响应与 `migrations[]` 不再出现摘要。
+  2. `GET /api/policy/guest/denied` 与 `/audit` 出网前把 `code_id` 换成 `entry_id`。
+  3. `GET/POST/PATCH /api/sessions*` 的 `Session` 线形不再携带 `owner_code_id`
+     （`nini_service.models.session_wire` 剥掉；存储列与 §43 行级规则不变）。
 - `POST /api/relay/pair` 的 `id` 也是摘要（`relay.py:830`、`:855`）。它紧挨着明文 `code`
   一起下发，T866 当时保留了它（拿到它的人已经拿到明文），由 **T872** 收口——不在 T871 范围。
 
@@ -3287,6 +3324,10 @@ T803 把访客的文件根集收成「echo 桶 ∪ 自己会话的 cwd」，但 
 的会话 id（主机的工作会话、别的码的非 echo 会话、subagent、不存在的 id）得到
 `404 not_found`，不是 `403`——`403` 会承认这个 id 存在。**能看见的 echo 会话仍是 200**
 （§45.3 的共享区口径）：共享桶里没有「别人的 echo 文件」这种东西。
+**T1002 永久断言**：`test_guest_echo_files.py::test_a_guest_reads_a_file_under_another_guests_echo_session`
+——访客 B 命名访客 A 的 echo 会话读 `$NINI_HOME/echo` 下的文件 → **200**（`_guest_files_of`
+的可见根是整桶 `echo_root`，不是按会话子目录；2026-12-13 用户拍板的 A 选项=共享）。若将来
+改成按会话隔离，必须把这条断言一起翻成 404 并在本节写明。
 
 ## 46. 访客桶属于 core store，不属于 agent（`echo`，增量，向后兼容）
 
@@ -3662,9 +3703,15 @@ schema v15）。但**管理**一个码的动作一直缺三样东西：生成时
 > 原样实现那条文案，用户会先看到「已连上」再被打回，且文案里找不到原因。下面是**可执行**
 > 的三层语义：每层写清**谁负责**、**失败时客户端看到什么**、**钉这条的测试**。
 
-**适用前提**：「拒绝」只在 §17 开启时存在（`NINI_E2E != off`，`config.py:186-188`）。
-`e2e=off` 时 service 不做握手，`?ct=` 重连在撤销后仍然成功 —— 那不是承诺，是「关掉加密就
-没有 §17 语义」的直接结果；生产默认开启，客户端文案按**开启**写。
+**适用前提与可观测信号（T904，contract §49.3）**：「拒绝」只在 §17 开启时存在
+（`NINI_E2E != off`，`config.py:192-193`）。`e2e=off` 时 service 不做握手，`?ct=` 重连在
+撤销后仍然成功 —— 那不是承诺，是「关掉加密就没有 §17 语义」的直接结果；生产默认开启，
+客户端文案按**开启**写。为了让这种「安全操作静默失效」不再不可见：
+- 启动时向 stderr 打印醒目警告（`__main__.e2e_warning()`：明说「撤销只删码记录、已配对设备
+  仍可重连」）；
+- `GET /api/info.e2e` 暴露当前模式（`"required"` / `"off"`），客户端在配对管理区据此显示
+  「当前未启用端到端加密，撤销仅删除码记录，已配对设备不会被阻断」；`e2e=off` 下撤销接口
+  本身仍返回 200 并只删码记录（不改成 409，开发期可用性保留）。
 
 | 层 | 场景 | 谁负责 | 结果 | 客户端看到什么 |
 |---|---|---|---|---|
@@ -3758,6 +3805,18 @@ POST   /api/relay/rotate-key
 {"type":"rpc.result","id":"…","status":403,
  "body":{"code":"admin_required","capability":null,"reason":"admin_required","message":"只有主机或管理员可以管理配对"}}
 ```
+
+#### 唯一真源与 status 白名单（T896 / T897）
+
+- **一张表**：`guest_policy.ADMIN_ONLY_RULES` 是配对管理准入的唯一真源。RPC 层
+  （`rpc._guest_gate`）先判角色；REST 层由 `routes.router` 的路由级依赖
+  `_pairing_admin_gate` 读**同一张表**再判，不再在 8 个 handler 里各自硬编码调用。
+  启动时 `guest_policy.check_admin_rule_coverage(api_router.routes)` 校验每个
+  `/api/relay/*` 路由都在表内（唯一豁免 `GET /api/relay/status`），漏登记 → 启动失败（T897）。
+- **`GET /api/relay/status` 字段白名单**：响应 key 集合恰为
+  `{enabled, connected, relay_url, machine_id, paired_clients, pairings, source, default_url}`
+  （T896，`test_t1252_service_security.py` 断言精确相等）；新增任何能指认人的字段
+  （`user_name`/`label` 等）必须同步改测试并重新评估是否要 `admin_required`。
 
 #### `admin_required` 与 `host_only` 的区别（契约原文，勿混用）
 
@@ -3857,20 +3916,23 @@ T805 的访客权限 UI 需要「谁当前在线」的空态与「断开」动�
 
 - 只断开**这一条**通道：服务端取消该虚拟 `/ws` 会话，并向 relay 发送
   `{"t":"close","ch":<ch>}`；其它设备与其他通道不受影响（对比 `rotate-key` 踢掉所有设备）。
+  两条关闭路径（`_serve` 的 finally / `_close_channel_local`）统一为「先停任务再清表」，
+  且传输层对已 `shutdown` 的通道拒发帧（T1205：`RelayChannel.send_payload` 抛错，不再往已
+  关闭的通道写 payload）。
 - 返回 `{"ok": true, "channel": "<ch>", "closed": <关闭前是否存在>}`；对不存在/已断开的
   `ch` 幂等 `200` + `closed:false`（与 §49.2 的撤销幂等同口径）。
 - 这不是撤销配对码（§49.3 层 2）：该码仍可重新配对；要禁止重连请同时撤销/吊销该码。
 
 ### 49.8 策略变更审计（T1247 追加 / T805 缺口 2）
 
-`PUT /api/policy/guest`（默认层 / approval / 一次多码）与 `PUT /api/policy/guest/{code_id}`
+`PUT /api/policy/guest`（默认层 / approval / 一次多码）与 `PUT /api/policy/guest/{entry_id}`
 每次成功写入都向既有内存审计环追加一条 `guest.policy.updated`：
 
 ```jsonc
 { "type": "guest.policy.updated", "at": "...",
   "who": "host",                       // 改动人（当前策略 API 仅 host 可写）
   "action": "update_guest_policy" | "update_code_policy",
-  "target": {"kind": "default"} | {"kind": "code", "code_id": "..."},
+  "target": {"kind": "default"} | {"kind": "code", "entry_id": "..."},
   "before": {...}, "after": {...} }    // 深拷贝的策略快照（default/codes/approval 或该码覆盖）
 ```
 
