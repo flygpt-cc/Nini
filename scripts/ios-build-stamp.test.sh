@@ -155,6 +155,38 @@ else
   ok "--verify fails when no JS bundle is present"
 fi
 
+# ---- 4b. EVAL-20261215-048: Hermes string table packs strings back-to-back, so
+# the marker is immediately followed by the next string's characters. The
+# commit must be the git short sha, not the greedy hex run across that boundary.
+HEAD_SHORT=$(git -C "$ROOT" rev-parse --short HEAD)
+EXPECTED_VERIFY="verified build $BUILD_NUMBER (commit $HEAD_SHORT): Info.plist and bundled JS agree"
+printf 'hermes nini-build:%s:%sad-typeachpuffinishRenderingHooks' "$BUILD_NUMBER" "$HEAD_SHORT" > "$APP/main.jsbundle"
+if "$STAMP" --verify "$APP" --app-dir "$FX" --build-dir ios/build > "$FX/verify-hermes-boundary.log" 2>&1; then
+  check "EVAL-048 Hermes boundary: commit stays git HEAD short sha (not ...ad)" \
+    "$(tail -1 "$FX/verify-hermes-boundary.log")" "$EXPECTED_VERIFY"
+else
+  fail "--verify rejected matching build with adjacent Hermes string: $(cat "$FX/verify-hermes-boundary.log")"
+fi
+
+# A longer hex-looking next string (e.g. a 12-char run) must not extend the sha.
+printf 'hermes nini-build:%s:%sdeadbeefcafe-type' "$BUILD_NUMBER" "$HEAD_SHORT" > "$APP/main.jsbundle"
+if "$STAMP" --verify "$APP" --app-dir "$FX" --build-dir ios/build > "$FX/verify-hermes-hexrun.log" 2>&1; then
+  check "EVAL-048 Hermes boundary: 12-char hex neighbour does not extend commit" \
+    "$(tail -1 "$FX/verify-hermes-hexrun.log")" "$EXPECTED_VERIFY"
+else
+  fail "--verify rejected matching build with hex neighbour: $(cat "$FX/verify-hermes-hexrun.log")"
+fi
+
+# `-dirty` is part of the commit and must survive the same boundary.
+printf 'hermes nini-build:%s:%s-dirtyad-type' "$BUILD_NUMBER" "$HEAD_SHORT" > "$APP/main.jsbundle"
+if "$STAMP" --verify "$APP" --app-dir "$FX" --build-dir ios/build > "$FX/verify-hermes-dirty.log" 2>&1; then
+  check "EVAL-048 Hermes boundary: -dirty suffix preserved with hex neighbour" \
+    "$(tail -1 "$FX/verify-hermes-dirty.log")" \
+    "verified build $BUILD_NUMBER (commit $HEAD_SHORT-dirty): Info.plist and bundled JS agree"
+else
+  fail "--verify rejected matching dirty build: $(cat "$FX/verify-hermes-dirty.log")"
+fi
+
 # ---- 5. --restore puts the sources back, byte for byte ----------------------
 "$STAMP" --restore --app-dir "$FX" --backup-dir "$BACKUP1" >/dev/null
 check "restored app.json hash" "$(shasum -a 256 "$FX/app.json" | cut -d' ' -f1)" "$BEFORE_APP"

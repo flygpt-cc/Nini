@@ -142,14 +142,65 @@ PY
   # A build phase ordered *after* 'Bundle React Native code and images' stamps
   # its own source but not what Metro bundled: the plist is new, the JS marker
   # is the sentinel. Compare the marker inside the artifact, never the source.
-  MARKER=$(python3 - "$BUNDLE" <<'PY'
+  MARKER=$(python3 - "$BUNDLE" "$ROOT" <<'PY'
 import re
+import subprocess
 import sys
 
-data = open(sys.argv[1], "rb").read()
+bundle, root = sys.argv[1], sys.argv[2]
+data = open(bundle, "rb").read()
+
+
+def git(*args):
+    try:
+        proc = subprocess.run(
+            ["git", "-C", root, *args], capture_output=True, text=True
+        )
+    except OSError:
+        return None
+    if proc.returncode != 0:
+        return None
+    return proc.stdout.strip()
+
+
+def resolve_commit(run):
+    """Trim the hex run to the real short sha (EVAL-20261215-048).
+
+    Hermes packs strings back-to-back with no delimiter, so the marker's
+    next-string neighbour can look like extra hex digits
+    ('...:e6436c3b' + 'ad-type...' -> 'e6436c3bad'). A short sha is a prefix
+    of a commit object in git: prefer the prefix whose canonical abbreviation
+    is itself, else the longest prefix git will resolve, else the current
+    HEAD's abbreviation length.
+    """
+    resolvable = []
+    for length in range(min(len(run), 12), 6, -1):
+        candidate = run[:length]
+        full = git("rev-parse", "--verify", "--quiet", candidate + "^{commit}")
+        if full is None:
+            continue
+        if git("rev-parse", "--short", full) == candidate:
+            return candidate
+        resolvable.append(candidate)
+    if resolvable:
+        return resolvable[0]
+    head = git("rev-parse", "--short", "HEAD") or ""
+    if len(head) >= 7 and len(run) > len(head):
+        return run[:len(head)]
+    return run
+
+
 found = []
-for match in re.finditer(rb"nini-build:([0-9]{12}|dev):((?:[0-9a-f]{7,12}(?:-dirty)?)|unknown)", data):
-    pair = (match.group(1).decode("ascii"), match.group(2).decode("ascii"))
+pattern = rb"nini-build:(dev|[0-9]{12}):((?:[0-9a-f]{7,12}(?:-dirty)?)|unknown)"
+for match in re.finditer(pattern, data):
+    build = match.group(1).decode("ascii")
+    commit = match.group(2).decode("ascii")
+    if commit != "unknown":
+        dirty = commit.endswith("-dirty")
+        if dirty:
+            commit = commit[: -len("-dirty")]
+        commit = resolve_commit(commit) + ("-dirty" if dirty else "")
+    pair = (build, commit)
     if pair not in found:
         found.append(pair)
 if not found:
