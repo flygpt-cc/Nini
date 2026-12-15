@@ -210,6 +210,20 @@ refactor(sdk): move http/relay transports into @nini/sdk-ts; web/mobile consume 
 
 单测不要依赖真实时钟、外部网络或本机 zsh 启动文件；E2E 才允许起真实子进程。
 
+**测试里的临时目录（T944/T955）：**
+
+- **不需要** Node 从该目录解析 workspace 依赖（纯函数、`tsc --outDir` 输出等）→ 用
+  `os.tmpdir()` + `mkdtempSync(path.join(tmpdir(), 'nini-…-'))`，并在 `test.after` 删除
+  这个自己的子目录；
+- **需要** Node 沿着目录向上找到根 `node_modules` 解析 workspace 包时 → 放在
+  `<repo>/node_modules/.cache/<唯一前缀>`，并且**必须自己 `mkdirSync(dir, { recursive: true })`
+  或 `mkdtempSync(prefix)`**。**不许依赖「某人跑过某条命令（`expo export` 等）才存在的目录」** ——
+  T944 的教训是：干净安装下该目录不存在，测试链在 77/104 个文件处 exit=1，后面 27 个文件
+  从未执行却没有任何一行提示；
+- 清理：`test.after` 只删**自己的**子目录；**不要删共享的 `node_modules/.cache` 根目录**——
+  Expo/Metro 等工具把缓存放在同一处，删根目录会误伤并行测试与本地缓存；测试自己
+  `mkdir` 出来的空 `.cache` 根目录没有任何副作用，留着即可。
+
 ---
 
 ## 7. 本地起服务与三端联调的最短路径

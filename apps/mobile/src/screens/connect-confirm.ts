@@ -13,13 +13,19 @@
  * module so the field-extraction rules and the copy rules are pinned by the
  * node tests (`scripts/connect-confirm.test.mjs`) without a renderer.
  *
- * The probe costs one use of the code. `POST /api/relay/pair` mints multi-use
- * codes by default (`apps/nini-service/nini_service/routes.py`, `PairIn.
- * single_use = False` — "one code onboards CLI + web + mobile"), so the probe
- * and the real dial share a single code. A code minted by the legacy v1.2
- * `/v1/pairing` path *is* `single_use=True`: the probe consumes it and the dial
- * that follows fails as a bad code. `ConnectScreen` turns that specific failure
- * into `mobile.confirm.codeBurned` rather than blaming the user's typing.
+ * The probe spends one use of a `single_use` code, but the real dial does not
+ * present it again. `POST /api/relay/pair` mints multi-use codes by default
+ * (`apps/nini-service/nini_service/routes.py`, `PairIn.single_use = False` —
+ * "one code onboards CLI + web + mobile") and the legacy v1.2 `/v1/pairing`
+ * path (and A's QR card) mints `single_use=True`. On the same route that
+ * consumes a one-use code the relay also mints the §22 `client_token`
+ * (`route.client_token`, T940); the real connection dials with `?ct=<token>`
+ * instead of the code, so the code is presented exactly once and the connect
+ * step succeeds. A relay old enough to mint no token leaves the dial falling
+ * back to the code (which for `single_use` is already spent).
+ * `ConnectScreen` keeps `mobile.confirm.codeBurned` for a refused credential
+ * on the confirm dial (dead token / expired code), not for the normal
+ * one-use path.
  */
 
 /** What the confirm step knows about the far side. */

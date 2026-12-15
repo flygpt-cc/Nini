@@ -95,6 +95,8 @@ check "Info.plist CFBundleVersion" \
 check "src/build-info.ts BUILD_INFO.build" \
   "$(sed -n "s/^  build: '\([^']*\)',$/\1/p" "$FX/src/build-info.ts")" \
   "$BUILD_NUMBER"
+MARKER_IN_FILE=$(sed -n "s/^export const BUILD_STAMP_MARKER = '\([^']*\)'.*$/\1/p" "$FX/src/build-info.ts")
+check "bundle marker carries the same build" "$MARKER_IN_FILE" "nini-build:$BUILD_NUMBER:$BUILD_COMMIT_SHORT"
 COMMIT_IN_FILE=$(sed -n "s/^  commit: '\([^']*\)',$/\1/p" "$FX/src/build-info.ts")
 case "$COMMIT_IN_FILE" in
   [0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]*) ok "commit came from git ($COMMIT_IN_FILE)" ;;
@@ -107,12 +109,58 @@ check "expo.version was not touched" \
 [ -f "$FX/ios/build/nini-build.json" ] && ok "the product record exists (nini-build.json)" \
   || fail "no nini-build.json for --skip-build to read"
 
-# ---- 4. --restore puts the sources back, byte for byte ----------------------
+# ---- 4. --verify: plist and bundled JS must carry the same build (T1208) ----
+APP="$FX/Nini.app"
+mkdir -p "$APP"
+cp "$FX/ios/Nini/Info.plist" "$APP/Info.plist"
+printf 'prelude function x(){return "nini-build:%s:%s"} more' "$BUILD_NUMBER" "$BUILD_COMMIT_SHORT" > "$APP/main.jsbundle"
+
+"$STAMP" --verify "$APP" --app-dir "$FX" --build-dir ios/build > "$FX/verify-ok.log" 2>&1 \
+  && ok "--verify accepts matching Info.plist + bundled JS marker" \
+  || fail "--verify rejected a matching product: $(cat "$FX/verify-ok.log")"
+
+# Wrong phase order: the plist is stamped but the JS bundle was built from the
+# pre-stamp sentinel (About would show 未标注/未知) → must fail, not pass.
+printf 'sentinel nini-build:dev:unknown bundle' > "$APP/main.jsbundle"
+if "$STAMP" --verify "$APP" --app-dir "$FX" --build-dir ios/build > "$FX/verify-sentinel.log" 2>&1; then
+  fail "--verify passed a plist-new / JS-sentinel product (wrong phase order)"
+else
+  grep -q "unstamped sentinel" "$FX/verify-sentinel.log" \
+    && ok "--verify fails plist-stamped / JS-sentinel (wrong order): $(tail -1 "$FX/verify-sentinel.log")" \
+    || fail "--verify failed without naming the sentinel: $(cat "$FX/verify-sentinel.log")"
+fi
+
+# Stale JS: an older stamped number in the bundle than in the plist.
+printf 'old nini-build:202601010000:oldsha bundle' > "$APP/main.jsbundle"
+if "$STAMP" --verify "$APP" --app-dir "$FX" --build-dir ios/build > "$FX/verify-stale.log" 2>&1; then
+  fail "--verify passed mismatched plist vs bundled JS"
+else
+  ok "--verify fails plist $BUILD_NUMBER != bundled JS 202601010000"
+fi
+
+# No marker at all in the bundle cannot be proven.
+printf 'no marker here' > "$APP/main.jsbundle"
+if "$STAMP" --verify "$APP" --app-dir "$FX" --build-dir ios/build > "$FX/verify-missing.log" 2>&1; then
+  fail "--verify passed a bundle with no nini-build marker"
+else
+  ok "--verify fails a bundle with no marker"
+fi
+
+# The real JS bundle is required — an empty app dir is not a pass.
+mkdir -p "$FX/NoBundle.app"
+cp "$FX/ios/Nini/Info.plist" "$FX/NoBundle.app/Info.plist"
+if "$STAMP" --verify "$FX/NoBundle.app" --app-dir "$FX" --build-dir ios/build > "$FX/verify-nobundle.log" 2>&1; then
+  fail "--verify passed without a main.jsbundle"
+else
+  ok "--verify fails when no JS bundle is present"
+fi
+
+# ---- 5. --restore puts the sources back, byte for byte ----------------------
 "$STAMP" --restore --app-dir "$FX" --backup-dir "$BACKUP1" >/dev/null
 check "restored app.json hash" "$(shasum -a 256 "$FX/app.json" | cut -d' ' -f1)" "$BEFORE_APP"
 check "restored build-info.ts hash" "$(shasum -a 256 "$FX/src/build-info.ts" | cut -d' ' -f1)" "$BEFORE_INFO"
 
-# ---- 5. a second build, same minute, same commit, gets a *different* number --
+# ---- 6. a second build, same minute, same commit, gets a *different* number --
 eval "$("$STAMP" --app-dir "$FX" --build-dir ios/build --config Debug)"
 BACKUP2=$BUILD_BACKUP
 if [ "$BUILD_NUMBER" -gt "$N1" ]; then

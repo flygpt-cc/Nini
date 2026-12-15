@@ -269,6 +269,11 @@ BUILT_BUILD=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP_PATH/Inf
   echo "built CFBundleVersion is '$BUILT_BUILD', expected '$BUILD_NUMBER' — CURRENT_PROJECT_VERSION did not reach $APP_PATH/Info.plist" >&2
   exit 1
 }
+# T1208 — also prove the number reached the JS bundle ('关于' reads that one).
+"$STAMP" --verify "$APP_PATH" --app-dir "$APP_DIR" || {
+  echo "bundled JS build does not match product Info.plist $BUILD_NUMBER" >&2
+  exit 1
+}
 
 echo "→ install $APP_PATH"
 xcrun devicectl device install app --device "$DEVICE" "$APP_PATH" >/dev/null

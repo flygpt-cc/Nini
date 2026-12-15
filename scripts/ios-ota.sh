@@ -372,6 +372,10 @@ fi
 PRODUCT_BUILD=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP_PATH/Info.plist" 2>/dev/null) \
   || die "cannot read CFBundleVersion from $APP_PATH/Info.plist"
 [ "$PRODUCT_BUILD" = "$BUILD_NUMBER" ] || die "product CFBundleVersion is '$PRODUCT_BUILD', expected '$BUILD_NUMBER' — CURRENT_PROJECT_VERSION did not reach the built Info.plist"
+# T1208 — the number must also be the one Metro bundled into the JS ("关于"
+# reads it): plist new + JS old is the silent wrong-order failure.
+"$STAMP" --verify "$APP_PATH" --app-dir "$APP_DIR" \
+  || die "bundled JS build does not match product Info.plist $BUILD_NUMBER"
 say "   product CFBundleVersion: $BUILD_NUMBER"
 
 # --- verify the signature before anything leaves this machine ---------------

@@ -6,6 +6,14 @@
 #   ./scripts/ios-build-stamp.sh --print               # next CFBundleVersion only
 #   ./scripts/ios-build-stamp.sh --print --prev-build 202612121512
 #   ./scripts/ios-build-stamp.sh --restore --backup-dir <dir>
+#   ./scripts/ios-build-stamp.sh --verify <path/to/Nini.app>
+#
+# --verify checks a *built* bundle before it is uploaded (T1208): the product
+# Info.plist CFBundleVersion must equal the `nini-build:<build>:<commit>` marker
+# embedded in the JS bundle (`src/build-info.ts` → what Settings → 关于 shows).
+# It fails on a plist stamped but JS built before the stamp (phase order wrong),
+# on a mismatch, or when no marker can be found — so a TestFlight/local-xcodebuild
+# artifact cannot claim a number its JS never received.
 #
 # Why one script: T757 stamped the build number inside scripts/ios-ota.sh only,
 # so ./scripts/ios-device.sh installed a package whose CFBundleVersion came from
@@ -43,6 +51,7 @@ BUILD_DIR="ios/build"
 PREV_BUILD=""
 MODE="stamp"
 BACKUP=""
+VERIFY_APP=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -51,6 +60,7 @@ while [ $# -gt 0 ]; do
     --build-dir) BUILD_DIR="${2:-}"; shift 2 ;;
     --prev-build) PREV_BUILD="${2:-}"; shift 2 ;;
     --backup-dir) BACKUP="${2:-}"; shift 2 ;;
+    --verify) MODE="verify"; VERIFY_APP="${2:-}"; shift 2 ;;
     --print) MODE="print"; shift ;;
     --restore) MODE="restore"; shift ;;
     -h|--help) awk 'NR > 1 && /^#/ { print; next } NR > 1 { exit }' "$0"; exit 0 ;;
@@ -92,6 +102,73 @@ restore_files() {
 if [ "$MODE" = "restore" ]; then
   restore_files
   printf 'restored %s and %s\n' "$APP_JSON" "$BUILD_INFO"
+  exit 0
+fi
+
+# ---------------------------------------------------------------------------
+# --verify: the built product's Info.plist and the JS bundle must agree (T1208)
+# ---------------------------------------------------------------------------
+if [ "$MODE" = "verify" ]; then
+  [ -n "$VERIFY_APP" ] || die "--verify needs the built Nini.app path"
+  [ -d "$VERIFY_APP" ] || die "--verify: '$VERIFY_APP' is not a built .app directory"
+  PRODUCT_PLIST="$VERIFY_APP/Info.plist"
+  [ -f "$PRODUCT_PLIST" ] || die "--verify: no Info.plist in $VERIFY_APP"
+
+  PRODUCT_BUILD=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$PRODUCT_PLIST" 2>/dev/null || true)
+  if [ -z "$PRODUCT_BUILD" ]; then
+    PRODUCT_BUILD=$(python3 - "$PRODUCT_PLIST" <<'PY'
+import plistlib
+import sys
+
+with open(sys.argv[1], "rb") as handle:
+    print(plistlib.load(handle).get("CFBundleVersion", ""))
+PY
+    )
+  fi
+  [ -n "$PRODUCT_BUILD" ] || die "--verify: cannot read CFBundleVersion from $PRODUCT_PLIST"
+
+  BUNDLE=""
+  for candidate in "$VERIFY_APP/main.jsbundle" "$VERIFY_APP/main.jsbundle.hbc" "$VERIFY_APP"/main.jsbundle.*; do
+    if [ -f "$candidate" ]; then BUNDLE="$candidate"; break; fi
+  done
+  [ -n "$BUNDLE" ] || die "--verify: no JS bundle (main.jsbundle) in $VERIFY_APP — cannot prove what 'About' shows"
+
+  # A build phase ordered *after* 'Bundle React Native code and images' stamps
+  # its own source but not what Metro bundled: the plist is new, the JS marker
+  # is the sentinel. Compare the marker inside the artifact, never the source.
+  MARKER=$(python3 - "$BUNDLE" <<'PY'
+import re
+import sys
+
+data = open(sys.argv[1], "rb").read()
+found = []
+for match in re.finditer(rb"nini-build:([0-9]{12}|dev):((?:[0-9a-f]{7,12}(?:-dirty)?)|unknown)", data):
+    pair = (match.group(1).decode("ascii"), match.group(2).decode("ascii"))
+    if pair not in found:
+        found.append(pair)
+if not found:
+    print("MISSING")
+elif len(found) > 1:
+    print("AMBIGUOUS:" + ",".join(f"{b}@{c}" for b, c in found))
+else:
+    print(f"{found[0][0]} {found[0][1]}")
+PY
+  )
+  case "$MARKER" in
+    MISSING)
+      die "--verify: no nini-build marker in $BUNDLE — the JS bundle was built without src/build-info.ts's stamp (expected build $PRODUCT_BUILD)" ;;
+    AMBIGUOUS:*)
+      die "--verify: multiple build markers in $BUNDLE (${MARKER#AMBIGUOUS:}) — cannot tell which JS the app loads" ;;
+  esac
+  JS_BUILD=${MARKER%% *}
+  JS_COMMIT=${MARKER#* }
+  if [ "$JS_BUILD" = "dev" ]; then
+    die "--verify: Info.plist says CFBundleVersion=$PRODUCT_BUILD but the JS bundle is the unstamped sentinel (nini-build:dev:unknown) — the stamp ran after 'Bundle React Native code and images' or was skipped; About would show 未标注/未知"
+  fi
+  if [ "$JS_BUILD" != "$PRODUCT_BUILD" ]; then
+    die "--verify: Info.plist CFBundleVersion=$PRODUCT_BUILD != bundled JS build $JS_BUILD ($JS_COMMIT) — build phase order is wrong or a stale bundle was shipped"
+  fi
+  printf 'verified build %s (commit %s): Info.plist and bundled JS agree\n' "$PRODUCT_BUILD" "$JS_COMMIT"
   exit 0
 fi
 
@@ -272,6 +349,14 @@ export interface BuildInfo {
 /** Sentinel written by the repository, replaced by the stamp at build time. */
 export const UNSTAMPED_BUILD = 'dev';
 export const UNKNOWN_COMMIT = 'unknown';
+
+/**
+ * Machine-checkable identity embedded in the JS bundle. It is an ordinary
+ * string literal, so it survives Metro/Hermes into the built artifact and
+ * \`scripts/ios-build-stamp.sh --verify <Nini.app>\` can compare it with the
+ * product Info.plist before upload (T1208).
+ */
+export const BUILD_STAMP_MARKER = 'nini-build:$BUILD_NUMBER:$COMMIT_SHORT';
 
 export const BUILD_INFO: BuildInfo = {
   version: '$VERSION',
