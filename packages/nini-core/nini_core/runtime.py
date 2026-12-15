@@ -71,7 +71,8 @@ from .instructions import InstructionsPrompt, load_instructions
 from .loop import LoopController
 from .mcp.config import McpConfigError
 from .mcp.manager import McpManager
-from .permission import PermissionManager, normalize_decision
+from .permission import DEFAULT_SCOPE as DEFAULT_PERMISSION_SCOPE
+from .permission import PermissionManager, normalize_decision, normalize_scope
 from .provider import provider_from_env
 from .provider.base import Provider
 from .question import (
@@ -1007,8 +1008,12 @@ class RuntimeBase:
         Only a *session row* survives a restart, so this is the one place that
         knows a turn was cut off. The reset itself is idempotent; the assistant
         row gets an honest `interrupted` code when it never produced any text —
-        a partial answer that did stream is left untouched.
+        a partial answer that did stream is left untouched. T951: leftover
+        ``pending`` tool parts are closed here too, with the same ``restart``
+        reason vocabulary the permission sweep uses, so history never renders
+        a spinner for a call that died with the previous process.
         """
+        await self._reconcile_pending_tool_parts()
         reset = getattr(self.store, "reset_running_sessions", None)
         if not callable(reset):
             return
@@ -1044,6 +1049,40 @@ class RuntimeBase:
                 len(interrupted),
                 ", ".join(interrupted[:5]),
             )
+
+    async def _reconcile_pending_tool_parts(self) -> None:
+        """Close tool parts a dead process left ``status:"pending"`` (T951).
+
+        The other half of the restart reconciliation: the permission/decision
+        sweeps clear the approval bars, but a client that pulls
+        ``GET /api/sessions/{id}/messages`` would still render a tool block that
+        waits forever. Mark each leftover pending tool part as an interrupted
+        error carrying the same ``reason="restart"`` the T928 permission sweep
+        uses, so row / part / event agree. Completed/denied/error parts are
+        untouched, and nothing is published on the bus here (the boot sweep in
+        ``start()`` owns the single ``permission.resolved`` per row).
+        """
+        lister = getattr(self.store, "list_pending_tool_parts", None)
+        if not callable(lister):
+            return
+        try:
+            parts = await lister()
+        except Exception:  # noqa: BLE001 - boot must not fail on a stale part
+            log.warning("could not list pending tool parts on start", exc_info=True)
+            return
+        for part in parts:
+            state = dict(part.get("state") or {})
+            if state.get("status") != "pending":
+                continue
+            state["status"] = "error"
+            state["error"] = "interrupted"
+            state["reason"] = "restart"
+            try:
+                await self.store.upsert_part(dict(part, state=state))
+            except Exception:  # noqa: BLE001 - one bad part must not stop the boot
+                log.debug("could not reconcile tool part %s", part.get("id"), exc_info=True)
+        if parts:
+            log.info("reconciled %d pending tool part(s) across a restart", len(parts))
 
     async def stop(self) -> None:
         # Contract §28: a stopping daemon must not start a queued turn while the
@@ -4073,6 +4112,12 @@ class RuntimeBase:
         if row.get("status") != "pending":
             return row  # idempotent: already resolved (or already timed out)
         normalized = normalize_decision(decision)
+        try:
+            requested_scope = normalize_scope(scope)
+        except ValueError:
+            # The manager ignores invalid scopes as `once`; do not turn the
+            # downgrade annotation into a second error for them.
+            requested_scope = DEFAULT_PERMISSION_SCOPE
         if source is None:
             # Keep the v1 four-argument shape for callers (and test seams) that
             # never claimed a source: the extension is additive (contract §21).
@@ -4081,6 +4126,8 @@ class RuntimeBase:
             updated = await self.store.resolve_permission(
                 request_id, normalized, by, iso_now(), source=source
             )
+        downgraded_from: str | None = None
+        downgrade_reason: str | None = None
         if updated:
             # Only the winner wakes the waiter; the loser is a retry. The wake
             # also normalizes `scope` against the grants it actually stored, which
@@ -4088,7 +4135,9 @@ class RuntimeBase:
             # wake and the `publish` below: `bus.publish` takes its sequence lock
             # without yielding, so this `permission.resolved` is sequenced ahead
             # of anything the woken tool publishes.
-            woke = self.permissions.resolve(request_id, normalized, by, scope=scope, tool=tool)
+            woke = await self.permissions.resolve(
+                request_id, normalized, by, scope=scope, tool=tool
+            )
             payload: dict[str, Any] = {
                 "request_id": request_id,
                 "decision": normalized,
@@ -4101,12 +4150,37 @@ class RuntimeBase:
             if normalized == "allow" and woke is not None:
                 # §23: echo the scope that was *stored* (a `turn` grant without a
                 # live turn is downgraded to `once`) plus the request's own tool.
-                # With no waiter there is no grant table entry to speak for, so
-                # omitting `scope` (= `once` on the wire) is the only honest echo.
                 payload["scope"] = woke.scope
                 payload["tool"] = row.get("tool")
+                if (
+                    requested_scope != DEFAULT_PERMISSION_SCOPE
+                    and woke.scope == DEFAULT_PERMISSION_SCOPE
+                ):
+                    downgraded_from = requested_scope
+                    downgrade_reason = "scope_not_stored"
+            elif normalized == "allow" and requested_scope != DEFAULT_PERMISSION_SCOPE:
+                # T966: no live waiter → there is no pending entry to hang a
+                # turn/session grant on, so the request can only apply once.
+                # The event omits `scope` (= `once` on the wire, §21); the
+                # returned row names the downgrade explicitly for REST/UI.
+                downgraded_from = requested_scope
+                downgrade_reason = "no_live_waiter"
             await self.bus.publish("permission.resolved", row.get("session"), payload)
-        return await self.store.get_permission(request_id) or row
+        result = await self.store.get_permission(request_id) or row
+        if downgraded_from is not None:
+            result = {
+                **result,
+                "scope": DEFAULT_PERMISSION_SCOPE,
+                "downgraded_from": downgraded_from,
+                "downgrade_reason": downgrade_reason,
+                "downgrade_message": (
+                    "this request has no live waiter; a turn/session scope cannot be "
+                    "stored, so the approval applies once"
+                    if downgrade_reason == "no_live_waiter"
+                    else "the requested scope could not be stored; the approval applies once"
+                ),
+            }
+        return result
 
     async def pending_permissions(self, session_id: str | None = None) -> list[dict[str, Any]]:
         return await self.store.list_permissions(session=session_id, status="pending")
@@ -4213,7 +4287,7 @@ class RuntimeBase:
             # whitelisted `no_channel` (MODEL_VISIBLE_REASONS), so the tool
             # renders `Unanswered (no channel)` while every other reason stays
             # out of the model's tool return.
-            self.questions.resolve(request_id, normalized, by, reason=effective_reason)
+            await self.questions.resolve(request_id, normalized, by, reason=effective_reason)
         return await self.store.get_question(request_id) or row
 
     async def expire_question(

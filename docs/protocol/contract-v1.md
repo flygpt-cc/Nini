@@ -384,8 +384,10 @@ FileDiff { path, diff }
   客户端撤掉一条已经无法回答的审批条——与 §40.5 的决策卡同一口径（`start()` 里两条 sweep 相邻）。
   `reason` 只出现在事件里：`permissions` 行没有 reason 列，行用 `decision=deny` / `by=system`
   记「谁决定的」，事件用 `reason=restart` 记「为什么」；两者都随 `seq` 重放，所以理由在重启之后
-  仍然可追溯。它同样不进 `Part.state`——重启后没有在等的工具调用，写一条 `state.reason` 只会是
-  没有读者的猜测（与 §40.6 对 `restart` 的处理一致）。
+  仍然可追溯。**T951**：重启对账还覆盖 tool part——上一进程遗留的 `status:"pending"` 的 tool part
+  收口为 `{status:"error", error:"interrupted", reason:"restart"}`（与审批 sweep 同一 `reason`
+  口径），已完成/已拒绝的 part 不动，且不为此追加第二条 `permission.resolved`；于是历史里
+  不再出现「审批条已消失、工具块还在永远等待」的幽灵状态。
 - **谁负责播报：写成功的那一方，且恰好一条**（T927）。`permission.resolved` 属于**把该行从
   `pending` 写成 `resolved` 的那一次条件写**（`WHERE id=? AND status='pending'`），不属于挂在上面的
   等待者：
@@ -398,6 +400,14 @@ FileDiff { path, diff }
   而权限表既无启动 sweep（上一条）也无 `GET`，沉默就是永久的），也不会「一行两条」。
 - 没有 waiter 时事件**不带 `scope`**：缺省即 `once`。没有任何在等的请求可以授予 `turn`/`session`
   规则，事件声称一条并不存在的规则比不声称更糟（与 §23 的「事件只回显实际存下的 scope」同一口径）。
+  **T966**：此时客户端若请求 `scope:"turn"|"session"`，REST 的 `permissions` 决议回执必须显式
+  降级——`scope:"once"` + `downgraded_from:"<请求的 scope>"` + `downgrade_reason:"no_live_waiter"`
+  + 可读 `downgrade_message`（不静默吞掉）；有活 waiter 时 `session`/`turn` 照常生效。
+  **T936**：120s 超时与 REST 决议同 tick 竞争、REST 赢下条件写时，等待者输掉写入但该行的授予
+  仍在内存作用域表里，唯一的那条 `permission.resolved` 必须回显赢家实际存下的 `scope`/`tool`。
+- **T1111**：`PermissionManager.request()` 的 `author` 是**必填 keyword-only**（没有默认值）；
+  漏传/传非 mapping 直接 `TypeError`，不再静默退化成 `unknown`→非 guest。直接 `start()` /
+  pre-v14 归因显式传 `{"kind":"unknown"}`（由 `turn_author(...)` 产出）。
 - 时序：`permission.resolved` 在 `seq` 上先于被它放行的工具随后产生的事件（`tool.*`）——写行走在派发之前，
   播报走在唤醒之后但仍在同一个协程、同一个总线锁内取号，所以重放不会出现「先跑了、后批准」。
 - **审批来源 `source`（T815，`resolved_by_source` 列）**：`by` 只说明**哪个客户端**提交
@@ -631,6 +641,15 @@ host 侧把「会话不存在」和「后端暂不可用」分得很开，客户
 
 - 还需支持 `{"decision":"allow","scope":"turn","tool":"*"}`：本回合内**所有工具**放行（UI 用「本轮全部允许」）。
 - `permission.resolved` 事件回显 `scope` 与 `tool`，便于其他端显示「本轮已全部允许」。
+  `scope` 在事件 schema 里是**可选字段**；**不带 `scope` 即表示 `once`**（缺省语义与 §21
+  「无 waiter 不带 `scope`」一致），`meta.effective_scope` 同理。
+- **T936**：`scope`/`tool` 回显的是**实际存下的授予**；120s 超时与 REST 同 tick 竞争时，
+  只要 REST 赢下条件写，`session`/`turn` 授予仍要写进作用域表并在那条唯一事件里回显，
+  不得因为等待者输掉丢失 scope。
+- **T966**：没有活 waiter 时无法挂 `turn`/`session` 规则；REST 回执显式降级为
+  `{scope:"once", downgraded_from:<请求值>, downgrade_reason:"no_live_waiter",
+  downgrade_message:<可读理由>}`，事件仍按 §21 不带 `scope`；客户端据此提示用户「本次只批一次」。
+  服务端「有 waiter 且 `session` 生效」的路径保持不变。
 - 服务端在 `permission.requested` 前先查作用域表，命中则直接放行并补发 `permission.resolved{by:"policy", scope}`，不再打扰用户。
 - `by` 枚举新增 `policy`（自动放行，非人类决策）。
 - 作用域表在内存里，**重启即空**：`session` 档的「已同意」不跨守护进程延续。重启时上一个进程遗留的
@@ -2076,7 +2095,9 @@ Request = {
   `"loop"`，不阻塞、不落 pending 行。
 - **abort**：该会话所有 pending 立刻 resolve，`reason="aborted"`。
 - **daemon 重启**：pending 标 `expired`，`reason="restart"`，并补发 `question.resolved`，
-  让重连的客户端清掉已经无法回答的卡。
+  让重连的客户端清掉已经无法回答的卡。**重启对账覆盖 tool part**（T951）：同一启动对账把
+  遗留 `status:"pending"` 的 tool part 收口为 `status:"error"` + `error:"interrupted"` +
+  `reason:"restart"`（与 §21 审批 sweep 同一 reason），历史消息里不再渲染永远等待的块。
 - **客户端自己就没有通道**（非 tty 的 `nini run`、`--yes`、CI、管道输入）：这种会话
   有客户端、**照常落 pending 行**（不属于上面两种「引擎判定无人可答」），由提交方在
   `POST /api/questions/{id}` 时声明 `reason="no_channel"`（§40.4）。服务端据此记
@@ -2760,6 +2781,9 @@ T812 改为：
   该回合之后的审批同样归属该访客。旧行 / 无法归属 = `{"kind":"unknown"}`。
 - **规则**：`author.kind == "guest"` ⇒ host-only。主机发起的请求**不是** host-only，持有
   `permissions.approve` 的访客仍可决议（与 T804 之前一致）；`unknown` 同理，不臆测访客。
+  访客 steer 一个回合时，`author` 记下所有接管过该回合的访客（有序 `authors` 列表 + 最后一个
+  作为主 `id`，单访客形状不变）；判定按集合（`nini_core.authors.author_ids` /
+  `author_matches`），不再是「最后接管者胜」。
 - **拒绝形状**与 43.5.2 相同：`403 {"code":"host_only_approval","capability":"<tool>",
   "reason":"host_only_guest|host_only_unattributed","approval_id":"<id>"}`，且请求保持
   `pending`。T1123 起 `reason` 区分两种情况：`host_only_guest` = 该访客自己的回合发起

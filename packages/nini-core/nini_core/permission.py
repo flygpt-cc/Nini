@@ -65,6 +65,7 @@ from typing import Any
 from ._compat import build_permission_request, new_id, now
 from ._settle import WriteVerdict, settle_conditionally
 from .authors import GUEST, UNKNOWN, author_fields
+from .errors import ResolveWithoutWrite
 
 log = logging.getLogger("nini_core.permission")
 
@@ -184,10 +185,39 @@ def turn_author(turn: Mapping[str, Any] | None) -> dict[str, Any]:
     """
     data = turn if isinstance(turn, Mapping) else {}
     if data.get("guest_steered"):
-        steered = data.get("guest_author")
-        if isinstance(steered, Mapping) and str(steered.get("kind") or "") == GUEST:
-            return dict(steered)
-        return {"kind": GUEST}
+        # T1137: every visitor who took over the turn is recorded in steer
+        # order (`steer_authors`). One visitor keeps the pre-T1137 shape
+        # exactly; two or more return the last visitor as the primary
+        # identity plus the ordered `authors` list, so membership can be
+        # judged as a set instead of "last steer wins".
+        ordered: list[dict[str, Any]] = []
+        raw = data.get("steer_authors")
+        if isinstance(raw, (list, tuple)):
+            for item in raw:
+                if not isinstance(item, Mapping):
+                    continue
+                if str(item.get("kind") or "") != GUEST:
+                    continue
+                if not str(item.get("id") or "").strip():
+                    continue
+                entry = dict(item)
+                if not any(existing.get("id") == entry.get("id") for existing in ordered):
+                    ordered.append(entry)
+        if not ordered:
+            steered = data.get("guest_author")
+            if (
+                isinstance(steered, Mapping)
+                and str(steered.get("kind") or "") == GUEST
+                and str(steered.get("id") or "").strip()
+            ):
+                ordered.append(dict(steered))
+        if not ordered:
+            return {"kind": GUEST}
+        if len(ordered) == 1:
+            return dict(ordered[0])
+        primary = dict(ordered[-1])
+        primary["authors"] = [dict(item) for item in ordered]
+        return primary
     initiator = data.get("initiator")
     return dict(initiator) if isinstance(initiator, Mapping) else {"kind": UNKNOWN}
 
@@ -394,11 +424,11 @@ class PermissionManager:
         session: str,
         tool: str,
         title: str,
+        author: Mapping[str, Any],
         payload: dict[str, Any] | None = None,
         message_id: str | None = None,
         timeout: float | None = None,
         turn: str | None = None,
-        author: dict[str, Any] | None = None,
     ) -> PermissionOutcome:
         """Open one approval and wait for its decision.
 
@@ -409,7 +439,19 @@ class PermissionManager:
         `write`/`bash` was settleable by any guest holding
         `permissions.approve`. It never reaches the model: like `message_authors`
         it is a column the transcript reader does not read.
+
+        **Required keyword-only (T1111).** There is no default: omitting it is a
+        ``TypeError``, and a non-mapping is rejected the same way. A direct
+        ``start()`` / pre-v16 history has no attribution — that path passes
+        ``turn_author(...)``'s explicit ``{"kind": "unknown"}`` mapping instead
+        of silently relying on a missing argument. ``unknown`` stays non-guest
+        at the gate (the pre-T1028 behaviour), but the caller has to say so.
         """
+        if not isinstance(author, Mapping):
+            raise TypeError(
+                "PermissionManager.request() requires author=<identity mapping>; "
+                "pass {'kind': 'unknown'} when no initiator is recorded"
+            )
         if not self.needs_approval(tool):
             return PermissionOutcome(request_id=None, decision="allow", by="policy", auto=True)
 
@@ -569,9 +611,16 @@ class PermissionManager:
                         # It is no longer a timeout: the stored row answered.
                         timed_out = False
                         decision, by = stored_decision, stored_by
-                        # The granted scope lives in the winner's memory table and
-                        # is not a column; claiming one here would be a guess.
-                        scope = None
+                        # T936: the row has no `scope` column (only decision/by
+                        # and metadata); a standing grant lives in this manager's
+                        # in-memory scope tables. Adopt the grant that actually
+                        # covers this request (the REST winner stored it before
+                        # waking us) instead of blindly clearing the scope; an
+                        # `allow` with no standing grant is an honest `once`.
+                        if decision == "allow":
+                            scope = self.match_scope(session, tool, turn) or DEFAULT_SCOPE
+                        else:
+                            scope = None
                     # Silent either way: the winner announced this row (T927).
                 elif settled.may_announce:
                     announce = True
@@ -618,7 +667,7 @@ class PermissionManager:
             async with self._lock:
                 self._pending.pop(request_id, None)
 
-    def resolve(
+    async def resolve(
         self,
         request_id: str,
         decision: str,
@@ -627,6 +676,15 @@ class PermissionManager:
         tool: str | None = None,
     ) -> PermissionOutcome | None:
         """Wake the waiter for ``request_id`` and remember the grant. Idempotent.
+
+        **Caller must close the row first (T923).** When a ledger read-back is
+        wired (``get_permission``), ``resolve`` verifies the row is no longer
+        ``pending`` and raises :class:`~nini_core.errors.ResolveWithoutWrite`
+        otherwise. The REST/CLI route and the timeout path both perform the
+        conditional store write first; a caller that skips it must not be able
+        to wake a tool (or let a resolution be announced) for a row the ledger
+        never closed. Managers without a ledger (tests/embedders) keep the
+        in-memory behaviour.
 
         **Wake only — this method never publishes** (T927). The
         ``permission.resolved`` event belongs to whoever closed the row in the
@@ -652,9 +710,11 @@ class PermissionManager:
           quietly whitelist ``bash``.
 
         Returns what the waiter was woken with, or ``None`` when nothing was
-        woken (unknown/gone id, an already ended waiter, an invalid ``by`` or
-        ``scope``). ``None`` is not "the row stayed pending": the caller has
-        already written the row, and is still the one that announces it.
+        woken (unknown/gone id, an already decided waiter, an invalid ``by`` or
+        ``scope``). T936: a waiter whose future was cancelled by its own 120 s
+        deadline in the same tick this route won the store write is still
+        represented by its pending entry — the grant is stored and returned so
+        the writer can echo the real scope even though nobody is left to wake.
         """
         try:
             normalized = normalize_decision(decision)
@@ -670,8 +730,16 @@ class PermissionManager:
             log.warning("ignoring invalid scope %r for %s (using once)", scope, request_id)
             normalized_scope = DEFAULT_SCOPE
         pending = self._pending.get(request_id)
-        if pending is None or pending.future.done():
+        if pending is None:
             return None
+        if pending.future.done() and not pending.future.cancelled():
+            return None
+        if self.get_permission is not None:
+            row = await self.get_permission(request_id)
+            if row is None or row.get("status") == "pending":
+                raise ResolveWithoutWrite(
+                    f"permission {request_id} must be closed in the ledger before resolve()"
+                )
         if normalized == "allow" and normalized_scope != DEFAULT_SCOPE:
             granted_tool = pending.tool
             if tool is not None and tool != pending.tool:
@@ -694,7 +762,8 @@ class PermissionManager:
                 # Nothing was stored (turn already gone) — the event must say
                 # `once`, so the UI never claims a rule that does not exist.
                 normalized_scope = DEFAULT_SCOPE
-        pending.future.set_result((normalized, by, normalized_scope))
+        if not pending.future.done():
+            pending.future.set_result((normalized, by, normalized_scope))
         return PermissionOutcome(
             request_id=request_id,
             decision=normalized,

@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 from core_helpers import event_data, event_type, wait_until
 from nini_core import EchoProvider, SqliteRuntime, call, text_turn, tool_turn
+from nini_core.errors import ResolveWithoutWrite
 from nini_core.permission import DEFAULT_AUTO_ALLOW, PermissionManager
 from nini_core.question import (
     QuestionManager,
@@ -128,7 +129,7 @@ async def test_single_and_multiple_answers_reach_the_model():
     request_id = manager.pending_ids[0]
 
     # Single-select = one label; multi-select = several labels in one list.
-    assert manager.resolve(request_id, [["src/b.py"], ["pytest", "ruff"]], by="web") is True
+    assert await manager.resolve(request_id, [["src/b.py"], ["pytest", "ruff"]], by="web") is True
     outcome = await asyncio.wait_for(task, timeout=5)
 
     assert outcome.reason is None
@@ -155,7 +156,7 @@ async def test_typed_text_is_an_extra_entry_not_an_other_option():
     task = asyncio.create_task(manager.request(session="ses_1", questions=QUESTIONS))
     await wait_until(lambda: manager.pending_count == 1)
     request_id = manager.pending_ids[0]
-    assert manager.resolve(request_id, [["src/a.py", "actually use src/c.py"]]) is True
+    assert await manager.resolve(request_id, [["src/a.py", "actually use src/c.py"]]) is True
     outcome = await asyncio.wait_for(task, timeout=5)
     # The hand-typed reply travels verbatim next to the label (contract §2).
     assert outcome.answers == [["src/a.py", "actually use src/c.py"]]
@@ -204,7 +205,7 @@ async def test_only_no_channel_reason_reaches_the_model_text(tmp_path):
         task = asyncio.create_task(tool.run({"questions": QUESTIONS}, _ctx(tmp_path, manager)))
         await wait_until(lambda: manager.pending_count == 1)
         request_id = manager.pending_ids[0]
-        assert manager.resolve(request_id, answers, by=by, reason=reason) is True
+        assert await manager.resolve(request_id, answers, by=by, reason=reason) is True
         return await asyncio.wait_for(task, timeout=5)
 
     declined = await ask_then_resolve(answers=[[]], by="web")
@@ -459,3 +460,27 @@ async def test_answers_survive_validation_shapes():
     with pytest.raises(QuestionValidationError):
         normalize_answers([["a"], "b"], prompts)
     assert unanswered_answers(prompts) == [[], []]
+
+
+async def test_question_resolve_before_the_row_is_closed_raises_a_named_error():
+    """T923: the card manager rejects resolve() while the ledger says pending."""
+    published: list[dict] = []
+
+    async def publish(kind, session, data):
+        published.append(data)
+        return 0
+
+    async def get_question(question_id):
+        return {"id": question_id, "status": "pending"}
+
+    manager = QuestionManager(publish=publish, get_question=get_question, timeout=5.0)
+    task = asyncio.create_task(manager.request(session="ses_1", questions=QUESTIONS))
+    await wait_until(lambda: manager.pending_count == 1)
+    with pytest.raises(ResolveWithoutWrite):
+        await manager.resolve(manager.pending_ids[0], [["src/a.py"]], by="web")
+    # Only the opening `question.requested`; no resolution was announced.
+    assert len(published) == 1 and "request" in published[0]
+    assert manager.pending_count == 1
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task

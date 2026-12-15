@@ -187,7 +187,9 @@ async def test_stop_clears_the_bypass_and_bash_needs_approval_again(tmp_path):
         assert runtime.permissions.in_bypass(session_id) is False
         assert runtime.permissions.needs_approval("bash", session_id) is True
         # A plain request now opens a dialog (and times out: nobody is attached).
-        outcome = await runtime.permissions.request(session=session_id, tool="bash", title="bash")
+        outcome = await runtime.permissions.request(
+            session=session_id, tool="bash", title="bash", author={"kind": "host"}
+        )
         assert outcome.allowed is False and outcome.reason == "timeout"
         assert "permission.requested" in types(await runtime.replay(0))
         status = await runtime.loop_status(session_id)
@@ -451,7 +453,9 @@ async def test_the_bypass_covers_a_registered_child_but_is_not_a_scope_grant():
     manager.begin_bypass("ses_root")
     try:
         assert manager.in_bypass("ses_child") is True
-        outcome = await manager.request(session="ses_child", tool="bash", title="bash")
+        outcome = await manager.request(
+            session="ses_child", tool="bash", title="bash", author={"kind": "host"}
+        )
         assert outcome.allowed is True
         assert outcome.by == "policy" and outcome.scope == "loop"
         # Neither session nor turn rules were written by the bypass.

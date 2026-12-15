@@ -69,6 +69,7 @@ from typing import Any
 from ._compat import build_question_request, new_id, now
 from ._settle import Settled, WriteVerdict, settle_conditionally
 from .authors import author_fields
+from .errors import ResolveWithoutWrite
 
 log = logging.getLogger("nini_core.question")
 
@@ -497,7 +498,7 @@ class QuestionManager:
                 self._pending.pop(request_id, None)
 
     # -- resolve -----------------------------------------------------------
-    def resolve(
+    async def resolve(
         self,
         request_id: str,
         answers: Any,
@@ -506,6 +507,14 @@ class QuestionManager:
         reason: str | None = None,
     ) -> bool:
         """Wake the waiter for *request_id*; first submission wins, idempotent.
+
+        **Caller must close the row first (T923).** When a ledger read-back is
+        wired (``get_question``), ``resolve`` verifies the card is no longer
+        ``pending`` and raises :class:`~nini_core.errors.ResolveWithoutWrite`
+        otherwise — the runtime's ``resolve_question`` writes the conditional
+        row first and only then wakes; a caller skipping the write would strand
+        the ledger at ``pending`` while the tool ran on. In-memory managers
+        with no ledger keep allowing it.
 
         Returns whether this call delivered the answer. ``by`` must be a
         connected client (``cli|web|mobile``); ``system`` is reserved for the
@@ -522,6 +531,12 @@ class QuestionManager:
         pending = self._pending.get(request_id)
         if pending is None or pending.future.done():
             return False
+        if self.get_question is not None:
+            row = await self.get_question(request_id)
+            if row is None or row.get("status") == "pending":
+                raise ResolveWithoutWrite(
+                    f"question {request_id} must be closed in the ledger before resolve()"
+                )
         try:
             normalized = normalize_answers(answers, pending.questions)
         except QuestionValidationError:

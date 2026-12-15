@@ -40,7 +40,7 @@ async def _open_request(manager: PermissionManager, **kwargs) -> None:
     )
     await wait_until(lambda: manager.pending_count == 1)
     row = manager.pending_ids[0]
-    manager.resolve(row, "allow", by="web")
+    await manager.resolve(row, "allow", by="web")
     await asyncio.wait_for(task, timeout=10.0)
 
 
@@ -73,7 +73,9 @@ async def test_a_host_and_an_unattributed_turn_are_not_guests(tmp_path):
     manager = PermissionManager(persist_created=store.insert_permission)
 
     await _open_request(manager, author={"kind": "host"})
-    await _open_request(manager)  # no author at all (a direct `start()`)
+    # T1111: a direct `start()` / pre-v14 attribution is the explicit `unknown`
+    # mapping (`turn_author(None)`), never an omitted argument.
+    await _open_request(manager, author={"kind": "unknown"})
 
     rows = await store.list_permissions()
     assert [row["author"] for row in rows] == [{"kind": "host"}, {"kind": "unknown"}]
@@ -112,3 +114,42 @@ async def test_turn_author_is_the_opener_or_a_guest_steer():
     # Nobody recorded: the pre-T1028 answer, never an invented guest.
     assert turn_author(None) == {"kind": "unknown"}
     assert turn_author({}) == {"kind": "unknown"}
+
+
+# ------------------------------------------------------------------- T1111
+# `author` is required keyword-only: omitting it used to fail open through
+# `unknown -> non-guest` while every existing test stayed green.
+async def test_request_without_author_is_a_type_error_not_a_fail_open():
+    manager = PermissionManager(timeout=0.05)
+    with pytest.raises(TypeError, match="author"):
+        await manager.request(session="ses_1", tool="write", title="w")
+    with pytest.raises(TypeError, match="author"):
+        await manager.request(session="ses_1", tool="write", title="w", author=None)
+
+
+async def test_every_core_call_site_uses_the_author_keyword():
+    """T1111 option C: no production call may omit `author=` (or use **kwargs)."""
+    import ast
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1] / "nini_core"
+    offenders: list[str] = []
+    found = 0
+    for path in sorted(root.rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+                continue
+            if node.func.attr != "request":
+                continue
+            target = ast.unparse(node.func.value)
+            if "permission" not in target.lower():
+                continue
+            found += 1
+            keywords = [kw for kw in node.keywords]
+            names = {kw.arg for kw in keywords if kw.arg is not None}
+            star = any(kw.arg is None for kw in keywords)
+            if "author" not in names or star:
+                offenders.append(f"{path.relative_to(root)}:{node.lineno}")
+    assert found >= 3, f"expected the PermissionManager call sites, found {found}"
+    assert offenders == [], f"PermissionManager.request() call sites missing author=: {offenders}"

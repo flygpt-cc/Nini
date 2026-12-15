@@ -107,8 +107,9 @@ BUSY_WRITE_TOTALS: dict[str, int] = {
 # produced the row is persisted beside it instead of being reverse-looked-up
 # from the 24 h `prompt_keys` ledger, so it survives expiry/restart. Backfilled
 # from the ledger on migration.
-# Migrations are additive only: an existing v1..v14 database opens, gains the
-# new tables and is stamped v15 without touching a single row (see `_migrate`).
+# Migrations are additive only: an existing older database opens, gains the
+# new tables/columns and is stamped with the current ``SCHEMA_VERSION`` (below)
+# without touching a single row (see `_migrate`).
 SCHEMA_VERSION = 19
 
 #: Provenance recorded in ``sessions``/``messages``/``parts``. Local rows keep
@@ -2275,6 +2276,11 @@ class Store(Protocol):
     async def list_parts_for_session(self, session_id: str) -> list[dict[str, Any]]: ...
 
     async def list_parts_for_messages(self, message_ids: Sequence[str]) -> list[dict[str, Any]]: ...
+
+    # T951: every tool part a dead process left `status:"pending"` (restart
+    # reconciliation). Returns the full part rows so the runtime can rewrite
+    # the state with the same `reason="restart"` the permission sweep uses.
+    async def list_pending_tool_parts(self) -> list[dict[str, Any]]: ...
 
     # events
     async def append_event(
@@ -4807,6 +4813,18 @@ class SqliteStore:
         )
         return [self._part_row(r) for r in await cursor.fetchall()]
 
+    async def list_pending_tool_parts(self) -> list[dict[str, Any]]:
+        """T951: tool parts still ``pending`` across the whole database."""
+        cursor = await self.db.execute(
+            "SELECT * FROM parts WHERE type='tool' AND data LIKE '%\"pending\"%'"
+        )
+        rows = [self._part_row(r) for r in await cursor.fetchall()]
+        return [
+            part
+            for part in rows
+            if isinstance(part.get("state"), dict) and part["state"].get("status") == "pending"
+        ]
+
     async def list_parts_for_messages(self, message_ids: Sequence[str]) -> list[dict[str, Any]]:
         """Parts of exactly the given messages, in the same total order as
         :meth:`list_parts_for_session` (``message_id, idx, rowid``).
@@ -6578,6 +6596,16 @@ class MemoryStore:
             dict(self.parts[pid])
             for pid in self._part_order
             if self.parts[pid].get("session") == session_id
+        ]
+
+    async def list_pending_tool_parts(self) -> list[dict[str, Any]]:
+        rows = [dict(self.parts[pid]) for pid in self._part_order]
+        return [
+            row
+            for row in rows
+            if row.get("type") == "tool"
+            and isinstance(row.get("state"), dict)
+            and row["state"].get("status") == "pending"
         ]
 
     async def list_parts_for_messages(self, message_ids: Sequence[str]) -> list[dict[str, Any]]:

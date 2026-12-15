@@ -34,9 +34,12 @@ import asyncio
 import pytest
 from core_helpers import wait_until
 from nini_core import EchoProvider, SqliteRuntime, text_turn
+from nini_core.errors import ResolveWithoutWrite
 from nini_core.permission import PermissionManager, PermissionOutcome
 
 pytestmark = pytest.mark.asyncio
+
+AUTHOR = {"kind": "host"}
 
 
 class _Busy(Exception):
@@ -65,9 +68,11 @@ def _manager(*, persist, row):
 
 
 async def _ask_and_answer(manager, decision: str = "allow", by: str = "cli") -> asyncio.Task:
-    task = asyncio.create_task(manager.request(session="ses_t920", tool="bash", title="bash: ls"))
+    task = asyncio.create_task(
+        manager.request(session="ses_t920", tool="bash", title="bash: ls", author=AUTHOR)
+    )
     await wait_until(lambda: manager.pending_count == 1)
-    assert manager.resolve(manager.pending_ids[0], decision, by=by) is not None
+    assert await manager.resolve(manager.pending_ids[0], decision, by=by) is not None
     return task
 
 
@@ -80,7 +85,13 @@ async def test_a_failed_decision_write_announces_no_resolution_at_all():
         raise _Busy("database is locked")
 
     manager, published = _manager(persist=persist, row={"status": "pending"})
-    task = await _ask_and_answer(manager)
+    # T923: resolve() now refuses an unwritten row, so drive the waiter's own
+    # timeout path (the production way a failed decision write leaves the row
+    # pending and raises to the caller).
+    manager.timeout = 0.05
+    task = asyncio.create_task(
+        manager.request(session="ses_t920", tool="bash", title="bash: ls", author=AUTHOR)
+    )
 
     with pytest.raises(_Busy):
         await asyncio.wait_for(task, timeout=5)
@@ -169,12 +180,12 @@ async def test_a_failed_write_then_the_abort_sweep_never_inverts_the_decision(tm
             raise _Busy("database is locked")
 
         permissions.persist_resolved = busy
+        permissions.timeout = 0.05
         task = asyncio.create_task(
-            permissions.request(session=session.id, tool="bash", title="bash: ls")
+            permissions.request(session=session.id, tool="bash", title="bash: ls", author=AUTHOR)
         )
         await wait_until(lambda: permissions.pending_count == 1)
         request_id = permissions.pending_ids[0]
-        permissions.resolve(request_id, "allow", by="cli")
 
         with pytest.raises(_Busy):
             await asyncio.wait_for(task, timeout=5)
@@ -221,7 +232,39 @@ async def test_a_lost_same_direction_deny_adds_no_second_event():
         timeout=0.05,
     )
     outcome = await asyncio.wait_for(
-        manager.request(session="ses_t924", tool="bash", title="bash: ls"), timeout=5
+        manager.request(session="ses_t924", tool="bash", title="bash: ls", author=AUTHOR),
+        timeout=5,
     )
     assert [kind for kind, _ in published] == ["permission.requested"]
     assert (outcome.decision, outcome.by) == ("deny", "system")
+
+
+async def test_resolve_before_the_row_is_closed_raises_a_named_error():
+    """T923: the manager rejects a caller that skips the conditional write.
+
+    The ledger still says ``pending``, so waking the waiter would let a tool run
+    on an approval no row records. The guard reads the row back and raises
+    :class:`ResolveWithoutWrite` instead of silently resolving (and the waiter
+    stays parked, no resolution event is published).
+    """
+    published: list[tuple[str, dict]] = []
+
+    async def publish(kind, session, data):
+        published.append((kind, data))
+        return 0
+
+    async def get_permission(permission_id):
+        return {"id": permission_id, "status": "pending"}
+
+    manager = PermissionManager(publish=publish, get_permission=get_permission, timeout=5.0)
+    task = asyncio.create_task(
+        manager.request(session="ses_t923", tool="bash", title="bash: ls", author=AUTHOR)
+    )
+    await wait_until(lambda: manager.pending_count == 1)
+    with pytest.raises(ResolveWithoutWrite):
+        await manager.resolve(manager.pending_ids[0], "allow", by="web")
+    assert [kind for kind, _ in published] == ["permission.requested"]
+    assert manager.pending_count == 1
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task

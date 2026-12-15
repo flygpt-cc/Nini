@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+from pathlib import Path
 
 import pytest
 from nini_core.store import MIGRATIONS, SCHEMA_VERSION, MemoryStore, SqliteStore
@@ -294,3 +295,19 @@ async def test_a_pre_v8_database_gains_the_agent_column_in_place(tmp_path):
     await store.update_session("ses_old", agent="doubao")
     assert (await store.get_session("ses_old"))["agent"] == "doubao"
     await store.close()
+
+
+async def test_store_migration_comment_pins_the_schema_version_by_reference_not_a_number() -> None:
+    """T1139: the migration-contract comment must not hard-code a stale v<N>."""
+    import re
+
+    from nini_core import store
+
+    source = Path(store.__file__).read_text(encoding="utf-8")
+    marker = "Migrations are additive only:"
+    start = source.index(marker)
+    end = source.index("SCHEMA_VERSION =", start)
+    block = source[start:end]
+    assert "SCHEMA_VERSION" in block
+    assert not re.search(r"stamped v\d+", block)
+    assert store.SCHEMA_VERSION >= 19

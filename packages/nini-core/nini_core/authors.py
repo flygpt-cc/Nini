@@ -70,6 +70,20 @@ def _text(value: Any) -> str | None:
     return text or None
 
 
+def _guest_fields(author: Any) -> dict[str, Any] | None:
+    """One guest mapping → the stored columns (no nested ``authors``)."""
+    if not isinstance(author, Mapping):
+        return None
+    kind = str(author.get("kind") or "").strip().lower()
+    if kind != GUEST:
+        return None
+    return {
+        "kind": GUEST,
+        "pairing_id": _text(author.get("id") or author.get("pairing_id")),
+        "label": _text(author.get("label")),
+    }
+
+
 def author_fields(author: Any) -> dict[str, Any] | None:
     """Request-scoped author → the columns of one `message_authors` row.
 
@@ -77,6 +91,13 @@ def author_fields(author: Any) -> dict[str, Any] | None:
     "label": …}``). Returns ``None`` — "write nothing" — for anything that is
     not a host/guest identity, so an adapter that forwards an empty dict cannot
     turn an unattributed message into a mislabelled one.
+
+    T1137: when a turn was steered by more than one visitor, ``turn_author``
+    returns the last visitor as the primary identity **plus an ordered
+    ``authors`` list** of every steering visitor. The list is persisted beside
+    the primary columns so a later reader can judge membership instead of only
+    the last steer. A single visitor keeps the exact old row shape — no
+    ``authors`` key — so every pre-T1137 reader sees byte-identical data.
     """
     if not isinstance(author, Mapping):
         return None
@@ -86,11 +107,25 @@ def author_fields(author: Any) -> dict[str, Any] | None:
     if kind == HOST:
         # The host has no id and no label: `host` *is* the identity.
         return {"kind": HOST, "pairing_id": None, "label": None}
-    return {
-        "kind": GUEST,
-        "pairing_id": _text(author.get("id") or author.get("pairing_id")),
-        "label": _text(author.get("label")),
-    }
+    fields = _guest_fields(author)
+    assert fields is not None
+    extra = author.get("authors")
+    if isinstance(extra, (list, tuple)):
+        ordered: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for item in extra:
+            entry = _guest_fields(item)
+            if entry is None:
+                continue
+            key = str(entry.get("pairing_id") or "")
+            if key and key in seen:
+                continue
+            if key:
+                seen.add(key)
+            ordered.append(entry)
+        if len(ordered) > 1:
+            fields["authors"] = ordered
+    return fields
 
 
 def author_view(row: Mapping[str, Any] | None) -> dict[str, Any]:
@@ -113,7 +148,66 @@ def author_view(row: Mapping[str, Any] | None) -> dict[str, Any]:
             view["id"] = pairing_id
         if label:
             view["label"] = label
+        extra = row.get("authors")
+        if isinstance(extra, list):
+            ordered: list[dict[str, Any]] = []
+            for item in extra:
+                if not isinstance(item, Mapping):
+                    continue
+                item_kind = str(item.get("actor_kind") or item.get("kind") or "").strip().lower()
+                if item_kind != GUEST:
+                    continue
+                item_view: dict[str, Any] = {"kind": GUEST}
+                item_id = _text(item.get("pairing_id") or item.get("id"))
+                item_label = _text(item.get("label"))
+                if item_id:
+                    item_view["id"] = item_id
+                if item_label:
+                    item_view["label"] = item_label
+                ordered.append(item_view)
+            if len(ordered) > 1:
+                view["authors"] = ordered
     return view
+
+
+def author_ids(author: Any) -> list[str]:
+    """Ordered guest pairing ids named by an identity (T1137, set semantics).
+
+    A single-visitor identity keeps ``id`` and returns ``[id]``; a multi-steer
+    identity carries ``authors`` (ordered, each with its own ``id``) and returns
+    every guest id in steer order, with the primary ``id`` included when it is
+    not already in the list. Non-guest/unknown identities return ``[]``.
+    """
+    if not isinstance(author, Mapping):
+        return []
+    kind = str(author.get("kind") or author.get("actor_kind") or "").strip().lower()
+    if kind != GUEST:
+        return []
+    ids: list[str] = []
+
+    def add(value: Any) -> None:
+        text = _text(value)
+        if text and text not in ids:
+            ids.append(text)
+
+    extra = author.get("authors")
+    if isinstance(extra, (list, tuple)):
+        for item in extra:
+            if not isinstance(item, Mapping):
+                continue
+            item_kind = str(item.get("kind") or item.get("actor_kind") or "").strip().lower()
+            if item_kind != GUEST:
+                continue
+            add(item.get("id") or item.get("pairing_id"))
+    add(author.get("id") or author.get("pairing_id"))
+    return ids
+
+
+def author_matches(author: Any, identity: str | None) -> bool:
+    """Whether *identity* is one of the guest initiators named by *author*."""
+    if not identity:
+        return False
+    return str(identity) in author_ids(author)
 
 
 __all__ = [
@@ -123,5 +217,7 @@ __all__ = [
     "KINDS",
     "UNKNOWN",
     "author_fields",
+    "author_ids",
+    "author_matches",
     "author_view",
 ]
