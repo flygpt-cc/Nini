@@ -112,6 +112,14 @@ async def host_rpc(app: Any, method: str, path: str, body: Any = None) -> dict[s
     return await handle_rpc(app, frame)
 
 
+def _written_router_core(target: Path) -> bool:
+    """True only once the full written content is on disk (T1183)."""
+    try:
+        return target.read_text(encoding="utf-8") == "router-core"
+    except FileNotFoundError:
+        return False
+
+
 async def wait_for_pending(core: Any, session_id: str, timeout: float = 10.0) -> dict[str, Any]:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -173,9 +181,11 @@ def test_router_plus_core_approval_is_host_only_end_to_end(workspace: Path, tmp_
             # Approving the `write` ask lets the tool run, which then asks the
             # second (workspace-external) `external_path` approval; approve every
             # pending host-only row until the file lands.
+            # T1183: wait for the *content*, not exists(): open() creates the
+            # inode before close() fills it (probe: 28/200 empty reads @ 5 ms).
             deadline = time.monotonic() + 10
             approved: list[str] = []
-            while time.monotonic() < deadline and not target.exists():
+            while time.monotonic() < deadline and not _written_router_core(target):
                 rows = await core.pending_permissions(session_id)
                 if not rows:
                     await asyncio.sleep(0.02)
@@ -195,6 +205,7 @@ def test_router_plus_core_approval_is_host_only_end_to_end(workspace: Path, tmp_
                 approved.append(pending_id)
                 await asyncio.sleep(0.05)
             assert request_id in approved, approved
+            assert _written_router_core(target), "the approved write never landed"
             assert target.read_text(encoding="utf-8") == "router-core"
 
     asyncio.run(scenario())

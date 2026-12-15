@@ -371,6 +371,10 @@ test('app config carries the App Store / Play fields the demo relies on', () => 
   assert.match(app.ios.infoPlist.NSLocalNetworkUsageDescription, /局域网/);
   assert.equal('NSBonjourServices' in app.ios.infoPlist, false);
   assert.equal(app.android.package, 'cc.flygpt.nini');
+  // T784: Android versionCode is a committed integer bumped by
+  // scripts/android-build-stamp.sh (independent +1 series); versionName stays
+  // the pinned expo.version 1.0.0 above.
+  assert.ok(Number.isInteger(app.android.versionCode) && app.android.versionCode >= 1);
   assert.ok(app.plugins.includes('./plugins/withNetworkSecurityConfig'));
 });
 

@@ -33,6 +33,7 @@
     },
     "android": {
       "package": "cc.flygpt.nini",
+      "versionCode": 1,
       "softwareKeyboardLayoutMode": "resize",
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",

@@ -26,12 +26,14 @@ pub const SHELL_SCHEME: &str = "nini-shell";
 pub const IDENTITY_LABEL: &str = "identity";
 pub const CONNECTORS_LABEL: &str = "connectors";
 pub const IMPORT_LABEL: &str = "import";
+pub const SCREEN_LABEL: &str = "screen";
 pub const START_LABEL: &str = "start";
 /// One client window is reused; a new remote updates it (`docs/DESKTOP-MODES`).
 pub const CLIENT_LABEL: &str = "client-1";
 const IDENTITY_HTML: &[u8] = include_bytes!("identity_ui.html");
 const CONNECTORS_HTML: &[u8] = include_bytes!("connectors_ui.html");
 const IMPORT_HTML: &[u8] = include_bytes!("import_ui.html");
+const SCREEN_HTML: &[u8] = include_bytes!("screen_ui.html");
 const START_HTML: &[u8] = include_bytes!("start_ui.html");
 
 /// Injected before any page script runs.
@@ -318,6 +320,7 @@ pub fn retitle_all(app: &AppHandle) {
         (IDENTITY_LABEL, "title.identity"),
         (CONNECTORS_LABEL, "title.connectors"),
         (IMPORT_LABEL, "title.import"),
+        (SCREEN_LABEL, "title.screen"),
     ] {
         if let Some(window) = app.get_webview_window(label) {
             eprintln!("[nini-desktop] retitle {label} → {}", tr(lang, key));
@@ -946,7 +949,7 @@ pub fn inject_connection(app: &AppHandle, window: &WebviewWindow) -> Result<(), 
 /// skipped (reloading a client would point it at the local daemon).
 pub fn reconnect_all(app: &AppHandle) {
     for label in app.state::<AppState>().labels_with_mode(WindowMode::Host) {
-        if label == IDENTITY_LABEL || label == CONNECTORS_LABEL || label == IMPORT_LABEL {
+        if label == IDENTITY_LABEL || label == CONNECTORS_LABEL || label == IMPORT_LABEL || label == SCREEN_LABEL {
             continue;
         }
         let Some(window) = app.get_webview_window(&label) else {
@@ -965,6 +968,7 @@ pub fn serve_shell(path: &str) -> tauri::http::Response<Vec<u8>> {
         "" | "/" | "/identity.html" | "/index.html" => IDENTITY_HTML.to_vec(),
         "/connectors.html" | "/connectors" => CONNECTORS_HTML.to_vec(),
         "/import.html" | "/import" => IMPORT_HTML.to_vec(),
+        "/screen.html" | "/screen" => SCREEN_HTML.to_vec(),
         "/start.html" | "/start" => START_HTML.to_vec(),
         other => format!("not found: {other}\n").into_bytes(),
     };
@@ -1041,6 +1045,37 @@ pub fn open_connectors_window(app: &AppHandle) {
         .build();
     if let Err(error) = result {
         crate::tray::notify_error(app, tr(app.state::<AppState>().lang(), "error.openConnectors"), &error.to_string());
+    }
+}
+
+/// Open (or focus) the computer-use screen preview window (T365).
+///
+/// Reads only `~/.nini/computer-use/last.png` via `screen.rs`; the window never
+/// receives a path and the page's 暂停 button stops its polling timer.
+pub fn open_screen_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window(SCREEN_LABEL) {
+        let _ = window.show();
+        let _ = window.set_focus();
+        let _ = window.emit("nini://screen-refresh", Value::Null);
+        return;
+    }
+    let url = format!("{SHELL_SCHEME}://localhost/screen.html");
+    let parsed = match url::Url::parse(&url) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            crate::tray::notify_error(app, tr(app.state::<AppState>().lang(), "error.openScreen"), &error.to_string());
+            return;
+        }
+    };
+    let result = WebviewWindowBuilder::new(app, SCREEN_LABEL, WebviewUrl::CustomProtocol(parsed))
+        .title(tr(app.state::<AppState>().lang(), "title.screen"))
+        .inner_size(980.0, 720.0)
+        .min_inner_size(640.0, 480.0)
+        .center()
+        .theme(Some(tauri::Theme::Dark))
+        .build();
+    if let Err(error) = result {
+        crate::tray::notify_error(app, tr(app.state::<AppState>().lang(), "error.openScreen"), &error.to_string());
     }
 }
 

@@ -232,13 +232,16 @@ uv run python apps/nini-computer-use/scripts/agent_probe.py  # 用 core 的真�
 
 - **已完成**：能力以 MCP server 提供，桌面端连接器市场与 `nini mcp` 读同一份 `~/.nini/mcp.json`，
   因此桌面会话已经能用这批工具（`mcp__computer-use__*`），无需改 service。
-- **未做**：`apps/desktop` 的「屏幕」预览窗口（最近一张截图 + 暂停/继续）。原因：本机当前处于锁屏状态，
-  无法启动 GUI 截图取证，交付无法验收；不写无法验证的代码。计划见下一节。
+- **已完成（T365）**：`apps/desktop` 的「屏幕预览」窗口（托盘 → 屏幕预览…，或
+  `NINI_DESKTOP_OPEN_SCREEN=1`；`NINI_DESKTOP_SNAPSHOT_SCREEN=<png>` 可截图取证）。
+  页面 `src-tauri/src/screen_ui.html` 经 `nini-shell://localhost/screen.html` 加载，
+  只调用两个只读 IPC：`nini_desktop_screen_state`（stat `~/.nini/computer-use/last.png`：
+  exists/bytes/modified_ms）与 `nini_desktop_screen_image`（限 32 MiB、校验 PNG 签名后
+  返回 base64）；不接收路径、不上传、不推流。每秒轮询，**暂停**按钮 `clearInterval`
+  停止轮询、继续恢复；数据源仍是本地 `last.png`（可用 `NINI_CU_DIR` / `NINI_HOME` 覆盖）。
+  静态契约测试：`node apps/desktop/scripts/screen-preview.test.mjs`。
 
 ### 后续（建议的下一步）
 
-1. 桌面端 `src-tauri` 新增 `computer_use.rs`：`WebviewWindow` 内嵌一个只读页面，定时 `stat`
-   `~/.nini/computer-use/last.png` 并显示，带「暂停/继续」开关；数据源仍是本地文件，不做远程推流。
-2. 在 `docs/CLI.md` 的能力矩阵里把 `computer-use` 一行从 `TODO(N24)` 更新为：
-   CLI = `nini mcp tools computer-use` / agent 工具；桌面 = 屏幕预览窗口。该文件由文档任务维护，本次未改。
-3. 补 `docs/assets/computer-use/` 的两张权限页面截图（需有权限的机器）。
+1. 补 `docs/CLI.md` 的能力矩阵里 `computer-use` 一行的桌面态说明（已由本项完成代码侧）。
+2. 补 `docs/assets/computer-use/` 的两张权限页面截图（需有权限的机器）。

@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Nini — 屏幕预览</title>
+    <!--
+      Served by Rust on nini-shell://localhost/screen.html (T365).
+      Data source: ~/.nini/computer-use/last.png written by nini-computer-use.
+      The page only calls nini_desktop_screen_state / nini_desktop_screen_image;
+      it never passes a path and never uploads anything. 暂停 stops polling.
+    -->
+    <style>
+      :root { color-scheme: dark; --bg:#17181b; --panel:#1f2126; --line:#33363d;
+        --text:#e8eaee; --muted:#9aa0aa; --accent:#7aa2f7; --danger:#f7768e; --ok:#9ece6a; }
+      * { box-sizing: border-box; }
+      html, body { height: 100%; margin: 0; }
+      body { background: var(--bg); color: var(--text); display: flex; flex-direction: column;
+        font: 13px/1.5 -apple-system, "SF Pro Text", "Helvetica Neue", "PingFang SC", sans-serif; }
+      header { display: flex; align-items: center; gap: 10px; padding: 10px 14px;
+        border-bottom: 1px solid var(--line); background: var(--panel); }
+      header h1 { font-size: 13px; font-weight: 600; margin: 0; }
+      header .path { flex: 1; color: var(--muted); font-size: 11px;
+        font-family: ui-monospace, Menlo, monospace; overflow: hidden; text-overflow: ellipsis;
+        white-space: nowrap; }
+      #status { color: var(--muted); font-size: 12px; }
+      #status.err { color: var(--danger); }
+      #status.ok { color: var(--ok); }
+      button { background: var(--panel); color: var(--text); border: 1px solid var(--line);
+        border-radius: 6px; padding: 5px 10px; font: inherit; cursor: pointer; }
+      button:hover { border-color: var(--accent); }
+      main { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center;
+        position: relative; background: #0f1013; }
+      #shot { max-width: 100%; max-height: 100%; object-fit: contain; display: none; }
+      #empty { color: var(--muted); text-align: center; padding: 24px; }
+      #meta { position: absolute; left: 10px; bottom: 8px; color: var(--muted); font-size: 11px;
+        background: rgba(0,0,0,.55); padding: 2px 6px; border-radius: 4px; }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1 id="title">屏幕预览</h1>
+      <span class="path" id="path">~/.nini/computer-use/last.png</span>
+      <span id="status">加载中…</span>
+      <button id="pause-btn" type="button">暂停</button>
+      <button id="refresh-btn" type="button">刷新</button>
+    </header>
+    <main>
+      <img id="shot" alt="last computer-use screenshot" />
+      <div id="empty">还没有截图 —— 让 agent 调用一次 computer-use 的 screenshot 工具。</div>
+      <div id="meta"></div>
+    </main>
+    <script>
+      (function () {
+        const invoke =
+          (window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke) ||
+          (window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke);
+        const $ = (id) => document.getElementById(id);
+        const en = String(navigator.language || '').toLowerCase().startsWith('en');
+        const copy = en
+          ? { title: 'Screen preview', pause: 'Pause', resume: 'Resume', refresh: 'Refresh',
+              loading: 'Loading…', empty: 'No screenshot yet — ask the agent to call computer-use screenshot.',
+              missing: 'no screenshot yet', paused: 'Paused' }
+          : { title: '屏幕预览', pause: '暂停', resume: '继续', refresh: '刷新',
+              loading: '加载中…', empty: '还没有截图 —— 让 agent 调用一次 computer-use 的 screenshot 工具。',
+              missing: '还没有截图', paused: '已暂停' };
+        $('title').textContent = copy.title;
+        $('empty').textContent = copy.empty;
+        let paused = false;
+        let timer = null;
+        let lastKey = '';
+        let busy = false;
+
+        async function poll() {
+          if (paused || busy) return;
+          if (!invoke) { $('status').textContent = 'IPC unavailable'; $('status').className = 'err'; return; }
+          busy = true;
+          try {
+            const state = await invoke('nini_desktop_screen_state');
+            $('path').textContent = state.path || '';
+            if (!state.exists) {
+              $('shot').style.display = 'none';
+              $('empty').style.display = 'block';
+              $('meta').textContent = '';
+              $('status').textContent = copy.missing;
+              $('status').className = '';
+              lastKey = '';
+              return;
+            }
+            const key = String(state.modified_ms || '') + ':' + String(state.bytes || '');
+            if (key !== lastKey) {
+              const payload = await invoke('nini_desktop_screen_image');
+              if (payload && payload.base64) {
+                $('shot').src = 'data:' + payload.mime + ';base64,' + payload.base64;
+                $('shot').style.display = 'block';
+                $('empty').style.display = 'none';
+                $('meta').textContent = payload.bytes + ' B · ' +
+                  (payload.modified_ms ? new Date(payload.modified_ms).toLocaleString() : '');
+                lastKey = key;
+                $('status').textContent = 'ok';
+                $('status').className = 'ok';
+              }
+            }
+          } catch (error) {
+            $('status').textContent = String(error && error.message ? error.message : error);
+            $('status').className = 'err';
+          } finally {
+            busy = false;
+          }
+        }
+
+        function schedule() {
+          if (timer) clearInterval(timer);
+          timer = paused ? null : setInterval(poll, 1000);
+        }
+
+        $('pause-btn').addEventListener('click', () => {
+          paused = !paused;
+          $('pause-btn').textContent = paused ? copy.resume : copy.pause;
+          $('status').textContent = paused ? copy.paused : copy.loading;
+          $('status').className = '';
+          schedule();
+          if (!paused) poll();
+        });
+        $('refresh-btn').addEventListener('click', () => { if (!paused) poll(); });
+
+        schedule();
+        poll();
+      })();
+    </script>
+  </body>
+</html>

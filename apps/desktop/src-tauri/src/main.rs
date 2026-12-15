@@ -17,6 +17,7 @@ mod lang;
 mod launch;
 mod notify;
 mod pairings;
+mod screen;
 mod service;
 mod settings;
 mod snapshot;
@@ -100,6 +101,8 @@ fn main() {
             commands::nini_desktop_focus_client,
             commands::nini_desktop_snapshot,
             commands::nini_desktop_read_image,
+            screen::nini_desktop_screen_state,
+            screen::nini_desktop_screen_image,
             commands::nini_desktop_clipboard_image,
             commands::nini_desktop_workspaces,
             commands::nini_desktop_workspace_create,
@@ -395,6 +398,23 @@ fn main() {
                 tauri::async_runtime::spawn(async move {
                     qa_import_scenario(qa_import).await;
                 });
+            }
+
+            // T365 screen preview: `NINI_DESKTOP_OPEN_SCREEN=1` opens the window
+            // at launch (tray clicks are not scriptable), and
+            // `NINI_DESKTOP_SNAPSHOT_SCREEN=<png>` captures it.
+            if std::env::var("NINI_DESKTOP_OPEN_SCREEN")
+                .map(|value| value == "1")
+                .unwrap_or(false)
+            {
+                let screen_handle = handle.clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    windows::open_screen_window(&screen_handle);
+                });
+            }
+            if let Ok(path) = std::env::var("NINI_DESKTOP_SNAPSHOT_SCREEN") {
+                spawn_snapshot(handle.clone(), windows::SCREEN_LABEL, path, 8);
             }
 
             // Event stream → notifications (reconnects every 5 s). A client

@@ -153,7 +153,10 @@ export const escapeRoom: GamePack = {
             ops: [
               { op: 'pop', var: 'bag' },
               { op: 'set', var: 'has_key', value: false },
-              { op: 'narrate', text: '钥匙插进锁孔，转了半圈，锁舌弹开了。钥匙留在了里面。' },
+              {
+                op: 'narrate',
+                text: '你用口袋里的黄铜钥匙打开了门锁——门后就是通往楼下的楼梯。钥匙留在了锁孔里。',
+              },
               { op: 'goto', scene: 'stair' },
             ],
           },
