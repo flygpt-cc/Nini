@@ -26,6 +26,8 @@ export function StoreBusyNotice() {
       </div>
     );
   }
+  // T1147 — the button replays the SDK's own `retry` closure (same request,
+  // same retry policy); it is not a guessed endpoint or a page reload.
   const retry = busy.retry;
   return (
     <div className="store-busy-notice is-failed" role="alert" data-testid="store-busy-failed">
