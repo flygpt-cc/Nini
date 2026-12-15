@@ -171,6 +171,10 @@ def test_ask_host_queues_once_and_a_guest_cannot_settle_it(workspace: Path, tmp_
             refused = await guest_prompt(b, client_a, CH_A, sid)
             assert refused["status"] == 403, refused
             assert refused["body"]["reason"] == "ask", refused
+            # T1029: an `ask` is not a failure — the refusal tells the visitor
+            # the host was asked and to re-run once approved.
+            assert "重新执行" in refused["body"]["message"], refused
+            assert "re-run" in refused["body"]["message_en"], refused
             approval_id = refused["body"]["approval_id"]
             assert isinstance(approval_id, str) and approval_id, refused
 
@@ -345,6 +349,10 @@ def test_host_approval_is_audited_and_lets_exactly_one_retry_through(
             assert payload["by"] == "web", payload
             assert payload["channel"] == CH_A, payload
             assert payload["source"] == "user", payload
+            # T1029: "approved — retry" rides the resolution event too.
+            assert payload["retry"] is True, payload
+            assert "可重试" in payload["message"], payload
+            assert "retry" in payload["message_en"], payload
 
             retried = await guest_prompt(b, client_a, CH_A, sid)
             assert retried["status"] == 200, retried

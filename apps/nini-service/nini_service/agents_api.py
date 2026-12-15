@@ -114,6 +114,10 @@ class AddAgentIn(BaseModel):
     restart: bool = False
     #: Replace an existing block with the same id instead of answering 409.
     force: bool = False
+    #: T1241: pass ``--auto-approve`` to the opencode HTTP adapter so an
+    #: unattended install does not stall on its first ask. Defaults to false
+    #: (T1210's ask-by-default stays the shipped behaviour).
+    auto_approve: bool = False
 
 
 # ------------------------------------------------------------------- capability
@@ -352,6 +356,10 @@ def _build_preset(body: AddAgentIn, settings: Any) -> AgentPreset:
     if preset_id:
         if preset_id not in PRESET_IDS:
             raise _unprocessable(f"preset: 未知预设 {preset_id!r}（可选：{', '.join(PRESET_IDS)}）")
+        if body.auto_approve and preset_id != "opencode":
+            # T1241: only the opencode HTTP adapter defines `--auto-approve`; a
+            # silent no-op on another preset would be worse than a clear 422.
+            raise _unprocessable("auto_approve: only the opencode preset supports --auto-approve")
         try:
             built = (
                 workbuddy_preset(settings.home, cwd=cwd)
@@ -360,6 +368,8 @@ def _build_preset(body: AddAgentIn, settings: Any) -> AgentPreset:
             )
         except AgentConfigError as exc:
             raise _map_config_error(exc) from None
+        if body.auto_approve:
+            built = replace(built, command=[*built.command, "--auto-approve"])
         return replace(
             built,
             handshake_timeout=_timeout_of(
@@ -370,6 +380,8 @@ def _build_preset(body: AddAgentIn, settings: Any) -> AgentPreset:
             ),
         )
 
+    if body.auto_approve:
+        raise _unprocessable("auto_approve: only the opencode preset supports --auto-approve")
     agent_id = _validate_id(body.id or "")
     argv = _parse_command(body.command)
     try:

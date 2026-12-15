@@ -66,9 +66,13 @@ import logging
 from collections.abc import Callable, Mapping
 from typing import Any
 
+from nini_core.authors import author_matches
+
+from nini_service import approvals as approvals_mod
 from nini_service.errors import not_found
 from nini_service.guest_policy import is_guest
 from nini_service.models import ECHO_ENGINE, ECHO_PROJECT_ID
+from nini_service.redaction import sanitize_permission_event
 
 log = logging.getLogger("nini_service.scope")
 
@@ -136,6 +140,20 @@ def _is_echo_row(row: Any) -> bool:
 def _session_id_of(row: Any) -> str | None:
     value = _field(row, "id")
     return value if isinstance(value, str) and value else None
+
+
+def _event_request_id(event: Mapping[str, Any]) -> str | None:
+    """The approval/card id an event names (`data.request.id` or `request_id`)."""
+    data = event.get("data")
+    if not isinstance(data, Mapping):
+        return None
+    request = data.get("request")
+    if isinstance(request, Mapping):
+        rid = request.get("id")
+        if isinstance(rid, str) and rid:
+            return rid
+    rid = data.get("request_id")
+    return rid if isinstance(rid, str) and rid else None
 
 
 class SessionScope:
@@ -239,7 +257,17 @@ class SessionScope:
             # *missing source*, not a missing row: the other source still speaks,
             # and an unanswered question stays hidden (fail closed). `_probe_
             # echo_rows` takes the same line for the file carve-out.
-            log.warning("stored row probe failed", exc_info=True)
+            # T1033: degrade loudly — the structured event is what an operator
+            # (and a test) can join to this request instead of a bare warning.
+            log.warning(
+                "stored row probe failed",
+                exc_info=True,
+                extra={
+                    "event": "scope.stored_row_probe_failed",
+                    "session_id": session_id,
+                    "code_id": self.code_id,
+                },
+            )
             return None
         if isinstance(row, Mapping):
             return dict(row)
@@ -289,10 +317,10 @@ class SessionScope:
         stored = await self._stored_row(session_id)
         if stored is not None and self.may_see_row(stored):
             return True
-        if getattr(self.runtime, "store", None) is not None:
-            # The store *is* this runtime's row: there is no second source, and
-            # the stored answer already speaks for both halves.
-            return False
+        # T1032: always ask the live/overlay row too. A runtime that owns a store
+        # may still carry the T845 adapter-local owner overlay; neither source
+        # speaks for the other, so an early `store is not None => False` turned
+        # an unwritten invariant into a silent 404 for the overlay's owner.
         live = await self._live_row(session_id)
         return live is not None and self.may_see_row(live)
 
@@ -442,6 +470,18 @@ class SessionScope:
                 requester = requested_by.get("id") if isinstance(requested_by, Mapping) else None
                 identity = self.guest_identity()
                 return bool(requester) and bool(identity) and requester == identity
+            # T1143: an ask announced by an adapter (or core) carries no
+            # `host_only` flag on the wire yet. The *service* is the one that can
+            # answer who asked (same `host_only_for_request` the resolve gate
+            # uses), so it derives the flag here and keeps the event away from
+            # every visitor except the initiator(s). A host-only ask whose
+            # initiator cannot be named goes to nobody but the host.
+            request_id = _event_request_id(event)
+            initiated = await approvals_mod.host_only_for_request(self.state, request_id)
+            if initiated is not None:
+                _tool, author = initiated
+                identity = self.guest_identity()
+                return bool(identity) and author_matches(author, identity)
         if type_.startswith("pty."):
             # A PTY frame names a `pty_id`, not a session: it is this
             # connection's own shell or nobody's. Without this a guest granted
@@ -462,7 +502,66 @@ class SessionScope:
             # The row is gone; drop the memo so nothing else rides on a stale
             # "visible" answer for an id that no longer exists.
             self._seen.pop(session, None)
-        return visible
+        if not visible:
+            return False
+        if type_.startswith("question."):
+            # T1136: the echo bucket is shared, but a card is answerable only by
+            # the visitor(s) whose turn asked it (or the host). Sending the card
+            # to every guest produced "you can see it, but clicking answers
+            # 403" — a modal that can only fail. Deliver it only to its authors.
+            return await self._may_receive_question(_event_request_id(event))
+        return True
+
+    async def _may_receive_question(self, request_id: str | None) -> bool:
+        """May this guest be shown / updated about decision card `request_id`?
+
+        Same fact the answer gate reads (`questions.author`), same membership
+        rule (`author_matches`, T1137 multi-steer set). No ledger row / an
+        unattributed card answers `False` (host-only, fail closed).
+        """
+        if not request_id:
+            return False
+        row = await approvals_mod.question_row(self.state, request_id)
+        if not isinstance(row, Mapping):
+            return False
+        return author_matches(row.get("author"), self.guest_identity())
+
+    # ------------------------------------------------------------- wire shaping
+    async def prepare(self, event: Mapping[str, Any]) -> dict[str, Any] | None:
+        """The copy of `event` this connection may receive, or `None` to drop it.
+
+        One shaping point for every connection (`ws._forward`), so `delivers`
+        keeps its boolean answer and the two additive changes live together:
+
+        * **T1143** — a `permission.requested` / `.resolved` that arrived without
+          a `host_only` flag gets one derived by the service (from
+          `host_only_for_request`), so both ends see the same field and the
+          guest filter above can act on it;
+        * **T1144** — a guest-bound approval event is sanitized at the service
+          boundary (host absolute paths → relative/basename, raw tool input /
+          content stripped). The durable event in the bus keeps the host's
+          original; only this connection's copy is redacted.
+        """
+        if self.is_guest and not await self.delivers(event):
+            return None
+        shaped = dict(event)
+        type_ = str(shaped.get("type") or "")
+        if type_ != "permission.requested" and type_ != "permission.resolved":
+            return shaped
+        data = shaped.get("data")
+        if not isinstance(data, Mapping):
+            return shaped
+        data = dict(data)
+        if "host_only" not in data:
+            initiated = await approvals_mod.host_only_for_request(
+                self.state, _event_request_id(shaped)
+            )
+            data["host_only"] = initiated is not None
+        if self.is_guest:
+            workspace = getattr(getattr(self.state, "settings", None), "workspace", None)
+            data = sanitize_permission_event(data, str(workspace) if workspace else None)
+        shaped["data"] = data
+        return shaped
 
 
 def scope_of(request: Any) -> SessionScope:

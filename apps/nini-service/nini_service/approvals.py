@@ -42,6 +42,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
+from nini_core.authors import author_matches
+
 from nini_service import guest_policy as gp
 from nini_service.guest_policy import is_guest
 from nini_service.models import iso
@@ -174,7 +176,17 @@ async def permission_row(state: Any, request_id: str) -> dict[str, Any] | None:
     except Exception:  # noqa: BLE001 - a ledger read must never 500 the gate
         log.exception("could not read permission %s", request_id)
         return None
-    return dict(row) if isinstance(row, Mapping) else None
+    if not isinstance(row, Mapping):
+        return None
+    result = dict(row)
+    if "attributed" not in result and getattr(runtime, "store", None) is not None:
+        # T1121: the service's own core ledger (a runtime that owns a store) is
+        # the daemon's own statement, so its row is attributed implicitly true
+        # — the exact marker `nini_core.runtime.permission_row` should carry
+        # explicitly (recorded as a core gap in the T1255 report). Every other
+        # runtime that omits the key is treated fail-closed (see below).
+        result["attributed"] = True
+    return result
 
 
 def initiated_by_guest(author: Any) -> bool:
@@ -216,7 +228,11 @@ async def host_only_for_request(
     if row is None:
         return None, {}
     tool = str(row.get("tool") or "") or None
-    if not row.get("attributed", True):
+    # T1121: a row that does not positively say "attributed" is fail-closed.
+    # Adapters (`RemoteRuntime.permission_row`) and the in-memory stub state it
+    # explicitly; core's own ledger is marked above (and, once core adds the
+    # explicit key, this default is the only guard anyone needs).
+    if not row.get("attributed", False):
         return tool, {}
     author = row.get("author")
     if not initiated_by_guest(author):
@@ -300,8 +316,11 @@ def may_answer_question(
     author = row.get("author") if isinstance(row, Mapping) else None
     if not initiated_by_guest(author):
         return False
-    named = (author or {}).get("id") if isinstance(author, Mapping) else None
-    return bool(named) and bool(identity) and str(named) == str(identity)
+    # T1137: a turn steered by several visitors carries every steering guest in
+    # `author.authors` (the primary `id` is only the last one). Membership is a
+    # set test — `author_matches` / `author_ids` — so each of them may answer,
+    # not just the last steerer.
+    return author_matches(author, identity)
 
 
 @dataclass
@@ -558,6 +577,9 @@ class HostOnlyApprovals:
         request.by = by
         request.reason = reason
         request.resolved_by_source = source
+        # T1030: `resolved_at` is the **settle** moment (lazy sweep, so possibly
+        # later than the deadline); `expires_at` is the deadline. UI/audit must
+        # display `expires_at` for "expired at" and never read `resolved_at` as one.
         request.resolved_at = self.now()
 
     async def _announce_resolved(self, request: HostOnlyRequest) -> None:
@@ -574,6 +596,14 @@ class HostOnlyApprovals:
             data["reason"] = request.reason
         if request.resolved_by_source is not None:
             data["source"] = request.resolved_by_source
+        if request.decision == "allow":
+            # T1029: an approval releases the *next* attempt (there is no waiter
+            # in this queue for the call that was already refused). Say so on
+            # the event so a client can tell the visitor "approved — re-run it"
+            # instead of leaving them wondering whether the click did anything.
+            data["retry"] = True
+            data["message"] = "已批准，可重试"
+            data["message_en"] = "Approved — retry the action"
         await self._emit("permission.resolved", request.session, data)
         if self._audit is not None:
             self._audit(request, request.decision or "deny", request.by or "system")
@@ -594,6 +624,20 @@ class HostOnlyApprovals:
                 break
             if self._requests[request_id].status == "resolved":
                 self._requests.pop(request_id, None)
+
+
+async def pending_permission_view(state: Any, row: Mapping[str, Any]) -> dict[str, Any]:
+    """One runtime pending approval row, tagged with its service-derived host_only.
+
+    The read route (`GET /api/permissions`, T929) asks the same T1028 judgement
+    the two resolving doors ask — kept here so there is still one implementation
+    of "is this the host's to settle".
+    """
+    request_id = row.get("id")
+    initiated = await host_only_for_request(
+        state, request_id if isinstance(request_id, str) else None
+    )
+    return {**dict(row), "host_only": initiated is not None}
 
 
 async def gate_decision(
@@ -705,6 +749,7 @@ __all__ = [
     "host_only_for_request",
     "initiated_by_guest",
     "may_answer_question",
+    "pending_permission_view",
     "permission_row",
     "question_row",
     "requester_identity",

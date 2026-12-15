@@ -42,8 +42,9 @@ from nini_service.guest_policy import (
     resolve_actor,
 )
 from nini_service.models import envelope, iso, now
+from nini_service.redaction import sanitize_text
 from nini_service.routes import call_prompt, message_author
-from nini_service.rpc import handle_rpc
+from nini_service.rpc import ASK_MESSAGE, ASK_MESSAGE_EN, handle_rpc
 from nini_service.scope import SessionScope
 from nini_service.stream import EventStream
 from nini_service.watcher import stats_of
@@ -239,8 +240,14 @@ async def _forward(
     keeps working).
     """
     async for event in stream.follow(since, replay_limit):
-        if scope is not None and not await scope.delivers(event):
-            continue
+        if scope is not None:
+            # T1136/T1143/T1144: one shaping point — drop what this connection
+            # may not see, add the service-derived `host_only`, and redact the
+            # guest copy of an approval event (the bus keeps the host's copy).
+            shaped = await scope.prepare(event)
+            if shaped is None:
+                continue
+            event = shaped
         await sender.send(event)
 
 
@@ -457,10 +464,13 @@ async def _guest_forbidden(
     frame: dict[str, Any] = {
         "type": "error",
         "code": code,
-        "capability": capability,
+        "capability": sanitize_text(capability) if isinstance(capability, str) else capability,
     }
     if decision == "ask":
+        # T1029: an ask is not a failure — it unlocks the visitor's next try.
         frame["reason"] = "ask"
+        frame["message"] = ASK_MESSAGE
+        frame["message_en"] = ASK_MESSAGE_EN
     if approval_id is not None:
         frame["approval_id"] = approval_id
     await sender.send(frame)
@@ -653,6 +663,8 @@ class PtyBridge:
         }
         if decision == "ask":
             frame["reason"] = "ask"
+            frame["message"] = ASK_MESSAGE
+            frame["message_en"] = ASK_MESSAGE_EN
         if approval_id is not None:
             frame["approval_id"] = approval_id
         if isinstance(handle_id, str):

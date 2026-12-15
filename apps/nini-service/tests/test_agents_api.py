@@ -201,6 +201,64 @@ def test_add_opencode_preset_writes_the_http_command(
     assert "--acp-command" not in block["command"]
 
 
+def test_opencode_preset_auto_approve_is_opt_in_and_only_for_opencode(
+    api, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """T1241: `--auto-approve` can be requested through the service preset API.
+
+    Default stays off (T1210: ask by default). Only the opencode HTTP adapter
+    defines the flag; asking for it on another preset / a custom command is a
+    clear 422 instead of silently dropping it.
+    """
+    client, _, home, _ = api
+    bin_dir = tmp_path / "fakebin"
+    bin_dir.mkdir()
+    for name in ("opencode", "nini-opencode-http", "nini-acp-bridge"):
+        script = bin_dir / name
+        script.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        script.chmod(0o755)
+    real_which = shutil.which
+    monkeypatch.setattr(
+        shutil,
+        "which",
+        lambda name: (
+            str(bin_dir / name)
+            if name in {"opencode", "nini-opencode-http", "nini-acp-bridge"}
+            else real_which(name)
+        ),
+    )
+
+    default = client.post("/api/agents", json={"preset": "opencode"})
+    assert default.status_code == 201, default.text
+    assert "--auto-approve" not in default.json()["agent"]["command"]
+
+    opted = client.post("/api/agents", json={"preset": "opencode", "auto_approve": True})
+    assert opted.status_code == 409, opted.text  # already exists; default is not overwritten
+
+    replaced = client.post(
+        "/api/agents", json={"preset": "opencode", "auto_approve": True, "force": True}
+    )
+    assert replaced.status_code == 201, replaced.text
+    command = replaced.json()["agent"]["command"]
+    assert command[-1] == "--auto-approve", command
+    assert command[1] == "--workspace", command
+    assert "--acp-command" not in command
+    with _config(home).open("rb") as handle:
+        block = {row["id"]: row for row in tomllib.load(handle)["runtime"]["agents"]}["opencode"]
+    assert block["command"][-1] == "--auto-approve", block["command"]
+
+    workbuddy = client.post("/api/agents", json={"preset": "workbuddy", "auto_approve": True})
+    assert workbuddy.status_code == 422, workbuddy.text
+    assert "auto_approve" in workbuddy.json()["message"], workbuddy.json()
+
+    custom = client.post(
+        "/api/agents",
+        json={"id": "custom1", "command": "x --acp", "auto_approve": True},
+    )
+    assert custom.status_code == 422, custom.text
+    assert "auto_approve" in custom.json()["message"], custom.json()
+
+
 def test_duplicate_add_is_409_and_force_replaces_while_keeping_comments(api) -> None:
     client, _, home, _ = api
     config = _config(home)
