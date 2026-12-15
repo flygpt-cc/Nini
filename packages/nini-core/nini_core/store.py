@@ -519,14 +519,19 @@ _DDL_V19: list[str] = [
     # reverse-looking-up from it made old messages lose `client_request_id`.
     # Nullable: unkeyed/assistant/imported rows keep NULL, exactly absent on wire.
     "ALTER TABLE messages ADD COLUMN client_request_id TEXT",
-    # Backfill existing rows from the ledger (at most one live key per message:
-    # an abandoned claim is released, so ORDER BY created_at LIMIT 1 is the one).
+]
+
+#: T1233 v19 backfill, kept out of `_DDL_V19` because it reads `prompt_keys`:
+#: a synthetic pre-v2 fixture (v9/v3 databases built from `MIGRATIONS[1]`)
+#: never created that table, and SQLite rejects the statement at prepare time
+#: even when `messages` is empty. Callers run it only when the ledger exists.
+BACKFILL_V19_SQL = (
     "UPDATE messages SET client_request_id ="
     " (SELECT key FROM prompt_keys WHERE prompt_keys.message_id = messages.id"
     "  ORDER BY created_at LIMIT 1)"
     " WHERE client_request_id IS NULL"
-    " AND EXISTS (SELECT 1 FROM prompt_keys WHERE prompt_keys.message_id = messages.id)",
-]
+    " AND EXISTS (SELECT 1 FROM prompt_keys WHERE prompt_keys.message_id = messages.id)"
+)
 
 _DDL_V17: list[str] = [
     # T1124 — the same fact on the decision card. `questions` records what the
@@ -2583,6 +2588,8 @@ class SqliteStore:
                     continue
                 for statement in self._statements_for(version, await self._migration_columns()):
                     await self.db.execute(statement)
+                if version == 19:
+                    await self._backfill_v19_client_request_id()
                 await self.db.execute(f"PRAGMA user_version={version}")
                 await self.db.execute("COMMIT")
             except BaseException:
@@ -2590,6 +2597,21 @@ class SqliteStore:
                 raise
             current = version
         await self._ensure_required_indexes()
+
+    async def _backfill_v19_client_request_id(self) -> None:
+        """Backfill `messages.client_request_id` when the `prompt_keys` table exists.
+
+        T1233: at most one live key per message (abandoned claims are released,
+        so `ORDER BY created_at LIMIT 1` is the one), and only for legacy rows
+        with no key yet. Skipped for synthetic old fixtures that never created
+        the v2 ledger table (see :data:`BACKFILL_V19_SQL`).
+        """
+        cursor = await self.db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='prompt_keys'"
+        )
+        if await cursor.fetchone() is None:
+            return
+        await self.db.execute(BACKFILL_V19_SQL)
 
     async def _ensure_required_indexes(self) -> None:
         """Create any :data:`_REQUIRED_INDEXES` entry missing from its table.
