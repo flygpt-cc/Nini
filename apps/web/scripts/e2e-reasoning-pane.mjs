@@ -304,7 +304,9 @@ try {
   await page.evaluate(`window.location.assign(${JSON.stringify(`${webBase}/`)}); true`);
   await page.waitFor(`location.pathname === '/'`, 10000);
 
-  const runner = createRunner();
+  /** T1181: assertions this script prints on a clean pass; summary() fails on drift. */
+  const EXPECTED_CHECKS = 29;
+  const runner = createRunner().expect(EXPECTED_CHECKS);
   const must = async (label, expression, timeout = 15000) => {
     const ok = await page.waitFor(expression, timeout);
     runner.check(label, Boolean(ok), ok ? undefined : 'timeout');

@@ -53,7 +53,9 @@ const OUT = screenshots(WEB_DIR);
 const RUNNING_SESSION = 'ses_demo_fanout';
 const ERROR_SESSION = 'ses_demo_auth';
 
-const runner = createRunner();
+/** T1181: assertions this script prints on a clean pass; summary() fails on drift. */
+const EXPECTED_CHECKS = 10;
+const runner = createRunner().expect(EXPECTED_CHECKS);
 
 /** Resolved token colours, so the assertions never hard-code a hex. */
 const TOKEN_PROBE = `(() => {

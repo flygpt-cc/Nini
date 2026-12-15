@@ -342,6 +342,48 @@ test('next chapter is content-first: a failed chapter with text is skipped, an e
   );
 });
 
+test('T912 — whitespace-only chapter: web byte listing and package text trim are a pinned, known difference', () => {
+  // `files/tree` only gives bytes; the package judge takes text and trims it.
+  // A 2-byte `\n\n` chapter therefore has two answers — pinned here so nobody
+  // assumes the two ends agree. (Package-side comment: `chapterIsWritten` in
+  // packages/nini-creative/src/pipeline.ts.)
+  const whitespace = '\n\n';
+  assert.equal(whitespace.length, 2);
+  assert.equal(creative.chapterHasContent(whitespace), false, 'text path: whitespace is empty');
+  assert.equal(
+    creative.chapterIsWritten({ status: 'failed' }, whitespace),
+    false,
+    'package text path: failed + whitespace is unwritten',
+  );
+  assert.equal(
+    creative.chapterIsWritten({ status: 'failed' }, 2),
+    true,
+    'web byte path: 2 bytes > 0 counts as written (the known difference)',
+  );
+
+  const chapters = [
+    { index: 1, file: 'chapters/ch-01.md', status: 'failed' },
+    { index: 2, file: 'chapters/ch-02.md', status: 'planned' },
+  ];
+  const detail = {
+    chapterFiles: [
+      { name: 'ch-01.md', size: 2 },
+      { name: 'ch-02.md', size: 0 },
+    ],
+  };
+  assert.equal(loadLib.chapterBytesOf(detail, chapters[0]), 2);
+  assert.equal(
+    works.nextChapterOf(chapters, (chapter) => loadLib.chapterBytesOf(detail, chapter)),
+    2,
+    'web listing path skips the whitespace-only chapter (will be re-checked/re-written by the package)',
+  );
+  assert.equal(
+    works.nextChapterOf(chapters, (chapter) => (chapter.index === 1 ? whitespace : '')),
+    1,
+    'package text path picks chapter 1 to rewrite',
+  );
+});
+
 test('the pre-flight estimate is a token range with no invented precision or money', () => {
   const estimate = works.estimateWork(12);
   assert.equal(estimate.calls, 13, 'one outline turn + one turn per chapter');

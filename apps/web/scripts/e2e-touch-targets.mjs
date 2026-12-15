@@ -76,6 +76,15 @@ const COPY_PILL = { w: 38, h: 19 };
  */
 const PLUS_GLYPH = { fontSize: '15px', fontWeight: 700, height: 15, maxWidth: 20 };
 const TOLERANCE = 0.5;
+/**
+ * T890 (option A — accepted, made explicit): a single-line `.md pre` is 42.92
+ * tall at ≥1024 (padding 10+10 + border 1+1 + line 22.92). The 44×44 hit box is
+ * clamped to the block (`max-height: 100%`), so its height is **42.92** —
+ * short by 1.08px because the code block itself is shorter than 44, *not*
+ * because the target overflows. We accept 42.9 as the minimum and spell the
+ * threshold out here instead of hiding it behind `<= block`.
+ */
+const CODE_COPY_MIN_HEIGHT = 42.9;
 
 const PHONES = [
   { width: 390, height: 844 },
@@ -410,9 +419,12 @@ function checkCodeCopy(runner, label, m) {
     return;
   }
   runner.check(
-    `${label} 单行代码块：热区不越出代码块（块高 ${m.block.h}px，水平仍是 44）`,
-    m.overflowAbove <= TOLERANCE && m.overflowBelow <= TOLERANCE && m.hit.w >= HIT - TOLERANCE,
-    `block=${size(m.block)} hit=${size(m.hit)} overflowAbove=${m.overflowAbove} overflowBelow=${m.overflowBelow}`,
+    `${label} 单行代码块：热区不越出代码块（块高 ${m.block.h}px，水平仍是 44，高度 ≥${CODE_COPY_MIN_HEIGHT}）`,
+    m.overflowAbove <= TOLERANCE &&
+      m.overflowBelow <= TOLERANCE &&
+      m.hit.w >= HIT - TOLERANCE &&
+      m.hit.h >= CODE_COPY_MIN_HEIGHT - 0.01,
+    `block=${size(m.block)} hit=${size(m.hit)} overflowAbove=${m.overflowAbove} overflowBelow=${m.overflowBelow} minHeight=${CODE_COPY_MIN_HEIGHT}`,
   );
   runner.check(
     `${label} 单行代码块：热区四角 + 中心都点得到（没被下一段盖住）`,
@@ -558,7 +570,9 @@ const main = async () => {
   const server = await startStaticServer({ port, distDir: DIST });
   const chrome = await startChrome();
   const cdp = await connectCdp(chrome.wsUrl);
-  const runner = createRunner();
+  /** T1181: assertions this script prints on a clean pass; summary() fails on drift. */
+  const EXPECTED_CHECKS = 135;
+  const runner = createRunner().expect(EXPECTED_CHECKS);
   let sessionId = null;
 
   try {
@@ -575,6 +589,11 @@ const main = async () => {
 
       const m = await page.evaluate(MEASURE);
       if (!m) throw new Error(`${label}：读不到触控目标`);
+      runner.check(
+        `${label} 触屏腿命中 hover:none（能力探针）`,
+        m.hoverNone === true,
+        `hoverNone=${m.hoverNone}`,
+      );
       log(
         `· ${label}：复制 ${size(m.copy.hit)} · ＋ ${size(m.attach.hit)} · ` +
           `↵ ${size(m.send.hit)} · 输入 ${size(m.input)} · 发送圆 ${m.send.ring?.w}` +
@@ -688,6 +707,11 @@ const main = async () => {
       }
       const m = await page.evaluate(MEASURE);
       if (!m) throw new Error(`${label}：读不到触控目标`);
+      runner.check(
+        `${label} 宽屏腿是鼠标模态（hover:none=false）`,
+        m.hoverNone === false,
+        `hoverNone=${m.hoverNone}`,
+      );
       log(
         `· ${label}：复制 ${size(m.copy.hit)} · ＋ ${size(m.attach.hit)}（胶囊 ${JSON.stringify(
           m.attach.ring?.h,

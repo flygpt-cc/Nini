@@ -65,7 +65,9 @@ const SHOTS = screenshots(WEB_DIR);
 const PYTHON = path.join(REPO_ROOT, '.venv', 'bin', 'python');
 
 const KEY = 'sk-e2e-provider-secret';
-const runner = createRunner();
+/** T1181: assertions this script prints on a clean pass; summary() fails on drift. */
+const EXPECTED_CHECKS = 4;
+const runner = createRunner().expect(EXPECTED_CHECKS);
 
 async function startModelsStub() {
   const auth = [];

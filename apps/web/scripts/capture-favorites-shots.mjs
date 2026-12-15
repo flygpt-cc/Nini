@@ -36,6 +36,7 @@ import {
   createRunner,
   freePort,
   log,
+  ON_NARROW_CHAT_SCREEN,
   openPage,
   sleep,
   startChrome,
@@ -363,7 +364,11 @@ try {
   );
   if (!topbar) {
     // The narrow shell opens on the chat screen; the bar lives on the list one.
-    await page.evaluate(`document.querySelector('[data-testid="chat-back"]')?.click() ?? null`);
+    // Guard on the visible chat screen (T986): existence is true on the list
+    // too, and backToList() would close an open panel as a side effect.
+    if (await page.evaluate(ON_NARROW_CHAT_SCREEN)) {
+      await page.evaluate(`document.querySelector('[data-testid="chat-back"]')?.click() ?? null`);
+    }
     await page.waitFor(`!!document.querySelector('[data-testid="narrow-topbar"]')`, 8000);
   }
   const loaded = await page.waitFor(

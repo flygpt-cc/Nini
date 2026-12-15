@@ -298,7 +298,9 @@ async function runScenario({ runner, page, service }) {
 }
 
 async function main() {
-  const runner = createRunner();
+  /** T1181: assertions this script prints on a clean pass; summary() fails on drift. */
+  const EXPECTED_CHECKS = 18;
+  const runner = createRunner().expect(EXPECTED_CHECKS);
   const state = { service: null, staticServer: null, chrome: null, cdp: null };
 
   const cleanup = async () => {

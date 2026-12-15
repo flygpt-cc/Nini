@@ -125,6 +125,11 @@ async function listFiles(
  *   - 列举没读到 → `null`（不知道，`status` 兜底）；
  *   - 列举读了但没这个文件 → `0`（文件不存在 = 没写）；
  *   - 有文件没 size（老 daemon）→ `null`（不知道）。
+ *
+ * T912 — **已知差异（允许，不是 bug）**：只有空白字符的章节（如 `\n\n`，2 字节）在这里
+ * 会被当成「有字节 = 写完」（`> 0`），而包层拿到正文时 `trim()` 后为空 → 判「没写完」，
+ * 下一轮重写。这是 `files/tree` 只给 `size` 的代价；两端行为不同已由
+ * `creation.test.mjs` 的 T912 用例钉住，别把它当成「两端一致」。
  */
 export function chapterBytesOf(
   detail: Pick<WorkDetail, 'chapterFiles'>,

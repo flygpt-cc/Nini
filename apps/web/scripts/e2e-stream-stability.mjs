@@ -33,6 +33,7 @@
  *   SOAK_MS=600000 node apps/web/scripts/e2e-stream-stability.mjs   # 10 min
  */
 
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -60,9 +61,29 @@ const DIST = path.join(WEB_DIR, 'dist');
 
 const TOKEN = 'e2e-stream-token';
 const SESSION_ID = 'ses_stream_e2e';
-const REPLAY_LIMIT = 120;
+
+/**
+ * T994 — the fake service must use the **real** replay cap, not a toy 120.
+ * The daemon's `EventBus` declares `REPLAY_LIMIT = 5000` in
+ * `apps/nini-service/nini_service/bus.py`; read it from source (read-only
+ * reference, no Python import), so a change to the daemon constant cannot
+ * silently drift from this scenario.
+ */
+function serviceReplayLimit() {
+  const file = path.join(REPO_ROOT, 'apps/nini-service/nini_service/bus.py');
+  const source = readFileSync(file, 'utf8');
+  const match = /^REPLAY_LIMIT\s*=\s*(\d+)\s*$/m.exec(source);
+  if (!match) throw new Error(`REPLAY_LIMIT not found in ${file}`);
+  return Number(match[1]);
+}
+const REPLAY_LIMIT = serviceReplayLimit();
+if (REPLAY_LIMIT !== 5000) {
+  log(`· T994：service REPLAY_LIMIT=${REPLAY_LIMIT}（来自 apps/nini-service/nini_service/bus.py）`);
+}
 const BURST_DELTAS = 500;
 const BACKLOG_DELTAS = 300;
+/** Push the seq gap past the real replay cap with cheap filler frames. */
+const GAP_FILLERS = Math.max(0, REPLAY_LIMIT + 1 - BACKLOG_DELTAS);
 const FILE_EVENTS = 400;
 const SOAK_MS = Number(process.env.SOAK_MS || 15000);
 
@@ -333,7 +354,9 @@ function expectedText(total) {
 // ---------------------------------------------------------------------------
 
 async function main() {
-  const runner = createRunner();
+  /** T1181: assertions this script prints on a clean pass; summary() fails on drift. */
+  const EXPECTED_CHECKS = 39;
+  const runner = createRunner().expect(EXPECTED_CHECKS);
   buildWeb({ webDir: WEB_DIR, repoRoot: REPO_ROOT });
 
   const service = new FakeStreamService();
@@ -513,10 +536,14 @@ async function main() {
     await sleep(500); // let the client notice and start its backoff
     for (let index = 0; index < BACKLOG_DELTAS; index += 1)
       service.delta(tokenText(BURST_DELTAS + index));
+    // Filler frames only advance `seq` (unknown type ignored by client §7):
+    // with the real cap (5000) 300 deltas alone is no longer over the limit.
+    for (let index = 0; index < GAP_FILLERS; index += 1)
+      service.emit('e2e.filler', { gap: index }, SESSION_ID);
     runner.check(
-      '构造出超出补发上限的缺口',
+      '构造出超出补发上限的缺口（cap=真实 REPLAY_LIMIT）',
       service.seq - beforeDrop > REPLAY_LIMIT,
-      `gap ${service.seq - beforeDrop}`,
+      `gap ${service.seq - beforeDrop} vs REPLAY_LIMIT ${REPLAY_LIMIT}`,
     );
     await must(
       '重连后恢复连接状态',
@@ -641,7 +668,7 @@ async function main() {
     await sleep(500);
     // 只推进 seq（filler 帧：客户端按契约 §7 忽略未知类型），不改正文 ——
     // 这一场要证明的是游标，不是文本。
-    for (let index = 0; index < BACKLOG_DELTAS; index += 1) {
+    for (let index = 0; index < REPLAY_LIMIT + 40; index += 1) {
       service.emit('e2e.filler', { index }, SESSION_ID);
     }
     await waitFor(`document.querySelector('.pill-label')?.textContent === '已连接'`, 30000);
@@ -749,7 +776,7 @@ async function main() {
     const resyncBefore = service.resyncRequired;
     service.dropSockets();
     for (let index = 0; index < REPLAY_LIMIT + 40; index += 1)
-      service.delta(tokenText(9200 + index));
+      service.emit('e2e.filler', { dup: index }, SESSION_ID);
     await waitFor(`document.querySelector('.pill-label')?.textContent === '已连接'`, 30000);
     await sleep(1200);
     runner.check(

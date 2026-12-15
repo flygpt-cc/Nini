@@ -448,6 +448,57 @@ test('attachment bytes: re-mounting a 101-image transcript reuses the 48 warm UR
   clearAttachmentImageCache();
 });
 
+test('attachment bytes: thrash guard — warm uploads are not re-downloaded within 1s', async () => {
+  // T1093 — trimming on *insert* instead of release thrashes: re-mounting a
+  // transcript larger than the 48-entry window evicts warm entries the same
+  // render is about to need, re-downloading them (T1078 measured 101 images
+  // → 202 object URLs). The observable shape is a warm upload fetched a second
+  // time within 1s; release-only trim keeps it 0.
+  clearAttachmentImageCache();
+  let created = 0;
+  let clock = 0;
+  const fetchTimes = new Map();
+  const env = {
+    fetchImpl: async (url) => {
+      clock += 10;
+      fetchTimes.set(url, [...(fetchTimes.get(url) ?? []), clock]);
+      return { ok: true, status: 200, blob: async () => new Blob(['bytes']) };
+    },
+    createObjectURL: () => `blob:fake/${++created}`,
+    revokeObjectURL: () => {},
+  };
+  // 49 = one past the 48-entry window, so the remount overflows it by one.
+  const ids = Array.from({ length: 49 }, (_, i) => `/api/uploads/up_thrash_${i}`);
+
+  for (const id of ids) await retainAttachmentImage(id, 'tok', env);
+  for (const id of ids) releaseAttachmentImage(id, 'tok');
+  // Releasing in order evicts the oldest (id 0); the last 48 stay warm.
+  const warm = new Set(ids.slice(1));
+
+  // Remount immediately: only id 0 should be fetched again; warm ones reuse cache.
+  for (const id of ids) await retainAttachmentImage(id, 'tok', env);
+
+  const warmRefetchedWithin1s = [];
+  for (const id of warm) {
+    const times = fetchTimes.get(id) ?? [];
+    if (times.length > 1 && times.some((t, index) => index > 0 && t - times[index - 1] < 1000)) {
+      warmRefetchedWithin1s.push({ id, times });
+    }
+  }
+  assert.deepEqual(
+    warmRefetchedWithin1s,
+    [],
+    '同一 id 在 1 秒内被下载了第二次（把回收改回插入时会 thrash）',
+  );
+  assert.equal(
+    (fetchTimes.get(ids[0]) ?? []).length,
+    2,
+    'only the entry outside the window refetches',
+  );
+  assert.equal(created, 50, '49 first mount + 1 refetch for the evicted entry');
+  clearAttachmentImageCache();
+});
+
 test('attachment bytes: a mount before the token arrives does not poison the next one', async () => {
   clearAttachmentImageCache();
   const auths = [];

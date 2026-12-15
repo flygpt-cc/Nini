@@ -19,6 +19,8 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
+import { build } from 'vite';
+
 const here = path.dirname(fileURLToPath(import.meta.url));
 const webDir = path.resolve(here, '..');
 const repoRoot = path.resolve(webDir, '..', '..');
@@ -56,6 +58,109 @@ const notice = await import(
   pathToFileURL(path.join(outDir, 'apps/web/src/lib/resyncNotice.js')).href
 );
 
+/* T994 — the cursor rule is also exercised behaviourally against the real
+ * store (not just regexed out of the source). Compile `useStore.ts` the way
+ * Vite runs it, with the workspace aliases. */
+const storeOutDir = path.join(outDir, 'store');
+await build({
+  configFile: false,
+  logLevel: 'error',
+  resolve: {
+    alias: {
+      '@nini/sdk-ts': path.join(repoRoot, 'packages/nini-sdk-ts/src/index.ts'),
+      '@nini/client-data': path.join(repoRoot, 'packages/nini-client-data/src/index.ts'),
+    },
+  },
+  build: {
+    lib: {
+      entry: { store: path.join(src, 'store/useStore.ts') },
+      formats: ['es'],
+      // Fixed name: Vite picks `.js` vs `.mjs` from the cwd's package.json
+      // `type` (repo root vs apps/web), so importing `store.mjs` was cwd-dependent.
+      fileName: () => 'store.mjs',
+    },
+    outDir: storeOutDir,
+    emptyOutDir: true,
+    minify: false,
+    target: 'es2022',
+  },
+});
+const { useStore } = await import(pathToFileURL(path.join(storeOutDir, 'store.mjs')).href);
+const SESSION = 'ses_resync_cursor';
+const storeState = () => useStore.getState();
+
+/** Reset only the sliced-in state the rebuild path touches. */
+function resetStore(transport, { lastSeq = 0 } = {}) {
+  useStore.setState({
+    sessions: {
+      [SESSION]: {
+        id: SESSION,
+        title: 'resync cursor',
+        status: 'idle',
+        updated_at: '2026-12-15T00:00:00.000Z',
+      },
+    },
+    sessionOrder: [SESSION],
+    activeSessionId: SESSION,
+    transport,
+    lastSeq,
+    messages: {},
+    messageById: {},
+    parts: {},
+    partById: {},
+    outbound: {},
+    mismatches: {},
+    mismatchCount: 0,
+    sending: {},
+    pendingTurn: {},
+    queues: {},
+    history: {},
+    toasts: [],
+    status: 'connected',
+    statusDetail: undefined,
+    error: undefined,
+  });
+}
+
+/**
+ * A transport that answers the list read and records `events(since)` calls.
+ * `snapshot` = what `/snapshot` returns (`{}` = no snapshot, the failure path).
+ */
+function cursorTransport({ snapshot = {} } = {}) {
+  const openedWith = [];
+  const transport = {
+    transport: {
+      request(method, url) {
+        if (method === 'GET' && url.includes(`/api/sessions/${SESSION}/snapshot`)) {
+          return Promise.resolve(snapshot);
+        }
+        return Promise.resolve({});
+      },
+    },
+    async listSessions() {
+      const page = [
+        {
+          id: SESSION,
+          title: 'resync cursor',
+          status: 'idle',
+          updated_at: '2026-12-15T00:00:00.000Z',
+        },
+      ];
+      Object.defineProperties(page, {
+        items: { value: page, enumerable: false, configurable: true },
+        hasMore: { value: false, enumerable: false, configurable: true },
+        nextBefore: { value: null, enumerable: false, configurable: true },
+      });
+      return page;
+    },
+    events(since) {
+      openedWith.push(since);
+      return (async function* empty() {})();
+    },
+  };
+  return { transport, openedWith };
+}
+
 test('a reconnect re-reads the open session and the list', () => {
   const start = store.indexOf('onHello: () => {');
   assert.ok(start > 0, 'onHello must exist');
@@ -88,8 +193,8 @@ test('the rebuild cursor: snapshot last_seq or the advertised latest, never 0', 
   assert.ok(start > 0, 'resync must exist');
   const body = store.slice(start, start + 9000);
   // 旧的写法（`let since = 0`）是自循环的根：没有快照的会话重连回 0，服务端
-  // 再次 `resync.required`。它必须彻底消失。
-  assert.doesNotMatch(body, /let since = 0/, 'no zero fallback');
+  // 再次 `resync.required`。T994：这条不再只靠源码正则守 —— 行为断言在下面
+  // `T994 — resync without a snapshot …`，那里驱动的就是真实 store。
   // 入参可以带服务端宣告的 latest（`resync.required` 的 data.latest）。
   assert.match(body, /resync: async \(options\) =>/);
   // 接口上的入参形状（`{ since?: number | null }`）也钉住。
@@ -106,6 +211,36 @@ test('the rebuild cursor: snapshot last_seq or the advertised latest, never 0', 
   assert.match(body, /事件流游标无法确定/);
   // 只有 anchor 拿到才开流。
   assert.match(body, /startEvents\(transport, anchor, streamHooks\)/);
+});
+
+test('T994 — resync without a snapshot anchors on lastSeq, not 0 (behavioural)', async () => {
+  const { transport, openedWith } = cursorTransport({ snapshot: {} });
+  resetStore(transport, { lastSeq: 500 });
+  await storeState().resync();
+  assert.deepEqual(openedWith, [500], 'stream reopens at the applied cursor, never at 0');
+  assert.equal(storeState().status, 'connected');
+  assert.equal(storeState().lastSeq, 500, 'cursor stays anchored');
+});
+
+test('T994 — resync with neither snapshot nor cursor refuses to open a 0 stream', async () => {
+  const { transport, openedWith } = cursorTransport({ snapshot: {} });
+  resetStore(transport, { lastSeq: 0 });
+  await storeState().resync();
+  assert.deepEqual(openedWith, [], 'no stream is opened with since=0 (would loop resync.required)');
+  assert.equal(storeState().status, 'error');
+  assert.match(String(storeState().statusDetail), /事件流游标无法确定/);
+  assert.ok(
+    storeState().toasts.some((toast) => /事件流游标无法确定/.test(toast.text)),
+    'the user sees why the stream is down',
+  );
+});
+
+test('T994 — resync uses the advertised latest when there is no snapshot', async () => {
+  const { transport, openedWith } = cursorTransport({ snapshot: {} });
+  resetStore(transport, { lastSeq: 0 });
+  await storeState().resync({ since: 777 });
+  assert.deepEqual(openedWith, [777], 'advertised latest is the anchor');
+  assert.equal(storeState().status, 'connected');
 });
 
 test('the fold hands over the advertised latest instead of dropping it', () => {

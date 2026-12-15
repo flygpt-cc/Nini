@@ -46,8 +46,26 @@ export async function httpJson(url, init) {
 
 export function createRunner() {
   const results = [];
-  return {
+  /**
+   * T1181 — per-script assertion-count self-check.
+   *
+   * Each e2e script declares `const EXPECTED_CHECKS = N` and calls
+   * `runner.expect(EXPECTED_CHECKS)`; `summary()` fails when the number of
+   * assertions that actually ran differs from N. That is what catches a check
+   * that was deleted / made conditional ("neither assert nor skip") — T1150's
+   * `SKIP_ALLOW` only catches an explicit `runner.skip()`.
+   *
+   * `createRunner()` stays usable without `expect()` for capture scripts; the
+   * suite sets NINI_E2E_EXPECT_CHECKS=1, which makes a missing declaration a
+   * failure too.
+   */
+  let expectedChecks = null;
+  const runner = {
     results,
+    expect(expected) {
+      expectedChecks = expected;
+      return runner;
+    },
     check(name, ok, detail) {
       results.push({ name, ok, detail });
       log(`${ok ? 'PASS' : 'FAIL'}  ${name}${!ok && detail ? `  — ${detail}` : ''}`);
@@ -72,7 +90,29 @@ export function createRunner() {
     summary(label) {
       const skipped = results.filter((item) => item.skipped).length;
       const passed = results.filter((item) => item.ok && !item.skipped).length;
-      const failed = results.length - passed - skipped;
+      const resultFailures = results.length - passed - skipped;
+      let countFailure = 0;
+      let countDetail = '';
+      if (expectedChecks !== null) {
+        const declared =
+          typeof expectedChecks === 'function' ? Number(expectedChecks(results)) : expectedChecks;
+        const actual = results.length;
+        if (actual !== declared) {
+          countFailure = 1;
+          countDetail = `assertion count mismatch: declared ${declared}, ran ${actual} — a check was removed/added without updating EXPECTED_CHECKS (T1181)`;
+          log('');
+          log(`FAIL  ${countDetail}`);
+        } else {
+          log('');
+          log(`· assertion count: ${actual} (declared ${declared})`);
+        }
+      } else if (process.env.NINI_E2E_EXPECT_CHECKS === '1') {
+        countFailure = 1;
+        countDetail = `${label}: no EXPECTED_CHECKS declared (runner.expect) — T1181 requires every e2e script to declare its assertion count`;
+        log('');
+        log(`FAIL  ${countDetail}`);
+      }
+      const failed = resultFailures + countFailure;
       log('');
       log(
         `${label}: ${passed} passed, ${failed} failed, ${skipped} skipped, ${results.length} total`,
@@ -81,10 +121,12 @@ export function createRunner() {
         for (const item of results.filter((entry) => !entry.ok)) {
           log(`  FAILED: ${item.name}${item.detail ? ` — ${item.detail}` : ''}`);
         }
+        if (countFailure) log(`  FAILED: ${countDetail}`);
       }
       return failed;
     },
   };
+  return runner;
 }
 
 export function buildWeb({ webDir, repoRoot }) {
@@ -184,18 +226,40 @@ function swapUsage() {
   }
 }
 
+/** Used/free swap ratio at or above which headless Chrome is refused (T781). */
+export const HIGH_SWAP_RATIO = 0.85;
+
 // 机器内存吃紧时（swap 用满）再起 headless Chrome 会把用户自己的浏览器拖到被
 // macOS 杀掉。默认拒绝启动，明确提示；确需跑用 NINI_E2E_ALLOW_HIGH_SWAP=1。
-export function assertMemoryHeadroom() {
-  if (process.env.NINI_E2E_ALLOW_HIGH_SWAP === '1') return;
-  const swap = swapUsage();
+// T781：
+//   · 默认行为保持拒绝，错误里给当前 swap、要释放多少、怎么释放；
+//   · 无人值守/CI 可用环境变量显式放行，放行时**在日志里写明本次绕过及当时
+//     swap**（不是悄悄跳过）；
+//   · 纯判定可注入 swap 源，测试用桩（不依赖本机真实 swap，也不碰网络）。
+export function assertMemoryHeadroom({
+  swap = swapUsage(),
+  env = process.env,
+  write = (text) => process.stdout.write(`${text}\n`),
+} = {}) {
   if (!swap || swap.total <= 0) return;
   const ratio = swap.used / swap.total;
-  if (ratio < 0.85) return;
+  if (ratio < HIGH_SWAP_RATIO) return;
+  const pct = (ratio * 100).toFixed(0);
+  const used = swap.used.toFixed(0);
+  const total = swap.total.toFixed(0);
+  if (env.NINI_E2E_ALLOW_HIGH_SWAP === '1') {
+    write(
+      `· NINI_E2E_ALLOW_HIGH_SWAP=1：绕过内存闸门（当时 swap 已用 ${used}M / ${total}M，${pct}%）`,
+    );
+    return;
+  }
+  const releaseMb = Math.max(0, Math.ceil(swap.used - swap.total * HIGH_SWAP_RATIO));
   throw new Error(
-    `swap 已用 ${swap.used.toFixed(0)}M / ${swap.total.toFixed(0)}M（${(ratio * 100).toFixed(0)}%），` +
+    `swap 已用 ${used}M / ${total}M（${pct}%），` +
       '为避免把系统内存打满、连带杀掉用户自己的 Chrome，已拒绝启动 e2e。\n' +
-      '先关掉不用的模拟器/容器，或显式设置 NINI_E2E_ALLOW_HIGH_SWAP=1。',
+      `需要把 swap 降到 ${Math.round(HIGH_SWAP_RATIO * 100)}% 以下（至少释放约 ${releaseMb}M）：` +
+      '先关掉不用的模拟器/容器/其它浏览器，或显式设置 NINI_E2E_ALLOW_HIGH_SWAP=1' +
+      '（会记录本次绕过与当时 swap）。',
   );
 }
 
@@ -420,6 +484,26 @@ export function setterExpression(selector, value) {
   return true;
 })()`;
 }
+
+/**
+ * T986 — true only when the narrow **chat** screen is actually showing its
+ * `‹ 会话` back control. Existence alone is not a guard: the chat pane stays
+ * mounted under the list screen (`visibility: hidden`), so an existence-only
+ * `if (document.querySelector('[data-testid="chat-back"]')) click()` fires
+ * on the list too — and `backToList()` is not a pure no-op (it also closes an
+ * open panel). Use this expression whenever the click is conditional.
+ */
+export const ON_NARROW_CHAT_SCREEN = `(() => {
+  const shell = document.querySelector('.shell');
+  if (!shell || shell.getAttribute('data-narrow') !== 'chat') return false;
+  const back = document.querySelector('[data-testid="chat-back"]');
+  if (!back) return false;
+  const style = getComputedStyle(back);
+  if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0)
+    return false;
+  const rect = back.getBoundingClientRect();
+  return rect.width > 0 && rect.height > 0;
+})()`;
 
 export function clickExpression(selector) {
   return `(() => {

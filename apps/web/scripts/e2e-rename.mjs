@@ -699,7 +699,9 @@ async function oldServiceScenario({ runner, page, base, service }) {
 async function main() {
   buildWeb({ webDir: WEB_DIR, repoRoot: REPO_ROOT });
 
-  const runner = createRunner();
+  /** T1181: assertions this script prints on a clean pass; summary() fails on drift. */
+  const EXPECTED_CHECKS = 20;
+  const runner = createRunner().expect(EXPECTED_CHECKS);
   const service = new FakeService();
   const port = await freePort();
   const server = await startStaticServer({

@@ -200,7 +200,7 @@ grep -rnE '(COLUMNS|LINES|dpi|fontSize|monospace|cell_len)' --include='*.py' pac
 | --- | --- | --- | --- |
 | `apps/web/scripts/e2e-drawer.mjs:986` | `runner.check('390（鼠标）命中 hover:hover', modality.hover === true && modality.none === false, …)` | **合理（T1150 已修）** | 先**断言模态**，不满足时 `runner.skip` 且**打印并计数**，绝不静默通过 |
 | `apps/web/scripts/e2e-responsive.mjs:723` | `sheetAnim === (reduce ? '0s' : '0.24s')` | **合理** | 读真实模态再选期望值，两条分支都覆盖 |
-| `apps/web/scripts/e2e-touch-targets.mjs`（`MEASURE.hoverNone` / `:571`） | 只 `log(... hover:none=${m.hoverNone} ...)`，**从不断言、也从不 skip** | **会假绿** | 触屏腿跑在鼠标模态下时，`.msg-copy` 仍可能 44×44（只是 `opacity: 0`），`checkTargets` 量的是盒子 → 全绿。**这正是 T1118 的"0 断言执行"，只是发生在 touch 这一段** |
+| `apps/web/scripts/e2e-touch-targets.mjs`（`MEASURE.hoverNone`） | 曾只 `log(... hover:none=...)`、从不断言；**T890 已改成断言**：窄屏腿 `hoverNone === true`、宽屏腿 `hoverNone === false`（`hoverNone=undefined` 反证红 5 条） | **已修** | T1181 另加 `EXPECTED_CHECKS`（本脚本 135）自检；`0 assertions skipped` 只说明「没有主动 skip 且声明数对得上」，不等于「所有能力都被断言」 |
 | `apps/web/scripts/session-actions.test.mjs:192` | `assert.match(actionsCss, /@media \(hover: none\) \{/)` | **会假绿（轻）** | 只匹配**块头**，把块体清空仍然通过；同文件其它断言也是纯文本匹配 |
 | `apps/web/scripts/copy.test.mjs:312` / `:316` | `assert.match(css.slice(at, at+80), /\.msg-copy \{[^}]*opacity: 1;/)` | **合理** | 不止查块头，还查了块内的 `opacity: 1` |
 | `apps/web/scripts/reasoning-inline.test.mjs:253` | `assert.match(reduced, /\.reasoning-block-body,…transition:\s*none/)` | **合理** | 查了 reduced-motion 分支的实际声明 |

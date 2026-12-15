@@ -33,6 +33,15 @@
  */
 export const PROOFS = {
   // 展示型容器（内容比容器宽）
+  //
+  // T1064: `table-scroll-on-narrow` and `diff-preformatted` used to have only a
+  // structural CSS assertion (the mock never renders a markdown table / opens a
+  // diff panel). They are now also exercised **at runtime** by DOM-injected
+  // positive controls in `e2e-responsive.mjs`: a small overflowing `.md table`
+  // and `.git-diff-body` are appended, the probe must hide each via the named
+  // proof while the element really scrolls (`scrollWidth > clientWidth`), then
+  // the fixture is removed. Do not put a structural-only proof next to these
+  // without saying so.
   'preformatted-scroll': '容器与内容是 white-space: pre（不折行），且能滚到行尾（内容完整可达）',
   'code-block-wrapper':
     '.code-block 内含 white-space: pre 的 <pre>，且包装层没有 overflow-x: hidden 把横滚裁掉',

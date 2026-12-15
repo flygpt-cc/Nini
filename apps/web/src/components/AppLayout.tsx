@@ -503,6 +503,16 @@ export function AppLayout({ view = 'chat' }: { view?: 'chat' | 'insights' | 'set
     if (isNarrow) setNarrowScreen('chat');
   }, [isNarrow]);
 
+  /**
+   * T986 — **not a pure no-op**, even though it is idempotent on the screen
+   * state: besides switching to the list screen it always clears `drawerOpen`
+   * and calls `closePanel()`. Calling it while already on the list *with a
+   * panel open* therefore closes that panel. It must only be wired to the
+   * visible `‹ 会话` control on the chat screen (`ChatView` renders it only
+   * when narrow); e2e guards use `ON_NARROW_CHAT_SCREEN` (visibility +
+   * `data-narrow === 'chat'`), never existence alone. Do not add an early
+   * return here — that would hide real screen-state bugs.
+   */
   const backToList = useCallback(() => {
     setNarrowScreen('list');
     setDrawerOpen(false);

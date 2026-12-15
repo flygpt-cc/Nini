@@ -144,7 +144,9 @@ const main = async () => {
   const server = await startStaticServer({ port, distDir: DIST });
   const chrome = await startChrome();
   const cdp = await connectCdp(chrome.wsUrl);
-  const runner = createRunner();
+  /** T1181: assertions this script prints on a clean pass; summary() fails on drift. */
+  const EXPECTED_CHECKS = 38;
+  const runner = createRunner().expect(EXPECTED_CHECKS);
   let failingSession = null;
 
   try {

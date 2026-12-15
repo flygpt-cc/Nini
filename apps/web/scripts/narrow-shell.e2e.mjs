@@ -110,8 +110,44 @@ async function freezeForShot(page) {
   })()`);
 }
 
+/**
+ * T1046 — wait for content to settle before a pixel baseline is taken.
+ *
+ * The chat page's mock transcript contains media artifacts (`<img>`, `<audio>`,
+ * `<video>`). The view pins to the tail once after two frames; media metadata /
+ * images / fonts landing later grow the rows *after* that pin, leaving the
+ * scroll offset dependent on load timing (measured: two runs differed by one
+ * card — `bc70de84…` vs `5ed82402…`). Waiting for fonts + image/media readiness
+ * and then pinning the transcript to its tail makes the captured frame a
+ * function of the final layout, not of a race.
+ */
+async function settleForShot(page) {
+  await page.evaluate(`(async () => {
+    await document.fonts.ready;
+    const media = [...document.querySelectorAll('img, audio, video')];
+    await Promise.all(media.map((el) => new Promise((resolve) => {
+      if (el.tagName === 'IMG') {
+        if (el.complete) return resolve();
+        el.addEventListener('load', resolve, { once: true });
+        el.addEventListener('error', resolve, { once: true });
+        return;
+      }
+      if (el.readyState >= 1 || el.error) return resolve();
+      el.addEventListener('loadedmetadata', resolve, { once: true });
+      el.addEventListener('loadeddata', resolve, { once: true });
+      el.addEventListener('error', resolve, { once: true });
+    })));
+    const scroller = document.querySelector('.chat-scroll');
+    if (scroller) scroller.scrollTop = scroller.scrollHeight;
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    if (scroller) scroller.scrollTop = scroller.scrollHeight;
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  })()`);
+}
+
 async function shoot(page, name) {
   await freezeForShot(page);
+  await settleForShot(page);
   const { data } = await page.send('Page.captureScreenshot', { format: 'png' });
   const buffer = Buffer.from(data, 'base64');
   const file = path.join(OUT, `${PREFIX}${name}`);
@@ -657,7 +693,9 @@ async function desktopScenario({ runner, cdp, base, fingerprints }) {
 // main
 // ---------------------------------------------------------------------------
 
-const runner = createRunner();
+/** T1181: assertions this script prints on a clean pass; summary() fails on drift. */
+const EXPECTED_CHECKS = 65;
+const runner = createRunner().expect(EXPECTED_CHECKS);
 buildWeb({ webDir: WEB_DIR, repoRoot: REPO_ROOT });
 await mkdir(OUT, { recursive: true });
 
