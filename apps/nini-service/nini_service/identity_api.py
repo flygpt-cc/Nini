@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 import os
+import sqlite3
 from pathlib import Path
 from typing import Any
 
@@ -66,7 +67,8 @@ def _refresh_runtime_identity(request: Request) -> None:
             continue
         try:
             refresh()
-        except Exception:  # noqa: BLE001 - a cache refresh never blocks the delete
+        except (OSError, ValueError, RuntimeError, AttributeError):
+            # A cache refresh must never block the delete itself.
             log.warning("could not refresh identity cache", exc_info=True)
 
 
@@ -148,7 +150,8 @@ async def delete_identity(request: Request) -> dict[str, Any]:
         for name in removed:
             try:
                 await publish("file.changed", None, {"path": name, "kind": "deleted"})
-            except Exception:  # noqa: BLE001 - the delete itself already succeeded
+            except (OSError, RuntimeError, ValueError, sqlite3.Error):
+                # The delete itself already succeeded; the event is best-effort.
                 log.warning("could not publish file.changed for %s", name, exc_info=True)
     if removed:
         log.info("deleted workspace identity file(s): %s", ", ".join(removed))

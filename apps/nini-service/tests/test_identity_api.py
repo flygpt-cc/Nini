@@ -87,9 +87,11 @@ def test_t829_delete_identity_is_host_only() -> None:
     from nini_service.errors import ApiError
     from nini_service.identity_api import _require_host
 
+    class _State:
+        actor = {"kind": "guest", "code_id": "code-A", "channel": "ch"}
+
     class _Guest:
-        class state:  # noqa: N801 - stand-in for request.state
-            actor = {"kind": "guest", "code_id": "code-A", "channel": "ch"}
+        state = _State()
 
     with pytest.raises(ApiError) as caught:
         _require_host(_Guest())

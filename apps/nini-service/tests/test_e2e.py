@@ -174,7 +174,8 @@ class Bridge:
         for payload in self.payloads(ch):
             try:
                 event = client.open_json(payload, aad=ch)
-            except Exception:  # noqa: BLE001 - handshake/other frames are not ours
+            except (e2e_mod.E2EFailed, ValueError, TypeError):
+                # Handshake/other frames are not ours.
                 continue
             if event.get("type") == "rpc.result" and event.get("id") == frame_id:
                 return event
