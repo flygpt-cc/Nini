@@ -15096,3 +15096,90 @@ button.context-chip[aria-expanded='true'] {
     gap: 8px;
   }
 }
+
+/* T823 — token usage panel (contract §56): dimension chips, day range,
+   horizontally scrollable token table. No amount column exists. */
+.usage-panel {
+  margin: 16px 0;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.usage-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.usage-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin: 10px 0;
+}
+
+.usage-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.usage-chip {
+  padding: 4px 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.usage-chip.is-current {
+  border-color: var(--indigo);
+  color: var(--text);
+  background: var(--bg-selected);
+}
+
+.usage-note {
+  margin: 6px 0;
+}
+
+.usage-table-wrap {
+  overflow-x: auto;
+  margin-top: 8px;
+}
+
+.usage-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.usage-table th {
+  padding: 6px 10px;
+  color: var(--text-faint);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-align: left;
+  white-space: nowrap;
+  border-bottom: 1px solid var(--line);
+}
+
+.usage-table td {
+  padding: 8px 10px;
+  color: var(--text-muted);
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+}
+
+.usage-table .usage-num {
+  text-align: right;
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.usage-table .usage-key {
+  overflow-wrap: anywhere;
+}

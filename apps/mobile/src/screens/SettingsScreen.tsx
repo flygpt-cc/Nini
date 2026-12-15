@@ -76,6 +76,7 @@ import {
   shownPairQrInput,
 } from '../pairings/present';
 import { QrCode } from '../components/QrCode';
+import { UsageStatsBlock } from '../components/UsageStatsBlock';
 import { useStore } from '../store/StoreProvider';
 import {
   mono,
@@ -2153,6 +2154,11 @@ export function SettingsScreen({
                   {address}
                 </Text>
               </View>
+
+              {/* T823 — token usage (project / agent / code / user), token
+                  counts only; an old daemon without `usage.stats` shows the
+                  "not supported" line instead of a blank block. */}
+              <UsageStatsBlock request={request} capabilities={capabilities} />
 
               {/* T761 — 配对：整页唯一的配对入口（原来只在左栏卡片里，和 tab 口径
                   不一致）。仍走 App.tsx 的地址簿 / 配对码流程。 */}

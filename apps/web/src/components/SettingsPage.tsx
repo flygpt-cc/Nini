@@ -88,6 +88,7 @@ import { browserCaches, clearWebCaches, probeFavoritesServerOwned } from '../lib
 import { useStore } from '../store/useStore';
 import { LangToggle } from './LangToggle';
 import { GuestPolicyAdmin } from './GuestPolicyAdmin';
+import { UsageStatsPanel } from './UsageStatsPanel';
 import { PairingAdmin } from './PairingAdmin';
 import { DangerAction, InfoHint } from './SettingsInfo';
 import { ThemeToggle } from './ThemeToggle';
@@ -1744,6 +1745,11 @@ export function SettingsPage({ onOpenPairing }: { onOpenPairing?: () => void }) 
                   onSave={() => void saveGuestPolicy()}
                   onDecideApproval={(id, decision) => void decideGuestApproval(id, decision)}
                 />
+
+                {/* T823 — token usage (project / agent / code / user), token
+                    counts only; an older daemon without `usage.stats` shows the
+                    "not supported" line instead of a blank block. */}
+                <UsageStatsPanel />
 
                 {/* T762 / T800 — 「远程机器」= **我连别人**（本窗口地址簿，
                     沿用 App 的 settings-pairing-row 标记）。它与上面的「配对管理」

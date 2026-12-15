@@ -60,6 +60,7 @@ from nini_service.shelljobs import ShellJobManager
 from nini_service.skills_api import router as skills_router
 from nini_service.stream import LocalStream, build_stream
 from nini_service.uploads import router as uploads_router
+from nini_service.usage_api import router as usage_router
 from nini_service.watcher import watch_workspace
 from nini_service.workspaces_api import WorkspaceRegistry
 from nini_service.workspaces_api import router as workspaces_router
@@ -255,6 +256,9 @@ def create_app(
     # `api_router`; none of these paths collide with it.
     app.include_router(agents_router)
     app.include_router(insights_router)
+    # T823: `GET /api/usage/stats` (contract §55) reads the same local
+    # `console_calls` table as the insights boards; absent in adapter mode.
+    app.include_router(usage_router)
     app.include_router(restart_router)
     app.include_router(workspaces_router)
     # Contract §43: host-only guest-policy read/write + the denial audit.

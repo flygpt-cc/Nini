@@ -13,7 +13,7 @@ import sqlite3
 import pytest
 from core_helpers import wait_until
 from nini_core import EchoProvider, SqliteRuntime
-from nini_core.store import MemoryStore, SqliteStore, statements_for
+from nini_core.store import SCHEMA_VERSION, MemoryStore, SqliteStore, statements_for
 
 pytestmark = pytest.mark.asyncio
 
@@ -76,7 +76,7 @@ async def test_v19_migration_backfills_from_the_ledger(tmp_path):
     store = SqliteStore(db)
     await store.open()
     try:
-        assert await store.schema_version() == 19
+        assert await store.schema_version() == SCHEMA_VERSION
         assert await store.prompt_keys_for_messages("ses_1", ["msg_1", "msg_2"]) == {
             "msg_1": "k-old"
         }

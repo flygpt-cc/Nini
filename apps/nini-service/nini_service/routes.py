@@ -61,6 +61,7 @@ from nini_service.scope import scope_of
 from nini_service.search_api import search_capabilities, search_status
 from nini_service.skills_api import skills_observation
 from nini_service.turn_state import turn_closing, turn_state
+from nini_service.usage_api import USAGE_STATS, usage_stats_available
 
 log = logging.getLogger("nini_service.routes")
 
@@ -1635,6 +1636,9 @@ async def info(request: Request) -> dict[str, Any]:
         # database, so it has exactly the same "the data must be on this
         # machine" requirement.
         capabilities.append(INSIGHTS_MODEL)
+    # T823: token usage stats reads the same local `console_calls` table.
+    if usage_stats_available(runtime):
+        capabilities.append(USAGE_STATS)
     # Transcript search (`GET /api/search`, §25). The bits follow what the live
     # runtime can answer *right now* — index-backed (`fts5`), a LIKE/scan path,
     # or nothing — so a client never advertises a search box against a 500 or
