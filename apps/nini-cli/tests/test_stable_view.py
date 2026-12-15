@@ -17,6 +17,8 @@ put the reader back on the same text, not on the line number captured earlier.
 
 from __future__ import annotations
 
+import asyncio
+import time
 from typing import Any
 
 import pytest
@@ -78,6 +80,16 @@ def record_scroll_end(transcript: Any) -> list[str]:
 
     transcript.scroll_end = spy
     return calls
+
+
+async def _wait_for(predicate: Any, pilot: Any, *, timeout: float = 5.0) -> None:
+    """Poll until ``predicate`` holds; no fixed sleep, the deadline is a guard."""
+
+    deadline = time.monotonic() + timeout
+    while not predicate():
+        assert time.monotonic() < deadline, "condition not reached"
+        await asyncio.sleep(0)
+        await pilot.pause()
 
 
 # ----------------------------------------------------------------- scrolling
@@ -166,6 +178,99 @@ async def test_a_cold_measure_keeps_the_readers_distance_from_the_end() -> None:
         assert calls == [], "the cold measure re-pinned a reader who was away from the end"
         assert transcript.max_scroll_y - transcript.scroll_offset.y == 25
         assert transcript.visible_text(10) == before
+
+
+@pytest.mark.asyncio
+async def test_height_only_resize_keeps_cached_wraps_and_reading_position() -> None:
+    """T894: a viewport-height change does not invalidate wrapped line heights.
+
+    The card bar above the composer opening/closing changes the transcript's
+    height, not its width. Only a different width can stale a wrap; treating
+    the height change as a re-wrap rebuilt the whole long transcript.
+    """
+
+    async with tui(fake_client(messages=long_history(80))) as (app, pilot):
+        transcript = app.transcript
+        await app.wait_layout()
+        await app.wait_scroll()
+        await pilot.pause()
+        transcript.scroll_to(y=max(1, transcript.max_scroll_y // 2), animate=False)
+        await pilot.pause()
+        parked = transcript.scroll_offset.y
+        before = transcript.visible_text(12)
+        measured = transcript.blocks_measured
+
+        await pilot.resize_terminal(110, 30)  # same width, shorter viewport
+        await pilot.pause()
+
+        assert transcript.scroll_offset.y == parked
+        assert transcript.visible_text(12) == before
+        assert transcript.blocks_measured == measured, (
+            "height-only resize re-measured cached blocks"
+        )
+
+
+QUESTION_REQUEST: dict[str, Any] = {
+    "id": "qst_1",
+    "session": "ses_1",
+    "tool_call_id": "call_1",
+    "created_at": "2026-12-13T00:00:00Z",
+    "expires_at": None,
+    "questions": [
+        {
+            "header": "Deploy",
+            "question": "Which environment?",
+            "options": [{"label": "Staging", "description": "safe"}],
+            "multiple": False,
+        }
+    ],
+}
+
+
+@pytest.mark.asyncio
+async def test_a_cross_end_question_resolution_does_not_rebuild_a_long_transcript() -> None:
+    """T894: a remote `question.resolved` appends one notice line at the tail.
+
+    For a reader parked mid-transcript that must cost one block measure and one
+    appended offset — never a full re-measure of the transcript, and never a
+    move of the viewport. The height-only change from the card bar closing is
+    part of the same path.
+    """
+
+    fake = fake_client(capabilities=["questions"], messages=long_history(80))
+    async with tui(fake) as (app, pilot):
+        transcript = app.transcript
+        await app.wait_layout()
+        await app.wait_scroll()
+        await pilot.pause()
+        fake.push(fake.make("question.requested", {"request": QUESTION_REQUEST}))
+        await _wait_for(lambda: app.question_bar.visible_state, pilot)
+
+        transcript.scroll_to(y=max(1, transcript.max_scroll_y // 2), animate=False)
+        await pilot.pause()
+        parked = transcript.scroll_offset.y
+        before = transcript.visible_text(12)
+        measured = transcript.blocks_measured
+        lines = transcript.total_lines
+
+        fake.push(
+            fake.make(
+                "question.resolved",
+                {"request_id": "qst_1", "answers": [[]], "by": "web", "reason": "timeout"},
+            )
+        )
+        await _wait_for(
+            lambda: not app.question_bar.visible_state and transcript.total_lines > lines, pilot
+        )
+        await app.wait_layout()
+
+        assert app.question_bar.visible_state is False
+        assert transcript.total_lines > lines  # the notice was appended
+        assert transcript.scroll_offset.y == parked
+        assert transcript.visible_text(12) == before
+        assert transcript.blocks_measured <= measured + 2, (
+            "resolving a card rebuilt the whole transcript instead of measuring only the notice"
+        )
 
 
 # ----------------------------------------------------------------- reasoning

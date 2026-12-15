@@ -1318,6 +1318,11 @@ class TranscriptView(ScrollView):
         self._total = 0
         self._rich_console = Console(width=80, color_system="truecolor", force_terminal=False)
         self._rich_width = 0
+        self._wrap_width = 0
+        """Content width the cached wraps/heights were measured at (T894).
+
+        A viewport height change keeps this width, so it must not invalidate the
+        wraps; only a different width does."""
         self._follow = True
         self._partial = False
         """True while the blocks *above* the measured tail still lack heights."""
@@ -1502,7 +1507,13 @@ class TranscriptView(ScrollView):
             ids = [self._key_of(kind, ident, turn) for kind, ident, turn in layout]
             if ids != [block.message_id for block in self._blocks]:
                 self._rebuild(layout)
-                cold = cold or len(self._blocks) > self.COLD_LAYOUT_THRESHOLD
+                # A cold tail measure is for a long transcript whose history has
+                # not been measured yet. A warm append (one system notice) only
+                # adds a single unmeasured block; treating that as a cold layout
+                # collapsed the virtual size to the tail and rebuilt every block
+                # on the next frame (T894).
+                unmeasured = sum(1 for block in self._blocks if block.height is None)
+                cold = cold or self._partial or unmeasured > self.COLD_LAYOUT_THRESHOLD
             if policy:
                 self._invalidate_policy()
         # A chip state change (consumed / queued / …) is not structural: the
@@ -2242,6 +2253,7 @@ class TranscriptView(ScrollView):
             self._starts = [0] * (len(self._blocks) + 1)
             self._total = 0
             self._partial = False
+            self._wrap_width = 0
             if self.virtual_size != Size(0, 0):
                 self.virtual_size = Size(0, 0)
             return
@@ -2301,6 +2313,7 @@ class TranscriptView(ScrollView):
             finally:
                 self._scrollbar_settling = False
             return
+        self._wrap_width = width
         if self._follow and self._total > 0:
             self.scroll_end(animate=False)
 
@@ -2708,7 +2721,21 @@ class TranscriptView(ScrollView):
         self.refresh()
 
     def on_resize(self) -> None:
-        # Width changed: every cached wrap (and height) is stale.
+        # Only a width change makes cached wraps/heights stale. A height-only
+        # resize (the question card bar opening/closing above the composer, or a
+        # terminal row resize) keeps every block's measured height: sync the
+        # gutter and keep the reader's pin instead of rebuilding the whole
+        # transcript (T894).
+        width = self._width()
+        if width == self._wrap_width:
+            if self._sync_scrollbar():
+                # The gutter appeared/disappeared → width changed after all.
+                self._invalidate_all()
+                self._reflow(cold=True)
+            elif self._follow and self._total > 0:
+                self.scroll_end(animate=False)
+            self.refresh()
+            return
         self._invalidate_all()
         self._reflow(cold=True)
         self.refresh()
