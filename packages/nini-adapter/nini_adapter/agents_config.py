@@ -586,6 +586,7 @@ def opencode_preset(
     binary: str | None = None,
     cwd: str | None = None,
     model: str | None = None,
+    auto_approve: bool = False,
 ) -> AgentPreset:
     """OpenCode over its own HTTP/SSE API (``nini-opencode-http``).
 
@@ -594,6 +595,11 @@ def opencode_preset(
     one event feed. The ``opencode`` binary is still required on PATH: it is what
     starts that service. ``model`` (``provider/id``) becomes the adapter's default
     model for sessions created without one.
+
+    ``auto_approve`` (T1241, default off — keep T1210's ask-by-default) appends
+    ``--auto-approve`` so ``nini-opencode-http`` answers opencode's permission
+    asks itself; the service preset route (``POST /api/agents``) and
+    ``nini agent add opencode --auto-approve`` both land here.
     """
     if shutil.which("opencode") is None:
         raise AgentConfigError(
@@ -605,6 +611,8 @@ def opencode_preset(
     command = [resolved, "--workspace", workdir]
     if model:
         command.extend(["--model", model])
+    if auto_approve:
+        command.append("--auto-approve")
     return AgentPreset(
         id="opencode",
         name="OpenCode",

@@ -48,7 +48,7 @@ import {
   type CheckpointExhausted,
   type CheckpointRecord,
 } from './checkpoints';
-import { policyPermissionText, systemPermissionText } from './permission';
+import { policyPermissionText, retryPermissionText, systemPermissionText } from './permission';
 import {
   insertQuestion,
   mergePendingQuestions,
@@ -707,10 +707,16 @@ export function applyEvent(state: ChatState, event: EventEnvelope): ChatState {
       });
     }
     case 'permission.requested': {
-      const request = (event.data as PermissionRequestedPayload).request;
+      const payload = event.data as PermissionRequestedPayload;
+      const request = payload.request;
       if (!request || !request.id) return base;
+      // T1143: the service derives `host_only` onto the event (top level); the
+      // host-only queue view echoes it on the request too. Fold it onto the
+      // stored request so the bar can show a waiting state to a guest.
+      const hostOnly = payload.host_only === true || request.host_only === true;
+      const stored = hostOnly ? { ...request, host_only: true } : request;
       const others = base.permissions.filter((item) => item.id !== request.id);
-      return { ...base, permissions: [...others, request] };
+      return { ...base, permissions: [...others, stored] };
     }
     case 'permission.resolved': {
       const payload = event.data as PermissionResolvedPayload;
@@ -736,6 +742,20 @@ export function applyEvent(state: ChatState, event: EventEnvelope): ChatState {
           lastNotice: {
             text: policyPermissionText(tool, scope, count),
             reason: 'policy',
+            ts: event.ts,
+          },
+        };
+      }
+      // T1029: a host approval releases the next attempt; the service sends
+      // `retry: true` (+ message/message_en) on the resolved event. A human
+      // approval normally leaves no notice, but this one must say "re-run it".
+      if (payload.retry === true && payload.decision === 'allow') {
+        return {
+          ...base,
+          permissions,
+          lastNotice: {
+            text: retryPermissionText(),
+            reason: 'retry',
             ts: event.ts,
           },
         };

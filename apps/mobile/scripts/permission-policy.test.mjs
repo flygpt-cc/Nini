@@ -19,7 +19,7 @@
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -67,7 +67,7 @@ writeFileSync(
 const { applyEvent, initialChatState } = await import(
   pathToFileURL(path.join(outDir, 'store/reducer.js')).href
 );
-const { policyPermissionText } = await import(
+const { policyPermissionText, isGuestConnection, retryPermissionText, waitsForHost } = await import(
   pathToFileURL(path.join(outDir, 'store/permission.js')).href
 );
 
@@ -193,4 +193,111 @@ test('§21 timeouts still read as a system denial, not a policy grant', () => {
   );
   assert.equal(state.permissions.length, 0);
   assert.equal(state.lastNotice.text, '系统超时，已自动拒绝该操作');
+});
+
+/* --------------------------------------------- T1255 delivery fields */
+
+const requested = (data) => ({
+  v: 1,
+  seq: 1,
+  ts: '2026-12-15T10:00:00.000Z',
+  type: 'permission.requested',
+  session: 'ses_1',
+  data,
+});
+
+test('T1143: host_only (top-level or on request) tags the pending request', () => {
+  let state = applyEvent(initialChatState, requested({ request: REQUEST, host_only: true }));
+  assert.equal(state.permissions.length, 1);
+  assert.equal(state.permissions[0].host_only, true);
+
+  state = applyEvent(
+    initialChatState,
+    requested({
+      request: {
+        ...REQUEST,
+        id: 'req_queue',
+        title: '访客 请求：sessions.prompt',
+        payload: {},
+        message_id: undefined,
+        host_only: true,
+      },
+    }),
+  );
+  assert.equal(state.permissions[0].host_only, true);
+
+  state = applyEvent(initialChatState, requested({ request: REQUEST }));
+  assert.equal(state.permissions[0].host_only, undefined);
+});
+
+test('T1144: a redacted guest copy without content/command still lands', () => {
+  const state = applyEvent(
+    initialChatState,
+    requested({
+      host_only: true,
+      request: {
+        id: 'req_redacted',
+        session: 'ses_1',
+        tool: 'write',
+        title: 'Write src/main.py',
+        payload: { path: 'src/main.py' },
+        created_at: '2026-12-15T10:00:00.000Z',
+      },
+    }),
+  );
+  assert.equal(state.permissions.length, 1);
+  assert.deepEqual(state.permissions[0].payload, { path: 'src/main.py' });
+  const blob = JSON.stringify(state.permissions[0]);
+  assert.ok(!blob.includes('TOP_SECRET'));
+  assert.ok(!blob.includes('/Users/'));
+});
+
+test('T1029: permission.resolved{retry:true} announces 已批准，可重试', () => {
+  const state = applyEvent(
+    withRequest(),
+    resolved({
+      request_id: 'req_policy',
+      decision: 'allow',
+      by: 'web',
+      retry: true,
+      message: '已批准，可重试',
+      message_en: 'Approved — retry the action',
+    }),
+  );
+  assert.equal(state.permissions.length, 0);
+  assert.equal(state.lastNotice.text, '已批准，可重试');
+  assert.equal(state.lastNotice.reason, 'retry');
+  assert.equal(retryPermissionText(), '已批准，可重试');
+});
+
+test('T1029: a plain human approval without retry still leaves no notice', () => {
+  const state = applyEvent(
+    withRequest(),
+    resolved({ request_id: 'req_policy', decision: 'allow', by: 'web' }),
+  );
+  assert.equal(state.permissions.length, 0);
+  assert.equal(state.lastNotice, null);
+});
+
+test('T1143: a host-only ask waits for the host only on a guest connection', () => {
+  assert.equal(isGuestConnection('member', 'relay'), true);
+  assert.equal(isGuestConnection('admin', 'relay'), true);
+  assert.equal(isGuestConnection('host', 'direct'), false);
+  assert.equal(isGuestConnection(null, 'relay'), true);
+  assert.equal(isGuestConnection(null, 'direct'), false);
+
+  assert.equal(waitsForHost(true, 'member', 'relay'), true);
+  assert.equal(waitsForHost(true, 'host', 'direct'), false);
+  assert.equal(waitsForHost(false, 'member', 'relay'), false);
+  assert.equal(waitsForHost(undefined, 'member', 'relay'), false);
+});
+
+test('T1143: the approval bar renders the waiting state and ChatScreen passes the role', () => {
+  const bar = readFileSync(path.join(mobileDir, 'src/components/PermissionBar.tsx'), 'utf8');
+  assert.match(bar, /const waitingHost = waitsForHost\(request\.host_only, actorRole, transport\);/);
+  assert.match(bar, /mobile\.permission\.hostOnly\.waiting/);
+  assert.match(bar, /waitingHost \?/);
+  const screen = readFileSync(path.join(mobileDir, 'src/screens/ChatScreen.tsx'), 'utf8');
+  assert.match(screen, /actorRole=\{actorRole\}/);
+  assert.match(screen, /transport=\{transport\}/);
 });

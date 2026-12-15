@@ -148,6 +148,37 @@ def test_opencode_preset_uses_the_http_adapter(tmp_path: Path, monkeypatch) -> N
     assert preset.cwd == str(tmp_path)
 
 
+def test_opencode_preset_auto_approve_is_opt_in(tmp_path: Path, monkeypatch) -> None:
+    """T1241: `--auto-approve` is an explicit opt-in on the opencode preset.
+
+    The default stays ask-by-default (T1210); the flag is the one
+    `nini-opencode-http` defines and lands last on the command list, matching
+    the service preset path (`POST /api/agents {preset:"opencode", auto_approve:true}`).
+    """
+    from nini_adapter.agents_config import opencode_preset
+
+    bin_dir = _fake_binaries(tmp_path, monkeypatch)
+    default = opencode_preset(cwd=str(tmp_path))
+    assert default.command == [
+        str(bin_dir / "nini-opencode-http"),
+        "--workspace",
+        str(tmp_path),
+    ]
+    assert "--auto-approve" not in default.command
+
+    opted = opencode_preset(cwd=str(tmp_path), model="a/b", auto_approve=True)
+    assert opted.command == [
+        str(bin_dir / "nini-opencode-http"),
+        "--workspace",
+        str(tmp_path),
+        "--model",
+        "a/b",
+        "--auto-approve",
+    ]
+    assert opted.id == "opencode"
+    assert opted.cwd == str(tmp_path)
+
+
 def test_opencode_preset_needs_the_http_adapter(tmp_path: Path, monkeypatch) -> None:
     import nini_adapter.agents_config as agents_config
 

@@ -4586,6 +4586,20 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '系统已处理该审批',
     en: 'The system handled the approval',
   },
+  // T1029: a host approval releases the next attempt (the refused call ended).
+  'mobile.permission.retry': {
+    zh: '已批准，可重试',
+    en: 'Approved — retry the action',
+  },
+  // T1143: a guest cannot settle a host-only ask — show why there is no button.
+  'mobile.permission.hostOnly.waiting': {
+    zh: '等待主机批准',
+    en: 'Waiting for the host to approve',
+  },
+  'mobile.permission.hostOnly.hint': {
+    zh: '已提交主机批准；主机批准后请重新执行该操作。',
+    en: 'Approval requested from the host; re-run the action once it is approved.',
+  },
   // --- appearance / theme (N69b) ---
   'mobile.theme.button': {
     zh: '外观',

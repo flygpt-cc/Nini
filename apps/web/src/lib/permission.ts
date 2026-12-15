@@ -80,3 +80,23 @@ export function permissionRecordText(
     verdict: permissionVerdict(by, decision, reason),
   });
 }
+
+/**
+ * T1029: a host approval releases the *next* attempt (there is no waiter for
+ * the refused call), so the resolved event carries `retry: true`. The local
+ * wording is identical to the service's `message` / `message_en`.
+ */
+export function retryApprovalText(): string {
+  return t('permission.retry');
+}
+
+/**
+ * T1143: is this connection a paired visitor? Same rule as the echo notice
+ * (T1284): `member` / `admin` are guests, and a pre-`actor_role` relay
+ * connection is one too; the host is not.
+ */
+export function isGuestConnection(actorRole: unknown, connectionMode?: string | null): boolean {
+  if (actorRole === 'member' || actorRole === 'admin') return true;
+  const roleKnown = actorRole !== undefined && actorRole !== null;
+  return !roleKnown && connectionMode === 'relay';
+}

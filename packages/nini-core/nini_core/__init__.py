@@ -5,11 +5,13 @@ Public entry points
 ``from nini_core.api import Runtime``      — the frozen seam service depends on
 ``from nini_core import SqliteRuntime``    — production runtime
 ``from nini_core import MemoryRuntime``    — no-sqlite / no-model test double
+``from nini_core import settle_conditionally`` — shared conditional-write settle seam (T930)
 """
 
 from __future__ import annotations
 
 from ._compat import RESERVED_NAMES, is_reserved_name
+from ._settle import Settled, WriteVerdict, settle_conditionally
 from ._version import __version__
 from .api import PROTOCOL_VERSION, Runtime
 from .bus import EventBus, Subscription
@@ -129,6 +131,7 @@ __all__ = [
     "SCOPES",
     "SessionBusy",
     "SessionNotFound",
+    "Settled",
     "Skill",
     "SkillDenied",
     "SkillNotFound",
@@ -146,6 +149,7 @@ __all__ = [
     "ToolRegistry",
     "ToolResult",
     "Usage",
+    "WriteVerdict",
     "call",
     "compute_user_id",
     "default_identity_path",
@@ -165,6 +169,7 @@ __all__ = [
     "normalize_scope",
     "provider_from_env",
     "reasoning_turn",
+    "settle_conditionally",
     "text_turn",
     "tool_turn",
 ]

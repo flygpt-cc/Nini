@@ -11,7 +11,7 @@ import type {
   Message as WireMessage,
   Part,
   PermissionDecision,
-  PermissionRequest,
+  PermissionRequest as WirePermissionRequest,
   ServerHelloData,
   Session as WireSession,
   SessionSubagentsData,
@@ -27,7 +27,6 @@ export type {
   Part,
   PartType,
   PermissionDecision,
-  PermissionRequest,
   ServerHelloData,
   ServerInfo,
   SessionSnapshot,
@@ -35,6 +34,14 @@ export type {
   SessionStatus,
   Usage,
 } from '@nini/sdk-ts';
+
+/**
+ * T1143/T1255: the SDK's wire request plus the service-derived `host_only`
+ * marker. The service writes `host_only` on the event (and the host-only queue
+ * view also echoes it on the request); the reducer folds it onto the stored
+ * request so the approval bar can show "waiting for the host" to a guest.
+ */
+export type PermissionRequest = WirePermissionRequest & { host_only?: boolean };
 export type { MessageAuthor, MessageAuthorKind } from '../lib/messageAuthor';
 export { PROTOCOL_VERSION, SEQ_SHARED_FRAMES } from '@nini/sdk-ts';
 
@@ -239,6 +246,8 @@ export interface ToolResultPayload {
 }
 export interface PermissionRequestedPayload {
   request?: PermissionRequest;
+  /** T1143: service-derived host-only marker (top level on runtime asks). */
+  host_only?: boolean;
 }
 export interface PermissionResolvedPayload {
   request_id?: string;
@@ -250,6 +259,13 @@ export interface PermissionResolvedPayload {
   scope?: 'once' | 'turn' | 'session' | string;
   /** Contract §23: the tool covered by the grant (`*` = every tool). */
   tool?: string;
+  /** T1143: service-derived host-only marker. */
+  host_only?: boolean;
+  /** T1029: a host approval releases the next attempt — "approved, re-run it". */
+  retry?: boolean;
+  /** T1029: server-rendered retry hint (zh) / English twin. */
+  message?: string;
+  message_en?: string;
 }
 export interface ResyncPayload {
   since?: number;

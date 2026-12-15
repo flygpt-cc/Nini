@@ -175,6 +175,60 @@ def test_opencode_preset_is_the_http_adapter(tmp_path: Path, monkeypatch) -> Non
     assert "--acp-command" not in preset.command
 
 
+def test_add_opencode_auto_approve_writes_the_flag(tmp_path: Path, monkeypatch) -> None:
+    """T1241: `nini agent add opencode --auto-approve` writes the opt-in flag."""
+    _, http = patch_opencode(monkeypatch, tmp_path)
+    default = runner.invoke(
+        app, ["agent", "add", "opencode", "--cwd", str(tmp_path)], env=env_for(tmp_path)
+    )
+    assert default.exit_code == 0, output(default)
+    assert "--auto-approve" not in agent_block(tmp_path, "opencode")["command"]
+
+    opted = runner.invoke(
+        app,
+        ["agent", "add", "opencode", "--auto-approve", "--force", "--cwd", str(tmp_path)],
+        env=env_for(tmp_path),
+    )
+    assert opted.exit_code == 0, output(opted)
+    command = agent_block(tmp_path, "opencode")["command"]
+    assert Path(command[0]) == http
+    assert command[1:3] == ["--workspace", str(tmp_path.resolve())]
+    assert command[-1] == "--auto-approve"
+    assert "--acp-command" not in command
+
+
+def test_auto_approve_is_rejected_for_other_presets_and_custom_commands(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """T1241: only the opencode HTTP adapter defines `--auto-approve`."""
+    monkeypatch.setenv("WORKBUDDY_APP", str(workbuddy_app(tmp_path)))
+    workbuddy = runner.invoke(
+        app,
+        ["agent", "add", "workbuddy", "--auto-approve", "--cwd", str(tmp_path)],
+        env=env_for(tmp_path),
+    )
+    assert workbuddy.exit_code == 2, output(workbuddy)
+    assert "--auto-approve" in output(workbuddy)
+    assert not (tmp_path / "config.toml").exists()
+
+    custom = runner.invoke(
+        app,
+        [
+            "agent",
+            "add",
+            "--id",
+            "custom1",
+            "--command",
+            "/bin/echo --acp",
+            "--auto-approve",
+        ],
+        env=env_for(tmp_path),
+    )
+    assert custom.exit_code == 2, output(custom)
+    assert "--auto-approve" in output(custom)
+    assert not (tmp_path / "config.toml").exists()
+
+
 def test_duplicate_id_is_rejected_byte_for_byte(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("WORKBUDDY_APP", str(workbuddy_app(tmp_path)))
     assert add_workbuddy(tmp_path).exit_code == 0

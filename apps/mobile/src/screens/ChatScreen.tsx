@@ -227,6 +227,7 @@ export function ChatScreen({
     epoch,
     canUseRest,
     transport,
+    actorRole,
     openSession,
     primeSession,
     firstFrame,
@@ -2175,6 +2176,8 @@ export function ChatScreen({
               requests={permissions}
               onResolve={resolvePermission}
               flash={permissionFlash}
+              actorRole={actorRole}
+              transport={transport}
             />
 
             {transport === 'relay' ? (
