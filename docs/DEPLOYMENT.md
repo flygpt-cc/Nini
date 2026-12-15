@@ -404,9 +404,9 @@ CI：`.github/workflows/release.yml` 的 `desktop-dmg` 目前**不签名**（
 
 ## 6. iOS（TestFlight）
 
-工程当前是 Expo（`apps/mobile/app.json`，`ios.bundleIdentifier` 尚未设置，发版前必须补）。
+工程当前是 Expo（`apps/mobile/app.json`，`ios.bundleIdentifier = cc.flygpt.nini`）。
 
-方式 A（推荐，EAS）：
+方式 A（EAS）：
 
 ```bash
 cd apps/mobile
@@ -415,17 +415,56 @@ npx eas-cli build -p ios --profile production      # 需要 eas.json 与 Apple �
 npx eas-cli submit -p ios --latest
 ```
 
-方式 B（本地 Xcode）：
+> **T1208 现状：方式 A 不会打号。** EAS 在远端构建，不执行本地的
+> `scripts/ios-build-stamp.sh`，产物 `Info.plist` 只有 `app.json` 的水位值
+> `202612121512`，JS 里是哨兵 `dev / unknown`，「关于」显示
+> `1.0.0 (未标注) · 未知`。在给 EAS 配 build hook 之前，要走「关于里有真实
+> commit」的 TestFlight 包必须走下面的方式 B（或 `scripts/ios-device.sh` /
+> `scripts/ios-ota.sh` 这两条已自动打号的通道）。
+
+方式 B（本地 Xcode）——**漏打号的就是这一段**：原步骤 `prebuild` 后直接
+`xcodebuild archive`，没有调用 `ios-build-stamp.sh`，产物里的
+`CFBundleVersion` 会继承 `app.json` 的 `202612121512`，而 JS 是未打号哨兵
+（「关于」显示未标注/未知）。正确顺序：
 
 ```bash
-npx expo prebuild -p ios --clean
-xcodebuild -workspace ios/Nini.xcworkspace -scheme Nini \
-  -configuration Release -archivePath build/Nini.xcarchive archive
-xcodebuild -exportArchive -archivePath build/Nini.xcarchive \
-  -exportOptionsPlist ExportOptions.plist -exportPath build/ipa
-xcrun altool --upload-app -f build/ipa/Nini.ipa -t ios \
+# 1) prebuild 生成 ios/（生成物不入库）
+( cd apps/mobile && npx expo prebuild -p ios --clean )
+
+# 2) 打号：可独立运行，不要求 git 干净（脏树 commit 带 -dirty 后缀）。
+#    它把同一个 12 位单调号与短 commit 写进 app.json ios.buildNumber、
+#    ios/Nini/Info.plist（已 prebuild 时）和 src/build-info.ts；expo.version 不动。
+eval "$(./scripts/ios-build-stamp.sh --backup-dir /tmp/nini-stamp-backup)"
+#    BUILD_NUMBER / BUILD_COMMIT_SHORT 现在是本次构建的号与 commit。
+
+# 3) archive，把同一个号传给 Xcode
+xcodebuild -workspace apps/mobile/ios/Nini.xcworkspace -scheme Nini \
+  -configuration Release -archivePath apps/mobile/build/Nini.xcarchive \
+  CURRENT_PROJECT_VERSION="$BUILD_NUMBER" archive
+
+# 4) 上传前必须过的检查（exit 0 才允许下面的 export/upload）：
+#    读归档产物 Info.plist:CFBundleVersion 和打进 JS 的 nini-build:<build>:<commit>
+#    标记，不一致 / JS 仍是哨兵（打号排在了 Bundle 之后）/ 找不到标记都 exit 1。
+./scripts/ios-build-stamp.sh --verify \
+  apps/mobile/build/Nini.xcarchive/Products/Applications/Nini.app
+
+# 5) 导出并上传
+xcodebuild -exportArchive -archivePath apps/mobile/build/Nini.xcarchive \
+  -exportOptionsPlist apps/mobile/ExportOptions.plist -exportPath apps/mobile/build/ipa
+xcrun altool --upload-app -f apps/mobile/build/ipa/Nini.ipa -t ios \
   --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID"
+
+# 6) 恢复源码（app.json 与 src/build-info.ts；Info.plist 是 prebuild 生成物）
+./scripts/ios-build-stamp.sh --restore --backup-dir /tmp/nini-stamp-backup
 ```
+
+注意顺序：`xcodebuild` 的 `CURRENT_PROJECT_VERSION` 必须与 `BUILD_NUMBER` 一致；
+`--verify` 检查的是**产物里的 JS 标记**，不是源码——如果打号脚本排在 Metro
+「Bundle React Native code and images」之后，plist 会是新号而 JS 还是
+`nini-build:dev:unknown`，`--verify` 会明确报「unstamped sentinel」并失败。
+`scripts/ios-device.sh` 与 `scripts/ios-ota.sh` 也已在编译后调用同一个
+`--verify`。结论：**按上述方式 B 走，TestFlight 包可以在「关于」看到真实
+commit；没有过 `--verify` 的包不能上传。**
 
 TestFlight 流程：上传 → App Store Connect 处理（几分钟到半小时）→ 内部测试组
 （无需审核）→ 外部测试组（需 Beta App Review）→ 正式提审。
@@ -439,15 +478,12 @@ TestFlight 流程：上传 → App Store Connect 处理（几分钟到半小时�
 `scripts/ios-build-stamp.sh`，把同一个单调递增的号与当前 commit 同时写进
 `app.json`、产物 `Info.plist:CFBundleVersion` 和 `apps/mobile/src/build-info.ts`
 （「关于」页读它），构建结束后再还原源码——所以仓库里永远不会留下一个包声称
-「我就是某次构建」。手工走方式 B 时，请先跑：
-
-```bash
-./scripts/ios-build-stamp.sh            # 打印 BUILD_NUMBER / BUILD_COMMIT_SHORT
-# 再给 xcodebuild 加 CURRENT_PROJECT_VERSION=<BUILD_NUMBER>
-```
+「我就是某次构建」。手工走方式 B 时按上面的步骤走：先 prebuild，再 `eval "$(./scripts/ios-build-stamp.sh --backup-dir <dir>)"`，给 xcodebuild 加 `CURRENT_PROJECT_VERSION="$BUILD_NUMBER"`，产物出来后跑
+`./scripts/ios-build-stamp.sh --verify <Nini.app>`（exit 0 才能 export/upload），
+最后 `--restore --backup-dir <dir>`。
 
 没有经过这个脚本的包，「关于」页显示 `1.0.0 (未标注) · 未知`，而不是继承上一个
-包的号。
+包的号；`--verify` 会挡住「plist 新号 / JS 旧哨兵」这类顺序错误的假值。
 
 **回滚**：TestFlight 不能删除已上传构建，只能「停止测试」并让测试者装回上一个
 构建；正式版回滚只能提交新版本（Apple 不允许降级上架）。

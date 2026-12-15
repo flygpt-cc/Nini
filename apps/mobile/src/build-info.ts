@@ -31,6 +31,14 @@ export interface BuildInfo {
 export const UNSTAMPED_BUILD = 'dev';
 export const UNKNOWN_COMMIT = 'unknown';
 
+/**
+ * Machine-checkable identity embedded in the JS bundle. It is an ordinary
+ * string literal, so it survives Metro/Hermes into the built artifact and
+ * `scripts/ios-build-stamp.sh --verify <Nini.app>` can compare it with the
+ * product Info.plist before upload (T1208).
+ */
+export const BUILD_STAMP_MARKER = 'nini-build:dev:unknown';
+
 export const BUILD_INFO: BuildInfo = {
   version: '1.0.0',
   build: 'dev',

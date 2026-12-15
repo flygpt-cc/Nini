@@ -33,9 +33,8 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const appRoot = path.resolve(here, '..');
 const srcDir = path.join(appRoot, 'src');
 
-const { BUILD_INFO, UNSTAMPED_BUILD, UNKNOWN_COMMIT, aboutFacts } = await import(
-  pathToFileURL(path.join(srcDir, 'build-info.ts')).href
-);
+const { BUILD_INFO, BUILD_STAMP_MARKER, UNSTAMPED_BUILD, UNKNOWN_COMMIT, aboutFacts } =
+  await import(pathToFileURL(path.join(srcDir, 'build-info.ts')).href);
 const { setLang, t } = await import(pathToFileURL(path.join(srcDir, 'i18n.ts')).href);
 
 const appJson = JSON.parse(readFileSync(path.join(appRoot, 'app.json'), 'utf8'));
@@ -93,6 +92,13 @@ test('build-info.ts stays dependency-free so node can import it raw', () => {
   // The one script allowed to write this file, named in the file itself.
   assert.match(source, /scripts\/ios-build-stamp\.sh/);
   assert.match(source, /export const BUILD_INFO: BuildInfo/);
+});
+
+test('T1208: the bundle marker matches the committed sentinel and is checkable', () => {
+  assert.equal(BUILD_STAMP_MARKER, 'nini-build:dev:unknown');
+  assert.equal(BUILD_STAMP_MARKER, `nini-build:${BUILD_INFO.build}:${BUILD_INFO.commit}`);
+  // scripts/ios-build-stamp.sh --verify scans the built bundle for this literal.
+  assert.match(source, /export const BUILD_STAMP_MARKER = 'nini-build:/);
 });
 
 test('the About line is i18n copy in both languages', () => {
