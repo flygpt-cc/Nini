@@ -41,21 +41,24 @@
  *     `p50 62.85 / p95 78.61`（load 18）与 `p50 199.21 / p95 259.17`（load 134），
  *     p95/p50 只有 1.25–1.3。
  *
- * 所以判据改成 **两把尺子，各管一件事**：
+ * 所以判据是 **三把尺子，各管一件事**（T1213 改掉了绝对中位数预算）：
  *
- *   1. **p50 < 中位数预算** —— 主判据，管「真回归」。预算不是拍脑袋来的：
- *      它取 `基线 × 4`（基线 = 出这次事故的 CI runner 上**实测**的 p50 4.50ms，
- *      本机同一测试 2.2–2.4ms），再受产品上限 50ms 约束 → 18ms；地板 12ms 只为
- *      将来把基线往下重定时不把判据掉进抖动量级（今天 18 > 12，地板不生效）。
- *      p50 对抢占不敏感，所以这台机器忙不忙只影响「能不能更早发现」，
- *      不影响判据本身；反过来，比基线慢 4 倍以上的真回归一定红
- *      （本机更快，等效阈值更高 —— 见 §2.3 的灵敏度表）。
- *   2. **p95 < 尾部上限 300ms** —— 只抓「某次读慢到能用肉眼看见」这一类
+ *   1. **p50 < 产品上限 50ms** —— 产品 SLO（`NINI_FIRST_PAINT_BUDGET_MS`，
+ *      默认 50；只允许用来证明判据能红，**禁止调大换绿**）。
+ *   2. **同一次运行内「大数据集 p50 / 小数据集 p50」< 2.0** —— 主回归判据。
+ *      T1203 的绝对预算 `基线 4.5ms × 4 = 18ms` 把「这台机器当时多快」写死了：
+ *      更快的机器上晚红/不红，慢 4 倍的 runner 上假红。数据集规模不同，抢占
+ *      对两边近似同比例（比值抵消机器快慢），但真回归（丢了 SQL 下推 / 多一次
+ *      全分区扫描）只随大数据集增长：实测 `pushdown=false` 时 large/small
+ *      p50 比值 ≈ 3.85，正常 ≈ 0.7–1.1（load 300 下同样成立）。
+ *      小数据集 = 8 会话 × 100 消息（800 条），大数据集 = 40 × 100（4000 条）；
+ *      两次测量在同一进程内交错采样，预热与稳定态断言仍然生效。
+ *   3. **p95 < 尾部上限 300ms** —— 只抓「某次读慢到能用肉眼看见」这一类
  *      （锁、一次性全表扫描、某个会话数据形状异常）。它**故意给到 300ms**：
- *      在并行跑批下 CI 实测 p95 是 75.76ms，留 4 倍余量，这个数**不是**
- *      产品 SLO，产品 SLO 是第 1 条的 50ms 上限。
+ *      在并行跑批下 CI 实测 p95 是 75.76ms，且独占测量受宿主其他负载影响
+ *      （T1213 本机 5 次独占 p95 19–36ms，未稳定 ≤30ms），所以**不**收回 100ms。
  *
- * 明确**不接受**的两种改法（都等于拿预算换绿）：
+ * 明确**不接受**的改法（都等于拿预算换绿）：
  *   - 把 50 改成 200 而不给灵敏度证据；
  *   - 把 p95 的样本「剔除离群值」再算 —— 那会把抢占和真回归一起剔掉。
  *     这里**不剔除任何样本**，尾数的余量就是给抢占的。
@@ -69,23 +72,28 @@
  * 两个百分位定义与 bench 一致（`scripts/bench/report.mjs`，`ceil(p*n)-1`），
  * 所以这里的数和 bench 的数可以直接比。
  *
- * 这条断言必须能红，四条可复现的「红」（都用环境变量，默认值就是判据）：
+ * 这条断言必须能红，五条可复现的「红」（都用环境变量，默认值就是判据）：
  *
- *   # 1. 产品上限压到 1ms —— 真实路径 p50 ≈ 2.5ms，应当红
+ *   # 1. 产品上限压到 1ms —— 真实路径 p50 ≈ 2.5–10ms，应当红
  *   NINI_FIRST_PAINT_BUDGET_MS=1 node apps/web/scripts/first-paint.test.mjs
  *
- *   # 2. 在测量区间内注入 60ms 的慢读 —— p50/p95 各 +60ms，中位数判据红
+ *   # 2. 在测量区间内注入 60ms 的慢读 —— p50/p95 各 +60ms，产品上限红
  *   #    （证明断言观测的是「那次读」，不是空跑/空库）
  *   NINI_FIRST_PAINT_INJECT_MS=60 node apps/web/scripts/first-paint.test.mjs
  *
- *   # 3. 真回归（比 2 更接近现实）：把重跑时的读路径换成「无 SQL 下推」，
- *   #    即 `SqliteStorageOptions.pushdown` 默认值改 `false`（结果完全一致，
- *   #    只是每个 `equals` 都退化成「读整个 host 分区再在 JS 里过滤」）。
- *   #    实测 p50 62.85ms / p95 78.61ms，中位数判据红。
+ *   # 3. 真回归（T1203 用过的手法）：读路径无 SQL 下推（每个 equals 都退化成
+ *   #    读整个 host 分区再在 JS 里过滤，结果完全一致）。ratio 判据红。
+ *   NINI_FIRST_PAINT_PUSHDOWN=0 node apps/web/scripts/first-paint.test.mjs
  *
- *   # 4. 尾部污染（= CI 上真正发生的事）：只把每 10 个样本里的 1 个拉长 70ms，
- *   #    中位数不动，尾数被抬到 ~70ms —— 旧判据（p95 < 50）红，中位数判据绿。
- *   NINI_FIRST_PAINT_STALL_MS=70 NINI_FIRST_PAINT_STALL_EVERY=10 \
+ *   # 4. 尾部污染（= CI 上真正发生的事）：只把每 10 个样本里的 1 个拉长 350ms，
+ *   #    中位数不动，尾数被抬到 ~350ms —— p95 尾部上限红，p50 判据绿。
+ *   NINI_FIRST_PAINT_STALL_MS=350 NINI_FIRST_PAINT_STALL_EVERY=10 \
+ *     node apps/web/scripts/first-paint.test.mjs
+ *
+ *   # 5. T1213「快机器」对照：数据集整体除以 8（5 会话 / 1 会话），pushdown=false
+ *   #    的绝对 p50 会降到旧 18ms 预算以下（绝对判据误判绿），但 large/small
+ *   #    比值仍然是 ~3–4（比值判据照样红）：
+ *   NINI_FIRST_PAINT_DATASET_DIVISOR=8 NINI_FIRST_PAINT_PUSHDOWN=0 \
  *     node apps/web/scripts/first-paint.test.mjs
  */
 
@@ -116,24 +124,27 @@ installWatchdog();
 const PRODUCT_BUDGET_MS = Number(process.env.NINI_FIRST_PAINT_BUDGET_MS ?? 50);
 
 /**
- * 基线：`p50` 是 CI runner 上**实测**的中位数（run 49232520397，commit
- * 4bb4ed21：`p50 4.50 / p95 75.76`，其中 p95 是邻居抢核造成的）。同一测试在
- * 本机（M 系列，空闲）是 2.2–2.4ms，所以 4.50 已经是偏慢的一端。
+ * T1213: the old machine-calibrated absolute budget
+ * (`BASELINE_P50_MS 4.5 × P50_FACTOR 4 = 18ms`) is gone — it encoded how fast
+ * the box happened to be (4× slower runner = false red, faster box = late/no
+ * red).  The relative criterion below compares two dataset sizes measured in
+ * the same run; the ratio cancels machine speed.  `PRODUCT_BUDGET_MS` (50ms)
+ * stays as the product cap and is NOT allowed to be raised to buy green.
  */
-const BASELINE_P50_MS = 4.5;
-/** 基线系数：允许「比出事故那台 runner 慢 4 倍」的机器仍然绿。 */
-const P50_FACTOR = 4;
-/** 下限：机器再快也不把判据收到 12ms 以下（那不是产品要求，是抖动）。 */
-const P50_FLOOR_MS = 12;
-/** 主判据预算（p50）。同时受产品上限约束，所以永远 ≤ 50ms。 */
-const P50_BUDGET_MS = Math.min(
-  PRODUCT_BUDGET_MS,
-  Math.max(P50_FLOOR_MS, BASELINE_P50_MS * P50_FACTOR),
-);
+const RATIO_LIMIT = Number(process.env.NINI_FIRST_PAINT_RATIO_LIMIT ?? 2.0);
+/** 红证明：无 SQL 下推（`pushdown: false`）—— 真回归手法（T1203）。 */
+const PUSHDOWN = process.env.NINI_FIRST_PAINT_PUSHDOWN === '0' ? false : undefined;
+/**
+ * T1213 快机器对照：把两个数据集整体除以 N（只允许能整除 40/8 的数）。
+ * 用来证明「更快的环境里绝对判据会误判绿，比值判据不会」。
+ */
+const DATASET_DIVISOR = Number(process.env.NINI_FIRST_PAINT_DATASET_DIVISOR ?? 1);
 
 /**
  * 尾部上限（p95）。**不是产品 SLO**，只抓「某次读慢到能看见」。
  * CI 并行跑批实测 75.76ms，这里给 4 倍余量：抢占的落点在尾，尾数必须留余量。
+ * T1213 实测：本机独占 5 次运行 p95 19–36ms（宿主 load 200–300 时），无法证明
+ * 100ms 有稳定余量，所以保持 300ms 不收回。
  */
 const TAIL_BUDGET_MS = Number(process.env.NINI_FIRST_PAINT_TAIL_MS ?? 300);
 
@@ -164,6 +175,20 @@ const WINDOWS = 5;
 
 /** CI 规模数据集：40 会话 × 100 消息（每会话 240 parts）。 */
 const DATASET = Object.freeze({ sessions: 40, messages: 4_000, outbox: 40, batchSize: 500 });
+/** T1213 对照小数据集：8 会话 × 100 消息（大数据集的 1/5）。 */
+const SMALL_DATASET = Object.freeze({ sessions: 8, messages: 800, outbox: 8, batchSize: 500 });
+function scaledDataset(base) {
+  return Object.freeze({
+    ...base,
+    sessions: base.sessions / DATASET_DIVISOR,
+    messages: base.messages / DATASET_DIVISOR,
+    outbox: base.outbox / DATASET_DIVISOR,
+  });
+}
+const LARGE = scaledDataset(DATASET);
+const SMALL = scaledDataset(SMALL_DATASET);
+const LARGE_LABEL = 'large 40×100';
+const SMALL_LABEL = 'small 8×100';
 const MESSAGES_PER_SESSION = DATASET.messages / DATASET.sessions;
 /**
  * Parts per session, from the seed's own plan (`partsForMessage`: 1 text, a
@@ -250,7 +275,23 @@ const summaryLine = (label, stats) =>
   `${label}: n=${stats.n} p50 ${stats.p50.toFixed(2)}ms · p95 ${stats.p95.toFixed(2)}ms · ` +
   `p99 ${stats.p99.toFixed(2)}ms · max ${stats.max.toFixed(2)}ms · mean ${stats.mean.toFixed(2)}ms`;
 
-test('首次读（冷启动 open + loadSession）：p50 < 中位数预算，p95 < 尾部上限', async () => {
+/**
+ * T1213: production path uses `createNodeSqliteStorage`; `NINI_FIRST_PAINT_PUSHDOWN=0`
+ * builds the same `SqliteStorage` with `pushdown: false` (red proof — the real
+ * regression shape, results identical, only the read path degrades).
+ */
+function openStorageFor(dbPath) {
+  if (PUSHDOWN === undefined) return pkg.createNodeSqliteStorage({ path: dbPath, now });
+  const executor = new pkg.NodeSqlExecutor({ path: dbPath });
+  return new pkg.SqliteStorage({
+    executor,
+    now,
+    pushdown: PUSHDOWN,
+    onClose: () => executor.close(),
+  });
+}
+
+test('首次读（冷启动 open + loadSession）：p50 < 产品上限、large/small 比值 < 2、p95 < 尾部上限', async () => {
   assert.ok(
     Number.isInteger(SAMPLES) && SAMPLES >= 100,
     `the gate requires ≥100 samples, got ${SAMPLES}`,
@@ -260,110 +301,162 @@ test('首次读（冷启动 open + loadSession）：p50 < 中位数预算，p95 
     `warmup must leave ≥100 measured samples: SAMPLES=${SAMPLES} WARMUP=${WARMUP}`,
   );
   assert.ok(
-    Number.isInteger(DATASET.messages / DATASET.sessions),
+    Number.isInteger(MESSAGES_PER_SESSION) && Number.isInteger(PARTS_PER_SESSION),
     'messages must divide evenly across sessions (seed.mjs assumes it)',
   );
-
-  /* ---------------------------------------------------------------- seed */
-  const dbPath = path.join(workDir, 'client-data.db');
-  const seededAt = performance.now();
-  const seedStorageHandle = pkg.createNodeSqliteStorage({ path: dbPath, now });
-  await seedStorageHandle.open(scope);
-  const seed = await seedStorage(seedStorageHandle, { host: pkg.HOST0, ...DATASET });
-  const view = seedStorageHandle.for(pkg.HOST0);
-  const counts = {
-    sessions: await view.count('sessions'),
-    messages: await view.count('messages'),
-    parts: await view.count('parts'),
-  };
-  await seedStorageHandle.close();
-  const seedMs = performance.now() - seededAt;
-
-  assert.deepEqual(
-    counts,
-    {
-      sessions: DATASET.sessions,
-      messages: DATASET.messages,
-      parts: PARTS_PER_SESSION * DATASET.sessions,
-    },
-    'the dataset must contain the rows the percentages are computed over',
+  assert.ok(
+    Number.isInteger(DATASET_DIVISOR) &&
+      DATASET_DIVISOR >= 1 &&
+      Number.isInteger(DATASET.sessions / DATASET_DIVISOR) &&
+      DATASET.sessions / DATASET_DIVISOR >= 1 &&
+      Number.isInteger(SMALL_DATASET.sessions / DATASET_DIVISOR) &&
+      SMALL_DATASET.sessions / DATASET_DIVISOR >= 1,
+    `DATASET_DIVISOR must divide both datasets evenly: ${DATASET_DIVISOR}`,
   );
 
-  /* ------------------------------------------------------------- measure */
-  const timings = [];
-  for (let i = 0; i < SAMPLES; i += 1) {
-    const stallMs = STALL_MS > 0 && STALL_EVERY > 0 && (i + 1) % STALL_EVERY === 0 ? STALL_MS : 0;
-    timings.push(
-      await coldFirstPaint(
-        () => pkg.createNodeSqliteStorage({ path: dbPath, now }),
-        i % DATASET.sessions,
-        stallMs,
-      ),
+  async function measureDataset(label, dataset, dbPath) {
+    /* ------------------------------------------------------------ seed */
+    const seededAt = performance.now();
+    const seedStorageHandle = openStorageFor(dbPath);
+    await seedStorageHandle.open(scope);
+    const seed = await seedStorage(seedStorageHandle, { host: pkg.HOST0, ...dataset });
+    const view = seedStorageHandle.for(pkg.HOST0);
+    const counts = {
+      sessions: await view.count('sessions'),
+      messages: await view.count('messages'),
+      parts: await view.count('parts'),
+    };
+    await seedStorageHandle.close();
+    const seedMs = performance.now() - seededAt;
+
+    assert.deepEqual(
+      counts,
+      {
+        sessions: dataset.sessions,
+        messages: dataset.messages,
+        parts: PARTS_PER_SESSION * dataset.sessions,
+      },
+      `${label}: the dataset must contain the rows the percentages are computed over`,
     );
+
+    /* --------------------------------------------------------- measure */
+    const timings = [];
+    for (let i = 0; i < SAMPLES; i += 1) {
+      const stallMs = STALL_MS > 0 && STALL_EVERY > 0 && (i + 1) % STALL_EVERY === 0 ? STALL_MS : 0;
+      timings.push(
+        await coldFirstPaint(() => openStorageFor(dbPath), i % dataset.sessions, stallMs),
+      );
+    }
+
+    /* --------------------------------------------- warmup → steady state */
+    const warmupStats = summarize(timings.slice(0, WARMUP));
+    const measured = timings.slice(WARMUP);
+    const stats = summarize(measured);
+    const half = Math.floor(measured.length / 2);
+    const firstHalf = summarize(measured.slice(0, half));
+    const secondHalf = summarize(measured.slice(half));
+    const drift = Math.max(firstHalf.p50, secondHalf.p50) / Math.min(firstHalf.p50, secondHalf.p50);
+    const windows = windowP95(measured, WINDOWS);
+    const tailRatio = stats.p95 / stats.p50;
+
+    console.log(
+      `\n[首屏][${label}] 数据集：${JSON.stringify(counts)} · 写入 ${seedMs.toFixed(0)}ms · cursor=${seed.upToSeq}` +
+        `（真实文件 ${dbPath}）`,
+    );
+    console.log(
+      `[首屏][${label}] 预热：丢前 ${WARMUP}/${SAMPLES} 个样本 · p50 ${warmupStats.p50.toFixed(2)}ms · ` +
+        `p95 ${warmupStats.p95.toFixed(2)}ms · max ${warmupStats.max.toFixed(2)}ms`,
+    );
+    console.log(
+      `[首屏][${label}] ${summaryLine('SqliteStorage（桌面/Tauri，node:sqlite）', stats)}`,
+    );
+    console.log(
+      `[首屏][${label}] 形状：p95/p50 ${tailRatio.toFixed(2)}× · 窗口（${WINDOWS} × ~${Math.floor(measured.length / WINDOWS)}）` +
+        ` p95 ${windows.map((value) => value.toFixed(1)).join(' / ')} ms · ` +
+        `稳定态 前半 ${firstHalf.p50.toFixed(2)} / 后半 ${secondHalf.p50.toFixed(2)}（差 ${drift.toFixed(2)}×）`,
+    );
+    return {
+      counts,
+      seed,
+      seedMs,
+      warmupStats,
+      measured,
+      stats,
+      firstHalf,
+      secondHalf,
+      drift,
+      windows,
+      tailRatio,
+    };
   }
 
-  /* ------------------------------------------------- warmup → steady state */
-  const warmupStats = summarize(timings.slice(0, WARMUP));
-  const measured = timings.slice(WARMUP);
-  const stats = summarize(measured);
-  const half = Math.floor(measured.length / 2);
-  const firstHalf = summarize(measured.slice(0, half));
-  const secondHalf = summarize(measured.slice(half));
-  const drift = Math.max(firstHalf.p50, secondHalf.p50) / Math.min(firstHalf.p50, secondHalf.p50);
-  const windows = windowP95(measured, WINDOWS);
-  const tailRatio = stats.p95 / stats.p50;
+  const largeResult = await measureDataset(
+    LARGE_LABEL,
+    LARGE,
+    path.join(workDir, 'client-data-large.db'),
+  );
+  const smallResult = await measureDataset(
+    SMALL_LABEL,
+    SMALL,
+    path.join(workDir, 'client-data-small.db'),
+  );
+  const results = { large: largeResult, small: smallResult };
+  const ratio = results.large.stats.p50 / results.small.stats.p50;
 
   console.log(
-    `\n[首屏] 数据集：${JSON.stringify(counts)} · 写入 ${seedMs.toFixed(0)}ms · cursor=${seed.upToSeq}` +
-      `（真实文件 ${dbPath}）`,
-  );
-  console.log(
-    `[首屏] 预热：丢前 ${WARMUP}/${SAMPLES} 个样本 · p50 ${warmupStats.p50.toFixed(2)}ms · ` +
-      `p95 ${warmupStats.p95.toFixed(2)}ms · max ${warmupStats.max.toFixed(2)}ms`,
-  );
-  console.log(`[首屏] ${summaryLine('SqliteStorage（桌面/Tauri，node:sqlite）', stats)}`);
-  console.log(
-    `[首屏] 形状：p95/p50 ${tailRatio.toFixed(2)}× · 窗口（${WINDOWS} × ~${Math.floor(measured.length / WINDOWS)}）` +
-      ` p95 ${windows.map((value) => value.toFixed(1)).join(' / ')} ms · ` +
-      `稳定态 前半 ${firstHalf.p50.toFixed(2)} / 后半 ${secondHalf.p50.toFixed(2)}（差 ${drift.toFixed(2)}×）`,
-  );
-  console.log(
-    `[首屏] 判据：p50 < ${P50_BUDGET_MS.toFixed(2)}ms（基线 ${BASELINE_P50_MS}ms × ${P50_FACTOR}，` +
-      `下限 ${P50_FLOOR_MS}，产品上限 ${PRODUCT_BUDGET_MS}ms）` +
+    `[首屏] 判据：p50 < 产品上限 ${PRODUCT_BUDGET_MS}ms` +
+      ` · large/small p50 比值 ${ratio.toFixed(2)} < ${RATIO_LIMIT}` +
+      `（${results.large.stats.p50.toFixed(2)}ms / ${results.small.stats.p50.toFixed(2)}ms）` +
       ` · p95 < ${TAIL_BUDGET_MS}ms（尾部上限，非 SLO）` +
+      (PUSHDOWN === false ? ' · pushdown=false（红证明）' : '') +
       (INJECT_MS > 0 ? ` · 已注入 ${INJECT_MS}ms 慢读（红证明）` : '') +
       (STALL_MS > 0
         ? ` · 已注入尾部抖动 ${STALL_MS}ms × ~${Math.floor(SAMPLES / STALL_EVERY)} 个样本（红证明）`
         : '') +
+      (DATASET_DIVISOR !== 1 ? ` · 数据集 ÷${DATASET_DIVISOR}（快机器对照）` : '') +
       `\n`,
   );
 
-  /* --------------------------------------------------------- 稳定态断言 */
-  // 没收敛就 exit：一个还在爬坡（或自身在退化）的测量，判绿判红都不算数。
-  assert.ok(
-    drift <= STEADY_TOLERANCE,
-    `测量未收敛：前半段 p50 ${firstHalf.p50.toFixed(2)}ms / 后半段 ${secondHalf.p50.toFixed(2)}ms ` +
-      `（差 ${drift.toFixed(2)}× > ${STEADY_TOLERANCE}×）。这不是产品结论，是这台机器/这个进程` +
-      '在跑批里不稳定 —— 先看 load，再看是不是有别的包在并行抢占。',
-  );
+  for (const [label, result] of Object.entries(results)) {
+    const { stats, firstHalf, secondHalf, drift } = result;
 
-  /* ------------------------------------------------------------ 主判据 */
-  assert.ok(
-    stats.p50 < P50_BUDGET_MS,
-    `首屏中位数 p50 ${stats.p50.toFixed(2)}ms 未达 <${P50_BUDGET_MS.toFixed(2)}ms ` +
-      `（基线 ${BASELINE_P50_MS}ms × ${P50_FACTOR}，产品上限 ${PRODUCT_BUDGET_MS}ms；` +
-      `n=${stats.n}，p95 ${stats.p95.toFixed(2)} / p99 ${stats.p99.toFixed(2)} / max ${stats.max.toFixed(2)}）。` +
-      'p50 对抢占不敏感（邻居抢核只动尾数），所以这条红基本等于「读路径真的变慢了」：' +
-      '检查是不是多了查询、丢了 SQL 下推（`pushdown`）、或索引/plan 变了。',
-  );
+    /* ------------------------------------------------------- 稳定态断言 */
+    // 没收敛就 exit：一个还在爬坡（或自身在退化）的测量，判绿判红都不算数。
+    assert.ok(
+      drift <= STEADY_TOLERANCE,
+      `${label}: 测量未收敛：前半段 p50 ${firstHalf.p50.toFixed(2)}ms / 后半段 ${secondHalf.p50.toFixed(2)}ms ` +
+        `（差 ${drift.toFixed(2)}× > ${STEADY_TOLERANCE}×）。这不是产品结论，是这台机器/这个进程` +
+        '在跑批里不稳定 —— 先看 load，再看是不是有别的包在并行抢占。',
+    );
 
-  /* -------------------------------------------------------- 尾部判据 */
+    /* ------------------------------------------------------- 产品上限 */
+    assert.ok(
+      stats.p50 < PRODUCT_BUDGET_MS,
+      `${label}: 首屏中位数 p50 ${stats.p50.toFixed(2)}ms 未达 <${PRODUCT_BUDGET_MS}ms 产品上限` +
+        `（n=${stats.n}，p95 ${stats.p95.toFixed(2)} / p99 ${stats.p99.toFixed(2)} / max ${stats.max.toFixed(2)}）。` +
+        '这条是产品 SLO，不是按机器重标的基线。',
+    );
+
+    /* -------------------------------------------------------- 尾部判据 */
+    assert.ok(
+      stats.p95 < TAIL_BUDGET_MS,
+      `${label}: 首屏 p95 ${stats.p95.toFixed(2)}ms 未达 <${TAIL_BUDGET_MS}ms（n=${stats.n}，` +
+        `p50 ${stats.p50.toFixed(2)} / p99 ${stats.p99.toFixed(2)} / max ${stats.max.toFixed(2)}）。` +
+        '中位数正常而 p95 越过上限说明「有一部分读特别慢」（锁/一次性全表扫描/某个会话形状异常），' +
+        '不是普通抢占 —— 普通抢占在这个预算下有 4 倍余量。',
+    );
+  }
+
+  /* ------------------------------------------------------ 相对回归判据 */
+  // 同一次运行内 large / small 两个数据集比较：机器快慢、当前负载近似抵消，
+  // 真回归（丢了 SQL 下推 / 多一次全分区扫描）只把大数据集推高。
   assert.ok(
-    stats.p95 < TAIL_BUDGET_MS,
-    `首屏 p95 ${stats.p95.toFixed(2)}ms 未达 <${TAIL_BUDGET_MS}ms（n=${stats.n}，` +
-      `p50 ${stats.p50.toFixed(2)} / p99 ${stats.p99.toFixed(2)} / max ${stats.max.toFixed(2)}）。` +
-      '中位数正常而 p95 越过 300ms 说明「有一部分读特别慢」（锁/一次性全表扫描/某个会话形状异常），' +
-      '不是普通抢占 —— 普通抢占在这个预算下有 4 倍余量。',
+    ratio < RATIO_LIMIT,
+    `首屏 large/small p50 比值 ${ratio.toFixed(2)} 未达 <${RATIO_LIMIT.toFixed(2)}` +
+      `（large ${results.large.stats.p50.toFixed(2)}ms / small ${results.small.stats.p50.toFixed(2)}ms，` +
+      `n=${results.large.stats.n}/${results.small.stats.n}）。` +
+      '数据集规模不同，抢占近似同比例抵消；比值随大数据集增长基本等于读路径真的退化了：' +
+      '检查是不是丢了 SQL 下推（`pushdown`）、多了查询、或索引/plan 变了。',
   );
 
   /* ---------------------------------------------- 窗口与形状：只打印，不判 */
@@ -376,16 +469,19 @@ test('首次读（冷启动 open + loadSession）：p50 < 中位数预算，p95 
     const factory = createFakeIndexedDB();
     const databaseName = 'first-paint-idb';
     const openIdb = () => new pkg.IndexedDbStorage({ factory, databaseName, now });
+    const dbPathIdb = path.join(workDir, 'client-data-idb');
     const idbSeed = openIdb();
     await idbSeed.open(scope);
-    await seedStorage(idbSeed, { host: pkg.HOST0, ...DATASET });
+    await seedStorage(idbSeed, { host: pkg.HOST0, ...LARGE });
     await idbSeed.close();
     const idbTimings = [];
     for (let i = 0; i < SAMPLES; i += 1) {
-      idbTimings.push(await coldFirstPaint(openIdb, i % DATASET.sessions));
+      idbTimings.push(await coldFirstPaint(openIdb, i % LARGE.sessions));
     }
     const idbStats = summarize(idbTimings.slice(WARMUP));
-    console.log(`[首屏] ${summaryLine('IndexedDbStorage（fake-indexeddb 替身）', idbStats)}`);
+    console.log(
+      `[首屏] ${summaryLine(`IndexedDbStorage（fake-indexeddb 替身，${dbPathIdb}）`, idbStats)}`,
+    );
     console.log(
       '[首屏] 注意：fake IndexedDB 是纯 JS 替身（无真实 I/O、无进程间结构化克隆），' +
         '这一行只能做相对比较，不构成浏览器证据，所以不参与判据。\n',

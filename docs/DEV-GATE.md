@@ -272,7 +272,7 @@ worktree must not be able to fake it):
 
 | file | written by | content |
 | --- | --- | --- |
-| `~/.local/share/nini/push-gate.log` | every `--fast` / `--full` | ts, event (`fast-pass`/`fast-flaky`/`fast-fail`/`fast-ungated`/`full-pass`/`full-fail`/`gate-block`/`skip`), sha, branch, user, plus for `--fast`: `load=` (1-min load average), `ncpu=`, `mem=` (swap used %) |
+| `~/.local/share/nini/push-gate.log` | every `--fast` / `--full` | ts, event (`fast-pass`/`fast-flaky`/`fast-fail`/`fast-ungated`/`full-pass`/`full-fail`/`gate-block`/`skip`), sha, branch, user, plus for `--fast`: `load=` (1-min load average), `ncpu=`, `mem=` (swap used %), `checks=` (total), `python_checks=3` (T1222), `tests=` (pytest passed count or `none`), `log=` on `fast-fail` (T1198) |
 | `~/.local/share/nini/last-full-green` | `--full` on success | sha, ts, user, duration, pytest summary line, log path |
 | `~/.local/share/nini/hook-skips.log` | `NINI_GATE_SKIP=1` (voluntary), `--status` (detected) | ts, branch, sha, user, reason |
 | `~/.local/share/nini/gate-logs/*.log` | `--full` | full pytest output of every full run |
@@ -292,6 +292,19 @@ commit that reached `main` without a `fast-pass` record and outside any
 `full-pass` ancestry was pushed around the gate. The first time `--status` sees
 such a commit it appends a `detected:` line to `hook-skips.log`, so the trace
 survives even if nobody reads the terminal.
+
+Since T1189 a `fast-pass` record covers that commit **and its ancestors up to the
+previously recorded tip**: the ledger records only the pushed tip, so a batch
+push of 3 commits used to show the 2 intermediate commits as "NO gate record"
+(a false alarm). Coverage is now `git merge-base --is-ancestor <recorded-sha>
+<commit>` — exact or descendant. Old ledger lines (tip only, no new fields) are
+handled by the same rule; `--no-verify` pushes are still reported (the selftest
+keeps a real alarm case).
+
+When the latest `fast-fail` recorded a `log=` path, `--status` prints it
+(`last fast fail … full step output: <dir>`), so the full failed-step output is
+reachable from the status report without hunting under `gate-logs/` (T1198).
+A passing run never creates `gate-logs/`.
 
 A fresh clone has no baseline: `--status` says `UNKNOWN — no --full baseline on
 this machine yet` rather than calling 1200 historical commits "ungated".
@@ -386,6 +399,140 @@ resolves against the worktree root), so **every worktree of that clone is gated
 by the same command** — measured 2026-12-14 in `/Users/jerry/nini` (main
 worktree, a fresh `git worktree add`, and a feature worktree: all report
 `.githooks`). A separate `git clone` needs its own `--install`.
+
+### Long fast gates and the push connection (T1195)
+
+A slow `--fast` (several minutes, e.g. a web member on `main`) sits *inside*
+`git push`'s pre-push hook, while the SSH connection to the remote is already
+open. If the server's idle timeout fires first, the push dies with SIGPIPE /
+exit 141 *after* the gate passed — looking like "the gate broke the push".
+
+`scripts/gate.sh --install` therefore sets a repo-local `core.sshCommand` with
+`ssh -o ServerAliveInterval=15 -o ServerAliveCountMax=8` (existing custom
+`core.sshCommand` / `GIT_SSH_COMMAND` is left alone), and `.githooks/pre-push`
+repairs it on every push if it is missing and exports `GIT_SSH_COMMAND` for the
+push. The hook also checks, on a passing gate, whether the ssh child process is
+still connected; only when it is gone does it print:
+
+```
+gate passed; the push connection is gone (SIGPIPE — git push will exit 141)
+```
+
+The message explicitly says this is **not a gate failure** — the gate passed and
+the transport dropped. With a healthy connection nothing extra is printed.
+`scripts/gate-selftest.sh` covers keepalive install, custom-value preservation,
+and the hint vs no-hint paths.
+
+### Shared git identity is refused (T1196)
+
+`user.email` belongs in your global git config. A test or script that runs
+`git config user.email …` writes `<common-dir>/config`, shared by every worktree
+(and the 2026-12-14 incident that put a stranger's author on `main` was exactly
+this). Two guards now exist:
+
+* `.githooks/pre-commit` refuses a commit whose author email is not in the
+  whitelist (default `xusai@presence.email`, override with
+  `NINI_GATE_AUTHOR_WHITELIST`); it also refuses direct commits on `main` in the
+  main worktree (T1194).
+* `scripts/gate.sh --precheck` reports a non-whitelisted commit author and
+  **returns 1** when `<common-dir>/config` contains any `user.*` entry (email or
+  name). `scripts/gate-selftest.sh` pins both paths.
+
+## The gate is itself gated (T1170/T1222)
+
+`bash -n` only checks syntax. A gate change that flips an `exit 1` to `exit 0`
+or drops a member still passes `bash -n`, so `--fast` used to be able to report
+PASS on a broken gate. Two layers now exist:
+
+* **Semantic self-test** — `scripts/gate-selftest.sh` (pure bash, no new
+  dependency) runs `gate.sh --fast` in throwaway repos and asserts the key
+  decisions: clean tree exit 0 with the 3 Python checks counted, web change
+  affects `apps/web` (build + ESLint actually ran), Python member runs its
+  pytest, unknown path exits 2 with `UNGATED`, T1198 failure log path, T1189
+  batch/old-ledger/real-alarm cases, T1196 author + shared-config guards, and
+  T1195 keepalive/SIGPIPE hint. `scripts/gate.sh --selftest` remains the
+  in-script fixture test (T1160/T1188/T1202/T1232). When a gate/hook file
+  changes, `--fast` runs `bash -n` and `bash scripts/gate-selftest.sh` as
+  repo-level steps; once installed, editing `gate.sh` also runs
+  `bash scripts/gate.sh --selftest`.
+* **Static check** — CI's `style` job installs `shellcheck` and runs it on
+  `scripts/gate.sh`, `scripts/gate-selftest.sh`, `.githooks/pre-push`,
+  `.githooks/pre-commit` and `scripts/check-primary-checkout.sh`, plus
+  `bash scripts/gate-selftest.sh`. The prior warnings in `gate.sh` were fixed
+  in code (no suppressions added); baseline is exit 0.
+
+`--fast`'s plan line now states the composition, and the ledger records the
+numbers (T1222):
+
+```
+plan: 6 check(s) — 3 member step(s) + 0 repo step(s) + 3 python check(s)
+```
+
+The `3 python check(s)` are the repo-wide schema/ruff steps that always run;
+`checks=` is the total, `python_checks=3` is recorded separately, and
+`tests=` is the pytest passed count for a Python member (or `none`). Earlier
+ledgers that lack these fields still parse.
+
+## Conflict markers fail closed (T1068)
+
+CI's Conflict markers step now runs `scripts/check_conflict_markers.py`
+(`--selftest` then `.`). It matches git's column-0 markers (`<<<<<<< <ref>`,
+`||||||| <base>`, `>>>>>>> <ref>`) and deliberately does **not** match a bare
+`=======` (valid Markdown setext underline). The old `grep -v
+conflict-marker-example` was a social constraint — anyone could append the
+sentinel to a real conflict line. Now `conflict-marker-example` only exempts a
+line that is under `docs/` **and** sits inside a **closed** ```diff fence; the
+script prints exempted lines and its selftest proves fence-in green /
+outside-fence red / unclosed-fence red / non-diff fence red / non-docs red /
+bare `=======` green. Binary files (NUL) and cache dirs are skipped.
+
+## Primary checkout self-check (T926)
+
+`scripts/check-primary-checkout.sh` now defaults `BASELINE_REF` to **`main`**
+(local `main` is the "latest" definition; `origin/main` gives a false green when
+local `main` is ahead / unpushed; `BASELINE_REF` and `PRIMARY_CHECKOUT`
+overrides remain). It is wired into the normal self-check entry point:
+
+```bash
+make check-primary-checkout   # runs the script
+make audit                    # depends on check-primary-checkout, then token-in-URL audit
+```
+
+It is **not** a git hook (`.git/hooks` is shared by all worktrees — T868).
+Validated in a throwaway repo: detached `HEAD~2` → `make check-primary-checkout`
+exits non-zero with `[FAIL] 主 checkout detached 且落后 main 2 个提交`; back on
+`main` → exit 0 `OK`. In this environment the real primary checkout
+(`/Users/jerry/nini`) is currently detached and 200 commits behind `main`, so the
+check fails there until that checkout is restored — that is the finding, not a
+regression.
+
+## Prettier: CI scope vs whole repo (T898)
+
+CI has no whole-repo prettier gate: the `web` job runs `pnpm exec prettier --check
+apps/web/scripts` only (scoped by T1119). The root `package.json` `lint` script
+still runs `prettier --check .`, and `make lint` calls it. Measured on this
+worktree (2026-12-15):
+
+* `pnpm exec prettier --check apps/web/scripts` → **exit 0** (all matched files
+  formatted; `first-paint.test.mjs` was formatted in this card);
+* `pnpm exec prettier --check .` → **exit 2, 471 files** reported (mostly
+  `apps/web/src`, `apps/mobile`, docs). Fixing them is a separate, pure-format
+  change (per T880/T1119) and was **not** done here because it would touch
+  product sources and pollute the gate/CI diff. Until that lands, local
+  `make lint` stops at prettier while CI stays green.
+
+## First-paint performance criterion (T1213)
+
+`apps/web/scripts/first-paint.test.mjs` no longer uses the machine-calibrated
+absolute p50 budget (`BASELINE_P50_MS 4.5 × 4 = 18ms`). It measures a small
+(8×100) and a large (40×100) dataset in the same run and asserts
+`large p50 / small p50 < 2.0`; the product cap `p50 < 50ms` and tail cap
+`p95 < 300ms` stay. Evidence: normal ratio ≈ 0.72–1.03 under load 150–300;
+`NINI_FIRST_PAINT_PUSHDOWN=0` (real regression) gives ratio 4.58 and p50
+123ms; with `NINI_FIRST_PAINT_DATASET_DIVISOR=8` the absolute p50 falls to
+11.8ms (old 18ms budget would be green) but the ratio is still 2.34 and fails.
+The tail cap was not lowered to 100ms: 5 runs at load 200–300 gave p95
+19–36ms, not enough margin for a noisy CI runner.
 
 ## What this does not fix
 

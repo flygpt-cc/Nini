@@ -6,12 +6,17 @@
 # 只能靠 reflog 找回，而 reflog 会过期（默认 unreachable 30 天 / 再 2 周后 gc 掉），
 # 过期后就是彻底丢失。主 checkout 只允许处于两种状态之一：
 #   1) 在某个分支上（最好是 main）；或
-#   2) detached，但恰好落在基线提交上（默认 origin/main），且没有独立提交、不落后。
+#   2) detached，但恰好落在基线提交上（默认 main），且没有独立提交、不落后。
 #
 # 用法：
-#   scripts/check-primary-checkout.sh                 # 默认基线 origin/main
-#   BASELINE_REF=main scripts/check-primary-checkout.sh
+#   scripts/check-primary-checkout.sh                 # 默认基线 main (T926)
+#   BASELINE_REF=origin/main scripts/check-primary-checkout.sh
 #   PRIMARY_CHECKOUT=/Users/jerry/nini scripts/check-primary-checkout.sh
+#   已接入 `make audit`（`make check-primary-checkout` 可单独调用）
+#
+# 为什么默认基线是 main 而不是 origin/main（T926）：本仓经常出现「本地 main
+# 领先 origin/main」（合入后未推送），这时以 origin/main 为基线 → 主 checkout
+# 落后也不报，假绿灯；本地分支 main 才是「最新」的定义（保留 BASELINE_REF 覆盖）。
 #
 # 退出码：0 = 正常；1 = 发现问题（漂提交 / 落后基线）；2 = 环境或用法错误
 #
@@ -22,7 +27,7 @@
 
 set -u
 
-BASELINE_REF="${BASELINE_REF:-origin/main}"
+BASELINE_REF="${BASELINE_REF:-main}"
 EXIT_OK=0
 EXIT_FAIL=1
 EXIT_ENV=2

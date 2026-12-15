@@ -52,7 +52,7 @@ make e2e-web     # 无头浏览器对真 service（直连 + 中继）
 
 | 本地命令 | CI job / step | 说明 |
 | --- | --- | --- |
-| `make lint`（= `lint-py` + `lint-ts`） | `style` job（`Ruff lint` + `Ruff format check`）+ `web` job 的 `ESLint` | 代码风格检查单独成 job，**不会**挡住测试。**prettier 尚未进 CI**（见下），只有本地 `make lint` 会跑它 |
+| `make lint`（= `lint-py` + `lint-ts`） | `style` job（`Ruff lint` + `Ruff format check` + `Shellcheck` + `Gate selftest`）+ `web` job 的 `ESLint` + `prettier --check apps/web/scripts` | 代码风格检查单独成 job，**不会**挡住测试。**prettier 全仓尚未进 CI**（见下），只有本地 `make lint` 会跑全仓 |
 | `make test` 的第一行 `uv run pytest -q` | `python` job 的 `Pytest` | 该 job 里 pytest 之前只有 checkout / 版本一致性 / uv sync，**没有任何 lint 或 format 步骤** |
 | `make test` 的第二行 `pnpm -r --if-present run test` | `web` job 的 `Test (web + mobile + TS SDK)` | 就是 `package.json` 的根 `test` script；web / mobile 的 `tsc --noEmit` 与 `scripts/*.test.mjs` 断言、SDK 的 tsc + node 测试都在这里 |
 | `make e2e` | `e2e` job（`Three-end E2E`） | 只在 main、PR、tag、手动触发时跑 |
@@ -63,17 +63,17 @@ CI 的分工是刻意的：**风格检查（ruff format）与测试分开报**�
 `python` 的 pytest 结果照样产出 —— 之前把 `ruff format --check` 放在 `Pytest` 前面，连续多次
 main 红在 format 上而测试被 skip，等于丢掉了测试信号。
 
-**prettier 目前只在本地跑，不在 CI 里**（`ci.yml` 的 `web` job 留有
-`TODO(2026-12-07): repo-wide prettier pass`）。仓库里有 **177 个历史文件**不满足
-`prettier --check`，所以本地 `make lint` 现在会在 prettier 这一步报一堆格式问题——那是存量债
-务，不是你这次改动引入的。想确认自己没添新问题：
+**prettier 目前只在本地跑全仓，CI 只检查 `apps/web/scripts`**（T1119 把 CI 的 `web` job
+限定到 `pnpm exec prettier --check apps/web/scripts`；T898 实测全仓
+`pnpm exec prettier --check .` 仍有 **471 个文件**不满足，2026-12-15）。所以本地 `make lint`
+现在会在 prettier 这一步报一堆格式问题——那是存量债务，不是你这次改动引入的。想确认自己没添新问题：
 
 ```bash
 pnpm exec prettier --check <你改过的文件>   # 只查自己动过的文件
 pnpm exec prettier --write <你改过的文件>   # 顺便格式化（不要 --write .，那是全局重排）
 ```
 
-一次性的全仓格式化单独开 PR；合入后 CI 的 `web` job 会把 `prettier --check .` 加回来（放在
+一次性的全仓格式化单独开 PR；合入后 CI 的 `web` job 再把 `prettier --check .` 加回来（放在
 build 之后、测试步骤之后）。
 
 ---

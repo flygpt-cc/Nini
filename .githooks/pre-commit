@@ -24,6 +24,36 @@
 # it is local config plus a tracked file — same shape as `.githooks/pre-push`.
 set -uo pipefail
 
+# T1196: refuse a commit whose identity is not the whitelisted author.  The
+# 2026-12-14 incident (`a8fb6423 first`, author `T <t@example.com>`) came from a
+# test that ran `git config user.email t@example.com` — without --global that
+# writes <common-dir>/config, shared by every worktree of the clone, so every
+# later commit inherited the wrong author.  This is the hard half; the cheap
+# half is `scripts/gate.sh --precheck` (also checks `<common>/config` for
+# `user.*`).  Override deliberately with NINI_GATE_AUTHOR_WHITELIST="a@b c@d".
+author_email=$(git config user.email 2>/dev/null || true)
+whitelist=${NINI_GATE_AUTHOR_WHITELIST:-xusai@presence.email}
+allowed=0
+for email in $whitelist; do
+  if [ "$author_email" = "$email" ]; then allowed=1; break; fi
+done
+if [ "$allowed" -ne 1 ]; then
+  cat >&2 <<MSG
+pre-commit: refused — git user.email '${author_email:-<unset>}' is not in the author whitelist (${whitelist}) (T1196).
+
+Identity must come from your global git config, never from a test or a
+per-repo 'git config user.email ...' (that writes <common-dir>/config, shared
+by every worktree).  Restore it with:
+
+    git config --global user.name  "Jerry xu"
+    git config --global user.email "xusai@presence.email"
+
+If you really mean another identity for this commit, set
+NINI_GATE_AUTHOR_WHITELIST="${whitelist} <other@email>" once.
+MSG
+  exit 1
+fi
+
 branch=$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo '')
 [ "$branch" = "main" ] || exit 0
 
