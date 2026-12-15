@@ -24,6 +24,8 @@
 #          shared-config user.* and a non-whitelisted commit author
 #   T1195  --install writes core.sshCommand keepalive (only when unset); the
 #          hook's SIGPIPE hint prints only when the ssh transport is gone
+#   T1297  the T1195 --install cases pin GIT_SSH_COMMAND themselves (unset vs
+#          set) so the selftest also passes when pre-push inherits the var
 #
 # Run: bash scripts/gate-selftest.sh   (also called by `gate.sh --fast` when a
 # gate file itself is changed, and by CI's style job)
@@ -404,23 +406,41 @@ fi
 
 # ---------------------------------------------------------------------------
 # 8. T1195: --install writes core.sshCommand keepalive when unset (and leaves a
-#    custom one alone); the hook's SIGPIPE hint prints only when ssh is gone.
+#    custom one alone, or any existing setting when GIT_SSH_COMMAND is set);
+#    the hook's SIGPIPE hint prints only when ssh is gone.
+#    T1297: this script runs inside pre-push when a push has GIT_SSH_COMMAND
+#    set (git passes core.sshCommand to the hook through that variable), so
+#    each --install case below pins the env var explicitly instead of relying
+#    on whatever the caller inherited.
 # ---------------------------------------------------------------------------
 repo8="$tmp/repo-ssh"
 if new_repo "$repo8"; then
   # custom core.sshCommand must not be overwritten
   (cd "$repo8" && git config core.sshCommand "ssh -o User=someone@example.com")
   (cd "$repo8" && PATH="$repo8/bin:$PATH" NINI_GATE_STATE_DIR="$repo8/state" \
-    bash scripts/gate.sh --install >"$tmp/install1.log" 2>&1)
+    env -u GIT_SSH_COMMAND bash scripts/gate.sh --install >"$tmp/install1.log" 2>&1)
   custom=$(cd "$repo8" && git config --get core.sshCommand)
   if [ "$custom" = "ssh -o User=someone@example.com" ]; then
     ok "--install leaves a custom core.sshCommand untouched (T1195)"
   else
     fail "--install overwrote custom core.sshCommand: $custom"
   fi
+  # GIT_SSH_COMMAND non-empty (the pre-push inherited case) -> --install must
+  # not write core.sshCommand; the user's own transport wins.
   (cd "$repo8" && git config --unset core.sshCommand && git config --unset core.hooksPath)
   (cd "$repo8" && PATH="$repo8/bin:$PATH" NINI_GATE_STATE_DIR="$repo8/state" \
-    bash scripts/gate.sh --install >"$tmp/install2.log" 2>&1)
+    GIT_SSH_COMMAND="ssh -o ServerAliveInterval=15 -o ServerAliveCountMax=8" \
+    bash scripts/gate.sh --install >"$tmp/install-set.log" 2>&1)
+  inherited=$(cd "$repo8" && git config --get core.sshCommand || true)
+  if [ -z "$inherited" ] && has "$(cat "$tmp/install-set.log")" 'GIT_SSH_COMMAND / core.sshCommand left untouched'; then
+    ok "--install leaves core.sshCommand unset when GIT_SSH_COMMAND is set (T1297)"
+  else
+    fail "--install touched core.sshCommand with GIT_SSH_COMMAND set: '$inherited'"
+    printf '%s\n' "$(cat "$tmp/install-set.log")" | tail -5 >&2
+  fi
+  (cd "$repo8" && git config --unset core.sshCommand && git config --unset core.hooksPath)
+  (cd "$repo8" && PATH="$repo8/bin:$PATH" NINI_GATE_STATE_DIR="$repo8/state" \
+    env -u GIT_SSH_COMMAND bash scripts/gate.sh --install >"$tmp/install2.log" 2>&1)
   wrote=$(cd "$repo8" && git config --get core.sshCommand || true)
   case "$wrote" in
     *ServerAliveInterval=15*ServerAliveCountMax=8*)
