@@ -153,18 +153,6 @@ const overflowExpr = (extraAllow = []) => `(() => {
       if (!r.ok) return { ok: false, why: 'unreachable:' + JSON.stringify(r) };
       return { ok: true, note: 'white-space=' + ws + ' scroll=' + scroller.scrollWidth + '/' + scroller.clientWidth };
     },
-    'code-block-wrapper': (anc) => {
-      if (!anc.classList.contains('code-block')) return { ok: false, why: 'not-a-code-block' };
-      const pre = anc.querySelector('pre');
-      if (!pre) return { ok: false, why: 'no-pre-inside' };
-      const ws = getComputedStyle(pre).whiteSpace;
-      if (!String(ws).startsWith('pre')) return { ok: false, why: 'pre-not-preformatted:' + ws };
-      const own = getComputedStyle(anc).overflowX;
-      if (own === 'hidden' || own === 'clip') return { ok: false, why: 'wrapper-clips:' + own };
-      const r = reachable(pre);
-      if (!r.ok) return { ok: false, why: 'unreachable:' + JSON.stringify(r) };
-      return { ok: true, note: 'pre white-space=' + ws + ' scroll=' + pre.scrollWidth + '/' + pre.clientWidth };
-    },
     'textarea-reachable': (anc) => {
       if (anc.tagName !== 'TEXTAREA') return { ok: false, why: 'not-textarea:' + anc.tagName };
       const cs = getComputedStyle(anc);
@@ -623,7 +611,10 @@ async function phoneScenario({ runner, page, viewport, base }) {
     Boolean(code) && code.scrollWidth > code.clientWidth,
     JSON.stringify(code),
   );
-  // --- 白名单证据②：`.code-block`（外层只放复制按钮，不许裁掉 pre 的横滚） --
+  // --- T1065：代码块外层只放复制按钮，不许裁掉 `<pre>` 的横滚 ---------------
+  // 滚动元素是 `<pre>`（白名单命中 `pre` 那条）；`.code-block` 自身不作为白名单
+  // 条目（运行期永远不会成为滚动块 → 空转条目已删）。这里仍是独立的产品断言：
+  // 外层没有 hidden/clip，且 `<pre>` 能滚到行尾。
   const codeBlock = await page.evaluate(`(() => {
     const wrap = document.querySelector('.code-block');
     if (!wrap) return null;

@@ -11,7 +11,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import test from 'node:test';
 
-import { compileForNode, webDir } from './lib/compile-ts.mjs';
+import { compileForNode, repoRoot, webDir } from './lib/compile-ts.mjs';
 
 const build = await compileForNode(
   [path.join(webDir, 'src/lib/errorCopy.ts'), path.join(webDir, 'src/lib/i18n.ts')],
@@ -27,9 +27,22 @@ const {
   serviceErrorCopyFromError,
   serviceErrorText,
 } = await build.load('lib/errorCopy.js');
-const { setLang, t } = await build.load('lib/i18n.js');
+const { setLang, t, MESSAGES } = await build.load('lib/i18n.js');
 
-test.after(() => build.cleanup());
+const mobileBuild = await compileForNode(
+  [
+    path.join(repoRoot, 'apps/mobile/src/i18n.ts'),
+    path.join(repoRoot, 'apps/mobile/src/lib/error-banner.ts'),
+  ],
+  'nini-mobile-errcopy-',
+);
+const mobileI18n = await mobileBuild.load('apps/mobile/src/i18n.js');
+const mobileBanner = await mobileBuild.load('apps/mobile/src/lib/error-banner.js');
+
+test.after(() => {
+  build.cleanup();
+  mobileBuild.cleanup();
+});
 
 test('401 / unauthorized → 连接被拒绝 + the nini token instruction', () => {
   const copy = connectErrorCopy('missing or invalid token', 'unauthorized');
@@ -434,4 +447,64 @@ test('T1226 reason ask + approval_id says the request is waiting for the host', 
   assert.match(en.body, /perm_ask_1/);
   assert.doesNotMatch(`${en.title} ${en.body}`, /[\u4e00-\u9fff]/);
   setLang('zh');
+});
+
+// ---------------------------------------------------------------------------
+// T1227 — cross-end copy parity + generic capability field (web vs mobile).
+// Values are read from both sources (compiled i18n modules), never hardcoded;
+// adding a key under either group on one end only turns this red.
+// ---------------------------------------------------------------------------
+test('T1227 cross-end: error.agentToolsDenied.* / error.capabilityDenied.* are literal-identical on web and mobile', () => {
+  const group = /^error\.(agentToolsDenied|capabilityDenied)\./;
+  const webKeys = Object.keys(MESSAGES)
+    .filter((key) => group.test(key))
+    .sort();
+  const mobileKeys = Object.keys(mobileI18n.MESSAGES)
+    .filter((key) => group.test(key))
+    .sort();
+  assert.ok(webKeys.length >= 4, `expected the contract §43 copy group, got ${webKeys.length}`);
+  assert.deepEqual(mobileKeys, webKeys, 'same key set on both ends (no one-sided new key)');
+  for (const key of webKeys) {
+    assert.deepEqual(
+      mobileI18n.MESSAGES[key],
+      MESSAGES[key],
+      `${key} drifted between apps/web/src/lib/i18n.ts and apps/mobile/src/i18n.ts`,
+    );
+    assert.ok(MESSAGES[key].zh.trim() && MESSAGES[key].en.trim(), `${key} needs both languages`);
+  }
+  // Every shared `error.*` key is also identical — catches drift beyond the group.
+  for (const key of Object.keys(MESSAGES).filter((name) => name.startsWith('error.'))) {
+    if (!(key in mobileI18n.MESSAGES)) continue;
+    assert.deepEqual(
+      mobileI18n.MESSAGES[key],
+      MESSAGES[key],
+      `${key} drifted between the two catalogs`,
+    );
+  }
+});
+
+test('T1227 cross-end: capability denial is generic on mobile too (any 403/capability, same sentence as web)', () => {
+  setLang('zh');
+  const mobileT = mobileI18n.t;
+  for (const input of [
+    { code: 'guest_forbidden', status: 403, body: { capability: 'files.write', reason: 'deny' } },
+    { status: 403, capability: 'agents.tools' },
+    { code: 'future_code', status: 403, capability: 'future.cap' },
+  ]) {
+    const web = capabilityDeniedCopy(input);
+    const mobile = mobileBanner.capabilityDeniedCopy(input, mobileT);
+    assert.ok(web && mobile, JSON.stringify(input));
+    assert.equal(mobile.title, web.title, `title parity for ${JSON.stringify(input)}`);
+    assert.equal(mobile.hint, web.body, `body parity for ${JSON.stringify(input)}`);
+    assert.deepEqual(mobile.capability, web.capability);
+  }
+  // A status that is not 403 and a code outside the §43 set keeps old behavior
+  // on both ends (never a permission sentence from a bare capability field).
+  for (const input of [
+    { code: 'future_code', status: 409, capability: 'sessions.prompt' },
+    { code: 'ok', status: 200, capability: 'agents.tools' },
+  ]) {
+    assert.equal(capabilityDeniedCopy(input), null);
+    assert.equal(mobileBanner.capabilityDeniedCopy(input, mobileT), null);
+  }
 });

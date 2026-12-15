@@ -9955,6 +9955,93 @@ button.context-chip[aria-expanded='true'] {
   gap: 8px;
 }
 
+/* T1091 — agent rebind popover: 501 (unsupported) and 422 (not_available, with
+   one-click options from the catalogue) are different blocks, never one line. */
+.context-agent-pop {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 8px);
+  z-index: 42;
+  width: min(320px, calc(100vw - 28px));
+  max-height: min(50vh, 320px);
+  overflow-y: auto;
+  padding: 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--bg-raised-2);
+  box-shadow: var(--shadow-menu);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.context-agent-pop-title {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.context-agent-options {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.context-agent-option {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.context-agent-option:hover,
+.context-agent-option:focus-visible {
+  background: var(--bg-hover);
+  outline: none;
+}
+
+.context-agent-option:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.context-agent-result {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+}
+
+.context-agent-result.is-unsupported {
+  border-color: var(--line-strong);
+}
+
+.context-agent-result.is-not_available {
+  border-color: var(--warn, var(--line-strong));
+}
+
+.context-agent-result-text {
+  margin: 0;
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
 @media (max-width: 767px) {
   .context-bar {
     gap: 6px;
@@ -10408,6 +10495,106 @@ button.context-chip[aria-expanded='true'] {
   gap: 10px;
 }
 
+/* T780 — settings search: one input + an inline result list; Enter / click
+   switches section and highlights the row (`.is-search-hit`, outline only so
+   the page geometry never shifts). min-width: 0 keeps long hints inside 390. */
+.settings-search {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.settings-search-input {
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+}
+
+.settings-search-input:focus-visible {
+  outline: none;
+  box-shadow: var(--ring);
+}
+
+.settings-search-results {
+  list-style: none;
+  margin: 0;
+  padding: 4px;
+  max-height: 220px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg-raised);
+}
+
+.settings-search-hit-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.settings-search-hit-row:hover,
+.settings-search-hit-row:focus-visible {
+  background: var(--bg-hover);
+  outline: none;
+}
+
+.settings-search-hit-copy {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.settings-search-hit-label {
+  font-size: 13px;
+}
+
+.settings-search-hit-hint {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.settings-search-hit-section {
+  flex: none;
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.settings-search-empty {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.is-search-hit {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 8px;
+}
+
 .settings-sections {
   display: flex;
   flex-wrap: wrap;
@@ -10451,6 +10638,11 @@ button.context-chip[aria-expanded='true'] {
        于是横向可滚（390 下 576 vs 390）。单列布局本来就该占满页宽，stretch
        回到页宽，列再靠自身的 `min-width: 0` 收缩。≥901 是 row 方向，这条不匹配，
        桌面几何一位不动。 */
+    /* T1054 — 481–900 区间设置页是**按页宽排版**（满宽），不是 flex-start 的意外
+       窄列：T1045 之后 481 / 600 / 768 / 900 四档内容列都铺满页宽（768 下 722px），
+       390 也不会横向可滚。选 A（接受满宽）——设置页是整页，不是弹窗/窄列；不要
+       用受控 max-width 把它改回 562px，也不许把 align-items 改回 flex-start（那会
+       同时带回 390 的溢出）。证据：~/aitest/reports/20261218-t1253-web-ux.md。 */
     align-items: stretch;
   }
 }

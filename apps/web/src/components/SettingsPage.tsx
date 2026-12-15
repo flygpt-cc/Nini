@@ -21,7 +21,7 @@
  * 与 App 的 `TABS` 同序由 `scripts/settings-sections-parity.test.mjs` 守。
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 
 import {
@@ -49,8 +49,10 @@ import {
 import { clearSessionSnapshot } from '../lib/sessionSnapshot';
 import {
   PAIRING_FAILURE_COPY,
+  PAIRING_RETRY_DELAY_MS,
   canManagePairings,
   pairingFailureKind,
+  pairingPollDelay,
   pairingRequestBody,
   parseGeneratedCode,
   parseRoster,
@@ -79,6 +81,7 @@ import {
   type PolicyState,
 } from '../lib/guestPolicy';
 import { sectionFrom, SETTINGS_SECTIONS, type SettingsSection } from '../lib/settingsSections';
+import { hasSearchQuery, searchSettings, type SettingsSearchResult } from '../lib/settingsSearch';
 import { useLang } from '../lib/useLang';
 import { browserCaches, clearWebCaches } from '../lib/webCache';
 import { useStore } from '../store/useStore';
@@ -129,6 +132,34 @@ export function SettingsPage({ onOpenPairing }: { onOpenPairing?: () => void }) 
   const mode = useStore((state) => state.mode);
   const transport = useStore((state) => state.transport);
   const [section, setSection] = useState<SettingsSection>(() => sectionFrom(params.get('tab')));
+  /* T780 — settings search: the index derives every title/hint from the i18n
+     keys the page already renders (no second copy); Enter / a click switches
+     to the result's section and highlights its row. */
+  const [searchQuery, setSearchQuery] = useState('');
+  const [pendingHit, setPendingHit] = useState<{ target: string } | null>(null);
+  const searchResults = useMemo(() => searchSettings(searchQuery), [searchQuery]);
+  const searching = hasSearchQuery(searchQuery);
+  const jumpToHit = useCallback((hit: SettingsSearchResult) => {
+    setSection(hit.section);
+    setPendingHit({ target: hit.target });
+  }, []);
+  // The target may live in a section that was not mounted yet: wait until the
+  // section switch renders it. Missing target (capability-gated block) falls
+  // back to the section body so the user still lands in the right place.
+  useEffect(() => {
+    if (!pendingHit) return;
+    const target =
+      document.querySelector(pendingHit.target) ??
+      document.querySelector(`[data-testid="settings-section-${section}"]`);
+    if (!target) return;
+    target.scrollIntoView?.({ block: 'center' });
+    target.classList.add('is-search-hit');
+    const timer = window.setTimeout(() => target.classList.remove('is-search-hit'), 2400);
+    return () => {
+      window.clearTimeout(timer);
+      target.classList.remove('is-search-hit');
+    };
+  }, [pendingHit, section]);
   const [servers, setServers] = useState<McpServer[]>([]);
   const [configPath, setConfigPath] = useState('');
   const [configRaw, setConfigRaw] = useState('');
@@ -187,6 +218,8 @@ export function SettingsPage({ onOpenPairing }: { onOpenPairing?: () => void }) 
   const [pairingLoading, setPairingLoading] = useState(false);
   const [pairingBusy, setPairingBusy] = useState(false);
   const [pairingError, setPairingError] = useState<string | null>(null);
+  /** T910 — bounded retry counter while the relay reports `connected: false`. */
+  const [pairingPollRetries, setPairingPollRetries] = useState(0);
   // Plaintext lives in this state only until you leave 服务; it is never
   // written to storage, the store, or a log (§49.1).
   const [pairingGenerated, setPairingGenerated] = useState<GeneratedPairingCode | null>(null);
@@ -287,6 +320,19 @@ export function SettingsPage({ onOpenPairing }: { onOpenPairing?: () => void }) 
     void loadPairings();
   }, [section, pairingVisible, loadPairings]);
 
+  // T910 — relay disconnected ⇒ at most 3 re-reads (5 s apart), then stop.
+  // The manual Refresh button remains the only way beyond that.
+  useEffect(() => {
+    if (section !== 'service' || !pairingVisible) return;
+    const delay = pairingPollDelay(pairingRoster, pairingPollRetries);
+    if (delay === null) return;
+    const timer = window.setTimeout(() => {
+      setPairingPollRetries((current) => current + 1);
+      void loadPairings();
+    }, PAIRING_RETRY_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [section, pairingVisible, pairingRoster, pairingPollRetries, loadPairings]);
+
   const mintPairing = useCallback(
     async (ttl: PairingTtl, singleUse: boolean) => {
       setPairingBusy(true);
@@ -376,10 +422,7 @@ export function SettingsPage({ onOpenPairing }: { onOpenPairing?: () => void }) 
 
   const loadGuestDenied = useCallback(async () => {
     try {
-      const raw = await request(
-        'GET',
-        `/api/policy/guest/denied?limit=${DENIED_AUDIT_LIMIT}`,
-      );
+      const raw = await request('GET', `/api/policy/guest/denied?limit=${DENIED_AUDIT_LIMIT}`);
       setGuestDenied(parseDeniedAudit(raw, DENIED_AUDIT_LIMIT));
       setGuestDeniedError(null);
     } catch (error) {
@@ -411,9 +454,7 @@ export function SettingsPage({ onOpenPairing }: { onOpenPairing?: () => void }) 
 
   const changeGuestBit = useCallback((capability: string, value: PolicyState) => {
     setGuestNotice(null);
-    setGuestDraft((current) =>
-      current ? withPolicyBit(current, capability, value) : current,
-    );
+    setGuestDraft((current) => (current ? withPolicyBit(current, capability, value) : current));
   }, []);
 
   const changeGuestApprovalMode = useCallback((mode: ApprovalMode) => {
@@ -555,9 +596,7 @@ export function SettingsPage({ onOpenPairing }: { onOpenPairing?: () => void }) 
     } catch (error) {
       setNotice({
         ok: false,
-        text:
-          serviceErrorText(error) ??
-          (error instanceof Error ? error.message : String(error)),
+        text: serviceErrorText(error) ?? (error instanceof Error ? error.message : String(error)),
       });
     } finally {
       setBusy(false);
@@ -813,6 +852,67 @@ export function SettingsPage({ onOpenPairing }: { onOpenPairing?: () => void }) 
 
       <div className="settings-layout">
         <section className="settings-content" aria-label={t('settings.title')}>
+          <div className="settings-search" role="search">
+            <input
+              className="settings-search-input"
+              type="search"
+              data-testid="settings-search"
+              value={searchQuery}
+              placeholder={t('settings.search.placeholder')}
+              aria-label={t('settings.search.label')}
+              autoComplete="off"
+              spellCheck={false}
+              onChange={(event) => {
+                setSearchQuery(event.target.value);
+                setPendingHit(null);
+              }}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') {
+                  event.preventDefault();
+                  const first = searchResults[0];
+                  if (first) jumpToHit(first);
+                } else if (event.key === 'Escape') {
+                  setSearchQuery('');
+                  setPendingHit(null);
+                }
+              }}
+            />
+            {searching && searchResults.length > 0 && (
+              <ul
+                className="settings-search-results"
+                data-testid="settings-search-results"
+                role="listbox"
+                aria-label={t('settings.search.label')}
+              >
+                {searchResults.map((hit) => (
+                  <li key={hit.id}>
+                    <button
+                      type="button"
+                      role="option"
+                      aria-selected={false}
+                      className="settings-search-hit-row"
+                      data-testid={`settings-search-hit-${hit.id}`}
+                      data-section={hit.section}
+                      onClick={() => jumpToHit(hit)}
+                    >
+                      <span className="settings-search-hit-copy">
+                        <span className="settings-search-hit-label">{hit.label}</span>
+                        {hit.hint && (
+                          <span className="settings-search-hit-hint muted small">{hit.hint}</span>
+                        )}
+                      </span>
+                      <span className="settings-search-hit-section">{hit.sectionLabel}</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {searching && searchResults.length === 0 && (
+              <p className="settings-search-empty" data-testid="settings-search-empty">
+                {t('settings.search.empty')}
+              </p>
+            )}
+          </div>
           <div className="settings-sections" role="tablist">
             {SETTINGS_SECTIONS.map((item) => {
               const active = item.key === section;
@@ -842,7 +942,7 @@ export function SettingsPage({ onOpenPairing }: { onOpenPairing?: () => void }) 
             {section === 'appearance' && (
               <div className="connectors-body">
                 {/* T822 ② — 外观只有 主题 / 语言。存储类不在这里。 */}
-                <div className="settings-row">
+                <div className="settings-row" data-testid="settings-appearance-theme">
                   <div className="settings-row-text">
                     <span className="settings-row-label">{t('settings.appearance.theme')}</span>
                     <InfoHint
@@ -854,7 +954,7 @@ export function SettingsPage({ onOpenPairing }: { onOpenPairing?: () => void }) 
                   </div>
                   <ThemeToggle />
                 </div>
-                <div className="settings-row">
+                <div className="settings-row" data-testid="settings-appearance-language">
                   <div className="settings-row-text">
                     <span className="settings-row-label">{t('settings.appearance.language')}</span>
                     <InfoHint
@@ -1034,7 +1134,7 @@ export function SettingsPage({ onOpenPairing }: { onOpenPairing?: () => void }) 
 
             {section === 'connectors' && (
               <div className="connectors-body">
-                <div className="connectors-list">
+                <div className="connectors-list" data-testid="settings-mcp">
                   <div className="connectors-list-head">
                     <span>{t('connectors.mcp.servers')}</span>
                     <button
@@ -1069,7 +1169,9 @@ export function SettingsPage({ onOpenPairing }: { onOpenPairing?: () => void }) 
                             ? ` · ${server.tool_count} ${t('connectors.mcp.toolsUnit')}`
                             : ''}
                         </span>
-                        {server.error && <span className="connectors-row-error">{server.error}</span>}
+                        {server.error && (
+                          <span className="connectors-row-error">{server.error}</span>
+                        )}
                       </button>
                       <span className="connectors-row-actions">
                         <button
@@ -1389,7 +1491,7 @@ export function SettingsPage({ onOpenPairing }: { onOpenPairing?: () => void }) 
             )}
 
             {section === 'import' && (
-              <div className="connectors-body">
+              <div className="connectors-body" data-testid="settings-import">
                 <p className="muted small">{t('connectors.import.body')}</p>
                 <div className="modal-actions">
                   <button
@@ -1423,8 +1525,10 @@ export function SettingsPage({ onOpenPairing }: { onOpenPairing?: () => void }) 
             )}
 
             {section === 'identity' && (
-              <div className="connectors-body">
-                <p className="muted small">{t('connectors.identity.body', { home: identityHome })}</p>
+              <div className="connectors-body" data-testid="settings-identity">
+                <p className="muted small">
+                  {t('connectors.identity.body', { home: identityHome })}
+                </p>
                 <div className="connectors-tabs">
                   {['IDENTITY.md', 'SOUL.md', 'USER.md', 'MEMORY.md'].map((name) => (
                     <button
@@ -1555,7 +1659,10 @@ export function SettingsPage({ onOpenPairing }: { onOpenPairing?: () => void }) 
                   error={pairingError}
                   generated={pairingGenerated}
                   busy={pairingBusy}
-                  onRefresh={() => void loadPairings()}
+                  onRefresh={() => {
+                    setPairingPollRetries(0);
+                    void loadPairings();
+                  }}
                   onGenerate={(ttlChoice, singleUse) => void mintPairing(ttlChoice, singleUse)}
                   onRevoke={(row) => void revokePairing(row)}
                   onRotate={() => void rotatePairingKey()}

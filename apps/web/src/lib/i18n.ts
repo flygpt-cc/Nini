@@ -2406,8 +2406,8 @@ export const MESSAGES: Record<string, Entry> = {
     en: 'Registered it as a project root, but the session could not move: {message}',
   },
   'context.agent.title': {
-    zh: '会话绑定的 agent（只读）',
-    en: 'The agent bound to this session (read-only)',
+    zh: '会话绑定的 agent',
+    en: 'The agent bound to this session',
   },
   'context.agent.locked': {
     zh: 'agent 在创建会话时确定，如需换 agent 请新建会话。',
@@ -2416,6 +2416,40 @@ export const MESSAGES: Record<string, Entry> = {
   'context.agent.none': {
     zh: '未记录',
     en: 'not recorded',
+  },
+  // T1091 — agent rebind (`PATCH /api/sessions/{id} {agent}`): 501 and 422 are
+  // two different situations, never one generic "failed" line.
+  'context.agent.switchTitle': {
+    zh: '切换 agent',
+    en: 'Switch agent',
+  },
+  'context.agent.switched': {
+    zh: '已切换到 {agent}',
+    en: 'Switched to {agent}',
+  },
+  'context.agent.switching': {
+    zh: '正在切换…',
+    en: 'Switching…',
+  },
+  'context.agent.unsupported.title': {
+    zh: '此环境不支持切换 agent',
+    en: 'This environment cannot switch agents',
+  },
+  'context.agent.unsupported.body': {
+    zh: '当前 daemon 没有改绑会话 agent 的能力，没有可重试的操作；如需其它 agent 请新建会话。',
+    en: 'This daemon has no hook to rebind a session’s agent, so retrying cannot help — start a new session to use a different agent.',
+  },
+  'context.agent.notAvailable.title': {
+    zh: '该 agent 在此环境不可用',
+    en: 'That agent is not available here',
+  },
+  'context.agent.notAvailable.body': {
+    zh: '它被目录列出，但没有能服务会话的存储。请换一个可用的 agent：',
+    en: 'It is listed by this daemon but cannot serve sessions here. Pick another available agent:',
+  },
+  'context.agent.failed': {
+    zh: '切换 agent 失败：{message}',
+    en: 'Could not switch agent: {message}',
   },
   'context.model.chip': {
     zh: '模型：{model}',
@@ -5802,38 +5836,19 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '配对、语言、主题与应用级设置都在这一页',
     en: 'Pairing, language, theme and app-level settings in one page',
   },
-  'settings.railAria': {
-    zh: '设置快捷项',
-    en: 'Settings shortcuts',
+  // T780 — settings search. Empty input renders nothing extra; a query with no
+  // hits says so instead of showing a blank area.
+  'settings.search.label': {
+    zh: '搜索设置',
+    en: 'Search settings',
   },
-  'settings.quick.pairing': {
-    zh: '配对',
-    en: 'Pairing',
+  'settings.search.placeholder': {
+    zh: '搜索设置项（支持中英文 / 拼音首字母）',
+    en: 'Search settings (zh / en / pinyin initials)',
   },
-  'settings.quick.pairingHint': {
-    zh: '机器与配对码',
-    en: 'Machines & codes',
-  },
-  'settings.quick.language': {
-    zh: '语言',
-    en: 'Language',
-  },
-  'settings.quick.languageHint': {
-    zh: '立即切换',
-    en: 'Switches instantly',
-  },
-  'settings.quick.theme': {
-    zh: '主题',
-    en: 'Theme',
-  },
-  'settings.quick.themeHint': {
-    zh: '立即切换',
-    en: 'Switches instantly',
-  },
-  // T822 ② — 左栏的语言 / 主题现在只是**跳转**，控件本身在「外观」里只渲染一次。
-  'settings.quick.jumpHint': {
-    zh: '在「外观」里',
-    en: 'In Appearance',
+  'settings.search.empty': {
+    zh: '没有匹配的设置',
+    en: 'No matching settings',
   },
   // T822 ② — 长解释的展开按钮（默认折叠）。
   'settings.info.more': {
@@ -6108,10 +6123,6 @@ export const MESSAGES: Record<string, Entry> = {
   'settings.pairing.codeTaken': {
     zh: '配对码已被占用：请重新生成',
     en: 'Pairing code taken: create a new code',
-  },
-  'settings.tab.danger': {
-    zh: '危险操作',
-    en: 'Danger zone',
   },
   'settings.appearance.theme': {
     zh: '主题',
@@ -6514,9 +6525,11 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '{title} · 玩过 {plays} 次',
     en: '{title} · played {plays}×',
   },
+  // T899 — 包名不再是手写文案：组件从 `packCards()` 过滤 `offline === true`
+  // 拼接标题后填进 `{packs}`（i18n 只保留句式，新增离线包无需改文案）。
   'entertainment.home.offlineNote': {
-    zh: '没有模型时，「谜题集」「雨夜列车」「成语接龙」全程本地，其余的 AI 角色改用包内固定台词。',
-    en: 'Without a model, Riddles, Night Train and Idiom Chain run fully local; the rest fall back to the pack’s own lines.',
+    zh: '没有模型时，{packs}全程本地，其余的 AI 角色改用包内固定台词。',
+    en: 'Without a model, {packs} run fully local; the rest fall back to the pack’s own lines.',
   },
   'entertainment.home.packs': {
     zh: '全部玩法',

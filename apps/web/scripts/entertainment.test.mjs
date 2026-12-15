@@ -201,6 +201,7 @@ test('a card never claims a model the pack does not need (copy ⇔ requires_mode
   // because the web ships its **own** i18n copy — the two must not drift apart.
   const offlineTitles = [];
   const modelTitles = [];
+  const cards = shared.packCards(PACKS);
   for (const pack of PACKS) {
     const card = shared.packCard(pack);
     assert.equal(
@@ -211,17 +212,75 @@ test('a card never claims a model the pack does not need (copy ⇔ requires_mode
     assert.equal(card.offline, pack.requires_model === false, `${pack.id}: offline chip drift`);
     (pack.requires_model === false ? offlineTitles : modelTitles).push(pack.title);
   }
-  const note = t('entertainment.home.offlineNote');
+  const html = renderToStaticMarkup(
+    createElement(EntertainmentHome, {
+      cards,
+      resumable: null,
+      played: [],
+      notice: null,
+      onPick: () => {},
+      onResume: () => {},
+    }),
+  );
+  const noteMatch = /<p class="ent-footnote">([^<]*)<\/p>/.exec(html);
+  assert.ok(noteMatch, 'offline footnote is rendered');
+  const note = noteMatch[1];
   for (const title of offlineTitles) {
     assert.ok(note.includes(title), `offline footnote must name 「${title}」, got: ${note}`);
   }
   for (const title of modelTitles) {
     assert.ok(!note.includes(title), `offline footnote must not call 「${title}」 fully local`);
   }
-  assert.ok(
-    MESSAGES['entertainment.home.offlineNote'].en.includes('Idiom Chain'),
-    'the English footnote must name Idiom Chain too',
+  // T899 — 文案由数据拼出来，不是第二份手写包名：塞一个假离线包，脚注自动带上它。
+  // （`offlineTitles` 来自真实 `packCards()`；这里用同一个组件 + 同一句模板验证。）
+  const fakeOffline = {
+    ...cards[0],
+    id: 'fake-offline',
+    title: '假离线包',
+    offline: true,
+    calls: 0,
+  };
+  const withFake = renderToStaticMarkup(
+    createElement(EntertainmentHome, {
+      cards: [...cards, fakeOffline],
+      resumable: null,
+      played: [],
+      notice: null,
+      onPick: () => {},
+      onResume: () => {},
+    }),
   );
+  const fakeNote = /<p class="ent-footnote">([^<]*)<\/p>/.exec(withFake);
+  assert.ok(fakeNote && fakeNote[1].includes('假离线包'), 'fake offline pack joins the footnote');
+  // The template itself carries no hardcoded pack title (the old hand-written copy did).
+  const template = MESSAGES['entertainment.home.offlineNote'];
+  assert.ok(template.zh.includes('{packs}') && template.en.includes('{packs}'));
+  for (const title of [...offlineTitles, ...modelTitles]) {
+    assert.equal(template.zh.includes(title), false, `zh template hardcodes ${title}`);
+    assert.equal(template.en.includes(title), false, `en template hardcodes ${title}`);
+  }
+  setLang('en');
+  const enHtml = renderToStaticMarkup(
+    createElement(EntertainmentHome, {
+      cards,
+      resumable: null,
+      played: [],
+      notice: null,
+      onPick: () => {},
+      onResume: () => {},
+    }),
+  );
+  const enNote = /<p class="ent-footnote">([^<]*)<\/p>/.exec(enHtml);
+  assert.ok(enNote, 'English footnote is rendered');
+  // Pack titles are pack content (locale: zh) — the card shows the same title,
+  // so the English footnote names the same offline packs by their own titles.
+  for (const title of offlineTitles) {
+    assert.ok(enNote[1].includes(title), `English footnote must name 「${title}」`);
+  }
+  for (const title of modelTitles) {
+    assert.ok(!enNote[1].includes(title), `English footnote must not call 「${title}」 local`);
+  }
+  setLang('zh');
 });
 
 test('every pack starts and consumes its first turn through step() only', async () => {

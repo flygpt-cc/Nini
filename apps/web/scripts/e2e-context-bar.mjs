@@ -76,6 +76,8 @@ class FakeService {
     this.session = { ...SESSION };
     /** Every `PATCH /api/sessions/{id}` body, in order. */
     this.patches = [];
+    /** T1091 — `ok` | `unsupported` | `not_available` for `PATCH {agent}`. */
+    this.agentMode = 'ok';
     this.wss = null;
   }
 
@@ -131,6 +133,15 @@ class FakeService {
             capabilities: [],
             error: null,
           },
+          {
+            id: 'codex',
+            name: 'Codex',
+            transport: 'stdio',
+            default: false,
+            running: true,
+            capabilities: [],
+            error: null,
+          },
         ],
         default: 'claude',
       });
@@ -160,6 +171,31 @@ class FakeService {
     if (patch && req.method === 'PATCH') {
       const body = await readJson(req);
       this.patches.push(body);
+      if (typeof body?.agent === 'string') {
+        // T1091 — the two refusals the client must tell apart, plus a real rebind.
+        if (this.agentMode === 'unsupported') {
+          this.json(res, 501, {
+            code: 'agent_switch_unsupported',
+            message: 'this runtime cannot bind a session to an agent (no `bind_session_agent`)',
+          });
+          return true;
+        }
+        if (this.agentMode === 'not_available') {
+          this.json(res, 422, {
+            code: 'agent_not_available',
+            message: `agent '${body.agent}' is listed by this daemon but cannot serve sessions here`,
+          });
+          return true;
+        }
+        this.session = {
+          ...this.session,
+          agent: body.agent,
+          engine: body.agent,
+          updated_at: '2026-12-07T00:00:11.000Z',
+        };
+        this.json(res, 200, { session: this.session });
+        return true;
+      }
       const cwd = typeof body?.cwd === 'string' ? body.cwd : this.session.cwd;
       const project = PROJECTS.find((item) => item.path === cwd);
       this.session = {
@@ -398,7 +434,7 @@ async function main() {
   const chrome = await startChrome();
   const cdp = await connectCdp(chrome.wsUrl);
   /** T1181: assertions this script prints on a clean pass; summary() fails on drift. */
-  const EXPECTED_CHECKS = 14;
+  const EXPECTED_CHECKS = 18;
   const runner = createRunner().expect(EXPECTED_CHECKS);
 
   let page = null;
@@ -514,6 +550,85 @@ async function main() {
     );
     await sleep(250);
     await shoot(page, 'context-bar-moved.png');
+
+    // F. T1091 — agent rebind: 501 (unsupported) and 422 (not_available + options)
+    //    are different copy AND different actions.
+    service.agentMode = 'unsupported';
+    await page.evaluate(clickExpression('[data-testid="context-agent"]'));
+    await page.waitFor(
+      `!!document.querySelector('[data-testid="agent-switch-option-codex"]')`,
+      4000,
+    );
+    await page.evaluate(clickExpression('[data-testid="agent-switch-option-codex"]'));
+    const unsupported = await page.waitFor(
+      `!!document.querySelector('[data-testid="agent-switch-unsupported"]')`,
+      5000,
+    );
+    const unsupportedDom = await page.evaluate(`({
+      text: document.querySelector('[data-testid="agent-switch-unsupported"]')?.textContent.trim() || '',
+      buttons: document.querySelectorAll('.context-agent-pop button').length,
+      optionCount: document.querySelectorAll('[data-testid^="agent-switch-option-"], [data-testid^="agent-switch-pick-"]').length,
+    })`);
+    runner.check(
+      'F. 501 → 「此环境不支持切换 agent」，且没有任何可点选项/重试按钮',
+      unsupported &&
+        /此环境不支持切换 agent/.test(unsupportedDom.text) &&
+        unsupportedDom.buttons === 0 &&
+        unsupportedDom.optionCount === 0,
+      JSON.stringify(unsupportedDom),
+    );
+
+    // Close, then reopen the menu for the 422 attempt.
+    await page.evaluate(clickExpression('[data-testid="context-agent"]'));
+    await page.waitFor(`!document.querySelector('[data-testid="agent-switch-menu"]')`, 3000);
+    await page.evaluate(clickExpression('[data-testid="context-agent"]'));
+    await page.waitFor(
+      `!!document.querySelector('[data-testid="agent-switch-option-codex"]')`,
+      4000,
+    );
+    service.agentMode = 'not_available';
+    await page.evaluate(clickExpression('[data-testid="agent-switch-option-codex"]'));
+    const notAvailable = await page.waitFor(
+      `!!document.querySelector('[data-testid="agent-switch-not_available"]')`,
+      5000,
+    );
+    const notAvailableDom = await page.evaluate(`({
+      text: document.querySelector('[data-testid="agent-switch-not_available"]')?.textContent.trim() || '',
+      picks: [...document.querySelectorAll('[data-testid^="agent-switch-pick-"]')].map((el) => el.getAttribute('data-testid')),
+    })`);
+    runner.check(
+      'F. 422 → 「该 agent 在此环境不可用」+ 可选 agent 一键列表',
+      notAvailable &&
+        /该 agent 在此环境不可用/.test(notAvailableDom.text) &&
+        notAvailableDom.picks.length > 0 &&
+        notAvailableDom.picks.includes('agent-switch-pick-claude'),
+      JSON.stringify(notAvailableDom),
+    );
+    runner.check(
+      'F. 501 与 422 文案不同（两种处境不混成同一句）',
+      unsupportedDom.text !== notAvailableDom.text,
+      JSON.stringify({ unsupported: unsupportedDom.text, notAvailable: notAvailableDom.text }),
+    );
+    await shoot(page, 'context-bar-agent-422.png');
+
+    // One-click another agent (from the 422 list) sends exactly one PATCH {agent}.
+    service.agentMode = 'ok';
+    const agentPatchesBefore = service.patches.filter(
+      (body) => typeof body?.agent === 'string',
+    ).length;
+    await page.evaluate(clickExpression('[data-testid="agent-switch-pick-claude"]'));
+    const closed = await page.waitFor(
+      `!document.querySelector('[data-testid="agent-switch-menu"]')`,
+      5000,
+    );
+    const agentPatches = service.patches.filter((body) => typeof body?.agent === 'string');
+    runner.check(
+      'F. 点可选列表里的 agent → 一次 PATCH {"agent"} 且菜单关闭',
+      closed &&
+        agentPatches.length === agentPatchesBefore + 1 &&
+        agentPatches.at(-1)?.agent === 'claude',
+      JSON.stringify(agentPatches),
+    );
 
     // E. phone: chips are 44px touch targets and nothing overflows.
     // Close the side panel first — on a phone it is a bottom sheet that covers

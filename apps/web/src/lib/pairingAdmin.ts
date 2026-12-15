@@ -148,6 +148,25 @@ export function parseRoster(value: unknown): PairingRoster {
 }
 
 /**
+ * T910 — bounded re-poll while the relay is disconnected.
+ *
+ * When `connected === false` the page silently re-reads the roster at most
+ * `PAIRING_RETRY_LIMIT` times (3 × 5 s), then stops and leaves the manual
+ * 「刷新」 button. Never an unbounded poll; a connected relay or a disabled
+ * relay does not schedule anything. Returns ms until the next read, or `null`.
+ */
+export const PAIRING_RETRY_LIMIT = 3;
+export const PAIRING_RETRY_DELAY_MS = 5000;
+export function pairingPollDelay(
+  roster: PairingRoster | null,
+  retries: number,
+): number | null {
+  if (!roster || !roster.enabled || roster.connected) return null;
+  if (!Number.isFinite(retries) || retries >= PAIRING_RETRY_LIMIT) return null;
+  return PAIRING_RETRY_DELAY_MS;
+}
+
+/**
  * The one-time payload of `POST /api/relay/pair` (§49.1).
  *
  * The peer's response also carries the code's **digest** (`id`, by contract,

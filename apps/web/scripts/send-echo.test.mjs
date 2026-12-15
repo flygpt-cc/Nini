@@ -956,6 +956,34 @@ test('10f. an unknown code still shows the server message verbatim (not blind)',
   assert.doesNotMatch(toast?.text ?? '', /未知错误/);
 });
 
+test('10g. T1227: generic REST 4xx drops the HTTP tail for known capability refusals, keeps it for unknown errors', async () => {
+  // A non-send surface (`loadProviders` uses the shared `errorMessage`): a 403
+  // carrying a capability renders the localized sentence with no `（HTTP 403）`.
+  const deniedTransport = {
+    transport: {
+      request() {
+        return Promise.reject(
+          Object.assign(new Error('403 Forbidden'), {
+            status: 403,
+            code: 'guest_forbidden',
+            body: { code: 'guest_forbidden', capability: 'providers.manage', reason: 'deny' },
+          }),
+        );
+      },
+    },
+  };
+  reset(deniedTransport);
+  await get().loadProviders();
+  assert.match(get().providersError ?? '', /缺少权限：providers\.manage/);
+  assert.doesNotMatch(get().providersError ?? '', /HTTP 403/);
+  // Structural source guard: the unknown-error branch still appends `（HTTP N）`.
+  const storeSource = readFileSync(path.join(webDir, 'src/store/useStore.ts'), 'utf8');
+  assert.match(
+    storeSource,
+    /function errorMessage\(error: unknown\): string \{[\s\S]*?permissionDeniedFromError\(error\)[\s\S]*?（HTTP \$\{error\.status\}）/,
+  );
+});
+
 /* -------------------------------------------------------------------------
  * 17–20c. T1230 — fold by the exact `client_request_id` field (pure-attachment
  * prompts and clock skew), with an attachment-fingerprint fallback when the

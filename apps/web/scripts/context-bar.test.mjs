@@ -43,8 +43,12 @@ const read = (rel) => readFileSync(path.join(SRC, rel), 'utf8');
 /* harness A: the pure module (lib/contextBar.ts)                            */
 /* -------------------------------------------------------------------------- */
 
-const build = await compileForNode([path.join(SRC, 'lib', 'contextBar.ts')], 'nini-context-bar-');
+const build = await compileForNode(
+  [path.join(SRC, 'lib', 'contextBar.ts'), path.join(SRC, 'lib', 'sessionAgent.ts')],
+  'nini-context-bar-',
+);
 const bar = await build.load('lib/contextBar.js');
+const sessionAgentLib = await build.load('lib/sessionAgent.js');
 const {
   agentChip,
   modelChipLabel,
@@ -179,6 +183,8 @@ const jsonResponse = (value, status = 200) =>
 const calls = [];
 /** `ok` | `root_not_allowed` | `not_found` — what `PATCH … {cwd}` answers. */
 let moveMode = 'ok';
+/** T1091 — `ok` | `unsupported` | `not_available` for `PATCH … {agent}`. */
+let agentMode = 'ok';
 let sessions = [SESSION_A];
 let capabilities = CAPABILITIES;
 
@@ -248,6 +254,30 @@ async function fakeFetch(url, init) {
     return jsonResponse({ items: [] });
   }
   if (pathname === '/api/sessions/ses_a' && method === 'PATCH') {
+    // T1091 — agent rebind has its own two refusals.
+    if (body?.agent) {
+      if (agentMode === 'unsupported') {
+        return jsonResponse(
+          {
+            code: 'agent_switch_unsupported',
+            message: 'this runtime cannot bind a session to an agent',
+          },
+          501,
+        );
+      }
+      if (agentMode === 'not_available') {
+        return jsonResponse(
+          {
+            code: 'agent_not_available',
+            message: 'listed by this daemon but cannot serve sessions here',
+          },
+          422,
+        );
+      }
+      const next = { ...sessions[0], agent: body.agent, updated_at: '2026-12-07T00:00:11.000Z' };
+      sessions = [next];
+      return jsonResponse({ session: next });
+    }
     if (moveMode === 'root_not_allowed') {
       return jsonResponse(
         { code: 'root_not_allowed', message: 'cwd is outside the allowed roots' },
@@ -280,6 +310,7 @@ async function connect() {
   calls.length = 0;
   FakeWebSocket.instances = [];
   moveMode = 'ok';
+  agentMode = 'ok';
   capabilities = CAPABILITIES;
   sessions = [{ ...SESSION_A }];
   await useStore.getState().connectLive({ mode: 'direct', baseUrl: 'http://local', token: 't' });
@@ -498,7 +529,7 @@ test('5. 403 root_not_allowed / 404 → 可读提示、行不变', async () => {
 /* 6. the agent chip is read-only                                             */
 /* -------------------------------------------------------------------------- */
 
-test('6. agent 点击只给说明，不发请求', () => {
+test('6. T1091: agent 可以改绑；501 与 422 文案与可操作项不同，422 带可选列表', async () => {
   i18n.setLang('zh');
   const catalogue = {
     items: [
@@ -511,15 +542,22 @@ test('6. agent 点击只给说明，不发请求', () => {
         capabilities: [],
         error: null,
       },
+      {
+        id: 'codex',
+        name: 'Codex',
+        transport: 'stdio',
+        default: false,
+        running: true,
+        capabilities: [],
+        error: null,
+      },
     ],
     default: 'claude',
   };
   const chip = agentChip({ catalogue, session: SESSION_A });
   assert.ok(chip, 'agent chip 始终显示');
   assert.equal(chip.label, 'Claude');
-  assert.equal(chip.note, 'agent 在创建会话时确定，如需换 agent 请新建会话。');
   assert.match(chip.title, /Claude/, 'hover 有内容');
-
   // No catalogue (single-agent daemon): the raw id still shows.
   assert.equal(agentChip({ catalogue: null, session: SESSION_A }).label, 'claude');
   // Nothing recorded: say so rather than render an empty chip.
@@ -528,10 +566,113 @@ test('6. agent 点击只给说明，不发请求', () => {
     '未记录',
   );
 
-  // The click only toasts the note — no store write, no PATCH.
+  // Pure classification: 501 and 422 are different outcomes, and only 422
+  // carries selectable options (from the catalogue, not from copy).
+  const { switchAgentFailure } = sessionAgentLib;
+  const unsupported = switchAgentFailure(
+    Object.assign(new Error('no bind_session_agent'), {
+      status: 501,
+      code: 'agent_switch_unsupported',
+    }),
+    { catalogue, targetId: 'codex' },
+  );
+  assert.equal(unsupported.ok, false);
+  assert.equal(unsupported.kind, 'unsupported');
+  assert.match(unsupported.message ?? '', /此环境不支持切换 agent/);
+  assert.equal(unsupported.options, undefined, '501 has nothing to pick/retry');
+
+  const unavailable = switchAgentFailure(
+    Object.assign(new Error('listed but cannot serve'), {
+      status: 422,
+      code: 'agent_not_available',
+    }),
+    { catalogue, targetId: 'codex' },
+  );
+  assert.equal(unavailable.ok, false);
+  assert.equal(unavailable.kind, 'not_available');
+  assert.match(unavailable.message ?? '', /该 agent 在此环境不可用/);
+  assert.ok(
+    Array.isArray(unavailable.options) && unavailable.options.length > 0,
+    '422 gives options',
+  );
+  assert.ok(unavailable.options.some((option) => option.id === 'claude'));
+  assert.equal(
+    unavailable.options.some((option) => option.id === 'codex'),
+    false,
+    'the agent that just failed is not offered as the next pick',
+  );
+  // 反证：两种拒绝的文案不同。
+  assert.notEqual(unsupported.message, unavailable.message);
+
+  const generic = switchAgentFailure(
+    Object.assign(new Error('boom'), { status: 500, code: 'future_code' }),
+    { catalogue, targetId: 'codex' },
+  );
+  assert.equal(generic.kind, 'failed');
+  assert.equal(generic.options, undefined);
+  assert.match(generic.message ?? '', /切换 agent 失败/);
+
+  // Store: one PATCH `{agent}` per attempt; row untouched on refusal, replaced on success.
+  await connect();
+  agentMode = 'unsupported';
+  const first = await useStore.getState().switchSessionAgent('ses_a', 'codex');
+  await flush();
+  assert.equal(first.kind, 'unsupported');
+  assert.equal(first.options, undefined);
+  assert.equal(useStore.getState().sessions.ses_a.agent, 'claude', 'row untouched on 501');
+  const agentPatches = () =>
+    calls.filter(
+      (call) => call.method === 'PATCH' && call.path === '/api/sessions/ses_a' && call.body?.agent,
+    );
+  assert.equal(agentPatches().length, 1);
+  assert.deepEqual(agentPatches()[0].body, { agent: 'codex' });
+
+  agentMode = 'not_available';
+  const second = await useStore.getState().switchSessionAgent('ses_a', 'codex');
+  await flush();
+  assert.equal(second.kind, 'not_available');
+  assert.ok(
+    second.options?.some((option) => option.id === 'claude'),
+    'catalogue options came back',
+  );
+  assert.equal(useStore.getState().sessions.ses_a.agent, 'claude', 'row untouched on 422');
+
+  agentMode = 'ok';
+  const third = await useStore.getState().switchSessionAgent('ses_a', 'codex');
+  await flush();
+  assert.equal(third.ok, true);
+  assert.equal(third.kind, 'switched');
+  assert.equal(useStore.getState().sessions.ses_a.agent, 'codex');
+  assert.equal(
+    useStore.getState().sessions.ses_a.updated_at,
+    '2026-12-07T00:00:11.000Z',
+    'row came from the acknowledgement',
+  );
+});
+
+test('6b. T1091 UI wiring: agent popover renders 501 without options, 422 with one-click options', () => {
   const contextBar = read('components/ContextBar.tsx');
-  assert.match(contextBar, /onClick=\{\(\) => notify\(agent\.note, 'info'\)\}/);
-  assert.doesNotMatch(contextBar, /selectAgent\s*\(|setSessionAgent/);
+  assert.match(contextBar, /switchSessionAgent\(session\.id, agentId\)/);
+  assert.match(contextBar, /onClick=\{toggleAgentMenu\}/);
+  assert.doesNotMatch(
+    contextBar,
+    /onClick=\{\(\) => notify\(agent\.note, 'info'\)\}/,
+    'the read-only toast is replaced by the rebind menu',
+  );
+  // 501: only the result block (no options / no retry button).
+  assert.match(contextBar, /data-testid=\{`agent-switch-\$\{agentOutcome\.kind\}`\}/);
+  assert.match(
+    contextBar,
+    /\(!agentOutcome \|\| agentOutcome\.kind === 'failed'\) && \(/,
+    'the normal option list is hidden once the switch was refused',
+  );
+  // 422: the option list under the result comes from `outcome.options`.
+  assert.match(
+    contextBar,
+    /agentOutcome\.kind === 'not_available' &&\s*\(agentOutcome\.options\?\.length \?\? 0\) > 0/,
+  );
+  assert.match(contextBar, /data-testid="agent-switch-available"/);
+  assert.match(contextBar, /data-testid=\{`agent-switch-pick-\$\{option\.id\}`\}/);
 });
 
 /* -------------------------------------------------------------------------- */
