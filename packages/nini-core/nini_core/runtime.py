@@ -1607,9 +1607,13 @@ class RuntimeBase:
         except ProviderConfigError as exc:
             raise NiniError(str(exc), code="invalid_model_ref") from exc
         self._assert_model_routable(clean)
-        changed = str(row.get("model") or "") != clean
-        if changed:
-            await self.store.update_session(session_id, model=clean)
+        pre_changed = str(row.get("model") or "") != clean
+        # T933: the store's conditional UPDATE decides whether this caller is
+        # the one that changed the row. Two writers that both compared stale
+        # reads produce exactly one `session.updated`, not two.
+        changed = False
+        if pre_changed:
+            changed = await self.store.update_session(session_id, model=clean)
         fresh = await self.store.get_session(session_id)
         if fresh is None:  # deleted while switching; do not publish a phantom event
             raise SessionNotFound(session_id)
@@ -1637,13 +1641,16 @@ class RuntimeBase:
         row = await self.store.get_session(session_id)
         if row is None:
             raise SessionNotFound(session_id)
+        changed = False
         if str(row.get("title") or "") != clean:
-            await self.store.update_session(session_id, title=clean)
+            # T933: `changed` comes from the conditional UPDATE (rowcount), not
+            # from the stale local compare above.
+            changed = await self.store.update_session(session_id, title=clean)
         fresh = await self.store.get_session(session_id)
         if fresh is None:  # deleted while renaming; do not publish a phantom event
             raise SessionNotFound(session_id)
         session = build_session(fresh)
-        if str(row.get("title") or "") != clean:
+        if changed:
             await self.bus.publish("session.updated", session_id, {"session": _json(session)})
         return session
 
@@ -1689,13 +1696,15 @@ class RuntimeBase:
                 project, relative = await self._file_under_project(resolved, iso_now())
                 updates["project_id"] = project
                 updates["path"] = relative
+        changed = False
         if updates:
-            await self.store.update_session(session_id, **updates)
+            # T933: publish only when this conditional UPDATE won the change.
+            changed = await self.store.update_session(session_id, **updates)
         fresh = await self.store.get_session(session_id)
         if fresh is None:  # deleted while patching; do not publish a phantom event
             raise SessionNotFound(session_id)
         session = build_session(fresh)
-        if updates:
+        if changed:
             await self.bus.publish("session.updated", session_id, {"session": _json(session)})
         return session
 
@@ -1782,13 +1791,15 @@ class RuntimeBase:
             updates["agent"] = target_agent
         if str(row.get("model") or "") != str(target_model or ""):
             updates["model"] = target_model
+        changed = False
         if updates:
-            await self.store.update_session(session_id, **updates)
+            # T933: the store's conditional UPDATE decides who announces.
+            changed = await self.store.update_session(session_id, **updates)
         fresh = await self.store.get_session(session_id)
         if fresh is None:
             raise SessionNotFound(session_id)
         session = build_session(fresh)
-        if updates:
+        if changed:
             await self.bus.publish("session.updated", session_id, {"session": _json(session)})
         return session
 

@@ -884,6 +884,24 @@ idle --prompt--> running --turn.started--> (tool.call/tool.result/part.*) --mess
 - `GET /api/sessions/{id}` 的 `last_turn` 为可选增量字段，runtime 不支持时该字段不出现。
 - `snapshot` 的 `{session, messages, last_seq}` 三键不变。
 
+### 29.4 父子会话的 `turn.finished` 顺序（T1105，增量，向后兼容）
+
+父会话与子会话（§33）是**两个独立会话**，各有自己的回合与事件流；它们之间的
+`turn.finished` **没有跨会话的先后保证**：
+
+- 父会话被 abort 时，父的 `turn.finished{reason:"aborted"}` 可能在子会话的
+  `turn.finished` **之前**送达；子的 `turn.finished` / 最后一条 `session.updated{idle}`
+  是**晚到的合法事件**，不是重复，也不是新的回合。
+- 客户端 **不得**做「父完成 ⇒ 所有子完成」的推断，也不得因为收到父的
+  `turn.finished` 就把子会话标成 `idle`/`running=false`。每个会话只能按**它自己的**
+  事件更新（本轮 `turn.finished` / `session.updated`，或断线重连后用
+  `GET /api/sessions/{id}` / 重放修复）。
+- 晚到的子 `turn.finished` 必须按正常终态处理（幂等：同一会话同一回合只认第一个
+  `turn.finished`，但晚到的事件不得丢弃）；父列表上的折叠行由 `session.subagents`
+  的聚合更新，不依赖子会话事件与父事件在同一时刻到达。
+- 服务端在 `abort` 返回前保证子树的行状态已是终态（ADR-0021 §3，`status="idle"`），
+  但**不承诺**子的 `turn.finished` 已在父的 `turn.finished` 之前发布。
+
 ## 30. 会话永久删除（`DELETE /api/sessions/{id}`）
 
 删除是**物理删除**：`DELETE /api/sessions/{id}` 之后，服务端不再持有该会话的任何行、

@@ -895,3 +895,140 @@ async def test_open_stream_still_resyncs_when_the_backlog_exceeds_the_limit(tmp_
     assert event_seq(following) == seq == 101
     await subscription.aclose()
     await store.close()
+
+
+# ---------------------------------------------------------------------------
+# T1042 / T1043: cancelled-write read-back
+# ---------------------------------------------------------------------------
+class _CountFailsButHasSeqStore:
+    """Row-last-gated store whose range probe fails but exact `has_seq` answers."""
+
+    def __init__(self, *, has_seq_answer: bool | None) -> None:
+        self.landed = asyncio.Event()
+        self.gate = asyncio.Event()
+        self.rows: list[int] = []
+        self.has_seq_calls: list[int] = []
+        self._has_seq_answer = has_seq_answer
+
+    async def max_seq(self) -> int:
+        return max(self.rows) if self.rows else 0
+
+    async def append_event(self, *, seq: int, type: str, **_: object) -> None:
+        if seq in self.rows:
+            raise DuplicateEvent(f"event seq {seq} already exists ({type})")
+        self.rows.append(seq)
+        if type == "part.delta":
+            self.landed.set()
+            await self.gate.wait()
+
+    async def count_since(self, since: int, until: int | None = None) -> int:
+        raise RuntimeError("range probe could not answer")
+
+    async def has_seq(self, seq: int) -> bool:
+        self.has_seq_calls.append(int(seq))
+        if self._has_seq_answer is None:
+            raise RuntimeError("exact probe could not answer either")
+        return bool(self._has_seq_answer)
+
+
+async def test_a_failed_range_probe_retries_with_exact_has_seq():
+    """T1042 (B): when `count_since` cannot answer, `has_seq` decides the row.
+
+    The range probe is the first read-back. If it is itself cancelled or raises
+    (the shutdown wave can do that), the store's primary-key probe gets one
+    retry: the row exists, so the seq must advance and the frame must be
+    delivered — without it the next publish collides with `DuplicateEvent`.
+    """
+    store = _CountFailsButHasSeqStore(has_seq_answer=True)
+    bus = EventBus(store)
+    await bus.start()
+    sub = bus.subscribe()
+
+    publisher = asyncio.create_task(bus.publish("part.delta", "ses_1", {"n": 1}))
+    while not store.landed.is_set():
+        await asyncio.sleep(0)
+    _shutdown_cancel_wave(publisher)
+
+    with pytest.raises(asyncio.CancelledError):
+        await publisher
+
+    assert store.has_seq_calls == [1], "the exact probe was not retried"
+    assert store.rows == [1], "the row really landed"
+    assert bus.latest_seq == 1, "the exact probe must advance the counter"
+    assert await bus.publish("after", None, {}) == 2
+    frame = await asyncio.wait_for(sub.__anext__(), timeout=5.0)
+    assert (event_seq(frame), event_type(frame)) == (1, "part.delta")
+    await sub.aclose()
+
+
+async def test_unknown_stays_silent_but_restart_reconciles_to_the_store():
+    """T1042: when both probes fail, the row stays UNKNOWN — restart repairs it.
+
+    Nothing is announced and the counter does not advance (a phantom frame is
+    unrepairable). The row is still in the store, so the next `EventBus.start()`
+    seeds `_seq` from `max_seq()` and the following publish continues at +1
+    instead of colliding with `DuplicateEvent`.
+    """
+    store = _CountFailsButHasSeqStore(has_seq_answer=None)
+    bus = EventBus(store)
+    await bus.start()
+
+    publisher = asyncio.create_task(bus.publish("part.delta", "ses_1", {"n": 1}))
+    while not store.landed.is_set():
+        await asyncio.sleep(0)
+    _shutdown_cancel_wave(publisher)
+    with pytest.raises(asyncio.CancelledError):
+        await publisher
+
+    assert store.rows == [1]
+    assert bus.latest_seq == 0, "UNKNOWN must not fabricate an announcement"
+    assert store.has_seq_calls == [1]
+
+    restarted = EventBus(store)
+    await restarted.start()
+    assert restarted.latest_seq == 1, "start() must seed the counter from the row"
+    assert await restarted.publish("after", None, {}) == 2
+    assert store.rows == [1, 2]
+
+
+class _CountingReadBackStore:
+    """Normal appends finish at once; only a `"slow"` event is gated after landing."""
+
+    def __init__(self) -> None:
+        self.landed = asyncio.Event()
+        self.release = asyncio.Event()
+        self.rows: list[int] = []
+        self.count_calls = 0
+
+    async def max_seq(self) -> int:
+        return max(self.rows) if self.rows else 0
+
+    async def append_event(self, *, seq: int, type: str, **_: object) -> None:
+        self.rows.append(seq)
+        if type == "slow":
+            self.landed.set()
+            await self.release.wait()
+
+    async def count_since(self, since: int, until: int | None = None) -> int:
+        self.count_calls += 1
+        cap = 10**9 if until is None else int(until)
+        return sum(1 for seq in self.rows if since < seq <= cap)
+
+
+async def test_normal_publish_does_no_read_back_only_a_cancelled_write_does():
+    """T1043: the extra store round trip exists only on the cancelled cold path."""
+    store = _CountingReadBackStore()
+    bus = EventBus(store)
+    await bus.start()
+    assert await bus.publish("normal", None, {}) == 1
+    assert store.count_calls == 0
+
+    task = asyncio.create_task(bus.publish("slow", None, {"n": 2}))
+    while not store.landed.is_set():
+        await asyncio.sleep(0)
+    # The shutdown wave cancels the shielded write task too — the only path on
+    # which `publish` has to read the row back.
+    _shutdown_cancel_wave(task)
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert store.count_calls == 1
