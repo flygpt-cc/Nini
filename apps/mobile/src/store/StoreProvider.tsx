@@ -7,10 +7,12 @@
 import {
   NiniClient,
   SEQ_SHARED_FRAMES,
+  createStoreBusyHooks,
   isAbortError,
   requestStats,
   type ConnState,
   type CreateSessionInput,
+  type StoreBusyNoticeState,
 } from '@nini/sdk-ts';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import type { SearchResult } from '@nini/client-data/sqlite-core';
@@ -892,6 +894,8 @@ export interface StoreValue {
    */
   previewEvictLocalBodies(retention?: RetentionValue | null): Promise<MobileRetentionPreview | null>;
   api: NiniClient | null;
+  /** T1147 — shared `503 store_busy` retry notice state (retrying / failed + 重试). */
+  storeBusy: StoreBusyNoticeState | null;
 }
 
 const StoreContext = createContext<StoreValue | null>(null);
@@ -904,6 +908,11 @@ export function StoreProvider({ children }: PropsWithChildren) {
   const [phaseDetail, setPhaseDetail] = useState('');
   const [ready, setReady] = useState(false);
   const [api, setApi] = useState<NiniClient | null>(null);
+  const [storeBusy, setStoreBusy] = useState<StoreBusyNoticeState | null>(null);
+  const storeBusyHooksRef = useRef<ReturnType<typeof createStoreBusyHooks> | null>(null);
+  if (!storeBusyHooksRef.current) {
+    storeBusyHooksRef.current = createStoreBusyHooks((next) => setStoreBusy(next));
+  }
   const [transport, setTransport] = useState<NiniClient['kind'] | null>(null);
   const [model, setModel] = useState<string | null>(null);
   const [modelSource, setModelSource] = useState('echo');
@@ -2266,6 +2275,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
       // hello re-opens the right database.
       tearDown({ keepLocal: true });
       dispatch({ type: 'reset-all' });
+      setStoreBusy(null);
       setConfig(nextConfig);
       setPhase('connecting');
       setPhaseDetail('');
@@ -2284,6 +2294,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
           baseUrl: nextConfig.baseUrl,
           token: nextConfig.token,
           clientKind: 'mobile',
+          storeBusy: storeBusyHooksRef.current ?? undefined,
         });
         // Fast failure beats a socket that silently retries an unreachable host.
         await client.health();
@@ -2365,6 +2376,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
           code: relayConfig.code,
           clientToken: relayConfig.clientToken,
           clientKind: 'mobile',
+          storeBusy: storeBusyHooksRef.current ?? undefined,
           onClientToken: (token) => {
             issuedToken = token;
             dialledToken = token.trim();
@@ -4500,6 +4512,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
       localData,
       searchLocal,
       localMinChars,
+      storeBusy,
       previewEvictLocalBodies,
       evictLocalBodies,
       api,
@@ -4587,6 +4600,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
       localData,
       searchLocal,
       localMinChars,
+      storeBusy,
       previewEvictLocalBodies,
       evictLocalBodies,
       api,

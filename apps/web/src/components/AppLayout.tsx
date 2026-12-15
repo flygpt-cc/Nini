@@ -44,6 +44,7 @@ import { PermissionModal } from './PermissionModal';
 import { RemoteSheet } from './RemoteSheet';
 import { SessionList } from './SessionList';
 import { StatusPill } from './StatusPill';
+import { StoreBusyNotice } from './StoreBusyNotice';
 import { TerminalPanel } from './TerminalPanel';
 import { SettingsPage } from './SettingsPage';
 import { FederatedSearchPage } from './FederatedSearchPage';
@@ -870,6 +871,7 @@ export function AppLayout({ view = 'chat' }: { view?: 'chat' | 'insights' | 'set
       )}
       <GitDiffWindow />
       <FavoritesWindow />
+      <StoreBusyNotice />
       <Toasts />
       <MachineSwitcher
         open={machinesOpen}

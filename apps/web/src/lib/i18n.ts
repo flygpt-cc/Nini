@@ -628,6 +628,15 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '本次请求没有写入，请稍后重试。',
     en: 'Nothing was written; try the request again shortly.',
   },
+  // T1147 — shared store_busy retry notice (web + mobile use the same keys).
+  'storeBusy.retrying': {
+    zh: '正在重试（第 {n} 次）',
+    en: 'Retrying (attempt {n})',
+  },
+  'storeBusy.wait': {
+    zh: '稍等 {seconds} 秒',
+    en: 'Try again in {seconds}s',
+  },
   'error.hostOnlyApproval.title': {
     zh: '只有主机能批准这个操作',
     en: 'Only the host can approve this action',

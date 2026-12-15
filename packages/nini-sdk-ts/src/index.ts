@@ -76,6 +76,21 @@ export {
   type RetryOptions,
 } from './retry.js';
 export {
+  createStoreBusyHooks,
+  isStoreBusyError,
+  retryAfterSeconds,
+  retryOnStoreBusy,
+  STORE_BUSY_CODE,
+  STORE_BUSY_FALLBACK_DELAY_MS,
+  STORE_BUSY_MAX_RETRIES,
+  storeBusyRetryAfterMs,
+  type StoreBusyExhaustedEvent,
+  type StoreBusyHooks,
+  type StoreBusyNoticeState,
+  type StoreBusyRetryEvent,
+  type StoreBusyRetryOptions,
+} from './store-busy.js';
+export {
   RelayTransport,
   relayClientUrl,
   RPC_MAX_BODY_BYTES,

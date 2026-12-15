@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { ErrorBanner } from './ErrorBanner';
+import { StoreBusyBanner } from './StoreBusyBanner';
 import { SessionList, sessionEmptyCopy } from './SessionList';
 import { RenameSessionSheet } from './RenameSessionSheet';
 import { SessionActionSheet } from './SessionActionSheet';
@@ -72,6 +73,7 @@ export function SessionsSidebar({
     canCreateSession,
     createBlockedReason,
     clearError,
+    storeBusy,
     projects,
     projectFilterVisible,
     selectedProjectId,
@@ -211,6 +213,8 @@ export function SessionsSidebar({
           </Pressable>
         </View>
       ) : null}
+
+      <StoreBusyBanner busy={storeBusy} />
 
       {state.lastError ? (
         <View style={styles.errorWrap}>

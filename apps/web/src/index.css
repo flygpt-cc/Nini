@@ -6257,6 +6257,34 @@ kbd {
   max-width: 360px;
 }
 
+/* T1147 — shared store_busy retry notice: visible during retries (never silent)
+ * and an error + 「重试」 button once the two retries are exhausted. */
+.store-busy-notice {
+  position: fixed;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 55;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: min(520px, calc(100vw - 24px));
+  padding: 8px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--bg-raised-2);
+  font-size: 12.5px;
+  box-shadow: var(--shadow-toast);
+}
+
+.store-busy-notice.is-failed {
+  border-color: var(--err);
+}
+
+.store-busy-notice.is-failed .store-busy-text {
+  color: var(--err);
+}
+
 .toast {
   display: flex;
   align-items: flex-start;

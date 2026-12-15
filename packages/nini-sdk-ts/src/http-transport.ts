@@ -14,6 +14,7 @@ import {
 } from './platform.js';
 import { RequestAbortedError, RequestCoalescer, type RequestOptions } from './request-cache.js';
 import { bumpStat } from './stats.js';
+import type { StoreBusyHooks } from './store-busy.js';
 import type {
   ConnState,
   EventOptions,
@@ -31,6 +32,8 @@ export interface HttpTransportOptions {
   baseUrl: string;
   token?: string;
   fetch?: FetchLike;
+  /** T1147 — shared `store_busy` retry hooks (see `store-busy.ts`). */
+  storeBusy?: StoreBusyHooks;
   WebSocket?: WebSocketCtor;
   maxReconnectDelayMs?: number;
   connectTimeoutMs?: number;
@@ -82,7 +85,7 @@ export class HttpTransport implements Transport {
   private readonly requestTimeoutMs: number;
   private channel: HttpEventChannel | null = null;
   private readonly ptys = new Set<HttpPtyHandle>();
-  private readonly coalescer = new RequestCoalescer();
+  private readonly coalescer: RequestCoalescer;
   private closed = false;
 
   constructor(options: HttpTransportOptions) {
@@ -94,6 +97,7 @@ export class HttpTransport implements Transport {
     this.connectTimeoutMs = options.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS;
     this.pingIntervalMs = options.pingIntervalMs ?? DEFAULT_PING_MS;
     this.requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+    this.coalescer = new RequestCoalescer(options.storeBusy);
   }
 
   /** One request, subject to the in-flight merge / GET cache / abort rules. */
