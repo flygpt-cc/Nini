@@ -296,16 +296,33 @@ test('InfoHint: one line by default, long explanation behind a closed ⓘ', () =
   assert.equal((page.match(/<InfoHint/g) ?? []).length >= 2, true);
 });
 
-test('clearWebCaches is wired with the §38 backend answer and the memory tier', () => {
+test('T841 clearWebCaches is wired to a fresh capability probe and the memory tier', () => {
   // The list of what a clear may remove lives in `lib/webCache.ts` (T830); this
   // page only answers the two inputs it alone knows:
-  //   · does the daemon own favourites (`favoritesRemote`)? — a local list is
-  //     the user's data, not a cache;
+  //   · does the daemon own favourites *right now*? — T841 re-probes
+  //     `GET /api/info` (cache:false) at click time; the cached `favoritesRemote`
+  //     marker can be stale during a daemon downgrade;
   //   · the in-process snapshot map (the storage sweep cannot enumerate it).
-  assert.match(page, /favoritesServerOwned: favoritesRemote/);
+  assert.match(page, /probeFavoritesServerOwned/);
+  assert.match(page, /favoritesServerOwned: favoritesOwned|favoritesServerOwned/);
   assert.match(page, /forgetSnapshot: \(\) => clearSessionSnapshot\(\)/);
-  assert.match(page, /const favoritesRemote = useStore\(\(state\) => state\.favoritesRemote\)/);
   assert.match(page, /import \{ clearSessionSnapshot \} from '\.\.\/lib\/sessionSnapshot'/);
+  assert.doesNotMatch(
+    page.replace(/\/\*[\s\S]*?\*\//g, ''),
+    /favoritesServerOwned:\s*favoritesRemote/,
+    'the cached marker must not decide the clear (T841)',
+  );
+  assert.doesNotMatch(
+    page,
+    /const favoritesRemote = useStore\(\(state\) => state\.favoritesRemote\)/,
+    'the settings page no longer reads the cached marker for the clear',
+  );
+  assert.match(page, /cache:\s*false/, 'probe bypasses the /api/info GET cache');
+  assert.match(
+    page,
+    /AbortSignal\.timeout/,
+    'probe has its own timeout so a hung daemon cannot block',
+  );
   assert.doesNotMatch(
     page.replace(/\/\*[\s\S]*?\*\//g, ''),
     /removeItem\(/,

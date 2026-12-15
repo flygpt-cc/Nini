@@ -10,6 +10,7 @@ import { isNonCoreAgentRow, type AgentClassMap } from '@nini/client-data';
 import { create } from 'zustand';
 
 import {
+  createStoreBusyHooks,
   NiniApiError,
   NiniClient,
   clearClientToken,
@@ -23,6 +24,7 @@ import {
   type ConnectionMode,
   type EventOptions,
   type RelayHooks,
+  type StoreBusyNoticeState,
 } from '../lib/api';
 import { t } from '../lib/i18n';
 import {
@@ -370,6 +372,13 @@ export interface WebStore extends DataState {
    * 收到新 tick 就展开自己并滚到视野里。只放 UI 意图，不放任何卡片内容。
    */
   questionExpand: { id: string; tick: number } | null;
+  /**
+   * T1147 — the shared `503 store_busy` retry notice (`retrying` while the SDK
+   * waits `retry_after_ms`, `failed` with a 「重试」 closure once exhausted).
+   * Filled by the SDK hooks wired in `lib/connection.ts`; the notice component
+   * lives in `AppLayout`.
+   */
+  storeBusy: StoreBusyNoticeState | null;
   /** Session list paging: first page is 30 rows, older pages load on scroll. */
   sessionHasMore: boolean;
   /**
@@ -3641,6 +3650,7 @@ export const useStore = create<WebStore>()((set, get) => {
       uploadToken: null,
       stream: null,
       status: 'connecting',
+      storeBusy: null,
       booted: false,
       questionExpand: null,
       // A connect always reflects the real page state: a console restored into a
@@ -3974,6 +3984,7 @@ export const useStore = create<WebStore>()((set, get) => {
     connectionMode: null,
     uploadBaseUrl: null,
     uploadToken: null,
+    storeBusy: null,
     status: 'idle',
     switchTarget: null,
     booted: false,
@@ -4068,6 +4079,9 @@ export const useStore = create<WebStore>()((set, get) => {
           clearClientToken();
           set({ error: t('error.invalidToken.body'), errorCode: 'invalid_token' });
         },
+        // T1147 — the retry notice is shared state; the SDK policy is written
+        // once (`@nini/sdk-ts/store-busy`), this is the thin console adapter.
+        storeBusy: createStoreBusyHooks((storeBusy) => set({ storeBusy })),
       };
       await bootstrap(
         createClient(config, relayHooks),
@@ -4156,6 +4170,7 @@ export const useStore = create<WebStore>()((set, get) => {
         uploadBaseUrl: null,
         uploadToken: null,
         relayMachine: undefined,
+        storeBusy: null,
         status: 'disconnected',
         booted: false,
         statusDetail: undefined,

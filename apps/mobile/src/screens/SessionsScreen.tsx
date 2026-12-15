@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { ErrorBanner } from '../components/ErrorBanner';
+import { StoreBusyBanner } from '../components/StoreBusyBanner';
 import { FavoritesSheet } from '../components/FavoritesSheet';
 import { SessionActionSheet } from '../components/SessionActionSheet';
 import { SessionList, sessionEmptyCopy } from '../components/SessionList';
@@ -72,6 +73,7 @@ export function SessionsScreen({
     canCreateSession,
     createBlockedReason,
     clearError,
+    storeBusy,
     capabilities,
     agents,
     selectAgent,
@@ -289,6 +291,8 @@ export function SessionsScreen({
           </Pressable>
         </View>
       </View>
+
+      <StoreBusyBanner busy={storeBusy} />
 
       {state.lastError ? (
         <ErrorBanner

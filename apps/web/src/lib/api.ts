@@ -81,6 +81,7 @@ export async function fetchSessionChildren(
 }
 
 export {
+  createStoreBusyHooks,
   NiniClient,
   NiniApiError,
   isAbortError,
@@ -94,6 +95,8 @@ export {
   type RequestOptions,
   type RequestStats,
   type SessionsPage,
+  type StoreBusyHooks,
+  type StoreBusyNoticeState,
   type Transport,
   type TransportKind,
 } from '@nini/sdk-ts';

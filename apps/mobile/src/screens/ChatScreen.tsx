@@ -27,6 +27,7 @@ import { ComposerMenu, type ComposerRow } from '../components/ComposerMenu';impo
 import { AgentSwitchSheet } from '../components/AgentSwitchSheet';
 import { LoopChip } from '../components/LoopChip';
 import { ErrorBanner } from '../components/ErrorBanner';
+import { StoreBusyBanner } from '../components/StoreBusyBanner';
 import { ErrorRow } from '../components/ErrorRow';
 import { FavoritesSheet } from '../components/FavoritesSheet';
 import { MessageBubble } from '../components/MessageBubble';
@@ -243,6 +244,7 @@ export function ChatScreen({
     clearError,
     clearNotice,
     api,
+    storeBusy,
     config,
     canSteer: canSteerDaemon,
     capabilities,
@@ -1870,6 +1872,8 @@ export function ChatScreen({
             ) : null}
           </View>
         ) : null}
+
+        <StoreBusyBanner busy={storeBusy} />
 
         {state.lastError ? (
           <ErrorBanner

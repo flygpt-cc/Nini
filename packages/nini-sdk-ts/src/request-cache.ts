@@ -21,6 +21,7 @@
 
 import { NiniApiError } from './errors.js';
 import { bumpStat } from './stats.js';
+import { retryOnStoreBusy, type StoreBusyHooks } from './store-busy.js';
 import { sleep } from './util.js';
 
 /** Per-call knobs accepted by `Transport.request`. */
@@ -105,6 +106,13 @@ export interface CoalesceOptions {
 export class RequestCoalescer {
   private readonly pending = new Map<string, PendingEntry>();
   private readonly cache = new Map<string, { at: number; value: unknown }>();
+
+  /**
+   * T1147: `store_busy` retry hooks (shared policy in `store-busy.ts`). Both
+   * transports pass the client's observer hooks here, so the UI sees every
+   * retry and can offer the manual retry once the budget is spent.
+   */
+  constructor(private readonly storeBusyHooks: StoreBusyHooks = {}) {}
 
   /**
    * Run `exec` under the hygiene rules. `exec` receives the signal it must pass
@@ -201,9 +209,10 @@ export class RequestCoalescer {
       bumpStat('requests');
       return await exec(signal ?? new AbortController().signal);
     };
+    const run = (): Promise<T> => retryOnStoreBusy(attempt, this.storeBusyHooks);
 
     try {
-      return await attempt();
+      return await run();
     } catch (error) {
       // The single allowed retry: a read that timed out. Same method, same path,
       // same body — retrying a *write* is what turns one click into two turns.
@@ -213,7 +222,7 @@ export class RequestCoalescer {
         bumpStat('aborted');
         throw new RequestAbortedError();
       }
-      return await attempt();
+      return await run();
     }
   }
 

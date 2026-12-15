@@ -12,7 +12,7 @@
  * key from it — a token alone cannot decrypt the channel.
  */
 
-import { NiniClient, normalizePairingCode } from '@nini/sdk-ts';
+import { NiniClient, normalizePairingCode, type StoreBusyHooks } from '@nini/sdk-ts';
 
 import { t } from './i18n';
 import { currentWindowMode, storageKeyFor } from './mode';
@@ -65,6 +65,8 @@ export interface RelayHooks {
   onClientToken?(token: string): void;
   /** Called when the relay rejects a stored token; the caller must re-pair. */
   onInvalidToken?(): void;
+  /** T1147 — shared `store_busy` retry observer hooks. */
+  storeBusy?: StoreBusyHooks;
 }
 
 /** Canonical form shared with service/relay: uppercase, no dashes, I/L→1, O→0. */
@@ -93,11 +95,13 @@ export function createClient(config: ConnectionConfig, hooks: RelayHooks = {}): 
         clientKind: 'web',
         onClientToken: hooks.onClientToken,
         onInvalidToken: hooks.onInvalidToken,
+        storeBusy: hooks.storeBusy,
       })
     : NiniClient.direct({
         baseUrl: config.baseUrl,
         token: config.token,
         clientKind: 'web',
+        storeBusy: hooks.storeBusy,
       });
 }
 

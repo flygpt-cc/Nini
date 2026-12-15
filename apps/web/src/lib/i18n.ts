@@ -628,6 +628,15 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '本次请求没有写入，请稍后重试。',
     en: 'Nothing was written; try the request again shortly.',
   },
+  // T1147 — shared store_busy retry notice (web + mobile use the same keys).
+  'storeBusy.retrying': {
+    zh: '正在重试（第 {n} 次）',
+    en: 'Retrying (attempt {n})',
+  },
+  'storeBusy.wait': {
+    zh: '稍等 {seconds} 秒',
+    en: 'Try again in {seconds}s',
+  },
   'error.hostOnlyApproval.title': {
     zh: '只有主机能批准这个操作',
     en: 'Only the host can approve this action',
@@ -6254,6 +6263,12 @@ export const MESSAGES: Record<string, Entry> = {
   'settings.danger.cacheConfirm': {
     zh: '确认清空界面缓存？',
     en: 'Clear the UI cache?',
+  },
+  // T841 — appended to the two-step confirm line: a server-owned favourites
+  // list stays on the daemon even when its local offline copy is cleared.
+  'settings.danger.cacheConfirmKeepFavorites': {
+    zh: '服务端持有的收藏不会被删除。',
+    en: 'Favourites stored on the server will not be deleted.',
   },
   'settings.danger.cacheDone': {
     zh: '已清空界面缓存（{count} 项）',

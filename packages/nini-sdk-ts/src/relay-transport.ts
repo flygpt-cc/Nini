@@ -22,6 +22,7 @@ import { NiniApiError, rpcResultError } from './errors.js';
 import { defaultWebSocket, globalLocation, type WebSocketCtor } from './platform.js';
 import { RequestAbortedError, RequestCoalescer, type RequestOptions } from './request-cache.js';
 import { bumpStat } from './stats.js';
+import type { StoreBusyHooks } from './store-busy.js';
 import type { EventOptions, PtyHandle, PtyOptions, PtyStatus, Transport } from './transport.js';
 import type { EventEnvelope, ServerHelloData } from './types.js';
 import { PROTOCOL_VERSION } from './types.js';
@@ -177,6 +178,8 @@ export interface RelayTransportOptions {
   ptyOpenTimeoutMs?: number;
   /** Called with the `client_token` the relay issued on the first route. */
   onClientToken?: (token: string) => void;
+  /** T1147 — shared `store_busy` retry hooks (see `store-busy.ts`). */
+  storeBusy?: StoreBusyHooks;
   /** The token was rejected; the caller must drop it and re-pair (§22). */
   onInvalidToken?: () => void;
 }
@@ -265,7 +268,7 @@ export class RelayTransport implements Transport {
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private watchdogTimer: ReturnType<typeof setInterval> | null = null;
-  private readonly coalescer = new RequestCoalescer();
+  private readonly coalescer: RequestCoalescer;
   /** Backgrounded: no socket, no reconnect timer until `events()` asks again. */
   private suspended = false;
 
@@ -281,6 +284,7 @@ export class RelayTransport implements Transport {
     this.ptyOpenTimeoutMs = options.ptyOpenTimeoutMs ?? PTY_OPEN_TIMEOUT_MS;
     this.onClientToken = options.onClientToken;
     this.onInvalidToken = options.onInvalidToken;
+    this.coalescer = new RequestCoalescer(options.storeBusy);
     this.code = options.code;
     this.clientToken = options.clientToken?.trim() || null;
     this.lastSeq = Math.max(0, Math.trunc(options.lastSeq ?? 0));

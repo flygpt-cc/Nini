@@ -53,6 +53,8 @@
  * table and must come with a line here.
  */
 
+import { favoritesBackend } from './favoritesApi';
+
 /** The `sessionStorage` prefix used by `lib/sessionSnapshot.ts`. */
 export const SNAPSHOT_KEY_PREFIX = 'nini.sessionSnapshot:';
 
@@ -215,6 +217,26 @@ export function clearWebCaches(input: ClearCacheOptions): ClearCacheResult {
     }
   }
   return { cleared: keys.length, keys };
+}
+
+/**
+ * T841 — decide whether the daemon owns the favourites list **now**, by asking
+ * `/api/info` at click time instead of trusting the cached `favoritesRemote`
+ * marker.
+ *
+ * Fail-closed: a failed (offline / timeout) or malformed probe answers `false`,
+ * so the local favourites list is kept. Keeping a rebuildable cache is always
+ * cheaper than deleting data that might be the user's only list.
+ */
+export async function probeFavoritesServerOwned(probe: () => Promise<unknown>): Promise<boolean> {
+  try {
+    const info = await probe();
+    if (!info || typeof info !== 'object') return false;
+    const capabilities = (info as { capabilities?: unknown }).capabilities;
+    return favoritesBackend(capabilities) === 'server';
+  } catch {
+    return false;
+  }
 }
 
 /** The browser's two stores, or `null` where access throws (node, private mode). */

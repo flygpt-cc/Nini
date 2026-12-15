@@ -229,6 +229,76 @@ test('C. a local favourites list is the user’s list, not a cache', () => {
   assert.deepEqual(owned.keys(), []);
 });
 
+test('C2. T841 probe decides the clear (stale marker true + downgrade ⇒ favourites survive)', async () => {
+  // The narrow window from T830: the cached `favoritesRemote` marker is still
+  // true (a storage flag) while the daemon just downgraded (its `/api/info`
+  // no longer advertises `favorites`). The old wiring passed the stale marker
+  // straight to clearWebCaches → deleted the local list. T841 re-probes first.
+  const local = makeStorage({
+    'nini.web.favorites': '[{"id":"f1"}]',
+    'nini.web.gitBox': '{}',
+    // the remembered marker says server-owned (true)
+    'nini.web.favorites.remote': '1',
+  });
+  const owned = await cache.probeFavoritesServerOwned(async () => ({ capabilities: ['sessions'] }));
+  assert.equal(owned, false, 'the fresh /api/info answer wins over the stale marker');
+  const result = cache.clearWebCaches({ local, favoritesServerOwned: owned });
+  assert.deepEqual(result.keys, ['nini.web.gitBox'], 'only caches are cleared');
+  assert.deepEqual(local.keys(), ['nini.web.favorites', 'nini.web.favorites.remote']);
+});
+
+test('C3. T841 marker false + probe still advertises favourites ⇒ the copy is cleared', async () => {
+  const local = makeStorage({
+    'nini.web.favorites': '[{"id":"f1"}]',
+    'nini.web.gitBox': '{}',
+  });
+  const owned = await cache.probeFavoritesServerOwned(async () => ({
+    capabilities: ['sessions', 'favorites'],
+  }));
+  assert.equal(owned, true, 'the daemon owns the list now');
+  const result = cache.clearWebCaches({ local, favoritesServerOwned: owned });
+  assert.deepEqual(result.keys.sort(), ['nini.web.favorites', 'nini.web.gitBox']);
+});
+
+test('C4. T841 probe failure (offline / timeout) is fail-closed: favourites stay', async () => {
+  const local = makeStorage({ 'nini.web.favorites': '[{"id":"f1"}]' });
+  for (const failure of [
+    async () => {
+      throw new Error('offline');
+    },
+    async () => {
+      throw Object.assign(new Error('timed out'), { name: 'TimeoutError' });
+    },
+  ]) {
+    const owned = await cache.probeFavoritesServerOwned(failure);
+    assert.equal(owned, false, 'a failed probe never authorises deleting favourites');
+    const result = cache.clearWebCaches({ local, favoritesServerOwned: owned });
+    assert.deepEqual(result.keys, []);
+    assert.deepEqual(local.keys(), ['nini.web.favorites']);
+  }
+  // A malformed / non-object answer is not an authorisation either.
+  assert.equal(await cache.probeFavoritesServerOwned(async () => null), false);
+  assert.equal(
+    await cache.probeFavoritesServerOwned(async () => ({ capabilities: 'favorites' })),
+    false,
+  );
+});
+
+test('C5. T841 SettingsPage probes /api/info fresh (cache:false) and no longer trusts favoritesRemote', () => {
+  const src = read('components/SettingsPage.tsx');
+  assert.match(src, /probeFavoritesServerOwned/);
+  assert.match(
+    src,
+    /request[^(]*\([^)]*'\/api\/info'|'GET',\s*'\/api\/info'|transport[^;]*\/api\/info/s,
+  );
+  assert.match(src, /cache:\s*false/, 'the probe must bypass the 5s /api/info GET cache');
+  assert.doesNotMatch(
+    src.replace(/\/\*[\s\S]*?\*\//g, ''),
+    /favoritesServerOwned:\s*favoritesRemote/,
+    'the stale marker must not decide the clear any more',
+  );
+});
+
 /* ------------------------ D. no residual snapshot; active falls back */
 
 test('D. snapshot carries no active id, and the clear drops both tiers', () => {
@@ -298,4 +368,15 @@ test('E. the button names what it does and the hint names what stays', () => {
   assert.match(hint[1], /本地会话库与偏好/, 'Chinese hint promises transcripts + preferences stay');
   assert.match(hint[2], /transcripts and preferences stay/, 'English hint says the same');
   assert.ok(!page.includes('清空网页缓存'));
+  // T841: the two-step confirm spells out that server-owned favourites are safe.
+  assert.match(
+    page,
+    /confirmQuestion=\{`\$\{t\('settings\.danger\.cacheConfirm'\)\} \$\{t\('settings\.danger\.cacheConfirmKeepFavorites'\)\}`\}/,
+  );
+  const keep = i18n.match(
+    /'settings\.danger\.cacheConfirmKeepFavorites': \{\s*zh: '([^']+)',\s*en: '([^']+)',/,
+  );
+  assert.ok(keep, 'the keep-favourites line exists in both languages');
+  assert.match(keep[1], /收藏不会被删除/);
+  assert.match(keep[2], /Favourites? stored on the server/i);
 });
