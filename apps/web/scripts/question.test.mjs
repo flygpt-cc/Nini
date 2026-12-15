@@ -355,6 +355,40 @@ test('real daemon ids: the part id and the model call id are separate namespaces
   assert.equal(q.questionForPart(list, partId, 'ses_1', 'call_other'), undefined);
 });
 
+test('call id matching is limited to the part session (OBS-1)', () => {
+  // T1294 / T789 r2 OBS-1: a provider may reuse the same call_id in a second
+  // session. The old session's read-only Answered card must not shadow the new
+  // session's pending card.
+  const old = q.resolveQuestion(
+    [{ request: singleRequest({ id: 'qst_old', session: 'ses_1', tool_call_id: 'call_reused' }) }],
+    'qst_old',
+    { answers: [['表驱动']], by: 'web', status: 'resolved' },
+  );
+  const list = [
+    ...old,
+    { request: singleRequest({ id: 'qst_new', session: 'ses_2', tool_call_id: 'call_reused' }) },
+  ];
+  const matched = q.questionForPart(list, 'part_new', 'ses_2', 'call_reused');
+  assert.equal(matched.request.id, 'qst_new', 'new session gets its pending card');
+  assert.equal(matched.resolution, undefined, 'not the old read-only card');
+  assert.equal(
+    q.questionForPart(list, 'part_old', 'ses_1', 'call_reused').request.id,
+    'qst_old',
+    'old session still maps to its own card',
+  );
+
+  // Legacy `tool_call_id === partId` compatibility path is session-scoped too.
+  const legacy = [
+    { request: singleRequest({ id: 'qst_legacy', session: 'ses_1', tool_call_id: 'part_shared' }) },
+  ];
+  assert.equal(
+    q.questionForPart(legacy, 'part_shared', 'ses_2'),
+    undefined,
+    'never cross sessions',
+  );
+  assert.equal(q.questionForPart(legacy, 'part_shared', 'ses_1').request.id, 'qst_legacy');
+});
+
 test('card mode: only the queue head is interactive, answered cards are read-only', () => {
   const list = [{ request: singleRequest() }, { request: multiQuestionRequest() }];
   assert.equal(q.questionCardMode(list[0], list, 'ses_1'), 'interactive');
