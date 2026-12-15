@@ -12,7 +12,7 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, Query, Request, Response
 from fastapi.responses import StreamingResponse
-from nini_adapter.signature import declares, note_drop, takes
+from nini_adapter.signature import can_pass, note_drop, will_handle
 from nini_adapter.signature import params as signature_params
 from nini_core.authors import author_matches
 from nini_core.errors import QuestionNotFound
@@ -585,14 +585,15 @@ def _as_messages(items: Any) -> list[Message]:
 def _accepts_before(func: Any) -> bool:
     """True when `list_messages` names a `before` cursor of its own.
 
-    A bare ``**kwargs`` is deliberately *not* enough (:func:`declares`, not
-    :func:`takes`). A proxy that swallows the cursor and answers with the newest
+    A bare ``**kwargs`` is deliberately *not* enough (:func:`will_handle`, not
+    :func:`can_pass`). A proxy that swallows the cursor and answers with the newest
     window still looks successful, and the route would then serve a page the
     runtime never sliced — the very "silently truncated" failure this paging
     exists to stop. An undeclared cursor is treated as absent, so the answer says
     `truncated` instead of guessing.
     """
-    return declares(func, "before")
+    # T1026: commitment — the cursor is a promise the runtime must name.
+    return will_handle(func, "before")
 
 
 async def _forwarded_page(
@@ -772,7 +773,8 @@ def _accepts_delivery(runtime: Any) -> bool:
     fn = getattr(runtime, "prompt", None)
     if fn is None:  # pragma: no cover - every runtime has `prompt`
         return False
-    if not declares(fn, "delivery"):
+    # T1026: commitment — steer is advertised only for a runtime that names it.
+    if not will_handle(fn, "delivery"):
         return False
     enabled = getattr(runtime, "steer_enabled", None)
     return True if enabled is None else bool(enabled)
@@ -1032,7 +1034,8 @@ def _supports_loop_audit(runtime: Any) -> bool:
 
 def _accepts_agent(func: Any) -> bool:
     """Feature-detect the ADR-0006 `agent` kwarg on `create_session`."""
-    return takes(func, "agent")
+    # T1026: safe forwarding (can_pass) — not a commitment bit.
+    return can_pass(func, "agent")
 
 
 def _servable_agent_ids(runtime: Any) -> set[str]:
@@ -1213,14 +1216,14 @@ async def create_session_on(
     fn = runtime.create_session
     inner = getattr(fn, "__func__", fn)
     kwargs: dict[str, Any] = {"title": title, "cwd": cwd, "model": model}
-    if agent is not None and takes(inner, "agent"):
+    if agent is not None and can_pass(inner, "agent"):
         kwargs["agent"] = agent
-    if project_marker is not None and takes(inner, "project_marker"):
+    if project_marker is not None and can_pass(inner, "project_marker"):
         kwargs["project_marker"] = project_marker
     # T803: only a guest-created session carries an owner; the host's stays
     # `NULL` exactly as before (a `None` here changes nothing, and a runtime
     # that predates the column simply ignores it).
-    if owner_code_id is not None and takes(inner, "owner_code_id"):
+    if owner_code_id is not None and can_pass(inner, "owner_code_id"):
         kwargs["owner_code_id"] = owner_code_id
     return await fn(**kwargs)
 
@@ -1272,7 +1275,7 @@ async def call_prompt(
     """
     fn = runtime.prompt
     kwargs: dict[str, Any] = {}
-    if client_request_id and takes(fn, "client_request_id"):
+    if client_request_id and can_pass(fn, "client_request_id"):
         kwargs["client_request_id"] = client_request_id
     elif client_request_id:
         note_drop(
@@ -1285,7 +1288,9 @@ async def call_prompt(
             _runtime_label(runtime),
         )
     if author is not None:
-        if takes(fn, "author"):
+        # T1026: commitment — a `**kwargs` sink that swallows `author` would
+        # silently lose the speaker identity; only a named parameter counts.
+        if will_handle(fn, "author"):
             kwargs["author"] = author
         else:
             note_drop(
@@ -1298,16 +1303,21 @@ async def call_prompt(
                 _runtime_label(runtime),
                 session_id,
             )
-    if delivery is not None and declares(fn, "delivery"):
-        # Steer is a promise, not a safe pass: only a runtime that *names* the
-        # kwarg is told to cut in. A `**kwargs` sink could swallow it and queue.
+    # T1026: commitment — steer is a promise, not a safe pass: only a runtime
+    # that *names* the kwarg is told to cut in. A `**kwargs` sink could swallow
+    # it and queue.
+    if delivery is not None and will_handle(fn, "delivery"):
         kwargs["delivery"] = delivery
-    elif delivery is not None and takes(fn, "queue"):
+    # T1026: commitment — `queue` is a promise too (a `**kwargs` sink that
+    # ignores it would make us answer "queued" for a busy turn).
+    elif delivery is not None and will_handle(fn, "queue"):
         # §36 degrade: no `delivery` on this runtime → run it as a queued prompt.
         kwargs["queue"] = True
-    elif queue and takes(fn, "queue"):
+    # T1026: commitment
+    elif queue and will_handle(fn, "queue"):
         kwargs["queue"] = True
-        if priority and takes(fn, "priority"):
+        # T1026: commitment
+        if priority and will_handle(fn, "priority"):
             kwargs["priority"] = True
     return await fn(session_id, text, attachments=attachments, **kwargs)
 
@@ -1916,10 +1926,10 @@ async def agent_remote_sessions(
     # opt-out), so `scope` travels with it: the agent is the one that may drop
     # the filter, and it only does so when it is told to.
     kwargs: dict[str, Any] = {"before": before, "cwd": cwd}
-    if takes(hook, "scope"):
+    if can_pass(hook, "scope"):
         kwargs["scope"] = chosen
     if include_subagents:
-        if takes(hook, "include_subagents"):
+        if can_pass(hook, "include_subagents"):
             kwargs["include_subagents"] = True
         else:
             # An agent whose `sessions.remote` predates the switch keeps its own
@@ -3907,7 +3917,8 @@ def _accepts_reason(resolver: Any) -> bool:
     itself once it has the keyword, and an engine that does not is served by
     :func:`_close_without_channel` below.
     """
-    return takes(resolver, "reason")
+    # T1026: commitment — the engine records the reason itself.
+    return will_handle(resolver, "reason")
 
 
 async def _close_without_channel(runtime: Any, request_id: str, by: str) -> dict[str, Any]:

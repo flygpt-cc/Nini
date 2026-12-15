@@ -250,9 +250,11 @@ def test_routes_hand_author_to_the_real_router(tmp_path: Path, offline_provider:
         handed: list[Any] = []
         real = app.state.runtime.prompt
 
-        async def spy(session_id, text, attachments=None, **kwargs):
-            handed.append(kwargs.get("author"))
-            return await real(session_id, text, attachments, **kwargs)
+        # T1026: `author` is a commitment (`will_handle`), so the spy names it —
+        # a bare `**kwargs` sink no longer receives the speaker identity.
+        async def spy(session_id, text, attachments=None, *, author=None, **kwargs):
+            handed.append(author)
+            return await real(session_id, text, attachments, author=author, **kwargs)
 
         app.state.runtime.prompt = spy
         session = client.post("/api/sessions", json={"title": "core"}).json()
