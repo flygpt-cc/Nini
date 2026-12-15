@@ -4137,6 +4137,11 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '未询问（无人值守，无客户端可应答）',
     en: 'Not asked (unattended: no client to answer)',
   },
+  // T950: §21 restart sweep — pending approvals cannot outlive the daemon.
+  'permission.system.restart': {
+    zh: '系统拒绝（守护进程重启，审批已作废）',
+    en: 'Denied by the system (daemon restarted, approval void)',
+  },
   'permission.record': {
     zh: '权限「{name}」{verdict}',
     en: 'Permission “{name}” {verdict}',

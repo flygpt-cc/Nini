@@ -2258,9 +2258,15 @@ export const useStore = create<WebStore>()((set, get) => {
   /**
    * T727 (§v2.1-2) — **the only place a local row becomes `replicas`.**
    *
-   * Everything that is local for this agent and not in `seen` is a row the
+   * Everything that is local for this scope and not in `seen` is a row the
    * authority no longer lists. The layer keeps the last word on I1 (a bodyless
    * row stays `live`), because only it can count bytes.
+   *
+   * T769: "local for this scope" is the T758 `(project, agent)` pair, decided by
+   * `sessionInScope` — the same one rule the read paths (local backfill and
+   * first-page pruning) use. Comparing only the agent demoted a row that belongs
+   * to the same agent in *another* project, whose round trip says nothing about
+   * it (the write's `?project=A` page is not an authority over project B).
    *
    * Reading the rows from the database (not from `state.sessions`) is
    * deliberate: the list in memory is a view, the database is the copy — a row
@@ -2273,7 +2279,7 @@ export const useStore = create<WebStore>()((set, get) => {
    * so an unclassifiable catalogue demotes nothing.
    */
   async function reconcileScopeCompletion(args: {
-    scope: { host: 'host0'; agentId: string };
+    scope: SessionListScope & { agent: string };
     seen: ReadonlySet<string>;
     classes: AgentClassMap | null;
   }): Promise<void> {
@@ -2291,9 +2297,10 @@ export const useStore = create<WebStore>()((set, get) => {
     const updates: Array<{ id: string; local_state: 'replicas'; last_seen_at: string }> = [];
     for (const row of rows) {
       if (!row || typeof row !== 'object') continue;
-      // Scope key `(host0, agent)`: only this agent's rows. `doc.agent` is the
-      // profile id (`nini` on the stock install) — never the transport name.
-      if (row['agent'] !== args.scope.agentId) continue;
+      // T758/T769: only rows in this `(project, agent)` scope. `doc.agent` is
+      // the profile id (`nini` on the stock install) — never the transport
+      // name; the pair rule comes from `sessionInScope`, never a private copy.
+      if (!sessionInScope(row, args.scope)) continue;
       // §v2.1-1: and it must be an **agent** row by the one predicate, not by
       // this loop's own opinion of what an agent id looks like.
       if (!isNonCoreAgentRow(row, args.classes)) continue;
@@ -2423,7 +2430,9 @@ export const useStore = create<WebStore>()((set, get) => {
     if (reason === 'pinned_missing') warnPinnedMissingOnce(scopeAgent);
     if (reason !== 'complete') return;
     await reconcileScopeCompletion({
-      scope: { host: 'host0', agentId: scopeAgent },
+      // T769: the whole `(project, agent)` scope, not just the agent — the same
+      // value the page's `scopeKeyOf` compared before awaiting.
+      scope: { project: scope.project, agent: scopeAgent },
       seen: scopeSeen.ids,
       classes,
     });

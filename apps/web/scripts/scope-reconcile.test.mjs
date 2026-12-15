@@ -222,7 +222,13 @@ function fakeLocal(rows) {
   };
 }
 
-const resetStore = ({ transport = null, capabilities, agents = null, agentFilter = null } = {}) => {
+const resetStore = ({
+  transport = null,
+  capabilities,
+  agents = null,
+  agentFilter = null,
+  selectedProject = null,
+} = {}) => {
   useStore.setState({
     server: { server_id: 'srv', version: '0', protocol: 1, capabilities },
     status: transport ? 'connected' : 'offline',
@@ -249,7 +255,7 @@ const resetStore = ({ transport = null, capabilities, agents = null, agentFilter
     queues: {},
     agents,
     agentFilter,
-    selectedProject: null,
+    selectedProject,
     gitProbe: null,
     gitStatus: null,
     switchTarget: null,
@@ -354,6 +360,79 @@ test('置位：翻到最后一页才算完整，seen 跨页累积（第二页不
     ['ses_gone'],
     'seen 是 items(p1) ∪ items(p2) ∪ pinned；第一页的行不能被第二页误判',
   );
+  resetLocal();
+});
+
+test('T769 置位：同 agent 另一项目的行不被标 replicas；本 scope 未见行照常降级', async () => {
+  resetLocal();
+  const PROJECT_CAPS = [...MULTI, 'projects.select'];
+  resetStore({
+    capabilities: PROJECT_CAPS,
+    agents: STOCK,
+    agentFilter: AGENT,
+    selectedProject: 'prj_a',
+  });
+  // Same agent in two projects: the page is a complete `project=prj_a` round
+  // trip and says nothing about `prj_b` — only A's unseen row may be demoted.
+  const baseRows = [
+    localRow('ses_a_seen', AGENT, { project_id: 'prj_a' }),
+    localRow('ses_a_gone', AGENT, { project_id: 'prj_a' }),
+    localRow('ses_b_keep', AGENT, { project_id: 'prj_b' }),
+    localRow('ses_b_other_agent', OTHER_AGENT, { project_id: 'prj_b' }),
+    localRow('ses_a_other_agent', OTHER_AGENT, { project_id: 'prj_a' }),
+  ];
+  // A mutable local layer: `markReplicas` really marks, so the before/after
+  // replicas set is what the database (not just the call log) would hold.
+  const rows = baseRows.map((row) => ({ ...row }));
+  const calls = { markReplicas: [] };
+  const provider = {
+    readSessions: async () => rows.map((row) => ({ ...row })),
+    readSession: async () => undefined,
+    writeSession: async () => 0,
+    writeSummaries: async (docs) => docs.length,
+    markReplicas: async (updates) => {
+      calls.markReplicas.push(updates);
+      const asked = new Map(updates.map((entry) => [entry.id, entry.local_state]));
+      for (const row of rows) {
+        if (asked.has(row.id)) row.local_state = asked.get(row.id);
+      }
+      return updates.length;
+    },
+    status: { open: true, database_name: 'nini-client-test' },
+  };
+  tap.setLocalReadProvider(provider);
+  const net = fakeTransport(
+    pageBody({
+      items: [
+        { ...wireRow('ses_a_seen', AGENT), project_id: 'prj_a' },
+        { ...wireRow('ses_a_extra', AGENT), project_id: 'prj_a' },
+      ],
+      hasMore: false,
+      pinned: [],
+    }),
+  );
+  useStore.setState({ transport: net.transport });
+
+  await useStore.getState().refreshSessions({ cache: false });
+
+  assert.equal(net.calls.length, 1, 'one scoped list page');
+  assert.match(net.calls[0], /project=prj_a/, 'the round trip is for project A');
+  assert.match(net.calls[0], /agent=opencode/, 'and for this agent');
+  assert.equal(calls.markReplicas.length, 1, '一轮完整往返只置位一次');
+  assert.deepEqual(
+    calls.markReplicas[0].map((entry) => entry.id),
+    ['ses_a_gone'],
+    'only A + this agent, unseen in the round trip; project B (same agent) and other agents stay live',
+  );
+  const replicasAfter = rows.filter((row) => row.local_state === 'replicas').map((row) => row.id);
+  assert.deepEqual(
+    replicasAfter,
+    ['ses_a_gone'],
+    'round trip 前后 replicas 集合只含真正不在本 scope 的行',
+  );
+  const bRow = rows.find((row) => row.id === 'ses_b_keep');
+  assert.equal(bRow.local_state, undefined, '同 agent 另一项目的行不得被标成本地副本');
+  assert.equal(rows.length, baseRows.length, 'no row is dropped from the local database');
   resetLocal();
 });
 
@@ -544,6 +623,38 @@ function functionBody(source, signature) {
 
 const clientDataSrc = path.join(repoRoot, 'packages/nini-client-data/src');
 const read = (file) => readFileSync(file, 'utf8');
+
+test('source-grep：reconcileScopeCompletion 复用 sessionInScope，不自己按 agent 判定', () => {
+  const store = read(path.join(webDir, 'src/store/useStore.ts'));
+  const signature = store.indexOf('async function reconcileScopeCompletion(');
+  const open = store.indexOf('): Promise<void> {', signature);
+  assert.ok(signature >= 0 && open > signature, 'the function signature must exist');
+  const bodyStart = store.indexOf('{', open);
+  let depth = 0;
+  let bodyEnd = bodyStart;
+  for (let index = bodyStart; index < store.length; index += 1) {
+    if (store[index] === '{') depth += 1;
+    else if (store[index] === '}') {
+      depth -= 1;
+      if (depth === 0) {
+        bodyEnd = index + 1;
+        break;
+      }
+    }
+  }
+  const body = store.slice(bodyStart, bodyEnd);
+  assert.match(
+    body,
+    /if \(!sessionInScope\(row, args\.scope\)\) continue;/,
+    'T769: the one (project, agent) rule from lib/sessionScope, never a local copy',
+  );
+  assert.equal(
+    /row\['agent'\]\s*[!=]==?/.test(body),
+    false,
+    'must not compare only row.agent — another project row shares the agent id',
+  );
+  assert.equal(body.includes('agentId'), false, 'the old agent-only scope shape is gone');
+});
 
 test('source-grep：写入路径没有「按 agent 拒写」的分支', () => {
   const localWeb = read(path.join(clientDataSrc, 'composition/local-web.ts'));
