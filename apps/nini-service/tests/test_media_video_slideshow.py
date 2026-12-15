@@ -60,6 +60,33 @@ def _solid_png(path: Path, color: str, *, size: str = "160x120") -> None:
     )
 
 
+def _frame_rgb(path: Path, at: float) -> tuple[int, int, int]:
+    """One decoded frame at `at` seconds, scaled to a single RGB pixel."""
+    proc = subprocess.run(
+        [
+            FFMPEG,
+            "-v",
+            "error",
+            "-ss",
+            f"{at:.3f}",
+            "-i",
+            str(path),
+            "-frames:v",
+            "1",
+            "-vf",
+            "scale=1:1",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgb24",
+            "-",
+        ],
+        capture_output=True,
+        check=True,
+    )
+    return proc.stdout[0], proc.stdout[1], proc.stdout[2]
+
+
 def _probe(path: Path) -> dict[str, Any]:
     proc = subprocess.run(
         [
@@ -136,7 +163,10 @@ def test_video_slideshow_composes_two_panels_with_their_durations(
             "prompt": prompt,
             "out": "episode.mp4",
             "inputs": ["panels/panel-01.png", "panels/panel-02.png"],
-            "params": {"duration": 1, "size": "320x240"},
+            # T885: the total here is deliberately wrong (0.5s); the composed
+            # duration must come from the two panel durations (1.0s). The old
+            # synthetic-pattern generator ignored the panels and produced 0.5s.
+            "params": {"duration": 0.5, "size": "320x240"},
         },
     )
     assert response.status_code == 200, response.text
@@ -154,6 +184,12 @@ def test_video_slideshow_composes_two_panels_with_their_durations(
         240,
     ), info
     assert abs(float(info["format"]["duration"]) - 1.0) < 0.2, info
+    # The first half is the red panel, the second half the blue panel — a
+    # synthetic test pattern would not be either colour.
+    first = _frame_rgb(out, 0.2)
+    second = _frame_rgb(out, 0.8)
+    assert first[0] > 180 and first[1] < 90 and first[2] < 90, first
+    assert second[2] > 180 and second[0] < 90 and second[1] < 90, second
 
 
 def test_video_slideshow_muxes_the_optional_subtitle_file(video_daemon) -> None:
