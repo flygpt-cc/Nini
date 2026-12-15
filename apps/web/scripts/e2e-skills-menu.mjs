@@ -9,14 +9,12 @@
  * real transport; `GET /api/skills` and `GET /api/files/search` are stubbed from
  * one workspace index.
  *
- * KNOWN RED (T1099) — product bug, card
- * `task-composer-ime-finishcomposition-text-null-oncompositionend-return-synctrigger-32a404`.
- * Step 9 drives Chrome's **own** IME (`Input.imeSetComposition` + `Input.insertText`,
- * not hand-built `CompositionEvent`s). After an IME composition commits `@`, the
- * `@` panel never re-opens: `Composer.finishComposition` yields `text: null`, and
- * `onCompositionEnd` returns early on that null, skipping `syncTrigger`. A plain
- * `insertText('@')` opens the panel, which is why the rest of the run is green.
- * The script stays red on purpose — the bug is in the product, not the assertion.
+ * T1277 (T1114): step 9 drives Chrome's **own** IME (`Input.imeSetComposition` +
+ * `Input.insertText`, not hand-built `CompositionEvent`s). After an IME
+ * composition commits `@`, `Composer.finishComposition` yields `text: null`
+ * (onChange already synced the intermediate state) and `onCompositionEnd` used
+ * to return early on that null, skipping `syncTrigger` — the `@` panel never
+ * re-opened. It now re-evaluates the trigger from the DOM caret on that path.
  * Pinned:
  *
  *   1. the first `@` lazily fetches `/api/skills` exactly once and shows both
@@ -327,8 +325,10 @@ const screenshot = async (cdpPage, name) => {
 };
 
 async function main() {
-  /** T1181: assertions this script prints on a clean pass; summary() fails on drift. */
-  const EXPECTED_CHECKS = 34;
+  // T1181: assertions this script prints on a clean pass; summary() fails on drift.
+  // T1277: was 34 — the IME leg aborted the run before step 10, so the count had
+  // never included the four `must(...)` checks after it. A clean pass is 40.
+  const EXPECTED_CHECKS = 40;
   const runner = createRunner().expect(EXPECTED_CHECKS);
   buildWeb({ webDir: WEB_DIR, repoRoot: REPO_ROOT });
 
@@ -569,6 +569,21 @@ async function main() {
     // fires compositionend and the text edit in the browser's order, and the
     // hand-built version could not tell a product bug from an impossible event
     // sequence. The input is focused first, exactly like a user's caret.
+    //
+    // T1114/T1277: the 390 px narrow shell keeps the session list on top and
+    // puts `.chat` at `visibility: hidden`, so a hidden textarea cannot take
+    // focus and CDP `Input.*` lands on `<body>` (the old run sent IME input to
+    // nothing and the failure was indistinguishable from the product bug). The
+    // 390 layout was already asserted in step 7; run the IME leg at desktop
+    // width where the composer is actually focusable, then restore 390×844 @2x
+    // for the empty-registry screenshot.
+    await page.send('Emulation.setDeviceMetricsOverride', {
+      width: 1360,
+      height: 900,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+    await sleep(200);
     await page.evaluate(typeExpression('[data-composer-input]', ''));
     await page.evaluate(
       `(() => { document.querySelector('[data-composer-input]').focus(); return true; })()`,
@@ -579,12 +594,19 @@ async function main() {
     runner.check('组字期间不弹菜单', duringCompose);
     await page.send('Input.insertText', { text: '@' });
     await must(
-      '组字结束后重新判定',
+      '组字结束后重新判定（IME 提交 @ 重新打开面板）',
       `!!document.querySelector('.composer-menu[data-kind="at"]')`,
       5000,
     );
 
     // ---- 10. empty registry state -----------------------------------------
+    await page.send('Emulation.setDeviceMetricsOverride', {
+      width: 390,
+      height: 844,
+      deviceScaleFactor: 2,
+      mobile: true,
+    });
+    await sleep(150);
     fake.emptySkills = true;
     fake.skillsRequests = 0;
     await page.evaluate(typeExpression('[data-composer-input]', ''));

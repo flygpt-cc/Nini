@@ -272,7 +272,19 @@ class FakeStreamService {
 
   emit(type, data, session = SESSION_ID) {
     this.seq += 1;
-    const event = { v: 1, seq: this.seq, ts: new Date().toISOString(), type, session, data };
+    // T1117: serialize at emit time, like the real bus does (each event is a
+    // JSON snapshot). Storing `data` by reference let `startStreaming`'s
+    // `part.updated` point at the same mutable part that later `delta()` calls
+    // grow, so a replay carried the **final** text and then the replayed deltas
+    // appended it a second time.
+    const event = {
+      v: 1,
+      seq: this.seq,
+      ts: new Date().toISOString(),
+      type,
+      session,
+      data: JSON.parse(JSON.stringify(data)),
+    };
     this.events.push(event);
     if (this.events.length > 8000) this.events.splice(0, 4000);
     for (const socket of this.sockets) this.send(socket, event);
@@ -745,31 +757,19 @@ async function main() {
     service.rotateStreaming();
     await service.burst(9100, 6);
     await waitFor(`document.querySelectorAll('.msg-assistant').length === 3`, 10000);
-    // Setup precondition, not the dedupe contract: the section below re-sends
-    // already-applied frames, so all it needs to start from is **3 message rows
-    // with unique ids and non-empty bodies**. It deliberately does *not* pin the
-    // exact text here: a reconnect that replays `part.delta` twice can leave the
-    // text doubled until the next snapshot rebuild (see card
-    // `task-part.delta-e2e-stream-stability-d-bf2c03`), which is exactly the state
-    // the duplicate-injection scenario then drains and re-checks. The **contract**
-    // — «replayed frames must not duplicate text» — is asserted after the ring is
-    // explicitly drained (`snapshot + since 重叠重放` and
-    // `20 次重连后 … 文本长度不变`), both after the queue has settled.
+    // T1117: pin the exact text here. The setup used to accept any non-empty
+    // body because a reconnect replay could leave the text doubled (the fake
+    // service's `part.updated` kept a live reference to the part that later
+    // deltas mutated, so replaying it after the deltas carried the full text and
+    // the replayed deltas appended it a second time). The reducer now also
+    // dedupes `part.delta` per (message_id, part_id, seq), independent of the
+    // global cursor, so the replay path cannot double either.
     {
-      const precondition = await evaluate(`(() => {
-        const rows = [...document.querySelectorAll('.msg-assistant')];
-        const ids = rows.map((row) => row.getAttribute('data-message-id'));
-        const bodies = rows.map((row) => (row.querySelector('.msg-body .md')?.textContent ?? '').trim().length);
-        return {
-          count: rows.length,
-          unique: new Set(ids).size,
-          emptyBodies: bodies.filter((length) => length === 0).length,
-        };
-      })()`);
+      const rows = await readRows();
       runner.check(
-        '快照前：3 条消息、id 唯一、正文都非空（文本完整性交给下面的重放断言）',
-        precondition.count === 3 && precondition.unique === 3 && precondition.emptyBodies === 0,
-        JSON.stringify(precondition),
+        '快照前：3 条消息的正文长度与服务器一致（重放不翻倍）',
+        rows.length === service.messageOrder.length && rowsMatchExpected(rows, expectedLengths()),
+        `UI ${JSON.stringify(rows)} vs 期望 ${JSON.stringify(expectedLengths())}`,
       );
     }
 

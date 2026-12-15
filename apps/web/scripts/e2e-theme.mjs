@@ -8,14 +8,13 @@
  * Runs against the built `dist` in mock mode (no backend), headless Chrome via
  * the shared CDP harness.
  *
- * KNOWN RED (T1099) — product bug, card
- * `task-390-124px-themetoggle-ui-f56591`. On a 390 px viewport the 外观 menu opens
- * at `left: -124` / `right: 60` (inner width 390): the menu is `right: 0` against
- * the *left-hand control* of the settings row, so it hangs 124 px off the left
- * edge. Same card also notes that the three-state `ThemeToggle` menu has no UI
- * entry of its own — the test opens it through the `nini:open-appearance` event
- * (AppLayout consumes it for navigation) to keep the tri-state coverage. Script
- * stays red on purpose; do not widen the viewport assertion.
+ * T1277 (T1115): the 390 px 外观 menu used to open at `left: -124` / `right: 60`
+ * because `.theme-menu` was `right: 0` against the left-hand control of the
+ * stacked settings row; the narrow layout now anchors it at the picker's left
+ * edge. The three-state menu also had no UI entry (the button only cycled, and
+ * `nini:open-appearance` was consumed by AppLayout for navigation), so a caret
+ * trigger (`[data-theme-menu-trigger]`) now opens it; the test opens the menu
+ * through that real control.
  *
  * What must hold:
  *
@@ -54,7 +53,7 @@ const REPO_ROOT = path.resolve(WEB_DIR, '../..');
 const DIST = path.join(WEB_DIR, 'dist');
 
 /** T1181: assertions this script prints on a clean pass; summary() fails on drift. */
-const EXPECTED_CHECKS = 39;
+const EXPECTED_CHECKS = 40;
 const runner = createRunner().expect(EXPECTED_CHECKS);
 
 const themeOf = `document.documentElement.getAttribute('data-theme')`;
@@ -396,15 +395,21 @@ const main = async () => {
       8000,
     );
     runner.check('按 Enter 执行 /theme 跳到设置 → 外观（唯一的家）', Boolean(landed));
-    // NOTE (T1099): `nini:open-appearance` is now consumed by `AppLayout` (it
-    // navigates) instead of by `ThemeToggle` (it opened the radio menu), and the
-    // settings page mounts a *fresh* toggle with the menu shut — so the three-way
-    // menu currently has no UI entry; the button only cycles. The radio itself is
-    // still the component's seam, so it is opened here through the same event a
-    // caller would use; the missing entry is tracked as a card, not asserted away.
-    await page.evaluate(`window.dispatchEvent(new CustomEvent('nini:open-appearance'))`);
+    // T1115: the three-way menu is opened through its own visible control
+    // (the caret next to the cycle button), not a synthetic window event.
+    const triggerVisible = await page.waitFor(
+      `(() => {
+        const el = document.querySelector('.theme-picker [data-theme-menu-trigger]');
+        if (!el) return false;
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && r.height > 0 && el.getAttribute('aria-haspopup') === 'menu';
+      })()`,
+      3000,
+    );
+    runner.check('设置 → 外观 有三态菜单的可见入口（▾ 按钮）', Boolean(triggerVisible));
+    await page.evaluate(clickExpression('.theme-picker [data-theme-menu-trigger]'));
     const appearanceOpen = await page.waitFor(`!!document.querySelector('.theme-menu')`, 5000);
-    runner.check('`nini:open-appearance` 在设置页打开三态「外观」菜单', appearanceOpen);
+    runner.check('点击外观选项入口打开三态「外观」菜单', appearanceOpen);
     const choices = await page.evaluate(
       `[...document.querySelectorAll('.theme-menu [data-theme-choice]')]
         .map((el) => el.getAttribute('data-theme-choice'))`,
@@ -466,8 +471,9 @@ const main = async () => {
       JSON.stringify(overflowSmall),
     );
 
-    // 手机上的「外观」菜单也必须完整落在视口内（它是 absolute 浮层，不是抽屉）。
-    await page.evaluate(`window.dispatchEvent(new CustomEvent('nini:open-appearance'))`);
+    // 手机上的「外观」菜单也必须完整落在视口内（它是 absolute 浮层，不是抽屉），
+    // 入口用真实 UI 控件（▾ 按钮）。
+    await page.evaluate(clickExpression('.theme-picker [data-theme-menu-trigger]'));
     const menuBox = await page.waitFor(
       `(() => {
         const el = document.querySelector('.theme-menu');

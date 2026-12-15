@@ -134,6 +134,15 @@ export interface HistoryPage {
 }
 
 export interface DataState {
+  /**
+   * 重放幂等水位：`(message_id, part_id)` → 已应用的最大 `part.delta` seq。
+   *
+   * `lastSeq` 的全局去重只在游标单调时不回退才成立；重连/重建把游标重置
+   * （`bootstrap` 回到 0 再合并快照）时，本地正文还在、游标却落后，服务按
+   * `since` 重放的同一条 delta 会被二次累加（正文翻倍，直到下次快照重建）。
+   * 同一 `(message_id, part_id, seq)` 只累加一次，与全局游标是否回退无关。
+   */
+  appliedDeltaSeqs?: Record<string, number>;
   lastSeq: number;
   server?: ServerInfo;
   sessions: Record<string, Session>;
@@ -947,6 +956,14 @@ export function forgetSession(state: DataState, id: string): Partial<DataState> 
   for (const [key, mismatch] of Object.entries(mismatches)) {
     if (mismatch.session === id || removedMessages.has(mismatch.messageId)) delete mismatches[key];
   }
+  // T1117: the per-part delta watermarks belong to the messages that were just
+  // removed; a reused id must not inherit a stale seq floor.
+  const appliedDeltaSeqs = { ...(state.appliedDeltaSeqs ?? {}) };
+  for (const key of Object.keys(appliedDeltaSeqs)) {
+    const separator = key.indexOf('\u0000');
+    const messageId = separator === -1 ? key : key.slice(0, separator);
+    if (removedMessages.has(messageId)) delete appliedDeltaSeqs[key];
+  }
 
   // Deleting the open session opens the row that followed it, then the one
   // before it, then whatever is left — never a dangling `undefined` while the
@@ -988,6 +1005,7 @@ export function forgetSession(state: DataState, id: string): Partial<DataState> 
     turnPhase,
     outbound,
     mismatches,
+    appliedDeltaSeqs,
     permissions: state.permissions.filter((entry) => entry.request.session !== id),
     questions: (state.questions ?? []).filter((entry) => entry.request.session !== id),
     policyNotices: (state.policyNotices ?? []).filter((notice) => notice.session !== id),
@@ -1465,6 +1483,16 @@ export function applyEvent(
       const partId = str(data.part_id);
       const delta = str(data.delta);
       if (!partId || !delta) return null;
+      // T1117: 同一 (message_id, part_id, seq) 只累加一次。全局 `lastSeq` 守卫在
+      // 游标回退（重连后重新 bootstrap / 快照重建再合并）时救不了：正文还在、
+      // 游标却低于该帧 seq，重放会在已有正文上再追加一遍。按 part 记水位，与
+      // 全局游标无关。
+      const frameSeq = typeof event.seq === 'number' ? event.seq : 0;
+      const seqKey = `${messageId}\u0000${partId}`;
+      const applied = state.appliedDeltaSeqs ?? {};
+      if (frameSeq > 0 && frameSeq <= (applied[seqKey] ?? 0)) return null;
+      const deltaSeqPatch: Partial<DataState> =
+        frameSeq > 0 ? { appliedDeltaSeqs: { ...applied, [seqKey]: frameSeq } } : {};
       const existing = deltaTarget(state, messageId, partId);
       if (!existing) {
         // A genuinely new part: no row has this id, no alias names it, and no
@@ -1475,6 +1503,7 @@ export function applyEvent(
         return withConsoleDelta(
           state,
           withPhase(state, sessionId, 'generating', {
+            ...deltaSeqPatch,
             partById: { ...state.partById, [part.id]: part },
             parts: {
               ...state.parts,
@@ -1493,6 +1522,7 @@ export function applyEvent(
       // Append to the **keeper** id, not the id this frame happened to carry:
       // the frame may address an id that was folded into another row earlier.
       const patch: Partial<DataState> = {
+        ...deltaSeqPatch,
         partById: {
           ...state.partById,
           [existing.id]: { ...existing, text: existing.text + delta },

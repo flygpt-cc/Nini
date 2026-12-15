@@ -1095,6 +1095,7 @@ function exposeStats(): void {
 }
 
 const emptyData: Omit<DataState, 'lastSeq' | 'scope'> = {
+  appliedDeltaSeqs: {},
   sessions: {},
   sessionOrder: [],
   pinnedIds: [],
@@ -1674,6 +1675,7 @@ const EVENT_FLUSH_MAX = 512;
 function dataStateOf(state: WebStore): DataState {
   return {
     lastSeq: state.lastSeq,
+    appliedDeltaSeqs: state.appliedDeltaSeqs,
     server: state.server,
     sessions: state.sessions,
     sessionOrder: state.sessionOrder,

@@ -1571,7 +1571,14 @@ export function Composer() {
                 pending: pendingWriteRef.current,
               });
               pendingWriteRef.current = outcome.pending;
-              if (outcome.text === null) return;
+              if (outcome.text === null) {
+                // DOM 值已经和 state 相同（IME 提交时 onChange 已把中间态同步进来），
+                // 不需要再写一次 state —— 但**仍要重新判定触发词**：用户用 IME 提交
+                // `@` 时，组词期间面板被刻意收起，提交后不重新判定就再也打不开。
+                setMenuSuppressed(false);
+                syncTrigger(element.value, element.selectionStart ?? element.value.length);
+                return;
+              }
               writeText(outcome.text);
               if (outcome.source === 'pending') {
                 // 排队写入落在末尾（插入的路径 / 回填的草稿），菜单也不再需要。

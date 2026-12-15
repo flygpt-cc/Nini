@@ -1301,6 +1301,9 @@ textarea {
  * 只换状态，不动布局；点击仍走 system → light → dark → system 三态循环。 */
 .theme-picker {
   position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   flex: none;
 }
 
@@ -1363,6 +1366,48 @@ textarea {
   }
 
   .theme-toggle-glyph {
+    font-size: 17px;
+  }
+}
+
+/* T1115 — 三态「外观」菜单的可见入口：主题按钮右侧的 ▾。
+ * 桌面 28px 与主题按钮同高；<1024 保持 44px 触控目标。 */
+.theme-menu-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: 7px;
+  background: var(--bg-raised-2);
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1;
+  transition:
+    background 0.12s ease,
+    border-color 0.12s ease,
+    color 0.12s ease;
+}
+
+.theme-menu-trigger:hover {
+  color: var(--text);
+  border-color: var(--text-faint);
+  background: var(--bg-selected);
+}
+
+.theme-menu-trigger:focus-visible {
+  outline: none;
+  --ring-gap: var(--bg-raised-2);
+  box-shadow: var(--ring);
+}
+
+@media (max-width: 1023.98px) {
+  .theme-menu-trigger {
+    width: 44px;
+    height: 44px;
     font-size: 17px;
   }
 }
@@ -1461,6 +1506,16 @@ textarea {
   border-radius: 10px;
   background: var(--bg-raised-2);
   box-shadow: var(--shadow-menu);
+}
+
+/* T1115 — 390 宽时设置行改成纵向堆叠，控件在行首左侧；菜单若仍 `right: 0`
+ * 会向左溢出 124px（right=60 / width=184 → left=-124）。手机宽度改为与控件
+ * 左缘对齐、向右展开，整块落在视口内。 */
+@media (max-width: 480px) {
+  .theme-menu {
+    right: auto;
+    left: 0;
+  }
 }
 
 .theme-menu-head {
