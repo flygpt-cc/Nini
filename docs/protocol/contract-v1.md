@@ -57,6 +57,9 @@
 | `file.changed` | `path, kind ∈ created\|modified\|deleted` | |
 | `turn.started` | `message_id, started_at` | 回合开始（§29）；`message_id` 是用户消息 |
 | `turn.finished` | `message_id, reason, duration_ms, steps, error?, iterations?` | 回合终态（§29）：`completed\|aborted\|error\|max_iterations\|empty` |
+| `skill.index.loaded` | `names, sources, count, tokens_est, max_tokens, trimmed` | §53：≤300 tokens 技能索引进入回合上下文（增量） |
+| `skill.body.loaded` | `name, source, permission, bytes, tokens_est, truncated` | §53：`skill` 工具按需加载正文（增量） |
+| `skill.denied` | `name, reason, source?, permission?` | §53：正文加载被拒（policy / permission / unattended / not_found，增量） |
 | `error` | `code, message` | |
 | `resync.required` | `since, latest` | 补发超限 |
 
@@ -419,12 +422,13 @@ FileDiff { path, diff }
   （含无人值守的 `no_approval_channel`——通道存在但无人应答）；后者是「宿主根本没有接上
   审批通道」，只能按安全默认直接拒绝，连问都没法问。
 - 写入类工具必须在**落盘前**请求授权，拒绝时磁盘不得有任何改动。
-- **只读豁免**：本轮展开的本地 skill 的基础目录（`<skill dir=…>` 指向的那个目录）内的路径，
-  读类工具（`read`/`grep`/`glob`）直接放行，不请求审批。这些路径是模型**已经拿到的指令**
-  所指的文件，而不是新请求；而无人值守会话（子代理）里 `external_path` 必然以
-  `no_approval_channel` 立即拒绝，豁免缺失会让「照 skill 做」在唯一需要它的场景里失败。
-  豁免**只对读生效**：`write`/`edit`/`bash` 仍按本节规则请求授权，且范围按路径分量判定
-  （`skills/deploy` 不覆盖 `skills/deploy-secrets`），随回合结束失效。
+- **只读豁免**：本轮**引用（`@skill:` 引导）或经 `skill` 工具加载**的本地 skill 基础目录
+  （`<skill dir=…>` 指向的那个目录）内的路径，读类工具（`read`/`grep`/`glob`）直接放行，
+  不请求审批。这些路径是模型**已经拿到的指令**所指的文件，而不是新请求；而无人值守会话
+  （子代理）里 `external_path` 必然以 `no_approval_channel` 立即拒绝，豁免缺失会让
+  「照 skill 做」在唯一需要它的场景里失败。豁免**只对读生效**：`write`/`edit`/`bash`
+  仍按本节规则请求授权，且范围按路径分量判定（`skills/deploy` 不覆盖 `skills/deploy-secrets`），
+  随回合结束失效（下一轮重新解析，不继承）。
 
 ## 26. Provider 管理 API（应用内配置模型）
 
@@ -4144,3 +4148,59 @@ grep -oE 'database is locked|store\.busy_write\{phase=(locked|retry|recovered|ex
    不得写成「已修好」，必须继续等到（或构造）一次重试发生；
 4. 若出现 `phase=exhausted` 且伴随回合 `error` / `503 store_busy`，按 §29/§52 的既有语义处理；
    它是预算用尽，不是锁重试失效。
+
+## 53. Skill 机制：渐进披露 / 来源分层 / 技能级权限（增量，向后兼容）
+
+> 落地 ADR-0004（T1287）。协议增量只有三个事件类型与 `GET /api/skills` item 的新字段
+> `permission`；旧客户端忽略未知事件/字段即可，既有 REST 形状与 `@skill:` 语法保留。
+
+### 53.1 来源与格式
+
+- 优先级 first-wins（同名不合并正文）：`project`（`<项目根>/.nini/skills/<name>/SKILL.md`）>
+  `nini`（`<NINI_HOME>/skills/<name>/SKILL.md`）> `remote`（http(s) `manifest.json` 目录）。
+  `project` 项目根按 session `cwd` 解析（`RootSet.root_for`，回退 workspace），session 间隔离；
+  cwd / 文件变化在**下一轮**生效。**不再扫描 `~/.config/opencode/skills`**（`NINI_OPENCODE_SKILLS`
+  忽略）；旧目录需用户迁移到 `NINI_HOME/skills` 或项目 `.nini/skills`。
+- frontmatter：`name` / `description` / `triggers` / 可选 `permission: allow|ask|deny`（缺省 `ask`；
+  非法值按安全缺省 `ask` 并记录 WARNING）。损坏/非 UTF-8 文件跳过，不 500。
+- 远程 manifest item 为 `{name, description, triggers, permission?, path}`（无 permission 缺省 `ask`）；
+  TTL 300s + 离线缓存 `stale` 语义不变（§4.4）。
+
+### 53.2 渐进披露
+
+- **索引**：常驻 system prompt 的技能摘要 `- <name> [<source>/<permission>]: <description> (triggers: …)`，
+  总预算用 `tokens_est_hi` 计 **≤300 tokens**；超限按 LRU 裁剪（最近经 `skill` 工具加载或
+  `@skill:` 引用的优先保留，冷启动按名字排序稳定打底；输出顺序始终按名字排序），被裁条目以
+  `[已裁剪] N 个：…` 说明。
+- **`skill` 工具**：参数 `{name: string}`（schema ≤400 字符）；正文单条 ≤4096 bytes，超出截断并给出
+  原始字节数、`SKILL.md` 路径、可作 `read offset` 的 0-based 文件行号、未注入的 `##` 章节地图
+  （超 8 个给「…另有 N 个」）。本地 skill 输出 `<skill name=… source=… dir=…>`（`dir` 为基础目录），
+  远端不带 `dir`。
+- **`@skill:<name>` 引导式**：prompt 进入时只注入短引导
+  `如需加载其正文，请调用 skill(name="<name>")`，**不注入正文**；未知名称 →
+  `400 {"code":"skill_not_found"}`，`permission: deny` → `400 {"code":"skill_denied"}`，
+  均在消息落库前失败。正文加载统一经 `skill` 工具，权限不绕过。
+
+### 53.3 技能级权限与只读豁免
+
+- frontmatter `permission`：`allow`（直通）、`ask`（走 `PermissionManager`，`tool:"skill"`，复用
+  session/turn scope；无人值守会话立即 `no_approval_channel` 拒绝，不空等）、`deny`（工具返回
+  `ToolResult{ok:false, code:"skill_denied"}`，不弹窗、不读正文）。索引列出始终允许（只读元数据）。
+- 本回合引用/加载的本地 skill 基础目录进入 `readable_roots`：`read`/`grep`/`glob` 只读放行；
+  `write`/`edit`/`bash` 仍按 §21.1 审批；随回合结束清除。
+
+### 53.4 事件
+
+| 事件 | 字段 | 说明 |
+| --- | --- | --- |
+| `skill.index.loaded` | `names, sources, count, tokens_est, max_tokens, trimmed` | 索引在某会话构建/变化时发布（每会话签名去重） |
+| `skill.body.loaded` | `name, source, permission, bytes, tokens_est, truncated` | `skill` 工具成功加载正文 |
+| `skill.denied` | `name, reason, source?, permission?` | `reason ∈ policy\|no_approval_channel\|permission_denied\|skill_not_found` 等 |
+
+### 53.5 兼容矩阵
+
+| 消费者 | 影响 |
+| --- | --- |
+| 旧客户端 | 三个新事件按未知类型忽略；`GET /api/skills` 旧字段不变（新增 `permission`） |
+| `@skill:` 语义 | 语法保留；从「急切注入正文」升级为「引导调用 `skill` 工具」 |
+| 旧 opencode 技能目录 | 不再自动加载；按 §53.1 迁移到 `NINI_HOME/skills` 或项目 `.nini/skills` |

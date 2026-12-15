@@ -25,6 +25,7 @@ from .errors import (
     ProviderFailure,
     SessionBusy,
     SessionNotFound,
+    SkillDenied,
     SkillNotFound,
     ToolFailure,
 )
@@ -127,6 +128,7 @@ __all__ = [
     "SessionBusy",
     "SessionNotFound",
     "Skill",
+    "SkillDenied",
     "SkillNotFound",
     "SqliteRuntime",
     "SqliteStore",

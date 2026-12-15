@@ -23,8 +23,9 @@ Nini 的 skill 机制边界与依赖方向。
 1. **渐进披露为主路径**：技能摘要（name/description/triggers/source/permission）
    常驻系统上下文且 `≤300 tokens`；正文由新增的 `skill` 工具按需加载，
    单技能 `≤4096 bytes`；索引超限时按**最近使用（LRU）**裁剪到 top-N。
-2. **来源四级 + first-wins**：`project > nini > remote > opencode`；
-   同名冲突取高优先级，不做跨源正文合并。
+2. **来源分层 + first-wins**：`project > nini > remote`（2026-12-15 T1287 修订：
+   移除 opencode 导入源，旧 `~/.config/opencode/skills` 不再扫描，需用户迁移到
+   `NINI_HOME/skills` 或项目 `.nini/skills`）；同名冲突取高优先级，不做跨源正文合并。
 3. **技能级权限**：frontmatter 支持 `permission: allow|ask|deny`（缺省 `ask`）；
    索引列出始终 allow；`skill` 工具正文加载走 allow/ask/deny；
    `@skill:<name>` 升级为**引导式**——引用时只注入「建议模型调用 `skill`
@@ -61,6 +62,26 @@ Nini 的 skill 机制边界与依赖方向。
 - 向后兼容：`GET /api/skills` 响应结构不破坏，`skills.py` 变薄 re-export，
   老调用方不感知迁移。
 - 需新增测试：索引预算与 LRU 裁剪、来源优先级、权限三分支、引导路径、离线缓存兜底。
+
+## 实现映射（T1287，2026-12-15）
+
+| ADR 模块 | 实际落点（`packages/nini-core/nini_core/`） | 状态 |
+| --- | --- | --- |
+| `core.skill.contract`（Skill/frontmatter/权限解析/索引/正文截断/引导） | `skills.py`（`Skill`、`parse_frontmatter`、`normalize_skill_permission`、`render_skill_index`、`skill_body`、`expand_skills`、`SessionSkillState`） | 已实现 |
+| `core.skill.policy`（优先级合并 / allow-ask-deny / LRU 裁剪） | `skills.py`（`load_skills` first-wins、`render_skill_index` LRU、权限三分支在工具层执行） | 已实现 |
+| `app.skill-registry`（每会话来源解析 + 索引 + 按需正文 + 刷新） | `runtime.py`（`_session_skill_list`、`_resolve_skills`、`reload_skills`、`refresh_skills`、`_localize_skill`） | 已实现 |
+| `app.skill-tool`（`skill` 工具：权限/正文/事件/只读根） | `tools/skill.py`（`SkillTool`、`SKILL_SCHEMA`） | 已实现 |
+| `app.tool-executor`（ToolContext 挂载 skill 状态、权限、事件） | `tools/base.py`（`ToolContext.skills/request_skill_permission/publish_event`）、`agent.py` | 已实现 |
+| `infra.skill-loader-fs`（project / nini 扫描，无 opencode） | `skills.py`（`scan_dir` / `load_skill` / `load_skills`，`PROJECT_SKILLS_DIR=.nini/skills`） | 已实现 |
+| `infra.skill-loader-http`（manifest + TTL + 离线缓存 + permission 字段） | `skill_remote.py`（`HttpSkillSource`、`_to_skills` 带 permission） | 已实现 |
+| 渐进披露与引导式 `@skill:` | `skills.py`（`render_skill_index`、`expand_skills`）、`runtime.py`（prompt 引导校验）、`agent.py`（系统提示注入索引、`skill` 工具调用） | 已实现 |
+| 事件 `skill.index.loaded` / `skill.body.loaded` / `skill.denied` | `packages/nini-protocol/nini_protocol/models.py` + `schema/*.json`（`export_schema.py` 生成）；`runtime.py` / `tools/skill.py` 发布 | 已实现 |
+| `api.skills`（`GET /api/skills` 的 source/permission/stale 与 400 skill_denied 映射） | `apps/nini-service` 接线留给 T1288（core `SkillDenied` 已导出，`Skill.as_dict()` 已带 `permission`） | 待 T1288 |
+| `api.cli`（TUI `@` 面板对 `project` 来源的排序/展示） | `apps/nini-cli` 接线留给 T1288 | 待 T1288 |
+
+兼容与迁移：`@skill:` 语法保留但升级为引导式（不再注入正文，正文统一走 `skill` 工具）；
+`GET /api/skills` 旧字段保留并新增 `permission`；旧 `~/.config/opencode/skills` 不自动加载，
+迁移方式见 `docs/TUI.md` §4.1.5 / `docs/API.md`「Skills API 与技能级权限」。
 
 ## 相关
 

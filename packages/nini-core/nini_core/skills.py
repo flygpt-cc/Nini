@@ -1,9 +1,16 @@
-"""Skills registry: read-only scan of on-disk ``SKILL.md`` files + `@skill:` expansion.
+"""Skills registry: progressive disclosure over ``SKILL.md`` files.
 
-Two sources, in priority order (first wins on a name clash):
+Sources, in priority order (first wins on a name clash, ADR-0004):
 
-1. ``<NINI_HOME>/skills/<name>/SKILL.md`` — Nini's own skills;
-2. ``~/.config/opencode/skills/<name>/SKILL.md`` — imported from opencode.
+1. ``project`` — ``<project root>/.nini/skills/<name>/SKILL.md`` (per session
+   cwd, git-trackable; the project root is the most specific writable root
+   holding the session cwd);
+2. ``nini`` — ``<NINI_HOME>/skills/<name>/SKILL.md``;
+3. ``remote`` — an http(s) catalogue (see :mod:`nini_core.skill_remote`).
+
+The legacy ``~/.config/opencode/skills`` import source is **not** scanned any
+more (T1287). Operators migrate those directories to ``NINI_HOME/skills`` or
+``<project>/.nini/skills``.
 
 A skill is a directory with a ``SKILL.md`` whose frontmatter carries at least a
 ``name`` and a ``description``::
@@ -12,6 +19,7 @@ A skill is a directory with a ``SKILL.md`` whose frontmatter carries at least a
     name: release-notes
     description: Turn a git log into release notes
     triggers: [release, changelog]
+    permission: ask
     ---
 
     # Release notes …
@@ -20,26 +28,50 @@ The frontmatter is parsed with a deliberately small parser (no YAML dependency):
 ``key: value`` pairs, ``key: [a, b]`` inline lists and ``key:`` + ``- item``
 block lists. Everything after the closing ``---`` is the skill body.
 
-Expansion is what makes `@skill:<name>` work in a prompt: the body becomes a
-**turn-scoped system append** (never persisted, never replayed on the next
-turn), capped at :data:`MAX_SKILL_BYTES` bytes with an explicit truncation note.
-An unknown name raises :class:`~nini_core.errors.SkillNotFound`, which the HTTP
-layer maps to ``400 skill_not_found``.
+The mechanism is **progressive disclosure**:
+
+* :func:`render_skill_index` renders a compact index (name / description /
+  triggers / source / permission) capped at :data:`SKILL_INDEX_TOKEN_BUDGET`
+  tokens (``tokens_est_hi``), trimming least-recently-used entries first;
+* the body is loaded on demand by the ``skill`` tool (:mod:`nini_core.tools.skill`)
+  via :func:`skill_body`, capped at :data:`MAX_SKILL_BYTES` with a truncation
+  note carrying a ``read`` offset and the unread ``##`` headings;
+* ``@skill:<name>`` is **guided**: :func:`expand_skills` injects only a short
+  instruction to call the ``skill`` tool — never the body. Unknown names raise
+  :class:`~nini_core.errors.SkillNotFound` (400 ``skill_not_found``) and
+  ``permission: deny`` raises :class:`~nini_core.errors.SkillDenied`
+  (400 ``skill_denied``).
 """
 
 from __future__ import annotations
 
+import logging
 import os
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .errors import SkillNotFound
+from .errors import SkillDenied, SkillNotFound
+from .tokens import tokens_est_hi
+
+log = logging.getLogger("nini_core.skills")
 
 SKILL_FILE = "SKILL.md"
 MAX_SKILL_BYTES = 4096
 """Per-skill cap for the injected body (the contract in docs/TUI.md)."""
+
+PROJECT_SKILLS_DIR = Path(".nini") / "skills"
+"""Project-level skill directory, relative to the project root."""
+
+SKILL_INDEX_TOKEN_BUDGET = 300
+"""Hard cap on the always-on skill index (measured with ``tokens_est_hi``)."""
+
+SKILL_INDEX_MAX_DESCRIPTION_CHARS = 120
+"""A single-line index entry never spends more than this on its description."""
+
+DEFAULT_SKILL_PERMISSION = "ask"
+VALID_SKILL_PERMISSIONS = frozenset({"allow", "ask", "deny"})
 
 SKILL_REF_RE = re.compile(r"@skill:([A-Za-z0-9][A-Za-z0-9_.-]*)")
 """`@skill:name` — matched anywhere in the prompt, not only after whitespace."""
@@ -63,6 +95,8 @@ class Skill:
     exists so the API can say "this list is 3 hours old" instead of presenting a
     frozen remote catalogue as current (ADR-0004 §4.4).
     """
+    permission: str = DEFAULT_SKILL_PERMISSION
+    """Skill-level permission: ``allow`` / ``ask`` / ``deny`` (default ``ask``)."""
 
     def as_dict(self) -> dict[str, object]:
         return {
@@ -72,6 +106,7 @@ class Skill:
             "path": self.path,
             "triggers": list(self.triggers),
             "stale": self.stale,
+            "permission": self.permission,
         }
 
 
@@ -80,14 +115,28 @@ def nini_home(environ: Mapping[str, str] | None = None) -> Path:
     return Path(env.get("NINI_HOME") or (Path.home() / ".nini")).expanduser()
 
 
-def opencode_skills_dir(environ: Mapping[str, str] | None = None) -> Path:
-    """Import source. Tests override it with ``NINI_OPENCODE_SKILLS``."""
+def normalize_skill_permission(raw: object, *, name: str = "") -> str:
+    """Validate ``permission``; anything illegal falls back to the safe ``ask``.
 
-    env = os.environ if environ is None else environ
-    override = env.get("NINI_OPENCODE_SKILLS")
-    if override:
-        return Path(override).expanduser()
-    return Path.home() / ".config" / "opencode" / "skills"
+    The fallback is logged with the skill name: a typo in a SKILL.md must not
+    silently widen a skill to ``allow`` (or confuse the index). ``ask`` is the
+    documented default and always goes through the approval path.
+    """
+
+    if raw is None:
+        return DEFAULT_SKILL_PERMISSION
+    value = str(raw).strip().lower()
+    if not value:
+        return DEFAULT_SKILL_PERMISSION
+    if value in VALID_SKILL_PERMISSIONS:
+        return value
+    log.warning(
+        "skill %s has invalid permission %r; using safe default %r",
+        name or "<unknown>",
+        raw,
+        DEFAULT_SKILL_PERMISSION,
+    )
+    return DEFAULT_SKILL_PERMISSION
 
 
 # ------------------------------------------------------------------ parsing
@@ -161,11 +210,17 @@ def _first_body_line(body: str) -> str:
 
 
 def load_skill(path: Path, *, source: str) -> Skill | None:
-    """Parse one ``SKILL.md``; ``None`` when it has no usable name."""
+    """Parse one ``SKILL.md``; ``None`` when it is unreadable/corrupt or unnamed."""
 
     try:
-        text = path.read_text(encoding="utf-8", errors="replace")
+        data = path.read_bytes()
     except OSError:
+        return None
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        # A corrupt/binary SKILL.md is skipped, never a 500 for the picker.
+        log.warning("skipping skill file %s: not valid UTF-8", path)
         return None
     meta, body = parse_frontmatter(text)
     directory_name = path.parent.name
@@ -181,12 +236,14 @@ def load_skill(path: Path, *, source: str) -> Skill | None:
         triggers = tuple(str(item).strip() for item in triggers_raw if str(item).strip())
     elif isinstance(triggers_raw, str) and triggers_raw.strip():
         triggers = tuple(part.strip() for part in triggers_raw.split(",") if part.strip())
+    permission = normalize_skill_permission(meta.get("permission"), name=name)
     return Skill(
         name=name,
         description=description,
         source=source,
         path=str(path),
         triggers=triggers,
+        permission=permission,
     )
 
 
@@ -199,10 +256,16 @@ def scan_dir(root: Path, *, source: str) -> list[Skill]:
     except OSError:
         return skills
     for entry in entries:
-        if not entry.is_dir():
+        try:
+            if not entry.is_dir():
+                continue
+        except OSError:  # pragma: no cover - defensive
             continue
         skill_file = entry / SKILL_FILE
-        if not skill_file.is_file():
+        try:
+            if not skill_file.is_file():
+                continue
+        except OSError:  # pragma: no cover - defensive
             continue
         skill = load_skill(skill_file, source=source)
         if skill is not None:
@@ -213,30 +276,29 @@ def scan_dir(root: Path, *, source: str) -> list[Skill]:
 def load_skills(
     *,
     home: Path | str | None = None,
-    opencode_dir: Path | str | None = None,
+    project_root: Path | str | None = None,
     environ: Mapping[str, str] | None = None,
     remote: Sequence[Skill] = (),
 ) -> list[Skill]:
     """Every source merged, first wins on a name clash.
 
-    Priority (ADR-0004 §4.3/S4): ``.nini`` > remote > opencode. A local skill
-    beats a remote one because whoever edits ``<home>/skills`` is the operator of
-    this machine; opencode comes last because it is an import, not a decision.
+    Priority (ADR-0004, amended by T1287): ``project > nini > remote``. The
+    legacy opencode import directory is deliberately not read; a skill living
+    only there is invisible until the operator moves it to ``<NINI_HOME>/skills``
+    or ``<project>/.nini/skills``.
     """
 
     home_path = Path(home).expanduser() if home is not None else nini_home(environ)
-    opencode_path = (
-        Path(opencode_dir).expanduser()
-        if opencode_dir is not None
-        else opencode_skills_dir(environ)
-    )
     merged: dict[str, Skill] = {}
-    for skill in scan_dir(opencode_path, source="opencode"):
-        merged.setdefault(skill.name, skill)
-    for skill in remote:
-        merged[skill.name] = skill  # a remote catalogue outranks the import
     for skill in scan_dir(home_path / "skills", source="nini"):
-        merged[skill.name] = skill  # .nini always wins
+        merged.setdefault(skill.name, skill)
+    if project_root is not None:
+        project_path = Path(project_root).expanduser() / PROJECT_SKILLS_DIR
+        for skill in scan_dir(project_path, source="project"):
+            merged[skill.name] = skill  # project always wins
+    # Remote is the lowest priority and loses to both local sources.
+    for skill in remote:
+        merged.setdefault(skill.name, skill)
     return sorted(merged.values(), key=lambda skill: skill.name)
 
 
@@ -258,6 +320,129 @@ def referenced_skills(text: str) -> list[str]:
     return seen
 
 
+# -------------------------------------------------------------- skill index
+SKILL_INDEX_HEADER = "## Skills (call the skill tool with `name` to load a skill body)"
+SKILL_INDEX_TRIM_LIMIT = 8
+
+
+@dataclass(frozen=True)
+class SkillIndex:
+    """The always-on index plus accounting used by events and tests."""
+
+    text: str
+    included: tuple[str, ...]
+    trimmed: tuple[str, ...]
+    tokens_est: float
+
+
+def _index_line(skill: Skill) -> str:
+    description = " ".join(skill.description.split())
+    if len(description) > SKILL_INDEX_MAX_DESCRIPTION_CHARS:
+        description = description[: SKILL_INDEX_MAX_DESCRIPTION_CHARS - 1] + "…"
+    triggers = ", ".join(skill.triggers[:6])
+    line = f"- {skill.name} [{skill.source}/{skill.permission}]"
+    if description:
+        line += f": {description}"
+    if triggers:
+        line += f" (triggers: {triggers})"
+    return line
+
+
+def _trim_note(trimmed: Sequence[str], listed: int) -> str:
+    total = len(trimmed)
+    listed = max(0, min(listed, total))
+    if listed == 0:
+        return f"[已裁剪] {total} 个（用 skill 工具或 /api/skills 查看）"
+    names = ", ".join(trimmed[:listed])
+    if listed < total:
+        names += f"…另 {total - listed} 个"
+    return f"[已裁剪] {total} 个：{names}"
+
+
+def build_skill_index(
+    skills: Sequence[Skill],
+    *,
+    max_tokens: float = SKILL_INDEX_TOKEN_BUDGET,
+    recent: Sequence[str] = (),
+) -> SkillIndex:
+    """Render the compact skill index, capped at *max_tokens*.
+
+    Output order is stable (sorted by name). When the full list does not fit,
+    the least-recently-used skills are dropped first: ``recent`` lists names
+    most-recently-used first (the registry's LRU ledger), and skills never used
+    are ordered by the base registration order (sorted by name) so cold starts
+    are deterministic. A trailing ``[已裁剪]`` note names what was dropped.
+    """
+
+    ordered = sorted(skills, key=lambda skill: skill.name)
+    if not ordered:
+        return SkillIndex(text="", included=(), trimmed=(), tokens_est=0.0)
+    by_name = {skill.name: skill for skill in ordered}
+    priority: list[Skill] = []
+    seen: set[str] = set()
+    for name in recent:
+        skill = by_name.get(name)
+        if skill is not None and name not in seen:
+            priority.append(skill)
+            seen.add(name)
+    for skill in ordered:
+        if skill.name not in seen:
+            priority.append(skill)
+            seen.add(skill.name)
+
+    lines = {skill.name: _index_line(skill) for skill in ordered}
+    all_names = [skill.name for skill in ordered]
+    included: list[str] = list(all_names)
+
+    def build(kept: list[str], listed_limit: int) -> str:
+        keep = set(kept)
+        parts = [SKILL_INDEX_HEADER]
+        parts.extend(lines[name] for name in all_names if name in keep)
+        trimmed = [name for name in all_names if name not in keep]
+        if trimmed:
+            parts.append(_trim_note(trimmed, listed_limit))
+        return "\n".join(parts)
+
+    listed_limit = SKILL_INDEX_TRIM_LIMIT
+    while True:
+        text = build(included, listed_limit)
+        if tokens_est_hi(text) <= max_tokens:
+            break
+        keep = set(included)
+        drop = next((skill.name for skill in reversed(priority) if skill.name in keep), None)
+        if drop is not None:
+            included = [name for name in included if name != drop]
+            continue
+        # Nothing left to drop: shrink the trimmed-name list until the note fits.
+        if listed_limit > 0:
+            listed_limit -= 1
+            continue
+        # Pathological budget: return the smallest truthful placeholder.
+        text = f"{SKILL_INDEX_HEADER}\n[已裁剪] {len(all_names)} 个"
+        break
+    final_keep = set(included)
+    trimmed_list = tuple(skill.name for skill in ordered if skill.name not in final_keep)
+    included_list = tuple(skill.name for skill in ordered if skill.name in final_keep)
+    return SkillIndex(
+        text=text,
+        included=included_list,
+        trimmed=trimmed_list,
+        tokens_est=round(tokens_est_hi(text), 3),
+    )
+
+
+def render_skill_index(
+    skills: Sequence[Skill],
+    *,
+    max_tokens: float = SKILL_INDEX_TOKEN_BUDGET,
+    recent: Sequence[str] = (),
+) -> str:
+    """The rendered index text (what goes into the system prompt, ≤ budget)."""
+
+    return build_skill_index(skills, max_tokens=max_tokens, recent=recent).text
+
+
+# ------------------------------------------------------------------ body
 def skill_body(skill: Skill, *, max_bytes: int = MAX_SKILL_BYTES) -> str:
     """The body, capped. The truncation note says how to read the rest."""
 
@@ -340,61 +525,56 @@ def _remaining_headings(injected: str, body: str, *, line_shift: int = 0) -> lis
     return [*found[:MAX_LISTED_HEADINGS], f"…另有 {len(found) - MAX_LISTED_HEADINGS} 个"]
 
 
+# ----------------------------------------------------------- guided @skill:
 def expand_skills(
     text: str,
     skills: Sequence[Skill],
     *,
     max_bytes: int = MAX_SKILL_BYTES,
 ) -> str | None:
-    """Build the turn-scoped system append for every `@skill:` in *text*.
+    """Build the turn-scoped **guide** for every `@skill:` in *text*.
 
-    Returns ``None`` when the prompt references no skill. Raises
-    :class:`SkillNotFound` for the first unknown name.
+    Guided disclosure (ADR-0004 §4.3): the body is **not** injected here. The
+    guide only tells the model which skill was referenced and to call
+    ``skill(name="…")``; that tool path enforces allow/ask/deny. Unknown names
+    raise :class:`SkillNotFound` and ``permission: deny`` raises
+    :class:`SkillDenied` before the turn persists anything.
+
+    ``max_bytes`` is kept in the signature for backward compatibility with
+    callers; body capping happens in :func:`skill_body` (via the ``skill`` tool).
     """
 
+    del max_bytes  # bodies are loaded by the skill tool, capped there
     names = referenced_skills(text)
     if not names:
         return None
-    blocks: list[str] = []
+    guides: list[str] = []
     for name in names:
         skill = find_skill(skills, name)
         if skill is None:
             raise SkillNotFound(name)
-        # ``dir`` is the skill's base directory, and it is not decoration: a
-        # SKILL.md addresses its own bundled files relative to that directory
-        # (``scripts/…``, ``bin/…``, ``$SKILL/…``) and the text of most skills
-        # says the base directory is told to the model on load. Without it the
-        # model has a procedure it cannot execute — the script names resolve
-        # nowhere from the workspace cwd.
-        #
-        # Only a real ``SKILL.md`` layout has a base directory to name. A remote
-        # skill is localized to ``<cache>/bodies/<name>.md``: its siblings are
-        # other bodies, not that skill's files, so naming the cache dir would
-        # point the model at the wrong place.
-        path = Path(skill.path)
-        if path.name == SKILL_FILE:
-            attrs = f' name="{skill.name}" source="{skill.source}" dir="{path.parent}"'
-        else:
-            attrs = f' name="{skill.name}" source="{skill.source}"'
-        blocks.append(f"<skill{attrs}>\n{skill_body(skill, max_bytes=max_bytes)}\n</skill>")
+        if skill.permission == "deny":
+            raise SkillDenied(name, reason="permission=deny")
+        guides.append(
+            f"- 可用技能 {skill.name}（来源 {skill.source}，权限 {skill.permission}）："
+            f'如需加载其正文，请调用 skill(name="{skill.name}")。'
+        )
     header = (
-        "本轮引用的 Skills（@skill:<name>）作为临时上下文，只作用于这一个回合。\n"
-        "带 dir 属性的 <skill>：dir 是它的基础目录，正文里的 scripts/、bin/ 等相对路径"
-        "以及 $SKILL 都指向该目录（在 bash 里先 SKILL=<dir> 再用）。"
-        "不带 dir 的 skill（远端导入）只是一段正文，没有自带文件。"
+        "本轮引用了 @skill:<name>（仅引导，不注入正文）。"
+        "正文请调用 skill 工具按需加载；权限仍由 skill 工具校验。"
     )
-    return header + "\n\n" + "\n\n".join(blocks)
+    return header + "\n" + "\n".join(guides)
 
 
 def skill_base_dirs(names: Sequence[str], skills: Sequence[Skill]) -> tuple[Path, ...]:
     """Base directories of the local skills among *names* (deduplicated, ordered).
 
-    Exactly the directories ``expand_skills`` names in its ``dir="…"`` attribute,
-    collected separately so the turn can declare them readable without parsing
-    its own prompt text back out. A remote skill contributes nothing: it was
-    localized to ``<cache>/bodies/<name>.md``, whose siblings are other bodies
-    rather than that skill's files. Returned paths are resolved so the tool layer
-    can compare them against the paths it already resolves.
+    Exactly the directories a local ``SKILL.md`` lives in, collected separately
+    so the turn can declare them readable without parsing its own prompt text
+    back out. A remote skill contributes nothing: it was localized to
+    ``<cache>/bodies/<name>.md``, whose siblings are other bodies rather than
+    that skill's files. Returned paths are resolved so the tool layer can
+    compare them against the paths it already resolves.
     """
 
     dirs: list[Path] = []
@@ -411,27 +591,87 @@ def skill_base_dirs(names: Sequence[str], skills: Sequence[Skill]) -> tuple[Path
     return tuple(dirs)
 
 
+def skill_readable_root(skill: Skill) -> Path | None:
+    """The directory a loaded skill's own files live in, for readable_roots.
+
+    A local skill's directory is its base directory. A remote skill is only
+    supplied after :meth:`SessionSkillState.load_body` localized its body to a
+    real file, so the cache directory holding that body is its readable root.
+    """
+
+    if skill.path.startswith("remote:"):
+        return None
+    try:
+        return Path(skill.path).resolve().parent
+    except OSError:  # pragma: no cover - defensive
+        return None
+
+
 def render_skill_block(text: str, skills: Sequence[Skill]) -> str | None:
     """Alias kept for callers that read better as "render" than "expand"."""
 
     return expand_skills(text, skills)
 
 
+# ------------------------------------------------------------ session state
+@dataclass
+class SessionSkillState:
+    """One turn's resolved skill catalogue + on-demand body loader.
+
+    The ``skills`` tool receives this object through ``ToolContext.skills`` and
+    uses only the small duck-typed surface below (``find`` / ``load_body`` /
+    ``record_use``). Remote localization is injected as an async callback so
+    this module stays free of runtime imports.
+    """
+
+    skills: tuple[Skill, ...]
+    index_text: str = ""
+    index_tokens: float = 0.0
+    localize: Callable[[Skill], Awaitable[Skill]] | None = None
+    record_use: Callable[[str], None] | None = None
+
+    def find(self, name: str) -> Skill | None:
+        return find_skill(self.skills, name)
+
+    def permission(self, name: str) -> str | None:
+        skill = self.find(name)
+        return skill.permission if skill is not None else None
+
+    async def load_body(self, name: str, *, max_bytes: int = MAX_SKILL_BYTES) -> tuple[str, Skill]:
+        skill = self.find(name)
+        if skill is None:
+            raise SkillNotFound(name)
+        resolved = skill
+        if skill.path.startswith("remote:") and self.localize is not None:
+            resolved = await self.localize(skill)
+        return skill_body(resolved, max_bytes=max_bytes), resolved
+
+
 __all__ = [
+    "DEFAULT_SKILL_PERMISSION",
+    "MAX_LISTED_HEADINGS",
     "MAX_SKILL_BYTES",
+    "PROJECT_SKILLS_DIR",
     "SKILL_FILE",
+    "SKILL_INDEX_TOKEN_BUDGET",
     "SKILL_REF_RE",
+    "VALID_SKILL_PERMISSIONS",
+    "SessionSkillState",
     "Skill",
+    "SkillIndex",
+    "build_skill_index",
     "expand_skills",
     "find_skill",
     "load_skill",
     "load_skills",
     "nini_home",
-    "opencode_skills_dir",
+    "normalize_skill_permission",
     "parse_frontmatter",
     "referenced_skills",
     "render_skill_block",
+    "render_skill_index",
     "scan_dir",
     "skill_base_dirs",
     "skill_body",
+    "skill_readable_root",
 ]

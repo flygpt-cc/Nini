@@ -134,6 +134,23 @@ class ToolContext:
     #: ``None`` means no ledger is attached; `note` answers
     #: ``workstate_unavailable`` instead of pretending it was stored.
     workstate_note: Any = None
+    #: The turn's resolved skill catalogue (T1287): an object with
+    #: ``find(name) -> Skill | None``, ``async load_body(name) -> (body, Skill)``
+    #: and ``record_use(name)``. ``None`` makes the `skill` tool answer
+    #: ``skill_unavailable`` instead of pretending the index exists. Typed
+    #: ``Any`` for the same import-graph reason as ``subagents``: ``tools`` sits
+    #: at the bottom and must not import the runtime's skill state.
+    skills: Any = None
+    #: Asks the permission manager whether a skill whose frontmatter says
+    #: ``permission: ask`` may have its body loaded (T1287).
+    #: ``async (name: str, skill: Any) -> PermissionOutcome``-like object with
+    #: ``allowed`` / ``reason`` / ``by`` attributes. ``None`` means "no approval
+    #: channel" — the `skill` tool denies immediately, never loads the body.
+    request_skill_permission: Any = None
+    #: Event publisher bound to the current session: ``async (type, data) -> None``.
+    #: Used by `skill` for ``skill.body.loaded`` / ``skill.denied`` without
+    #: importing the runtime's bus.
+    publish_event: Any = None
 
     def __post_init__(self) -> None:
         self.workspace = Path(self.workspace).resolve()

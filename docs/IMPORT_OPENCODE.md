@@ -98,3 +98,9 @@ GET  /api/import/opencode/status → 上次导入时间、游标、计数
 - 全程本地读写，不上传。
 - 不导入 `auth.json` / `credential` 表里的 token。
 - 导入报告里对路径/token 做截断与脱敏。
+
+## 说明：技能（skills）不随导入迁移（T1287）
+
+`nini import opencode` 只迁移会话/模型/MCP 等配置，**不导入技能**；运行时也不再扫描
+`~/.config/opencode/skills`。需要旧机器上的技能时，把对应目录复制到
+`~/.nini/skills/<name>/SKILL.md`（全局）或 `<project>/.nini/skills/<name>/SKILL.md`（项目级，git 可跟踪）。

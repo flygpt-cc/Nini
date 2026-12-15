@@ -10,16 +10,21 @@ from __future__ import annotations
 
 import httpx
 import pytest
-from core_helpers import wait_until
-from nini_core import EchoProvider, SqliteRuntime
-from nini_core.errors import SkillNotFound
+from core_helpers import event_data, event_type, wait_until
+from nini_core import EchoProvider, SqliteRuntime, call, text_turn, tool_turn
 from nini_core.skill_remote import HttpSkillSource
 from tests.test_skills import write_skill
 
 pytestmark = pytest.mark.asyncio
 
 MANIFEST = [
-    {"name": "deploy", "description": "ship it", "triggers": [], "path": "deploy/SKILL.md"},
+    {
+        "name": "deploy",
+        "description": "ship it",
+        "triggers": [],
+        "path": "deploy/SKILL.md",
+        "permission": "allow",
+    },
     {"name": "release-notes", "description": "remote copy", "path": "release-notes/SKILL.md"},
 ]
 
@@ -52,19 +57,6 @@ def _source(tmp_path, handler=_handler, **kwargs) -> HttpSkillSource:
     )
 
 
-@pytest.fixture(autouse=True)
-def _no_opencode_import(monkeypatch, tmp_path):
-    """Pin the import source: without this the machine's own skills leak in.
-
-    ``load_skills`` falls back to ``~/.config/opencode/skills``, so a developer
-    box with a populated catalogue would make every assertion here machine
-    dependent (``ai-daily-digest`` and friends). ``NINI_OPENCODE_SKILLS`` is the
-    documented override.
-    """
-
-    monkeypatch.setenv("NINI_OPENCODE_SKILLS", str(tmp_path / "opencode-empty"))
-
-
 def _runtime(tmp_path, provider, **kwargs) -> SqliteRuntime:
     return SqliteRuntime(
         tmp_path / "nini.db",
@@ -78,7 +70,7 @@ def _runtime(tmp_path, provider, **kwargs) -> SqliteRuntime:
 
 # ------------------------------------------------------------- merging order
 async def test_remote_entries_merge_in_but_lose_to_a_local_copy(tmp_path) -> None:
-    """`.nini` > remote: a local SKILL.md is the user's explicit override."""
+    """nini > remote: a local SKILL.md is the user's explicit override."""
 
     write_skill(tmp_path / "home" / "skills", "release-notes")
     runtime = _runtime(tmp_path, EchoProvider(), skill_sources=[_source(tmp_path)])
@@ -152,10 +144,10 @@ async def test_reload_skills_does_not_drop_the_remote_catalogue(tmp_path) -> Non
 
 
 # ------------------------------------------------------------------ expansion
-async def test_prompt_expands_a_remote_skill_body(tmp_path) -> None:
-    """The whole point: a remote skill actually reaches the model."""
+async def test_prompt_guides_and_the_skill_tool_loads_a_remote_body(tmp_path) -> None:
+    """Guided @skill: then the `skill` tool loads the remote body on demand."""
 
-    provider = EchoProvider()
+    provider = EchoProvider([tool_turn(call("skill", {"name": "deploy"})), text_turn("done")])
     runtime = _runtime(tmp_path, provider, skill_sources=[_source(tmp_path)])
     await runtime.start()
     try:
@@ -164,17 +156,31 @@ async def test_prompt_expands_a_remote_skill_body(tmp_path) -> None:
         await runtime.prompt(session.id, "please @skill:deploy now")
         await wait_until(lambda: not runtime.agent.is_running(session.id))
         await wait_until(lambda: len(provider.calls) >= 1)
-        assert "Remote deploy: tag first, then push." in provider.calls[0][0]["content"]
+        system = provider.calls[0][0]["content"]
+        assert 'skill(name="deploy")' in system
+        assert "Remote deploy: tag first, then push." not in system
+
+        messages = await runtime.list_messages(session.id)
+        tools = [p for m in messages for p in (m.parts or []) if str(p.type) == "tool"]
+        assert tools and tools[0].state["status"] == "completed"
+        assert "Remote deploy: tag first, then push." in tools[0].state["output"]
+        events = await runtime.replay(0)
+        loaded = [event_data(e) for e in events if event_type(e) == "skill.body.loaded"]
+        assert len(loaded) == 1
+        assert loaded[0]["name"] == "deploy"
+        assert loaded[0]["source"] == "example"
+        assert loaded[0]["bytes"] > 0
+        assert loaded[0]["tokens_est"] > 0
     finally:
         await runtime.stop()
 
 
-async def test_a_remote_skill_with_no_reachable_body_fails_loudly(tmp_path) -> None:
-    """Better a 400 than a turn that silently runs without the skill it named.
+async def test_a_remote_skill_with_no_reachable_body_fails_at_the_tool(tmp_path) -> None:
+    """A listed skill whose body cannot be fetched fails loudly in the `skill` tool.
 
-    The manifest still lists ``deploy`` but every body request 404s and nothing
-    was ever cached. Listing it as available while ``@skill:`` quietly no-ops
-    would be the worst of both worlds, so the prompt fails by name instead.
+    The prompt is guided now (no eager fetch), so the honest failure lands on
+    the tool result: code ``skill_not_found`` + a ``skill.denied`` event, never
+    a silent empty body.
     """
 
     def no_bodies(request: httpx.Request) -> httpx.Response:
@@ -182,14 +188,22 @@ async def test_a_remote_skill_with_no_reachable_body_fails_loudly(tmp_path) -> N
             return httpx.Response(200, json=MANIFEST)
         return httpx.Response(404)
 
-    runtime = _runtime(
-        tmp_path, EchoProvider(), skill_sources=[_source(tmp_path, no_bodies, ttl=0.0)]
-    )
+    provider = EchoProvider([tool_turn(call("skill", {"name": "deploy"})), text_turn("done")])
+    runtime = _runtime(tmp_path, provider, skill_sources=[_source(tmp_path, no_bodies, ttl=0.0)])
     await runtime.start()
     try:
         assert "deploy" in {skill.name for skill in await runtime.refresh_skills()}
         session = await runtime.create_session("broken")
-        with pytest.raises(SkillNotFound):
-            await runtime.prompt(session.id, "run @skill:deploy")
+        await runtime.prompt(session.id, "run @skill:deploy")
+        await wait_until(lambda: not runtime.agent.is_running(session.id))
+        messages = await runtime.list_messages(session.id)
+        tools = [p for m in messages for p in (m.parts or []) if str(p.type) == "tool"]
+        assert tools
+        assert tools[0].state["status"] == "error"
+        assert tools[0].state.get("code") == "skill_not_found"
+        events = await runtime.replay(0)
+        denied = [event_data(e) for e in events if event_type(e) == "skill.denied"]
+        assert any(item["reason"] == "skill_not_found" for item in denied)
+        assert not any(event_type(e) == "skill.body.loaded" for e in events)
     finally:
         await runtime.stop()

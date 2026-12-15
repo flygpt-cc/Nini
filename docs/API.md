@@ -3353,3 +3353,29 @@ p95 在 load 12–27 的机器上抖动明显，所以判据取同轮 p50 比值
 - **游标失效时老客户端看到的是 `restarted: true` + `reason`，不是报错**：HTTP 仍是 200，
   客户端按 §25 的既有约定清空已渲染的行、从第一页重画。
 - 单库单快照：换库 / 换语料要重跑 `apps/nini-service/scripts/eval_search_sessions.py`。
+
+---
+
+## Skills API 与技能级权限（T1287，ADR-0004）
+
+- **`GET /api/skills`** 响应向后兼容：`{items, count, generated_at}` 与旧的
+  `name/description/source/path/triggers/stale` 字段不变；每个 item 新增 `permission`
+  （`allow|ask|deny`，缺省 `ask`）。`source` 取值：`project`（项目 `.nini/skills`）、`nini`
+  （`<NINI_HOME>/skills`）、远程目录 id。**不再扫描 `~/.config/opencode/skills`**，
+  迁移方式：把目录复制到 `<NINI_HOME>/skills/<name>/SKILL.md` 或
+  `<project>/.nini/skills/<name>/SKILL.md`。
+- **来源优先级**（同名 first-wins）：`project > nini > remote`。`project` 按 session cwd 的
+  项目根解析、session 间隔离、下一轮生效（`PATCH /api/sessions/{id} {"cwd":…}` 后新 cwd 的项目技能
+  生效）。
+- **`@skill:<name>` 引导式**：`POST /api/sessions/{id}/prompt` 只校验名称/权限并注入短引导，
+  不注入正文。未知名称 → `400 {"code":"skill_not_found"}`；`permission: deny` →
+  `400 {"code":"skill_denied"}`（均在消息落库前失败）。
+- **`skill` 工具**：模型调用 `skill(name="…")` 按需加载正文（≤4096 bytes，截断附 `read offset=…`
+  与未读章节地图）。技能级权限：`allow` 直通、`ask` 走权限审批
+  （`permission.requested` 的 `tool:"skill"`，无人值守立即 `no_approval_channel` 拒绝）、
+  `deny` 返回 `ToolResult{ok:false, code:"skill_denied"}`。
+- **事件**（增量、旧客户端可忽略）：`skill.index.loaded` / `skill.body.loaded` / `skill.denied`。
+- **只读豁免**：本回合引用/加载的本地 skill 基础目录在 `readable_roots` 内只读放行
+  （`read`/`grep`/`glob` 不弹外部路径审批）；`write`/`edit`/`bash` 仍走审批，回合结束清除。
+- **接线状态**：core（`packages/nini-core`）与 protocol/契约/文档在 T1287 落地；
+  `apps/nini-service` 的路由/错误码映射与 TUI/web picker 的 `project` 来源排序由 T1288 接线。

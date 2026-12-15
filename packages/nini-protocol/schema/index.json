@@ -1,5 +1,5 @@
 {
-  "count": 70,
+  "count": 73,
   "models": {
     "AnswerQuestionsInput": "answer_questions_input.json",
     "Attachment": "attachment.json",
@@ -61,6 +61,9 @@
     "SessionSnapshot": "session_snapshot.json",
     "SessionSubagentsData": "session_subagents_data.json",
     "SessionUpdatedData": "session_updated_data.json",
+    "SkillBodyLoadedData": "skill_body_loaded_data.json",
+    "SkillDeniedData": "skill_denied_data.json",
+    "SkillIndexLoadedData": "skill_index_loaded_data.json",
     "SubagentInfo": "subagent_info.json",
     "SubagentSummary": "subagent_summary.json",
     "ToolCallData": "tool_call_data.json",
