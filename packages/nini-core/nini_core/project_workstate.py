@@ -52,6 +52,8 @@ ledger, so two sessions in one project accumulate instead of overwriting each
 other, and an inherited conclusion is never removed by a session that simply
 did not re-earn it. Each section is capped at :data:`ARCHIVE_LIMIT`, evicting
 the lowest ``(hits, at)`` first (a fact that keeps coming back survives).
+Cross-process writers serialize on ``<archive>.lock`` (``flock``, T878), so two
+processes sharing one ``NINI_HOME`` merge instead of losing the first result.
 
 Inheritance
 -----------
@@ -73,11 +75,13 @@ broken archive must not cost a turn.
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import hashlib
 import json
 import logging
 import os
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -331,6 +335,34 @@ def build_payload(
     }
 
 
+@contextlib.contextmanager
+def _locked_archive(path: Path) -> Iterator[None]:
+    """Hold an exclusive ``flock`` on ``<archive>.lock`` across the RMW cycle.
+
+    T878: the write-back is read-merge-atomic-replace, which is atomic against
+    readers and against a crash, but *not* against a second writer sharing the
+    same ``NINI_HOME`` (two daemons, or a CLI helper alongside the daemon):
+    both read the old archive and the later ``os.replace`` drops the earlier
+    conclusion. The lock is an advisory sibling file (``0600``) held for the
+    whole read + merge + replace, so the second writer reads the merged state.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    try:
+        path.parent.chmod(0o700)
+    except OSError:  # pragma: no cover - a pre-existing dir may be owned elsewhere
+        pass
+    lock_path = path.with_name(path.name + ".lock")
+    fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+
+
 def _write_atomic(path: Path, payload: Mapping[str, Any]) -> None:
     """``0600`` file, written beside the target then ``os.replace``d into place."""
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -392,9 +424,10 @@ def write_archive(
         return False
     path = archive_path(root, environ=environ)
     try:
-        previous = read_archive(root, environ=environ)
-        payload = build_payload(root, state, at=at or iso_now(), previous=previous)
-        _write_atomic(path, payload)
+        with _locked_archive(path):
+            previous = read_archive(root, environ=environ)
+            payload = build_payload(root, state, at=at or iso_now(), previous=previous)
+            _write_atomic(path, payload)
     except OSError as exc:
         log.warning("could not write project workstate archive %s: %s", path, exc)
         return False

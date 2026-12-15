@@ -20,7 +20,10 @@ already wrote is not repeated from the archive.
 from __future__ import annotations
 
 import json
+import os
 import stat
+import subprocess
+import sys
 
 import pytest
 from core_helpers import wait_until
@@ -487,3 +490,108 @@ def test_legacy_projects_archive_is_read_but_never_rewritten(tmp_path):
     assert [item["text"] for item in merged["facts"]] == ["old fact", "new fact"]
     # preserved, byte for byte, and still on the old path only
     assert legacy.read_text(encoding="utf-8") == legacy_text
+
+
+# ------------------------------------------------------- cross-process merge
+_ARCHIVE_WRITER = r"""
+import sys
+import time
+from pathlib import Path
+
+import nini_core.project_workstate as pw
+
+root = Path(sys.argv[1])
+fact = sys.argv[2]
+delay = float(sys.argv[3])
+real_read = pw.read_archive
+
+
+def slow_read(root_, **kwargs):
+    value = real_read(root_, **kwargs)
+    time.sleep(delay)
+    return value
+
+
+pw.read_archive = slow_read
+pw.write_archive(
+    root,
+    {
+        "facts": [{"text": fact, "at": "2026-12-15T00:00:00+00:00", "hits": 1}],
+        "dead_ends": [],
+    },
+    at="2026-12-15T00:00:01+00:00",
+)
+"""
+
+
+def test_concurrent_processes_merging_one_archive_lose_no_conclusion(tmp_path, monkeypatch):
+    """T878: two processes sharing ``NINI_HOME`` must serialize read-merge-write.
+
+    Without a cross-process lock both children read the same (empty) archive,
+    pause on the injected slow-read seam, then each writes its own payload —
+    the later write replaces the earlier one and one conclusion is lost. The
+    file lock wraps read + merge + atomic replace, so the second child reads
+    the first child's result and merges instead.
+    """
+    home = tmp_path / "shared-home"
+    monkeypatch.setenv("NINI_HOME", str(home))
+    root = tmp_path / "proj"
+    root.mkdir(parents=True, exist_ok=True)
+    procs = [
+        subprocess.Popen(
+            [sys.executable, "-c", _ARCHIVE_WRITER, str(root), fact, "0.8"],
+            env={**os.environ, "NINI_HOME": str(home)},
+        )
+        for fact in ("fact-A", "fact-B")
+    ]
+    for proc in procs:
+        assert proc.wait(timeout=30) == 0
+
+    archived = read_archive(root)
+    assert archived is not None
+    texts = {entry["text"] for entry in archived["facts"]}
+    assert texts == {"fact-A", "fact-B"}, f"lost a concurrent conclusion: {texts}"
+
+
+@pytest.mark.asyncio
+async def test_autocompact_and_inheritance_switches_are_wired_separately(tmp_path):
+    """T879 (A): turning compaction off must not lose inheritance, and vice versa."""
+    root = (tmp_path / "ws").resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    write_archive(
+        root,
+        state_with(facts=[{"text": "INHERITED-FACT", "at": "2026-12-01T00:00:00+00:00"}]),
+        at="2026-12-01T00:00:01+00:00",
+    )
+
+    # compaction off, inheritance on
+    provider = EchoProvider([text_turn("ok")])
+    runtime, _ = await make_runtime(
+        tmp_path,
+        provider,
+        env={"NINI_AUTOCOMPACT": "0", "NINI_AUTOCONTEXT": "1"},
+        name="one.db",
+    )
+    session = await runtime.create_session("inherit-only", cwd=str(root))
+    try:
+        assert (runtime.agent.autocompact, runtime.agent.autocontext) == (False, True)
+        await prompt_and_wait(runtime, session.id, "go")
+        assert "INHERITED-FACT" in system_of(provider.calls[-1])
+    finally:
+        await runtime.stop()
+
+    # compaction on, inheritance off
+    provider2 = EchoProvider([text_turn("ok")])
+    runtime2, _ = await make_runtime(
+        tmp_path,
+        provider2,
+        env={"NINI_AUTOCOMPACT": "1", "NINI_AUTOCONTEXT": "0"},
+        name="two.db",
+    )
+    session2 = await runtime2.create_session("compact-only", cwd=str(root))
+    try:
+        assert (runtime2.agent.autocompact, runtime2.agent.autocontext) == (True, False)
+        await prompt_and_wait(runtime2, session2.id, "go")
+        assert "INHERITED-FACT" not in system_of(provider2.calls[-1])
+    finally:
+        await runtime2.stop()

@@ -26,12 +26,13 @@ the subject is *which budget applied*, not how slow the box is.
 from __future__ import annotations
 
 import asyncio
+import logging
 import sqlite3
 
 import aiosqlite
 import nini_core.store as store_module
 import pytest
-from core_helpers import wait_until
+from core_helpers import wait_for_event, wait_until
 from nini_core import EchoProvider, SqliteRuntime, text_turn
 from nini_core._compat import iso_now
 from nini_core.errors import DuplicateEvent, StoreBusy
@@ -39,6 +40,7 @@ from nini_core.store import (
     REQUEST_WRITE_BUDGET,
     TURN_WRITE_BUDGET,
     current_write_budget,
+    spawn_in_turn,
     write_budget_scope,
 )
 
@@ -272,5 +274,84 @@ async def test_a_constraint_is_raised_at_once_even_inside_a_request_scope(
                 seq=seq, v=1, type="turn.started", session=session.id, data={}, ts=iso_now()
             )
         assert runtime.store.busy_write_retries == 0
+    finally:
+        await runtime.stop()
+
+
+# ------------------------- T1146: spawn helper + explicit write budget (A+C)
+async def test_spawn_in_turn_resets_an_inherited_request_budget() -> None:
+    """A background task started inside a request scope runs on the turn budget."""
+
+    async def observed() -> object:
+        return current_write_budget()
+
+    with write_budget_scope(REQUEST_WRITE_BUDGET):
+        task = spawn_in_turn(observed())
+        # The caller's own scope is untouched by the helper.
+        assert current_write_budget() is REQUEST_WRITE_BUDGET
+    assert await task is TURN_WRITE_BUDGET
+
+
+async def test_store_write_requires_an_explicit_budget(tmp_path) -> None:
+    """T1146 (A): ``_write`` no longer silently reads the context var."""
+    runtime = make_runtime(tmp_path)
+    await runtime.start()
+    try:
+        session = await runtime.create_session("explicit-budget")
+        with pytest.raises(TypeError, match="budget"):
+            await runtime.store._write(  # type: ignore[call-arg]
+                "UPDATE sessions SET title=? WHERE id=?", ("t", session.id)
+            )
+    finally:
+        await runtime.stop()
+
+
+async def test_a_background_drain_spawned_inside_a_request_keeps_the_turn_budget(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, caplog
+) -> None:
+    """T1146 (A+C): a drain scheduled by a request must not inherit its 1 attempt.
+
+    The queue drain is started by ``_schedule_drain`` — reachable from a prompt
+    request (queue enqueue / break watcher). Under the old raw ``create_task`` it
+    inherited ``REQUEST_WRITE_BUDGET``: a busy file refused its message write
+    after one window, the item was dropped and no turn ever started. Spawned via
+    ``spawn_in_turn`` it keeps the turn's twelve attempts.
+    """
+    monkeypatch.setattr(store_module, "BUSY_TIMEOUT_MS", NARROW_BUSY_TIMEOUT_MS)
+    runtime = make_runtime(tmp_path)
+    await runtime.start()
+    try:
+        session = await runtime.create_session("root")
+        runtime._prompt_queues[session.id] = [
+            {
+                "queue_id": "q_request_drain",
+                "text": "queued from a request",
+                "attachments": [],
+                "client_request_id": None,
+                "skill_append": None,
+                "skill_roots": (),
+                "created_at": iso_now(),
+            }
+        ]
+        locker = await hold_write_lock(runtime.store.path)
+        try:
+            with caplog.at_level(logging.WARNING, logger="nini_core.store"):
+                with write_budget_scope(REQUEST_WRITE_BUDGET):
+                    runtime._schedule_drain(session.id)
+                # More than the request budget's single attempt: it retried.
+                await wait_until(lambda: runtime.store.busy_write_retries >= 2, timeout=5)
+        finally:
+            await release(locker)
+
+        await wait_for_event(runtime, "turn.finished", timeout=30)
+        await wait_until(lambda: not runtime.agent.is_running(session.id), timeout=30)
+        users = [
+            row["content"]
+            for row in await runtime.store.list_messages(session.id, limit=10)
+            if row["role"] == "user"
+        ]
+        assert users == ["queued from a request"]
+        assert runtime.store.busy_write_retries >= 2
+        assert "budget=turn" in caplog.text
     finally:
         await runtime.stop()

@@ -16,8 +16,9 @@ The contract these tests pin:
    lose an earlier conclusion;
 5. **the 60k cap** drops tool output first, then assistant text — the ledger
    facts are appended outside the cap and never dropped;
-6. **the switch** ``NINI_AUTOCONTEXT=0`` restores the old manual-only
-   behaviour without touching the ledger injection;
+6. **the switches** (T879) ``NINI_AUTOCOMPACT=0`` restores the old manual-only
+   behaviour without touching the ledger injection; the legacy
+   ``NINI_AUTOCONTEXT=0`` alone still turns both switches off;
 7. **all-or-nothing** — a failed summarisation leaves the committed floor and
    summary byte-for-byte unchanged and publishes a structured skip reason.
 """
@@ -38,6 +39,7 @@ from nini_core.autocompact import (
     SKIP_TOO_SMALL,
     SUMMARY_SYSTEM,
     merge_summary,
+    resolve_autocompact,
     resolve_autocontext,
     resolve_trigger_ratio,
 )
@@ -184,6 +186,32 @@ async def test_autocontext_defaults_on_and_ratio_defaults_to_half():
     assert resolve_autocontext({"NINI_AUTOCONTEXT": "maybe"}) is True
     assert resolve_trigger_ratio({"NINI_COMPACT_TRIGGER_RATIO": "0"}) == 0.5
     assert resolve_trigger_ratio({"NINI_COMPACT_TRIGGER_RATIO": "2"}) == 0.5
+
+
+# ------------------------------------------------------- T879 independent switches
+@pytest.mark.parametrize(
+    ("env", "autocompact", "autocontext"),
+    [
+        ({}, True, True),
+        ({"NINI_AUTOCOMPACT": "0"}, False, True),
+        ({"NINI_AUTOCOMPACT": "1", "NINI_AUTOCONTEXT": "0"}, True, False),
+        ({"NINI_AUTOCOMPACT": "0", "NINI_AUTOCONTEXT": "0"}, False, False),
+        ({"NINI_AUTOCOMPACT": "0", "NINI_AUTOCONTEXT": "1"}, False, True),
+    ],
+)
+async def test_autocompact_and_autocontext_resolve_independently(env, autocompact, autocontext):
+    """T879 (A): ``NINI_AUTOCOMPACT`` and ``NINI_AUTOCONTEXT`` are two switches."""
+    assert resolve_autocompact(env) is autocompact
+    assert resolve_autocontext(env) is autocontext
+
+
+async def test_legacy_autocontext_alone_keeps_turning_both_off():
+    """The pre-split var remains the 'both off' compatibility alias."""
+    legacy = {"NINI_AUTOCONTEXT": "0"}
+    assert resolve_autocompact(legacy) is False
+    assert resolve_autocontext(legacy) is False
+    assert resolve_autocompact({"NINI_AUTOCONTEXT": "maybe"}) is True
+    assert resolve_autocompact({"NINI_AUTOCOMPACT": "maybe"}) is True
 
 
 # ------------------------------------------------------------------- watermark

@@ -105,7 +105,18 @@ $NINI_HOME/project-state/<sha256(realpath(项目根))[:16]>/workstate.json
 
 ### 2.6 开关
 
-`NINI_AUTOCONTEXT=0` 只关闭**继承**：账本注入、回写归档、手动 `/compact` 全部照旧。
+T879 把两个开关拆开（都默认开，各自独立）：
+
+| 变量 | 控制 | 默认 |
+| --- | --- | --- |
+| `NINI_AUTOCONTEXT` | 本节的跨会话项目归档**继承** | `1` |
+| `NINI_AUTOCOMPACT` | 后台自动压缩（§42） | `1` |
+
+- 只想关继承、保留后台压缩：`NINI_AUTOCONTEXT=0 NINI_AUTOCOMPACT=1`
+- 只想关后台压缩、保留继承：`NINI_AUTOCOMPACT=0`（`NINI_AUTOCONTEXT` 留空即默认开）
+- **兼容别名**：未设置 `NINI_AUTOCOMPACT` 时，旧的 `NINI_AUTOCONTEXT=0` 仍然「两个都关」；
+  `NINI_AUTOCONTEXT=1` 仍是两个都开。
+- 无论两个开关怎么设，账本注入、归档回写、手动 `/compact` 都照旧。
 
 ## 3. 隔离
 
