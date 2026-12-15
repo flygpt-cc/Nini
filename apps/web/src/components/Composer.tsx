@@ -68,6 +68,7 @@ import {
   skillDetail,
   skillInsertion,
   skillQuery,
+  skillSourceLabel,
   type SkillHit,
 } from '../lib/skillsMenu';
 import {
@@ -1457,7 +1458,17 @@ export function Composer() {
                       ) : null}
                       {row.kind === 'skill' ? (
                         <span className="composer-menu-skill">
-                          <span className="composer-menu-skill-name">{row.label}</span>
+                          <span className="composer-menu-skill-head">
+                            <span className="composer-menu-skill-name">{row.label}</span>
+                            {row.skill?.source ? (
+                              <span
+                                className="composer-menu-skill-source"
+                                data-source={skillSourceLabel(row.skill.source)}
+                              >
+                                {skillSourceLabel(row.skill.source)}
+                              </span>
+                            ) : null}
+                          </span>
                           <span className="composer-menu-skill-desc">
                             {row.detail ?? t('composer.skills.noDescription')}
                           </span>

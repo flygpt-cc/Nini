@@ -22,6 +22,7 @@ import {
   rankSkills,
   skillDetail,
   skillQuery,
+  skillSourceLabel,
   type SkillHit,
 } from './skills';
 
@@ -35,6 +36,8 @@ export interface ComposerRow {
   commandId?: string;
   path?: string;
   pathKind?: 'file' | 'dir';
+  /** `kind: 'skill'` — normalised source label (`project` / `nini` / remote id). */
+  source?: string;
   /** `kind: 'skill'` carries the hit, so a pick can insert its name. */
   skill?: SkillHit;
 }
@@ -162,6 +165,7 @@ export function atMenuRows(input: AtMenuInput): AtMenuResult {
       label: skill.name,
       icon: '◆',
       detail: skillDetail(skill, tr('mobile.composer.skills.noDescription')),
+      source: skillSourceLabel(skill.source),
       skill,
     }));
     if (paged.hasMore) {

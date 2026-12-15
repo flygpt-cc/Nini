@@ -86,8 +86,14 @@ const FILES = [
   { path: 'README.md', kind: 'file', size: 512, mtime: 1764710400 },
 ];
 
-/** The registry behind `/api/skills` — both sources, one description-less row. */
+/** The registry behind `/api/skills` — project/nini/remote, one description-less row. */
 const SKILLS = [
+  {
+    name: 'project-lint',
+    description: 'Lint the workspace before commit',
+    source: 'project',
+    triggers: [],
+  },
   {
     name: 'code-review',
     description: 'Review a diff before merging',
@@ -314,6 +320,7 @@ const pressExpression = (key, extra = '') => `(() => {
 const skillRows = `Array.from(document.querySelectorAll('.composer-menu-item[data-group="skills"]')).map((el) => ({
   name: el.querySelector('.composer-menu-skill-name')?.textContent?.trim() ?? '',
   desc: el.querySelector('.composer-menu-skill-desc')?.textContent?.trim() ?? '',
+  source: el.querySelector('.composer-menu-skill-source')?.textContent?.trim() ?? '',
   icon: el.querySelector('.composer-menu-icon')?.textContent?.trim() ?? '',
 }))`;
 
@@ -328,7 +335,9 @@ async function main() {
   // T1181: assertions this script prints on a clean pass; summary() fails on drift.
   // T1277: was 34 — the IME leg aborted the run before step 10, so the count had
   // never included the four `must(...)` checks after it. A clean pass is 40.
-  const EXPECTED_CHECKS = 40;
+  // T1290: +1 — the source badge check joins the project>nini>remote order pin;
+  // a clean pass is 41.
+  const EXPECTED_CHECKS = 41;
   const runner = createRunner().expect(EXPECTED_CHECKS);
   buildWeb({ webDir: WEB_DIR, repoRoot: REPO_ROOT });
 
@@ -411,11 +420,22 @@ async function main() {
       JSON.stringify(rows),
     );
     runner.check(
-      '排序：.nini 来源优先',
-      rows[0]?.name === 'code-review' && rows[1]?.name === 'release-notes',
+      '排序：project > nini > remote',
+      rows.map((row) => row.name).join(',') ===
+        'project-lint,code-review,release-notes,deploy,silent-skill',
       JSON.stringify(rows.map((row) => row.name)),
     );
+    runner.check(
+      'Skills 行展示来源',
+      rows.every((row) => row.source.length > 0) &&
+        rows[0]?.source === 'project' &&
+        rows[1]?.source === 'nini' &&
+        rows[3]?.source === 'opencode',
+      JSON.stringify(rows.map((row) => [row.name, row.source])),
+    );
     runner.check('首次 @ 请求了 /api/skills', fake.skillsRequests === 1, `${fake.skillsRequests}`);
+    await setSystemTheme('dark');
+    await screenshot(page, 'skills-menu-source-order.png');
 
     // ---- 2. `@co` mixes files and skills -----------------------------------
     await page.evaluate(typeExpression('[data-composer-input]', '@co'));
