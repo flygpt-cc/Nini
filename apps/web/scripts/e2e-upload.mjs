@@ -111,6 +111,9 @@ const PNG_B64 = PNG.toString('base64');
 const PNG_WIDTH = 320;
 const PNG_HEIGHT = 240;
 
+/** Snapshot's oldest seq: leaves room for several distinct older-page URLs. */
+const SNAPSHOT_OLDEST_SEQ = 8;
+
 const SESSION = {
   id: SESSION_ID,
   title: 'Upload demo session',
@@ -174,6 +177,45 @@ const OLDER_MESSAGE = {
   ],
 };
 
+/**
+ * Every older page carries its own image. A transient scroll-to-0 while the
+ * transcript re-renders after send can fire the product's near-top auto-page
+ * before step E, so the lazy-page step cannot assume the first `messages` read
+ * is its own: the fake service serves the chain one page at a time, each with
+ * a fresh image, and keeps `has_more: true`. Whichever scroll (auto-page or
+ * step E) fetches the next page, the image count grows; page 1 (`up_old`) is
+ * always fetched first and its upload is recorded for the byte-route assertion.
+ */
+function olderPageMessage(n) {
+  if (n === 1) return OLDER_MESSAGE;
+  const seconds = String(30 - n).padStart(2, '0');
+  const id = `msg_old_${n}`;
+  return {
+    id,
+    session: SESSION_ID,
+    role: 'user',
+    created_at: `2026-12-03T00:00:${seconds}.000Z`,
+    status: 'completed',
+    parts: [
+      {
+        id: `prt_old_img_${n}`,
+        message_id: id,
+        type: 'file',
+        state: {
+          type: 'image',
+          id: `up_old_${n}`,
+          name: `older-${n}.png`,
+          mime: 'image/png',
+          size: PNG.length,
+          sha256: `oldhash${n}`,
+          width: PNG_WIDTH,
+          height: PNG_HEIGHT,
+        },
+      },
+    ],
+  };
+}
+
 class FakeUploadService {
   constructor() {
     this.seq = 10;
@@ -184,6 +226,15 @@ class FakeUploadService {
       ['up_seed', { buffer: PNG, mime: 'image/png', name: 'seed.png' }],
       ['up_old', { buffer: PNG, mime: 'image/png', name: 'older.png' }],
     ]);
+    // Every older-page image must have bytes, or ImageAttachment falls back to
+    // the filename chip and `[data-message-image]` never counts it.
+    for (let n = 2; n <= SNAPSHOT_OLDEST_SEQ; n += 1) {
+      this.uploads.set(`up_old_${n}`, {
+        buffer: PNG,
+        mime: 'image/png',
+        name: `older-${n}.png`,
+      });
+    }
     this.uploadCount = 0;
     this.uploadRequests = [];
     this.uploadGets = [];
@@ -289,13 +340,27 @@ class FakeUploadService {
         parts: [],
         last_seq: this.seq,
         has_more: true,
-        oldest_seq: 2,
+        oldest_seq: SNAPSHOT_OLDEST_SEQ,
       });
       return true;
     }
     if (req.method === 'GET' && pathname === `/api/sessions/${SESSION_ID}/messages`) {
-      // Only the page before the newest snapshot page exists.
-      this.json(res, 200, { items: [OLDER_MESSAGE], has_more: false, oldest_seq: 1 });
+      // A chain of distinct pages, keyed by `before` (the SDK request cache
+      // keys GETs by URL, so every page must have its own cursor). A transient
+      // auto-page (T1284 re-render timing) may consume the first page(s)
+      // before step E; the chain keeps `has_more: true` and still hands step E
+      // a fresh image page.
+      const before = Number(url.searchParams.get('before') ?? SNAPSHOT_OLDEST_SEQ);
+      if (!(before > 1)) {
+        this.json(res, 200, { items: [], has_more: false, oldest_seq: 1 });
+        return true;
+      }
+      const page = SNAPSHOT_OLDEST_SEQ - before + 1;
+      this.json(res, 200, {
+        items: [olderPageMessage(page)],
+        has_more: true,
+        oldest_seq: before - 1,
+      });
       return true;
     }
     if (req.method === 'POST' && pathname === `/api/sessions/${SESSION_ID}/prompt`) {
@@ -427,7 +492,7 @@ class FakeUploadService {
   }
 
   json(res, status, payload) {
-    res.writeHead(status, { 'content-type': 'application/json' });
+    res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
     res.end(JSON.stringify(payload));
   }
 
