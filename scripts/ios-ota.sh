@@ -393,7 +393,7 @@ IPA_BYTES=$(stat -f%z "$TMP/Nini.ipa")
 say "   Nini.ipa  $IPA_BYTES bytes   profile expires $EXPIRES"
 
 # --- version information shown to the user ----------------------------------
-STAMP=$(date +%Y%m%d)
+DATE_TAG=$(date +%Y%m%d)
 NOW=$(date +%s)
 BUILT_AT=$(iso "$NOW")
 BUILT_HUMAN=$(date -r "$NOW" +"%Y-%m-%d %H:%M")
@@ -403,7 +403,7 @@ EXPIRES_HUMAN=$(date -r "$EXPIRES_EPOCH" +"%Y-%m-%d %H:%M")
 VERSION_LINE="$APP_TITLE $VERSION ($BUILD_NUMBER) · $SHORT_SHA"
 
 # --- slug / urls ------------------------------------------------------------
-BASE_SLUG="$VERSION-$STAMP-$SHORT_SHA"
+BASE_SLUG="$VERSION-$DATE_TAG-$SHORT_SHA"
 SLUG="$BASE_SLUG"
 REMOTE_DL="$WEBROOT/dl/ios"
 rev=2
