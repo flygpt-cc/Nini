@@ -100,6 +100,23 @@ class CompactFailed(NiniError):
         self.detail = detail
 
 
+class ResolveWithoutWrite(NiniError):
+    """A manager's ``resolve()`` was called before the row was closed (T923).
+
+    The conditional write in the store is the single authority for a
+    permission/question decision: the REST route and the timeout path write the
+    row first, and only then wake the waiter. A caller that skips the write
+    would wake a tool with an approval the ledger never recorded. When a
+    read-back hook is wired the manager verifies the row is no longer
+    ``pending`` and raises this error instead of silently waking or
+    announcing. In-memory managers with no ledger still allow ``resolve()`` —
+    there is no row to be out of sync with.
+    """
+
+    code = "resolve_without_write"
+    http_status = 409
+
+
 class StoreBusy(NiniError):
     """A write ran out of its path's budget before it could touch the file.
 

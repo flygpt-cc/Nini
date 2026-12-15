@@ -69,7 +69,7 @@ async def test_a_resolution_with_a_live_waiter_is_announced_exactly_once(tmp_pat
 
         async def tool_call() -> Any:
             outcome = await runtime.permissions.request(
-                session=session.id, tool="bash", title="bash: ls"
+                session=session.id, tool="bash", title="bash: ls", author={"kind": "host"}
             )
             # What the tool loop does the instant the approval returns.
             await runtime.bus.publish("tool.started", session.id, {"marker": 1})
@@ -83,6 +83,8 @@ async def test_a_resolution_with_a_live_waiter_is_announced_exactly_once(tmp_pat
         outcome = await asyncio.wait_for(waiter, timeout=5)
 
         assert row["status"] == "resolved"
+        # T966: with a live waiter the session scope is really stored.
+        assert runtime.permissions.match_scope(session.id, "bash") == "session"
         assert (row["decision"], row["by"]) == ("allow", "web")
         # The waiter is told what the row says, and keeps the grant it was given.
         assert outcome.allowed is True
@@ -125,6 +127,8 @@ async def test_a_resolution_without_a_live_waiter_is_also_announced_exactly_once
 
         row = await runtime.resolve_permission("perm_orphan", "allow", by="web")
         assert (row["status"], row["decision"], row["by"]) == ("resolved", "allow", "web")
+        # A plain `once` approval has nothing to downgrade.
+        assert "downgraded_from" not in row
 
         resolved = await _resolved(runtime, "perm_orphan")
         assert len(resolved) == 1, "a row closed with no waiter was announced by nobody"
@@ -154,5 +158,40 @@ async def test_a_denial_without_a_live_waiter_says_deny_not_allow(tmp_path):
         assert len(resolved) == 1
         # A refusal never carries a scope, even when the client sent one (§23).
         assert resolved[0] == {"request_id": "perm_deny", "decision": "deny", "by": "cli"}
+    finally:
+        await runtime.stop()
+
+
+@pytest.mark.parametrize("scope", ["session", "turn"])
+async def test_a_scope_without_a_live_waiter_is_explicitly_downgraded(tmp_path, scope):
+    """T966: no waiter can hold a standing grant — say so, do not drop it silently.
+
+    There is no pending entry to hang ``turn``/``session`` on, so the approval
+    can only apply once. The event keeps the §21 shape (absent scope = once),
+    and the returned row names the downgrade so REST/UI can tell the user
+    "this one was only once" instead of pretending the standing rule exists.
+    """
+    runtime = SqliteRuntime(
+        tmp_path / "nini.db", workspace=tmp_path / "ws", provider=EchoProvider([text_turn("x")])
+    )
+    await runtime.start()
+    try:
+        session = await runtime.create_session(f"perm-downgrade-{scope}")
+        await runtime.store.insert_permission(_pending_row("perm_scope", session.id))
+        assert runtime.permissions.pending_ids == []
+
+        row = await runtime.resolve_permission("perm_scope", "allow", by="web", scope=scope)
+
+        assert row["status"] == "resolved"
+        assert (row["decision"], row["by"]) == ("allow", "web")
+        assert row["scope"] == "once"
+        assert row["downgraded_from"] == scope
+        assert row["downgrade_reason"] == "no_live_waiter"
+        assert "once" in row["downgrade_message"]
+        assert runtime.permissions.session_scopes(session.id) == set()
+        assert runtime.permissions.turn_scopes(session.id, "turn") == set()
+
+        resolved = await _resolved(runtime, "perm_scope")
+        assert resolved == [{"request_id": "perm_scope", "decision": "allow", "by": "web"}]
     finally:
         await runtime.stop()

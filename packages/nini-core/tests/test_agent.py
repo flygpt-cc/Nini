@@ -538,7 +538,7 @@ async def test_unattended_permission_is_denied_without_waiting(tmp_path):
         loop = asyncio.get_running_loop()
         started = loop.time()
         outcome = await runtime.permissions.request(
-            session="ses_child", tool="write", title="write: a.txt"
+            session="ses_child", tool="write", title="write: a.txt", author={"kind": "host"}
         )
         elapsed = loop.time() - started
 
@@ -626,7 +626,7 @@ async def test_session_scope_covers_every_external_path_in_the_session(tmp_path)
                 await asyncio.sleep(0.01)
                 for rid in list(runtime.permissions.pending_ids):
                     asked.append(rid)
-                    runtime.permissions.resolve(
+                    await runtime.resolve_permission(
                         rid, "allow", by="web", scope="session", tool="external_path"
                     )
 
@@ -662,7 +662,7 @@ async def test_refused_external_path_is_recorded_as_denied(tmp_path):
             while True:
                 await asyncio.sleep(0.01)
                 for rid in list(runtime.permissions.pending_ids):
-                    runtime.permissions.resolve(rid, "deny", by="web")
+                    await runtime.resolve_permission(rid, "deny", by="web")
 
         watcher = asyncio.create_task(refuse())
         await runtime.prompt(session.id, "read it")

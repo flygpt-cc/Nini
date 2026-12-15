@@ -181,6 +181,7 @@ class _Race:
     request_id: str
     future: _WakeCountingFuture
     waiter: asyncio.Task
+    session_id: str
 
 
 async def _resolved(runtime: SqliteRuntime, request_id: str) -> list[dict[str, Any]]:
@@ -192,7 +193,9 @@ async def _resolved(runtime: SqliteRuntime, request_id: str) -> list[dict[str, A
     ]
 
 
-async def _open_race(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> _Race:
+async def _open_race(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch, *, turn: str | None = None
+) -> _Race:
     """A runtime with a fake clock, one live approval waiter and gated writes."""
     runtime = SqliteRuntime(
         tmp_path / "nini.db", workspace=tmp_path / "ws", provider=EchoProvider([])
@@ -213,6 +216,8 @@ async def _open_race(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> _Race:
             title="edit a file",
             message_id="msg_race",
             timeout=DEADLINE,
+            turn=turn,
+            author={"kind": "host"},
         )
     )
     await wait_until(lambda: runtime.permissions.pending_count == 1)
@@ -231,6 +236,7 @@ async def _open_race(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> _Race:
         request_id=request_id,
         future=future,
         waiter=waiter,
+        session_id=session.id,
     )
 
 
@@ -301,6 +307,47 @@ async def test_timeout_and_rest_racing_one_tick_resolve_once(tmp_path, monkeypat
         assert race.future.wakes == 1, f"the waiter was ended {race.future.wakes} times"
         assert race.runtime.permissions.pending_count == 0
         assert race.runtime.permissions.pending_ids == []
+    finally:
+        race.clock.restore()
+        await race.runtime.stop()
+
+
+@pytest.mark.parametrize("scope", ["session", "turn"])
+async def test_a_winning_rest_grant_with_a_non_once_scope_echoes_it(tmp_path, monkeypatch, scope):
+    """T936: the same-tick race must not lose the REST winner's scope.
+
+    T922 covered only ``scope="once"``. When the REST route grants ``session``
+    or ``turn`` and wins the conditional write while the timeout waiter loses,
+    the single ``permission.resolved`` event must still carry that scope (and
+    tool), and the manager's standing table must actually hold it — otherwise
+    the UI treats the approval as one-shot and asks again on the next call.
+    """
+    race = await _open_race(tmp_path, monkeypatch, turn="turn_race")
+    rest = asyncio.create_task(
+        race.runtime.resolve_permission(race.request_id, "allow", by="web", scope=scope)
+    )
+    try:
+        await wait_until(lambda: race.seams.write_count == 1)
+        assert race.seams.read_count == 1, "REST never read the row before writing"
+        race.clock.bump(DEADLINE + 1.0)
+        await wait_until(lambda: race.seams.all_writes.is_set())
+        for key in ORDER["rest"]:
+            await race.seams.release(key)
+
+        results = await asyncio.gather(race.waiter, rest, return_exceptions=True)
+        assert not [item for item in results if isinstance(item, BaseException)], results
+        outcome = results[0]
+
+        resolved = await _resolved(race.runtime, race.request_id)
+        assert len(resolved) == 1, f"{len(resolved)} permission.resolved events for one request"
+        event = resolved[0]
+        assert (event["decision"], event["by"]) == ("allow", "web")
+        assert (event.get("scope"), event.get("tool")) == (scope, "write")
+        assert outcome.allowed is True
+        assert (outcome.decision, outcome.by) == ("allow", "web")
+        assert outcome.scope == scope
+        assert outcome.timed_out is False
+        assert race.runtime.permissions.match_scope(race.session_id, "write", "turn_race") == scope
     finally:
         race.clock.restore()
         await race.runtime.stop()

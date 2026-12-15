@@ -32,7 +32,7 @@ import pytest
 from core_helpers import wait_until
 from nini_core import EchoProvider, SqliteRuntime, call, text_turn, tool_turn
 from nini_core._compat import iso_now
-from nini_core.authors import author_fields
+from nini_core.authors import author_fields, author_ids, author_matches
 from nini_core.permission import turn_author
 from nini_core.question import QuestionManager
 from nini_core.store import MemoryStore, SqliteStore
@@ -57,7 +57,7 @@ async def _asked(manager: QuestionManager, **kwargs) -> None:
     task = asyncio.create_task(manager.request(session="ses_1", questions=QUESTIONS, **kwargs))
     await wait_until(lambda: manager.pending_count == 1)
     request_id = manager.pending_ids[0]
-    manager.resolve(request_id, [["src/a.py"]], by="web")
+    await manager.resolve(request_id, [["src/a.py"]], by="web")
     await asyncio.wait_for(task, timeout=10.0)
 
 
@@ -226,3 +226,83 @@ async def test_an_old_database_gains_the_column(tmp_path):
     assert SCHEMA_VERSION >= 17
     assert set(MIGRATIONS) >= set(range(1, SCHEMA_VERSION + 1))
     assert any("questions" in statement for statement in MIGRATIONS[17])
+
+
+class _GatedProvider:
+    """Provider whose first turn waits until the test releases it."""
+
+    name = "gated"
+
+    def __init__(self, turns):
+        self._turns = list(turns)
+        self.entered = asyncio.Event()
+
+    async def stream(self, messages, tools=None, *, model=None):  # noqa: ANN001
+        turn = self._turns.pop(0)
+        self.entered.set()
+        wait = turn.get("wait")
+        if wait is not None:
+            await wait.wait()
+        for event in turn["events"]:
+            yield event
+
+
+async def test_turn_author_keeps_every_steering_visitor_in_order():
+    """T1137: two guests steering one turn both stay named (set semantics)."""
+    guest_a = {"kind": "guest", "id": "pair_A", "label": "访客 A"}
+    guest_b = {"kind": "guest", "id": "pair_B", "label": "访客 B"}
+    author = turn_author(
+        {
+            "initiator": {"kind": "host"},
+            "guest_steered": True,
+            "guest_author": guest_b,
+            "steer_authors": [guest_a, guest_b],
+        }
+    )
+    assert author == {**guest_b, "authors": [guest_a, guest_b]}
+    assert author_ids(author) == ["pair_A", "pair_B"]
+    assert author_matches(author, "pair_A") is True
+    assert author_matches(author, "pair_B") is True
+    assert author_matches(author, "pair_C") is False
+    # A single steering visitor keeps the exact pre-T1137 shape.
+    single = turn_author({"guest_steered": True, "guest_author": guest_a})
+    assert single == guest_a
+    assert author_ids(single) == ["pair_A"]
+
+
+async def test_two_guest_steers_are_both_recorded_on_the_card(tmp_path):
+    """T1137 end to end: A steers, B steers, the card names both in order."""
+    gate = asyncio.Event()
+    provider = _GatedProvider(
+        [
+            {"events": tool_turn(call("read", {"path": "a.txt"})), "wait": gate},
+            {
+                "events": tool_turn(call("question", {"questions": QUESTIONS}, id="call_q1")),
+                "wait": None,
+            },
+            {"events": text_turn("continued"), "wait": None},
+        ]
+    )
+    runtime = SqliteRuntime(tmp_path / "nini.db", workspace=tmp_path / "ws", provider=provider)
+    await runtime.start()
+    try:
+        session = await runtime.create_session("two steers")
+        await runtime.prompt(session.id, "start", author={"kind": "host"})
+        await provider.entered.wait()
+        guest_a = {"kind": "guest", "id": "pair_A", "label": "访客 A"}
+        guest_b = {"kind": "guest", "id": "pair_B", "label": "访客 B"}
+        first = await runtime.prompt(session.id, "A steers", delivery="steer", author=guest_a)
+        second = await runtime.prompt(session.id, "B steers", delivery="steer", author=guest_b)
+        assert first["delivered"] == "steer" and second["delivered"] == "steer"
+        gate.set()
+        await wait_until(lambda: runtime.questions.pending_count == 1, timeout=10)
+
+        row = await runtime.question_row(runtime.questions.pending_ids[0])
+        assert row is not None
+        assert row["author"] == {**guest_b, "authors": [guest_a, guest_b]}
+        assert author_ids(row["author"]) == ["pair_A", "pair_B"]
+        assert author_matches(row["author"], "pair_A")
+        assert author_matches(row["author"], "pair_B")
+        assert not author_matches(row["author"], "pair_C")
+    finally:
+        await runtime.stop()

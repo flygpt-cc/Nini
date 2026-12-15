@@ -1768,6 +1768,11 @@ class Agent:
                         steered = author_view(item.get("author"))
                         if steered.get("id"):
                             turn["guest_author"] = steered
+                            # T1137: keep every steering visitor in steer
+                            # order, not only the last one (`guest_author`).
+                            seen = turn.setdefault("steer_authors", [])
+                            if not any(entry.get("id") == steered.get("id") for entry in seen):
+                                seen.append(steered)
             elif new_state == "consumed":
                 turn = self._turn_ctx.get(session_id) or {}
                 turn["steers"] = int(turn.get("steers") or 0) + 1
