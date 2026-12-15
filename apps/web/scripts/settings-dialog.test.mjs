@@ -318,7 +318,11 @@ test('T841 clearWebCaches is wired to a fresh capability probe and the memory ti
     'the settings page no longer reads the cached marker for the clear',
   );
   assert.match(page, /cache:\s*false/, 'probe bypasses the /api/info GET cache');
-  assert.match(page, /AbortSignal\.timeout/, 'probe has its own timeout so a hung daemon cannot block');
+  assert.match(
+    page,
+    /AbortSignal\.timeout/,
+    'probe has its own timeout so a hung daemon cannot block',
+  );
   assert.doesNotMatch(
     page.replace(/\/\*[\s\S]*?\*\//g, ''),
     /removeItem\(/,

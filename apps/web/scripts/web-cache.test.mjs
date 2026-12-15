@@ -278,13 +278,19 @@ test('C4. T841 probe failure (offline / timeout) is fail-closed: favourites stay
   }
   // A malformed / non-object answer is not an authorisation either.
   assert.equal(await cache.probeFavoritesServerOwned(async () => null), false);
-  assert.equal(await cache.probeFavoritesServerOwned(async () => ({ capabilities: 'favorites' })), false);
+  assert.equal(
+    await cache.probeFavoritesServerOwned(async () => ({ capabilities: 'favorites' })),
+    false,
+  );
 });
 
 test('C5. T841 SettingsPage probes /api/info fresh (cache:false) and no longer trusts favoritesRemote', () => {
   const src = read('components/SettingsPage.tsx');
   assert.match(src, /probeFavoritesServerOwned/);
-  assert.match(src, /request[^(]*\([^)]*'\/api\/info'|'GET',\s*'\/api\/info'|transport[^;]*\/api\/info/s);
+  assert.match(
+    src,
+    /request[^(]*\([^)]*'\/api\/info'|'GET',\s*'\/api\/info'|transport[^;]*\/api\/info/s,
+  );
   assert.match(src, /cache:\s*false/, 'the probe must bypass the 5s /api/info GET cache');
   assert.doesNotMatch(
     src.replace(/\/\*[\s\S]*?\*\//g, ''),
