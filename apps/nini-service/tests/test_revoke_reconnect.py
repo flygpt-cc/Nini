@@ -244,7 +244,8 @@ def test_layer3_rotate_key_is_what_drops_every_channel(workspace: Path, tmp_path
             async with await _api(b.app) as api:
                 rotated = await api.post("/api/relay/rotate-key")
             assert rotated.status_code == 200, rotated.text
-            assert set(rotated.json()) == {"machine_key", "rotated_at"}
+            assert set(rotated.json()) == {"rotated_at"}
+            assert "machine_key" not in rotated.text
 
             assert b.relay.channels == {}, "rotating redials, and redialling drops channels"
             assert await _still_serving(b, "ch_open") is False

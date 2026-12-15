@@ -201,7 +201,8 @@ async def test_owner_code_id_decides_a_non_echo_session(app: Any) -> None:
 
     a_read = await _call(app, "GET", f"/api/sessions/{a_own.id}", actor=GUEST_A)
     assert a_read["status"] == 200, a_read
-    assert a_read["body"]["owner_code_id"] == "code-A"
+    # T918: the digest stays stored; the wire names no code_id / owner_code_id.
+    assert "owner_code_id" not in a_read["body"], a_read
 
     b_read = await _call(app, "GET", f"/api/sessions/{a_own.id}", actor=GUEST_B)
     assert b_read["status"] == 404, b_read
@@ -209,7 +210,7 @@ async def test_owner_code_id_decides_a_non_echo_session(app: Any) -> None:
 
     host_read = await _call(app, "GET", f"/api/sessions/{a_own.id}")
     assert host_read["status"] == 200
-    assert host_read["body"]["owner_code_id"] == "code-A"  # host audit
+    assert "owner_code_id" not in host_read["body"]
 
 
 async def test_pinned_block_uses_the_same_filter(app: Any) -> None:
@@ -252,7 +253,7 @@ async def test_guest_create_is_denied_until_the_host_grants_it(app: Any) -> None
     # Stored, not just echoed back: `owner_code_id` is the guest's digest.
     stored = app.state.runtime._sessions[sid]
     assert stored.owner_code_id == "code-A"
-    assert created["body"]["owner_code_id"] == "code-A"
+    assert "owner_code_id" not in created["body"]
     # Visible to its owner; and (echo bucket) to the other visitor as well.
     assert (await _call(app, "GET", f"/api/sessions/{sid}", actor=GUEST_A))["status"] == 200
     assert (await _call(app, "GET", f"/api/sessions/{sid}", actor=GUEST_B))["status"] == 200

@@ -498,6 +498,57 @@ def test_an_adapter_that_cannot_attribute_is_host_only(
     asyncio.run(scenario())
 
 
+def test_a_guest_refusal_is_not_terminal_for_the_host(
+    workspace: Path, tmp_path: Path, monkeypatch: Any
+) -> None:
+    """T1191: the *same* ask the guest was refused on is still the host's to settle.
+
+    T1174 anchored the negative half on the turn's end and moved the positive
+    "the host settles it" half onto a **second** ask, which quietly dropped the
+    property T1126 pinned: ``403`` is not a terminal state for the row. A guest's
+    refused signature leaves the ask pending, so the owner can still allow that
+    very request and the agent really writes the file.
+    """
+
+    async def scenario() -> None:
+        async with adapter_area(
+            workspace, tmp_path / "home", tmp_path, monkeypatch, report="none"
+        ) as (bridge, runtime, guest, app, target):
+            session_id = await open_guest_session(bridge, guest)
+            prompted = await bridge.rpc(
+                guest,
+                "s-prompt",
+                "POST",
+                f"/api/sessions/{session_id}/prompt",
+                {"text": "写个文件"},
+            )
+            assert prompted["status"] == 200, prompted
+
+            ask = await wait_for_ask(runtime, session_id)
+            refused = await bridge.rpc(
+                guest,
+                "s-approve",
+                "POST",
+                f"/api/permissions/{ask['id']}",
+                {"decision": "allow", "by": "web"},
+            )
+            _assert_refused(refused, ask["id"], "write", reason="host_only_unattributed")
+
+            # The host settles that exact ask (same id, no second session).
+            allowed = await host_rpc(
+                app, "POST", f"/api/permissions/{ask['id']}", {"decision": "allow", "by": "web"}
+            )
+            assert allowed["status"] == 200, allowed
+            assert allowed["body"]["decision"] == "allow", allowed["body"]
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline and not _written(target):
+                await asyncio.sleep(0.02)
+            assert _written(target), "the host's approval of the same ask did not reach the agent"
+            assert target.read_text(encoding="utf-8") == EXPECTED_WRITE
+
+    asyncio.run(scenario())
+
+
 def test_an_echoed_guest_identity_is_host_only(
     workspace: Path, tmp_path: Path, monkeypatch: Any
 ) -> None:

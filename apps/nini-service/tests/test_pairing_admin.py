@@ -384,7 +384,8 @@ def test_rotate_key_is_still_the_only_way_to_drop_every_client(
             async with await h.api() as api:
                 response = await api.post("/api/relay/rotate-key")
             assert response.status_code == 200, response.text
-            assert set(response.json()) == {"machine_key", "rotated_at"}
+            assert set(response.json()) == {"rotated_at"}
+            assert "machine_key" not in response.text
 
     asyncio.run(scenario())
 

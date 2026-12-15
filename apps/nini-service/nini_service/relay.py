@@ -421,7 +421,16 @@ class RelayChannel:
         await self.send_payload(str(data).encode())
 
     async def send_payload(self, payload: bytes) -> None:
-        """Raw payload bytes (the client base64-encodes them inside `frame`)."""
+        """Raw payload bytes (the client base64-encodes them inside `frame`).
+
+        T1205: a channel that has been `shutdown()` must refuse to emit. Before
+        this guard a task that survived its cancellation could still hand bytes
+        to the relay after the machine had already sent `{"t":"close"}` for that
+        channel; the relay-side consumer is gone and the frame is a write on a
+        dead connection.
+        """
+        if self.closed:
+            raise RuntimeError(f"relay channel {self.ch} is closed")
         self.last_activity = time.time()
         await self.client.send_payload(self.ch, payload)
 
@@ -812,7 +821,6 @@ class RelayClient:
 
     async def _close_channels(self, reason: str) -> None:
         channels = list(self.channels.values())
-        self.channels.clear()
         for channel in channels:
             channel.shutdown(reason)
         for channel in channels:
@@ -822,9 +830,13 @@ class RelayClient:
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await task
+        self.channels.clear()
 
     async def _close_channel_local(self, ch: str, reason: Any = None) -> None:
-        channel = self.channels.pop(ch, None)
+        # T1205: same order as `_serve`'s finally — shut the channel down, await
+        # its task, and only then drop it from the table. Popping first left a
+        # window where the dict said "gone" while the task was still running.
+        channel = self.channels.get(ch)
         if channel is None:
             return
         channel.shutdown(str(reason or "closed"))
@@ -832,6 +844,8 @@ class RelayClient:
             channel.task.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await channel.task
+        if self.channels.get(ch) is channel:
+            self.channels.pop(ch, None)
 
     # -- outbound frames ----------------------------------------------
     async def _send(self, message: dict[str, Any]) -> None:
@@ -846,6 +860,12 @@ class RelayClient:
             await ws.send(json.dumps(message, separators=(",", ":")))
 
     async def send_payload(self, ch: str, payload: bytes) -> None:
+        # T1205: the transport refuses to write on a channel that is not open
+        # (closed or already dropped). Callers keep the channel object, so this
+        # is the second liveness gate behind `RelayChannel.send_payload`.
+        channel = self.channels.get(ch)
+        if channel is None or channel.closed:
+            raise RuntimeError(f"relay channel {ch} is closed")
         await self._send(
             {"t": "frame", "ch": ch, "payload": base64.b64encode(payload).decode("ascii")}
         )
@@ -971,7 +991,10 @@ class RelayClient:
         rotated_at = datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
         log.info("machine key rotated; redialling relay as %s", self.config.machine_id)
         await self.reconnect()
-        return {"machine_key": candidate, "rotated_at": rotated_at}
+        # T907: the new machine_key is persisted above and never sent back on
+        # the wire. It is a credential (same class as a password) and no client
+        # uses it: the daemon is the only holder that authenticates to the relay.
+        return {"rotated_at": rotated_at}
 
     async def reconnect(self) -> None:
         """Drop the current link (if any) and dial again with the current config."""

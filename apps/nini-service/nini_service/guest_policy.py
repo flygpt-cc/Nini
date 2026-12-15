@@ -332,6 +332,38 @@ def is_admin_only(method: str, path: str) -> bool:
     return any(verb in methods and pattern.fullmatch(path) for methods, pattern in ADMIN_ONLY_RULES)
 
 
+#: T897: relay routes explicitly allowed to stay a `pairing.manage` capability read.
+ADMIN_EXEMPT_RELAY_ROUTES: frozenset[tuple[str, str]] = frozenset({("GET", "/api/relay/status")})
+
+
+def check_admin_rule_coverage(routes: Any) -> None:
+    """T897: fail at startup when a `/api/relay/*` route escapes `ADMIN_ONLY_RULES`.
+
+    The old shape kept two lists in sync by hand: the routes that call the
+    admin check and the `ADMIN_ONLY_RULES` regex table. A new relay route added
+    without the latter was let through by the RPC gate on its capability bit
+    and only refused later by the route — right answer, wrong layer, and a
+    second table nobody could prove was in sync. Both layers now read this one
+    table; this startup validator makes a mismatch a hard error.
+    """
+    import re
+
+    for route in routes:
+        path = str(getattr(route, "path", "") or "")
+        if not path.startswith("/api/relay"):
+            continue
+        for verb in sorted(str(m) for m in (getattr(route, "methods", None) or ())):
+            if verb in {"HEAD", "OPTIONS"}:
+                continue
+            sample = re.sub(r"\{[^/}]+\}", "x", path)
+            if (verb, path) in ADMIN_EXEMPT_RELAY_ROUTES:
+                continue
+            if not is_admin_only(verb, sample):
+                raise RuntimeError(
+                    f"T897: relay route {verb} {path} is not covered by ADMIN_ONLY_RULES"
+                )
+
+
 #: Body fields of `POST /api/sessions` that **explicitly** pick something the
 #: guest would otherwise inherit from the host, and the capability each one
 #: needs. Missing key or `null` = implicit (host default) → no select cap; any

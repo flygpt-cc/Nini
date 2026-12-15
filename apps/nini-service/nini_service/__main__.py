@@ -37,6 +37,23 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def e2e_warning(settings: Settings) -> list[str]:
+    """T904: loud startup warning when `NINI_E2E=off` (contract §49.3).
+
+    With E2E off the daemon runs no §17 handshake, so revoking a pairing code
+    only drops the code record: an already-paired `?ct=` reconnect is still
+    accepted. That is a silent failure of a security action unless the operator
+    and the UI are told — `/api/info.e2e` carries the same fact to clients.
+    """
+    if settings.e2e_required:
+        return []
+    return [
+        "  !!! NINI_E2E=off: end-to-end encryption is disabled.",
+        "  !!! Revoking a pairing code only removes its record; an already-paired",
+        "  !!! device can still reconnect. Set NINI_E2E=required for production.",
+    ]
+
+
 def public_banner(settings: Settings, token: str) -> list[str]:
     """Warning block printed when the daemon leaves loopback (contract §5)."""
     bind = f"{settings.host}:{settings.port}"
@@ -65,6 +82,8 @@ def main(argv: list[str] | None = None) -> int:
     app = create_app(settings=settings)
 
     bind = f"{settings.host}:{settings.port}"
+    for line in e2e_warning(settings):
+        print(line, file=sys.stderr)
     if settings.is_public:
         for line in public_banner(settings, app.state.token):
             print(line, file=sys.stderr)

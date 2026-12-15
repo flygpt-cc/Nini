@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import APIRouter, Query, Request, Response
+from fastapi import APIRouter, Depends, Query, Request, Response
 from fastapi.responses import StreamingResponse
 from nini_adapter.signature import declares, note_drop, takes
 from nini_adapter.signature import params as signature_params
@@ -23,6 +23,7 @@ from pydantic import BaseModel, Field
 from nini_service import __version__
 from nini_service import approvals as approvals_mod
 from nini_service import guest_policy as gp
+from nini_service import usage as usage_mod
 from nini_service.agents_api import AGENTS_MANAGE_CAPABILITY, agents_manage_supported
 from nini_service.approvals import host_only_for_request
 from nini_service.echo_area import echo_host
@@ -61,7 +62,21 @@ from nini_service.skills_api import skills_observation
 
 log = logging.getLogger("nini_service.routes")
 
-router = APIRouter(prefix="/api")
+
+def _pairing_admin_gate(request: Request) -> None:
+    """T897: one role gate for every REST route that `ADMIN_ONLY_RULES` names.
+
+    The RPC layer (`rpc._guest_gate`) already enforces `guest_policy.
+    ADMIN_ONLY_RULES` before the capability map; this router-level dependency
+    enforces the *same table* for every REST hit, so a route cannot be
+    protected in one layer and not the other, and adding a route never means
+    editing a second hard-coded list. Non-admin paths take one regex miss.
+    """
+    if gp.is_admin_only(request.method, request.url.path):
+        _require_pairing_admin(request)
+
+
+router = APIRouter(prefix="/api", dependencies=[Depends(_pairing_admin_gate)])
 
 # Idempotency keys are opaque to the server; they only have to fit a DB column
 # and not be empty. 200 chars is enough for a UUID/ULID and rejects junk early.
@@ -1658,6 +1673,10 @@ async def info(request: Request) -> dict[str, Any]:
         # role of anybody else: the answer is derived from the actor the request
         # already carries (resolved from the guest table in `handle_rpc`).
         "actor_role": gp.actor_role(_actor_of(request)),
+        # T904 (contract §49.3): the effective §17 mode, so a client can warn
+        # that "revoke" only deletes the code record while E2E is off (no
+        # handshake ⇒ an already-paired reconnect is not blocked).
+        "e2e": settings.e2e,
         # T834 (contract §48): **this** caller's own effective capability bits —
         # `{capabilities: [...], source: "host|code|user|default"}`. Additive and
         # separate from `capabilities` above, which keeps meaning "what this
@@ -3351,6 +3370,11 @@ async def prompt(
         raise unprocessable("prompt text must not be empty")
     client_request_id = client_request_id_of(body, request)
     await _session_or_404(request, session_id)
+    # T825 (contract §43.9.8): a guest over its user-level token quota refuses
+    # a NEW prompt with 429 quota_exceeded; an already-running turn is untouched.
+    refusal = await usage_mod.prompt_quota_refusal(request.app.state, _actor_of(request))
+    if refusal is not None:
+        raise refusal
     result = await call_prompt(
         runtime_of(request),
         session_id,
@@ -4487,7 +4511,6 @@ async def relay_pair(request: Request, body: PairIn | None = None) -> dict[str, 
     the store keeps `id = base64url(sha256(canonical_code))`, the relay is told
     the same digest, and no log line or event carries the code.
     """
-    _require_pairing_admin(request)
     payload = body or PairIn()
     relay = request.app.state.relay
     try:
@@ -4501,7 +4524,6 @@ async def relay_pair(request: Request, body: PairIn | None = None) -> dict[str, 
 @router.post("/relay/rotate-key")
 async def relay_rotate_key(request: Request) -> dict[str, Any]:
     """Rotate the machine key, persist it and redial the relay (contract §19)."""
-    _require_pairing_admin(request)
     relay = request.app.state.relay
     try:
         return await relay.rotate_key()
@@ -4608,7 +4630,6 @@ async def list_pairings(request: Request) -> dict[str, Any]:
     the uuid, the host-typed label and second-precision timestamps — no digest
     under any name, and no `client_token_hash`.
     """
-    _require_pairing_admin(request)
     relay = request.app.state.relay
     store = _pairing_store(request)
     status = relay.status()
@@ -4638,7 +4659,6 @@ async def list_relay_channels(request: Request) -> dict[str, Any]:
     prefix), when it was established, its last activity and idle time. No
     pairing digest, device name, IP or code is ever on this payload.
     """
-    _require_pairing_admin(request)
     relay = request.app.state.relay
     snapshots = getattr(relay, "channels_snapshot", None)
     items = snapshots() if callable(snapshots) else []
@@ -4653,7 +4673,6 @@ async def list_relay_channels(request: Request) -> dict[str, Any]:
 @router.post("/relay/channels/{ch}/close")
 async def close_relay_channel(request: Request, ch: str) -> dict[str, Any]:
     """T1247 appendix-1 / T905: drop ONE channel, leaving other devices alone."""
-    _require_pairing_admin(request)
     relay = request.app.state.relay
     channels = getattr(relay, "channels", {}) or {}
     existed = ch in channels
@@ -4681,7 +4700,6 @@ async def revoke_pairing(request: Request, pairing_id: str) -> dict[str, Any]:
     T866: a digest is not a `pairing_id`, so `DELETE .../<sha256>` is a `404` —
     there is no compatibility spelling that would keep the digest addressable.
     """
-    _require_pairing_admin(request)
     if not _is_pairing_id(pairing_id):
         raise not_found(f"unknown pairing {pairing_id}")
     store = _pairing_store(request)
@@ -4701,7 +4719,6 @@ async def revoke_all_pairings(request: Request) -> dict[str, Any]:
     `revoked` counts the codes this call killed (`0` on a repeat — the work is
     already done), and `pairings` lists exactly those rows.
     """
-    _require_pairing_admin(request)
     store = _pairing_store(request)
     revoked = store.revoke_all()
     users = {user.id: user.name for user in store.users()}
@@ -4728,7 +4745,6 @@ async def rename_pairing(
     revocation. Admission is `is_super_admin(actor)` — the same rule as the
     other five pairing endpoints (§49.4).
     """
-    _require_pairing_admin(request)
     label = (body.label if body is not None else None) or ""
     if not _is_pairing_id(pairing_id):
         raise not_found(f"unknown pairing {pairing_id}")

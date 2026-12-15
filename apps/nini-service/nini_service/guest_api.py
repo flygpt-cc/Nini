@@ -41,6 +41,7 @@ from fastapi import APIRouter, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from nini_service import guest_policy as gp
+from nini_service import usage as usage_mod
 from nini_service.errors import ApiError, not_found
 from nini_service.pairing_store import (
     CodeConflict,
@@ -172,7 +173,16 @@ async def get_user(request: Request, user_id: str) -> dict[str, Any]:
     user = _store(request).user(user_id)
     if user is None:
         raise not_found(f"unknown guest {user_id}")
-    return {"user": user.as_json()}
+    # T825: quota visibility for the host UI — used/limit per direction from the
+    # one aggregation (`usage.user_token_usage`), plus what is excluded and why.
+    runtime = getattr(request.app.state, "runtime", None)
+    settings = getattr(request.app.state, "settings", None)
+    usage = await usage_mod.user_token_usage(runtime, settings, user)
+    return {
+        "user": user.as_json(),
+        "quota": usage_mod.quota_view(user, usage),
+        "quota_excluded": usage_mod.quota_excluded(usage),
+    }
 
 
 @router.patch("/users/{user_id}")

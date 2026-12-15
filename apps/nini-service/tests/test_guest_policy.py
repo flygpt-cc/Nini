@@ -1288,6 +1288,8 @@ def test_handle_rpc_guest_gate_and_per_code_override(app: Any) -> None:
 
 # ------------------------------------------------------------- host API
 def test_host_policy_api_roundtrip_and_permissions(client, app: Any) -> None:
+    from nini_service.pairing_store import code_sha256
+
     initial = client.get("/api/policy/guest")
     assert initial.status_code == 200, initial.text
     body = initial.json()
@@ -1301,10 +1303,18 @@ def test_host_policy_api_roundtrip_and_permissions(client, app: Any) -> None:
     reopened = GuestPolicy(app.state.settings.db_path).load()
     assert reopened.state("pty.open") == ALLOW
 
-    code = client.put("/api/policy/guest/code-1", json={"files.write": "allow"})
+    # T918: a code is addressed by its stable entry_id (uuid), never its digest.
+    entry = app.state.relay.pairing.add("AAAAA-BBBBB")
+    code = client.put(f"/api/policy/guest/{entry.id}", json={"files.write": "allow"})
     assert code.status_code == 200, code.text
     assert code.json()["override"] == {"files.write": ALLOW}
-    assert client.get("/api/policy/guest/code-1").json()["effective"]["files.write"] == ALLOW
+    assert code.json()["entry_id"] == entry.id
+    assert client.get(f"/api/policy/guest/{entry.id}").json()["effective"]["files.write"] == ALLOW
+    main = client.get("/api/policy/guest").json()
+    assert main["codes"] == {entry.id: {"files.write": ALLOW}}, main["codes"]
+    assert main["effective"][entry.id]["files.write"] == ALLOW
+    assert code_sha256("AAAAA-BBBBB") not in json.dumps(main)
+    assert code_sha256("AAAAA-BBBBB") not in code.text
 
     bad = client.put("/api/policy/guest", json={"default": {"not.a.bit": "allow"}})
     assert bad.status_code == 422, bad.text
@@ -1321,14 +1331,15 @@ def test_denied_audit_endpoint_and_capability_bit(client, app: Any) -> None:
 
 def test_t965_e2e_off_reports_that_code_overrides_do_not_apply(client, app: Any) -> None:
     """T965: `e2e=off` has no digest, so per-code rows are stored but inert — say so."""
-    put = client.put("/api/policy/guest/code-1", json={"files.write": ALLOW})
+    entry = app.state.relay.pairing.add("AAAAA-BBBBB")
+    put = client.put(f"/api/policy/guest/{entry.id}", json={"files.write": ALLOW})
     assert put.status_code == 200, put.text
     body = put.json()
     assert body["override"] == {"files.write": ALLOW}
     assert body["applies"] is False
     assert body["reason"] == "e2e_off"
 
-    got = client.get("/api/policy/guest/code-1").json()
+    got = client.get(f"/api/policy/guest/{entry.id}").json()
     assert (got["applies"], got["reason"]) == (False, "e2e_off")
 
     main = client.get("/api/policy/guest").json()
@@ -1348,7 +1359,8 @@ def test_t965_e2e_required_says_code_overrides_apply(workspace, tmp_path) -> Non
     )
     with TestClient(app) as live:
         live.headers["Authorization"] = f"Bearer {app.state.token}"
-        put = live.put("/api/policy/guest/code-1", json={"files.write": ALLOW})
+        entry = app.state.relay.pairing.add("AAAAA-BBBBB")
+        put = live.put(f"/api/policy/guest/{entry.id}", json={"files.write": ALLOW})
         assert put.status_code == 200, put.text
         assert (put.json()["applies"], put.json()["reason"]) == (True, None)
         assert live.get("/api/policy/guest").json()["policy_applies"] == {

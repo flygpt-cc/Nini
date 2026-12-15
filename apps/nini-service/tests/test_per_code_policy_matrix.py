@@ -225,6 +225,136 @@ async def plain_rpc(
     raise AssertionError(f"no rpc.result for {frame_id}")
 
 
+# ------------------------- 6. T964: one user, two codes, user template + code tier
+@asynccontextmanager
+async def one_user_two_codes(workspace: Path, tmp_path: Path) -> Any:
+    """Two sealed codes **owned by the same user** (T964 combination cases).
+
+    `bridge(codes=...)` gives each code its own `未命名` user; the combination
+    this file needs is one person holding both codes, so the store row is
+    seeded directly before the app opens it.
+    """
+    from nini_service.pairing_store import PairingStore
+    from test_e2e import bridge
+
+    home = tmp_path / "home"
+    home.mkdir(parents=True, exist_ok=True)
+    store = PairingStore(home / "nini.db", "mac-test")
+    try:
+        user = store.create_user(name="甲")
+        store.add_code(user.id, CODE_A)
+        store.add_code(user.id, CODE_B)
+    finally:
+        store.close()
+    async with bridge(workspace, home) as (b, _runtime):
+        policy = b.app.state.guest_policy
+        policy.set_default(default_states())
+        assert policy.codes() == {}
+        b.open("ch_a")
+        client_a, _hello_a = await b.handshake(CODE_A, "ch_a")
+        b.open("ch_b")
+        client_b, _hello_b = await b.handshake(CODE_B, "ch_b")
+        yield b, policy, user.id, client_a, client_b
+
+
+def test_t964_user_template_deny_refuses_both_codes(workspace: Path, tmp_path: Path) -> None:
+    """default allow + user template deny → both codes of that user are refused."""
+
+    async def scenario() -> None:
+        async with one_user_two_codes(workspace, tmp_path) as (b, policy, user_id, ca, cb):
+            policy.set_default({CAP: ALLOW})
+            policy.set_user(user_id, {CAP: DENY})
+            assert_refused(await create_session(b, ca, "ch_a", "a1"))
+            assert_refused(await create_session(b, cb, "ch_b", "b1"))
+
+    asyncio.run(scenario())
+
+
+def test_t964_code_override_can_widen_past_a_user_template_deny(
+    workspace: Path, tmp_path: Path
+) -> None:
+    """user template keeps deny, only code A widened to allow → A passes, B refused."""
+
+    async def scenario() -> None:
+        async with one_user_two_codes(workspace, tmp_path) as (b, policy, user_id, ca, cb):
+            policy.set_default({CAP: ALLOW})
+            policy.set_user(user_id, {CAP: DENY})
+            policy.set_code(code_sha256(CODE_A), {CAP: ALLOW})
+            # The code row stores the absolute differing value, so it really is a
+            # widening against the user template (not a no-op diff).
+            assert policy.codes() == {code_sha256(CODE_A): {CAP: ALLOW}}, policy.codes()
+            assert_granted(await create_session(b, ca, "ch_a", "a1"))
+            assert_refused(await create_session(b, cb, "ch_b", "b1"))
+
+    asyncio.run(scenario())
+
+
+def test_t964_code_override_can_narrow_below_a_user_template_allow(
+    workspace: Path, tmp_path: Path
+) -> None:
+    """user template allow, only code A narrowed to deny → A refused, B passes."""
+
+    async def scenario() -> None:
+        async with one_user_two_codes(workspace, tmp_path) as (b, policy, user_id, ca, cb):
+            policy.set_default({CAP: DENY})
+            policy.set_user(user_id, {CAP: ALLOW})
+            policy.set_code(code_sha256(CODE_A), {CAP: DENY})
+            assert_refused(await create_session(b, ca, "ch_a", "a1"))
+            assert_granted(await create_session(b, cb, "ch_b", "b1"))
+
+    asyncio.run(scenario())
+
+
+def test_t964_changing_the_user_template_does_not_invert_a_code_override(
+    workspace: Path, tmp_path: Path
+) -> None:
+    """T964: the code tier is a diff *against the user template*, stored as the
+    absolute value of each differing bit — changing the user template later
+    must not flip a code's existing override.
+
+    Sequence: user template allows, code A denies (override `{CAP: deny}`), then
+    the user template is changed to deny. Code A must stay **denied** — the old
+    wrong implementation that stored a diff as a boolean against `default`
+    would have kept "diff" and re-applied it to the new base, turning A into
+    allow. B follows the new template (denied).
+    """
+
+    async def scenario() -> None:
+        async with one_user_two_codes(workspace, tmp_path) as (b, policy, user_id, ca, cb):
+            policy.set_default({CAP: DENY})
+            policy.set_user(user_id, {CAP: ALLOW})
+            policy.set_code(code_sha256(CODE_A), {CAP: DENY})
+            assert_refused(await create_session(b, ca, "ch_a", "a1"))
+            assert_granted(await create_session(b, cb, "ch_b", "b1"))
+
+            # Change the user template (allow → deny).
+            policy.set_user(user_id, {CAP: DENY})
+            assert_refused(await create_session(b, ca, "ch_a", "a2"))
+            assert_refused(await create_session(b, cb, "ch_b", "b2"))
+            # The code row kept the absolute value of the bit it overrode.
+            assert policy.codes() == {code_sha256(CODE_A): {CAP: DENY}}, policy.codes()
+
+    asyncio.run(scenario())
+
+
+def test_t964_the_reverse_sequence_stays_session_safe(workspace: Path, tmp_path: Path) -> None:
+    """Reverse drift: code A allow while user denies, then user allows → A stays allow."""
+
+    async def scenario() -> None:
+        async with one_user_two_codes(workspace, tmp_path) as (b, policy, user_id, ca, cb):
+            policy.set_default({CAP: DENY})
+            policy.set_user(user_id, {CAP: DENY})
+            policy.set_code(code_sha256(CODE_A), {CAP: ALLOW})
+            assert_granted(await create_session(b, ca, "ch_a", "a1"))
+            assert_refused(await create_session(b, cb, "ch_b", "b1"))
+
+            policy.set_user(user_id, {CAP: ALLOW})
+            assert_granted(await create_session(b, ca, "ch_a", "a2"))
+            assert_granted(await create_session(b, cb, "ch_b", "b2"))
+
+    asyncio.run(scenario())
+
+
 def test_a_plaintext_guest_is_anonymous_so_the_code_tier_cannot_apply(
     workspace: Path, tmp_path: Path
 ) -> None:

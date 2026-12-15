@@ -190,7 +190,11 @@ def test_rotate_key_swaps_persists_and_redials(workspace: Path, tmp_path: Path) 
                 response = await api.post("/api/relay/rotate-key")
             assert response.status_code == 200, response.text
             body = response.json()
-            new_key = body["machine_key"]
+            # T907: the response carries no credential; the new key is read back
+            # from the relay request the daemon itself sent and from machine.json.
+            assert set(body) == {"rotated_at"}, body
+            assert "machine_key" not in response.text
+            new_key = calls[0][1]["new_key"]
             assert new_key != old_key and len(new_key) == 43
             assert body["rotated_at"].endswith("Z")
 

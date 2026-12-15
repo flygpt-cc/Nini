@@ -16,6 +16,7 @@ on the next boot (the migration is one-shot).
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 from typing import Any
 
@@ -128,8 +129,10 @@ def test_upgrade_migration_is_visible_in_api_and_audit(tmp_path: Path) -> None:
             listed = await handle_rpc(app, _frame("GET", "/api/policy/guest"), None)
             assert listed["status"] == 200, listed
             migrations = listed["body"]["migrations"]
+            # T918: the wire names entry_id, never code_id/digest.
+            assert "code_id" not in json.dumps(listed["body"])
             assert any(
-                item["code_id"] == CODE_SELECT and item["capability"] == "agents.tools"
+                item.get("entry_id") is None and item["capability"] == "agents.tools"
                 for item in migrations
             ), migrations
             forbidden = await handle_rpc(app, _frame("GET", "/api/policy/guest/denied"), None)

@@ -32,6 +32,7 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from nini_protocol import PROTOCOL_VERSION
 
 from nini_service import __version__
+from nini_service import usage as usage_mod
 from nini_service.approvals import gate_decision, tools_decision
 from nini_service.bus import SlowSubscriber
 from nini_service.errors import ApiError
@@ -402,6 +403,19 @@ async def _prompt(
                 code="agent_tools_denied",
             )
             return
+    # T825 (contract §43.9.8): the WS shortcut shares the exact quota judgement
+    # with REST — one function, so the socket cannot be the door that bypasses it.
+    refusal = await usage_mod.prompt_quota_refusal(state, actor)
+    if refusal is not None:
+        await sender.send(
+            envelope(
+                state.stream.seq,
+                "error",
+                data=refusal.body(),
+                ephemeral=True,
+            )
+        )
+        return
     try:
         # Same retry semantics as REST: the WS shortcut is a convenience for the
         # REST prompt, so it honours `client_request_id` identically.
