@@ -4707,6 +4707,10 @@ class PairIn(BaseModel):
     # by default (contract §16 allows `single_use=false`; the relay default stays
     # true when the field is absent).
     single_use: bool = False
+    # T1299: `nini pair --admin` asks for a super-admin pairing code. Only a
+    # super admin can reach this route (`_pairing_admin_gate`), and the code's
+    # new guest user row is created with `role == "admin"`.
+    admin: bool = False
 
 
 @router.post("/relay/pair")
@@ -4720,7 +4724,9 @@ async def relay_pair(request: Request, body: PairIn | None = None) -> dict[str, 
     payload = body or PairIn()
     relay = request.app.state.relay
     try:
-        return await relay.request_pair(ttl=payload.ttl, single_use=payload.single_use)
+        return await relay.request_pair(
+            ttl=payload.ttl, single_use=payload.single_use, admin=payload.admin
+        )
     except RelayOffline as exc:
         raise ApiError(503, "relay_offline", str(exc)) from None
     except RelayError as exc:

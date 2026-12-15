@@ -505,6 +505,7 @@ class PairingStore:
         *,
         client_token_hash: str | None = None,
         label: str | None = None,
+        role: Any = ROLE_MEMBER,
     ) -> PairingEntry:
         """Remember one code; **re-adding the same code keeps its identity.**
 
@@ -515,7 +516,13 @@ class PairingStore:
         fields are refreshed. A code nobody holds yet becomes its own
         `未命名` user — that is what `nini pair` produces, and the host renames
         or merges it afterwards.
+
+        T1299: `role` applies to a **new** user only. Re-adding an existing
+        code never changes its user's role — an `admin` flag on a colliding
+        code must not promote somebody else's member user (the caller checks
+        the effective role). The default stays `member`.
         """
+        target_role = _role(role)
         key = code_sha256(code)
         now = self._now()
         expires_at = now + self.ttl if self.ttl is not None else None
@@ -531,7 +538,7 @@ class PairingStore:
                     label=clean_label(label) if label is not None else DEFAULT_LABEL,
                     created_at=now,
                 )
-                user = self._new_user(now)
+                user = replace(self._new_user(now), role=target_role)
                 entry.user_id = user.id
                 self._insert_user(replace(user, codes=[entry]), now)
                 return replace(entry)
