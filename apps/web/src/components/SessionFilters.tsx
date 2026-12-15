@@ -138,6 +138,11 @@ export function SessionFilters() {
   // can now answer a catalogue too (so the picker names its external agent), but
   // its list has one agent per row and `?agent=<core>` is a 404 there — a
   // dropdown over it would only offer a way to empty the sidebar.
+  // T1036 — intentional UI form difference between the two consoles: Web renders
+  // this filter as a dropdown above the list, while the App renders an
+  // `agent-chip` on the Sessions toolbar that opens `ProjectFilterSheet`. Both
+  // gate on `isMultiAgent(capabilities)` and read the same catalogue; do not
+  // "fix" one end to look like the other.
   const agentModel = isMultiAgent(server?.capabilities)
     ? agentFilterModel(agents, agentFilter)
     : null;

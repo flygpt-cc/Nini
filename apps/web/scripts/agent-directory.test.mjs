@@ -130,15 +130,25 @@ const calls = [];
 /** `scenario` is one fixture case; `agentsReply` overrides `/api/agents`. */
 let scenario = CASES.builtin_only;
 let agentsReply = 'fixture';
+/** T1035 — optional gate so a test can hold `/api/agents` open and observe
+ *  whether the first session page is issued beside it or waits behind it. */
+let agentsGate = null;
 
 async function fakeFetch(url, init) {
   const parsed = new URL(String(url), 'http://local');
   const pathname = parsed.pathname;
   const method = init?.method ?? 'GET';
-  calls.push({ path: pathname, search: parsed.search, method, body: init?.body ?? null });
+  calls.push({
+    path: pathname,
+    search: parsed.search,
+    method,
+    body: init?.body ?? null,
+    at: Date.now(),
+  });
 
   if (pathname === '/api/info') return jsonResponse(scenario.info);
   if (pathname === '/api/agents' && method === 'GET') {
+    if (agentsGate) await agentsGate;
     if (agentsReply === '404') {
       return jsonResponse({ code: 'agents_unsupported', message: 'no catalogue' }, 404);
     }
@@ -212,6 +222,7 @@ function reset(next = CASES.builtin_only, reply = 'fixture') {
   FakeWebSocket.instances = [];
   scenario = next;
   agentsReply = reply;
+  agentsGate = null;
 }
 
 const connect = () =>
@@ -364,4 +375,79 @@ test('the App replays the same fixture numbers (d)', () => {
   assert.deepEqual(CASES.builtin_only.expected.picker_rows, ['nini']);
   assert.equal(CASES.builtin_only.expected.catalogue_requests, 0);
   assert.equal(CASES.builtin_only.expected.total_requests, 3);
+});
+
+test('T1035: an adapter daemon issues /api/agents beside the first page, never before it', async () => {
+  // Measurement shape: hold `/api/agents` open, start a connect, and check the
+  // first `/api/sessions` is already on the wire. `bootstrap` fires `loadAgents`
+  // with `void` on the single-profile adapter path (no `?agent=` depends on the
+  // answer), so the +1 request overlaps the first page instead of delaying it.
+  reset(CASES.single_external);
+  let release;
+  agentsGate = new Promise((resolve) => {
+    release = resolve;
+  });
+  try {
+    const connecting = connect();
+    await flush();
+    const paths = pathsOf();
+    const agentsAt = paths.indexOf('/api/agents');
+    const sessionsAt = paths.indexOf('/api/sessions');
+    assert.ok(agentsAt >= 0, `agents request missing: ${JSON.stringify(paths)}`);
+    assert.ok(
+      sessionsAt >= 0,
+      `first page must be issued while /api/agents is still pending: ${JSON.stringify(paths)}`,
+    );
+    assert.ok(agentsAt < sessionsAt, `agents is fired before the page: ${JSON.stringify(paths)}`);
+    release();
+    await connecting;
+    await flush();
+    assert.equal(countOf('/api/agents'), 1);
+  } finally {
+    if (release) release();
+    agentsGate = null;
+  }
+});
+
+test('T1036: needsAgentCatalogue is one predicate across both ends (one-end drift fails)', () => {
+  // T840 owns the rule; this pins the *text* so changing only one end can no
+  // longer stay green on both (the shared fixture only pins equal numbers).
+  const read = (relative) => readFileSync(path.join(repoRoot, relative), 'utf8');
+  const bodyOf = (source, label) => {
+    const start = source.indexOf('export function needsAgentCatalogue(');
+    assert.ok(start >= 0, `${label}: needsAgentCatalogue missing`);
+    const open = source.indexOf('{', source.indexOf('): boolean', start));
+    assert.ok(open > start, `${label}: needsAgentCatalogue body not found`);
+    const end = source.indexOf('\n}', open);
+    assert.ok(end > open, `${label}: needsAgentCatalogue body not closed`);
+    return source
+      .slice(open + 1, end)
+      .replace(/\s+/g, ' ')
+      .trim();
+  };
+  const webAgents = read('apps/web/src/lib/agents.ts');
+  const mobileAgents = read('apps/mobile/src/agents/agents.ts');
+  const web = bodyOf(webAgents, 'web');
+  const mobile = bodyOf(mobileAgents, 'mobile');
+  assert.equal(
+    web,
+    mobile,
+    'needsAgentCatalogue diverged across ends (T1036).\n' +
+      `  web   : ${web}\n` +
+      `  mobile: ${mobile}\n` +
+      '若本次改了判据：两端必须同步改（apps/web/src/lib/agents.ts 与 ' +
+      'apps/mobile/src/agents/agents.ts），并同步 fixtures/agents/single-agent-directory.json。',
+  );
+  for (const source of [web, mobile]) {
+    assert.match(source, /isMultiAgent\(info\.capabilities\)/);
+    assert.match(source, /info\.runtime === ADAPTER_RUNTIME/);
+  }
+  assert.match(webAgents, /export const ADAPTER_RUNTIME = 'adapter';/);
+  assert.match(mobileAgents, /export const ADAPTER_RUNTIME = 'adapter';/);
+  // The intentional UI difference (Web dropdown vs App agent-chip + sheet) is
+  // written down where the dropdown lives, so a future reader does not "fix" it.
+  const sessionFilters = read('apps/web/src/components/SessionFilters.tsx');
+  assert.match(sessionFilters, /T1036/);
+  assert.match(sessionFilters, /agent-chip/);
+  assert.match(sessionFilters, /ProjectFilterSheet/);
 });

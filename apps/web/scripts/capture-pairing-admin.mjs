@@ -185,6 +185,84 @@ try {
   );
   await shot(page, 'pairing-admin-ready.png');
 
+  /* ------------------- T1015: rename row + two-step revoke-all in the DOM */
+  const t1015Ready = await page.evaluate(`(() => ({
+    renameButtons: document.querySelectorAll('button[data-testid^="settings-pairing-admin-rename-"]').length,
+    revokeAll: !!document.querySelector('[data-testid="settings-pairing-admin-revoke-all"]'),
+    action: !!document.querySelector('[data-testid="settings-pairing-admin-revoke-all-action"]'),
+    goBefore: !!document.querySelector('[data-testid="settings-pairing-admin-revoke-all-go"]'),
+  }))()`);
+  runner.check(
+    'T1015 就绪：每行都有「改名」按钮，危险区有「全部撤销」且首屏未 arm',
+    t1015Ready.renameButtons === 2 &&
+      t1015Ready.revokeAll === true &&
+      t1015Ready.action === true &&
+      t1015Ready.goBefore === false,
+    JSON.stringify(t1015Ready),
+  );
+  const renameBtn = await page.evaluate(
+    `document.querySelector('button[data-testid^="settings-pairing-admin-rename-"]')?.getAttribute('data-testid') ?? ''`,
+  );
+  await click(page, `[data-testid="${renameBtn}"]`);
+  const renameOpen = await page.waitFor(
+    `document.querySelector('[data-testid^="settings-pairing-admin-rename-input-"]') !== null`,
+    5000,
+  );
+  const renameForm = await page.evaluate(`(() => {
+    const input = document.querySelector('[data-testid^="settings-pairing-admin-rename-input-"]');
+    return {
+      hasInput: !!input,
+      maxLength: input?.getAttribute('maxlength') ?? null,
+      hasSave: document.querySelector('[data-testid^="settings-pairing-admin-rename-save-"]') !== null,
+      hasCancel: document.querySelector('[data-testid^="settings-pairing-admin-rename-cancel-"]') !== null,
+    };
+  })()`);
+  runner.check(
+    'T1015 改名：点开行内输入框（备注名，上限 64）+ 保存/取消',
+    renameOpen === true &&
+      renameForm.hasInput === true &&
+      renameForm.maxLength === '64' &&
+      renameForm.hasSave === true &&
+      renameForm.hasCancel === true,
+    JSON.stringify(renameForm),
+  );
+  await shot(page, 'pairing-admin-rename.png');
+  await click(page, '[data-testid^="settings-pairing-admin-rename-cancel-"]');
+  const renameClosed = await page.waitFor(
+    `document.querySelector('button[data-testid="${renameBtn}"]') !== null`,
+    5000,
+  );
+  runner.check('T1015 改名：取消回到按钮（不发请求）', renameClosed === true);
+
+  await click(page, '[data-testid="settings-pairing-admin-revoke-all-action"]');
+  const revokeAllArmed = await page.waitFor(
+    `document.querySelector('[data-testid="settings-pairing-admin-revoke-all-go"]') !== null`,
+    5000,
+  );
+  const revokeAllDom = await page.evaluate(`(() => {
+    const row = document.querySelector('[data-testid="settings-pairing-admin-revoke-all"]');
+    return {
+      question: row?.querySelector('.settings-danger-question')?.textContent ?? '',
+      go: row?.querySelector('[data-testid="settings-pairing-admin-revoke-all-go"]')?.textContent ?? '',
+      actionGone: row?.querySelector('[data-testid="settings-pairing-admin-revoke-all-action"]') === null,
+    };
+  })()`);
+  runner.check(
+    'T1015 全部撤销：第一下只 arm（显示「撤销全部配对码？」+ 确认全部撤销/取消）',
+    revokeAllArmed === true &&
+      revokeAllDom.actionGone === true &&
+      revokeAllDom.question.includes('撤销全部配对码') &&
+      revokeAllDom.go.includes('确认全部撤销'),
+    JSON.stringify(revokeAllDom),
+  );
+  await shot(page, 'pairing-admin-revoke-all-armed.png');
+  await click(page, '[data-testid="settings-pairing-admin-revoke-all-cancel"]');
+  const revokeAllCancelled = await page.waitFor(
+    `document.querySelector('[data-testid="settings-pairing-admin-revoke-all-action"]') !== null`,
+    5000,
+  );
+  runner.check('T1015 全部撤销：取消回到未 arm（两步确认保留）', revokeAllCancelled === true);
+
   /* --------------------------------------- generated: big 10-char code */
   await click(page, '[data-testid="settings-pairing-admin-mint"]');
   const minted = await page.waitFor(

@@ -10881,6 +10881,30 @@ button.context-chip[aria-expanded='true'] {
   min-width: 0;
 }
 
+.pairing-admin-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.pairing-admin-rename {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.pairing-admin-rename input {
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  min-width: 140px;
+}
+
 .pairing-admin-armed {
   display: flex;
   flex-direction: column;

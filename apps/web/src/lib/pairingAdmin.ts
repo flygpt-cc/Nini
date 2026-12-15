@@ -190,6 +190,18 @@ export function parseGeneratedCode(value: unknown): GeneratedPairingCode | null 
 }
 
 /**
+ * `POST /api/relay/pairings/revoke-all` → `{revoked: n, pairings: [...]}`.
+ *
+ * T1015 — parse only the count the App also shows (`已撤销 n 张码`); the
+ * response's `pairings` rows are re-read through `GET /api/relay/pairings`
+ * instead of being trusted from this ack. A missing/malformed count is 0.
+ */
+export function parseRevokedCount(value: unknown): number {
+  const body = record(value);
+  return num(body?.revoked);
+}
+
+/**
  * The TTL choices the card asks for. `null` means "no `ttl` in the request":
  * the relay applies its own **default** (300 s) capped by its ceiling (3600 s)
  * — not “forever” (T1014). The local roster does not record the relay's expiry

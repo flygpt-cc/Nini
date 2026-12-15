@@ -19,8 +19,23 @@
  *   5. 两端都必须有 `settings-pairing-row`（配对入口的共享落点标记）。
  *
  * 这条测试读的是 `apps/mobile` 的**源码文本**（不改它、不 import 它），所以遵守
- * T762「不碰 apps/mobile」的边界。若 T756 正在改那个文件、改完搬动了段，这条会红：
- * 那时按提示把两端一起对齐，或（真的延后）登记进 `DEFERRED`。
+ * T762「不碰 apps/mobile」的边界。
+ *
+ * ## 判据（T1009）：红的时候到底该改哪边
+ *
+ * 这条守卫跨目录读 `apps/mobile`，所以它红了**不等于 Web 坏了**。按这次改动分两种：
+ *
+ * - **什么时候该改守卫（改的是 App）**：App 合法地新增 / 调整 / 重排 `TABS` 里的段。
+ *   这时同步改 `apps/web/src/lib/settingsSections.ts` 的 `SETTINGS_SECTIONS`，
+ *   保持同序；如果某段在 Web 这次**刻意不做**，把它登记进下面的 `DEFERRED`
+ *   （必须写清归哪张卡 / 为什么），不要留一条没有记录的差异。
+ * - **什么情况是真分叉（没动 App）**：本次没改 App，但 Web 自己加了段、删了段、
+ *   顺序错了，或把 `danger` 段加回来 —— 这是 Web 的 bug，改 Web 回到 App 的顺序；
+ *   不要用改 `DEFERRED` 的方式把分叉藏起来。
+ *
+ * 解析方式很朴素（只有 `key: 'x'` 正则 + `indexOf('];')` 取块，不做 AST）：
+ * 它只要求 App 的 `TABS` 与 Web 的 `SETTINGS_SECTIONS` 都用 `key: '...'` 写字面量，
+ * 改了这种写法才会让守卫自己报 anchor/解析错——那时先修守卫的解析，不是删除断言。
  */
 
 import assert from 'node:assert/strict';
@@ -78,8 +93,12 @@ test('Web SETTINGS_SECTIONS matches the App TABS (same order, minus documented d
       `  App TABS        : ${JSON.stringify(appKeys)}\n` +
       `  Web 期望(减延后): ${JSON.stringify(expected)}\n` +
       `  Web 实际        : ${JSON.stringify(webKeys)}\n` +
-      '  改 apps/web/src/lib/settingsSections.ts 与 App 同序；' +
-      '若某段刻意延后，把它加进本文件 DEFERRED 并写清原因。',
+      '  怎么判断改哪边：\n' +
+      '  · 若本次改的是 App（新增/调整/重排了段）→ 同步改 ' +
+      'apps/web/src/lib/settingsSections.ts 与 App 同序；' +
+      '若这段在 Web 刻意延后，加进本文件 DEFERRED 并写清原因。\n' +
+      '  · 若你没动 App，这是 Web 分叉（Web 自己加了/删了段，或顺序错了）→ ' +
+      '改 Web 回到 App 的顺序，不要改 DEFERRED 掩盖分叉。',
   );
 
   // 4. `danger` is retired on both ends.
@@ -91,4 +110,19 @@ test('both ends mark the pairing entry with `settings-pairing-row`', () => {
   // 5. A shared marker so a future move on one end is visible on the other.
   assert.match(webPageSource, /settings-pairing-row/, 'Web pairing entry marker missing');
   assert.match(mobileSource, /settings-pairing-row/, 'App pairing entry marker missing');
+});
+
+test('T1009: the failure message says which side changed; the header carries the rule', () => {
+  const self = readFileSync(fileURLToPath(import.meta.url), 'utf8');
+  // Only the guard (header + message), not this test's own regex lines.
+  const guard = self.slice(0, self.indexOf("test('T1009"));
+  // A red here must answer "do I change the App sync or the Web page?" — not
+  // only print three arrays. Both cases are named in the printed message.
+  assert.match(guard, /若本次改的是 App/);
+  assert.match(guard, /若你没动 App/);
+  assert.match(guard, /这是 Web 分叉/);
+  // …and the file header is the decision doc (guard vs true fork).
+  assert.match(guard, /## 判据/);
+  assert.match(guard, /什么时候该改守卫/);
+  assert.match(guard, /什么情况是真分叉/);
 });

@@ -495,3 +495,55 @@ test('T1226: store_busy is not relay_offline; name/code conflicts name the objec
   assert.equal(t(PAIRING_FAILURE_COPY.host_only_approval), 'Only the host can approve this action');
   setLang('zh');
 });
+
+/* ------------------------------------------- T1015 rename + revoke-all */
+
+test('T1015: rename + revoke-all exist in the Web roster and keep T875 semantics', () => {
+  const roster = makeRoster({
+    rows: [makeRow(), makeRow({ pairingId: ID_B, label: '' })],
+  });
+  const markup = render({ roster });
+  // Each live row can be renamed (the App's row action) and there is one
+  // revoke-all, armed by the first press like every danger action.
+  assert.match(markup, new RegExp(`data-testid="settings-pairing-admin-rename-${ID_A}"`));
+  assert.match(markup, new RegExp(`data-testid="settings-pairing-admin-rename-${ID_B}"`));
+  assert.match(markup, /data-testid="settings-pairing-admin-revoke-all"/);
+  assert.match(markup, /data-testid="settings-pairing-admin-revoke-all-action"/);
+  assert.equal(
+    markup.includes('data-testid="settings-pairing-admin-revoke-all-go"'),
+    false,
+    'revoke-all is two-step: first paint only arms nothing',
+  );
+  // A revoked row has nothing left to rename/revoke.
+  const revoked = render({
+    roster: makeRoster({ rows: [makeRow({ revokedAt: '2026-12-13T07:00:00Z' })] }),
+  });
+  assert.equal(revoked.includes(`settings-pairing-admin-rename-${ID_A}`), false);
+  assert.equal(revoked.includes(`settings-pairing-admin-revoke-${ID_A}`), false);
+
+  // The revoke-all response is `{revoked: n, ...}`; parse only the count.
+  assert.equal(admin.parseRevokedCount({ revoked: 3, pairings: [] }), 3);
+  assert.equal(admin.parseRevokedCount({}), 0);
+  assert.equal(admin.parseRevokedCount(null), 0);
+
+  // Copy keeps T875: open channels are not dropped; reconnect must pair again;
+  // only rotate-key drops devices right now.
+  const revokeAll = t('settings.pairing.revokeAllMessage');
+  assert.match(revokeAll, /不会立刻断开/);
+  assert.match(revokeAll, /重连/);
+  assert.match(revokeAll, /需要重新配对/);
+  assert.match(revokeAll, /轮换密钥/);
+  assert.equal(/长期|永不过期/.test(revokeAll), false);
+  assert.match(t('settings.pairing.renamed'), /已改名/);
+
+  // Wiring: PATCH by pairing_id + POST revoke-all + count parsed; props passed.
+  const page = readFileSync(path.join(src, 'components/SettingsPage.tsx'), 'utf8');
+  assert.match(
+    page,
+    /request\('PATCH', `\/api\/relay\/pairings\/\$\{row\.pairingId\}`, \{ label \}\)/,
+  );
+  assert.match(page, /request\('POST', '\/api\/relay\/pairings\/revoke-all'\)/);
+  assert.match(page, /parseRevokedCount/);
+  assert.match(page, /onRevokeAll=\{/);
+  assert.match(page, /onRename=\{/);
+});

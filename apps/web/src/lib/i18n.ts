@@ -6064,6 +6064,57 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '复制失败',
     en: 'Copy failed',
   },
+  // T1015 — 与 App 对齐的两项功能：改名（PATCH 按 pairing_id）与全部撤销
+  // （POST /api/relay/pairings/revoke-all）。文案沿用 App 的 T875 三层语义：
+  // 已打开的会话不立刻断开；断线重连会被拒 → 需要重新配对；要现在断开只有轮换密钥。
+  'settings.pairing.rename': {
+    zh: '改名',
+    en: 'Rename',
+  },
+  'settings.pairing.renameLabel': {
+    zh: '备注名',
+    en: 'Label',
+  },
+  'settings.pairing.save': {
+    zh: '保存',
+    en: 'Save',
+  },
+  'settings.pairing.cancel': {
+    zh: '取消',
+    en: 'Cancel',
+  },
+  'settings.pairing.renamed': {
+    zh: '已改名',
+    en: 'Renamed',
+  },
+  'settings.pairing.danger': {
+    zh: '危险操作',
+    en: 'Danger zone',
+  },
+  'settings.pairing.dangerHint': {
+    zh: '以下操作影响所有已配对设备，均需二次确认',
+    en: 'These affect every paired device and each asks for confirmation',
+  },
+  'settings.pairing.revokeAll': {
+    zh: '全部撤销',
+    en: 'Revoke all',
+  },
+  'settings.pairing.revokeAllTitle': {
+    zh: '撤销全部配对码？',
+    en: 'Revoke every pairing code?',
+  },
+  'settings.pairing.revokeAllMessage': {
+    zh: '所有未撤销的码立刻失效，无法再建立新连接；已经打开的会话不会立刻断开，但断线重连会失败、需要重新配对。想现在断开所有设备，请用「轮换密钥」。',
+    en: 'Every live code stops working at once and cannot open a new connection. Open sessions are not dropped right away, but a dropped device cannot reconnect and must pair again. To drop every device now, use “Rotate machine key”.',
+  },
+  'settings.pairing.revokeAllConfirm': {
+    zh: '确认全部撤销',
+    en: 'Revoke every code',
+  },
+  'settings.pairing.revokeAllDone': {
+    zh: '已撤销 {n} 张码',
+    en: 'Revoked {n} codes',
+  },
   'settings.pairing.rotate': {
     zh: '轮换机器密钥',
     en: 'Rotate machine key',
