@@ -110,7 +110,7 @@ from .provider.base import (
     Usage,
 )
 from .providers import normalize_model_ref
-from .store import TURN_WRITE_BUDGET, Store, write_budget_scope
+from .store import TURN_WRITE_BUDGET, Store, spawn_in_turn, write_budget_scope
 from .tools import (
     DEFAULT_BASH_TIMEOUT,
     DEFAULT_MAX_OUTPUT,
@@ -1745,7 +1745,9 @@ class Agent:
             except Exception:  # noqa: BLE001 - a timer must never crash the loop
                 log.exception("steer boundary timer failed for %s", session_id)
 
-        timer = asyncio.create_task(_expire(), name=f"nini-steer-timeout-{item['id']}")
+        # T1146: spawned through the helper so a steer request's REQUEST budget
+        # is never inherited by this timer (which writes 90 s later).
+        timer = spawn_in_turn(_expire(), name=f"nini-steer-timeout-{item['id']}")
         item["timer"] = timer
         self._steer_timers.add(timer)
         timer.add_done_callback(self._steer_timers.discard)
@@ -4271,7 +4273,7 @@ class Agent:
         threshold = int(self.budget.chars * self.compact_trigger_ratio)
         if demand <= threshold:
             return
-        task = asyncio.create_task(
+        task = spawn_in_turn(
             self._auto_compact_worker(session_id), name=f"nini-autocompact-{session_id}"
         )
         self._auto_compact_tasks[session_id] = task

@@ -54,6 +54,7 @@ from typing import Any
 
 from ._compat import iso_now, new_id, now
 from .errors import NiniError, SessionBusy, SessionNotFound
+from .store import spawn_in_turn
 
 log = logging.getLogger("nini_core.loop")
 
@@ -592,12 +593,14 @@ class LoopController:
             return
         if session_id in self._finishing:
             return
-        try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:  # pragma: no cover - shutdown without a loop
-            return
         self._finishing.add(session_id)
-        task = loop.create_task(self._finish_scheduled_round(session_id))
+        try:
+            # T1146: spawned via the helper so a turn-end callback that runs in
+            # a request-derived context never inherits the request budget.
+            task = spawn_in_turn(self._finish_scheduled_round(session_id))
+        except RuntimeError:  # pragma: no cover - shutdown without a loop
+            self._finishing.discard(session_id)
+            return
         self._tasks.add(task)
 
         def _done(finished: asyncio.Task[Any], sid: str = session_id) -> None:

@@ -29,7 +29,7 @@ import os
 import re
 import sqlite3
 import time
-from collections.abc import AsyncIterator, Iterable, Iterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Coroutine, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -975,15 +975,47 @@ def write_budget_scope(budget: BusyWriteBudget) -> Iterator[None]:
 
     A task spawned *inside* the scope inherits it (that is how ``ContextVar``
     works), which is right for a helper that finishes the same response and
-    wrong for a turn — a turn outlives the request that started it. That is why
-    ``Agent.start`` resets to :data:`TURN_WRITE_BUDGET` for the turn task, and
-    why ``test_write_budget_by_path.py`` pins it.
+    wrong for anything that outlives the request — a turn (``Agent.start``) or
+    any other background task (:func:`spawn_in_turn`). Both reset to
+    :data:`TURN_WRITE_BUDGET`, and ``test_write_budget_by_path.py`` pins it.
     """
     token = _write_budget.set(budget)
     try:
         yield
     finally:
         _write_budget.reset(token)
+
+
+def spawn_in_turn[T](coro: Coroutine[Any, Any, T], *, name: str | None = None) -> asyncio.Task[T]:
+    """Start a long-lived background task on :data:`TURN_WRITE_BUDGET` (T1146).
+
+    ``asyncio.create_task`` copies the *creating* context, so a background task
+    started from an HTTP handler (queue drain, break retire watcher, steer
+    timeout, scheduled loop round, background compaction) would silently inherit
+    the handler's ``REQUEST_WRITE_BUDGET`` and give up on the first busy window —
+    the exact regression T1098/T1104 fixed for turns, one layer down. This
+    helper opens a fresh ``write_budget_scope(TURN_WRITE_BUDGET)`` inside the
+    new task before awaiting *coro*; the caller's own scope is untouched.
+
+    **Every background task launch point in core that can be reached from a
+    request handler must go through this helper.** A raw ``create_task`` /
+    ``ensure_future`` at such a point is a bug.
+    """
+
+    async def _run() -> T:
+        with write_budget_scope(TURN_WRITE_BUDGET):
+            return await coro
+
+    task = asyncio.create_task(_run(), name=name)
+
+    def _dispose_unstarted(_finished: asyncio.Task[T]) -> None:
+        # A task cancelled before its first step never entered ``_run``; close
+        # the inner coroutine so it is not garbage-collected "never awaited".
+        if getattr(coro, "cr_frame", None) is not None:
+            coro.close()
+
+    task.add_done_callback(_dispose_unstarted)
+    return task
 
 
 #: The **title tier**, as SQL. `?2` is the query's `%literal%` LIKE pattern
@@ -2434,6 +2466,7 @@ class SqliteStore:
         statement: str,
         parameters: Sequence[Any] = (),
         *,
+        budget: BusyWriteBudget,
         session: str | None = None,
     ) -> aiosqlite.Cursor:
         """``execute`` for a write whose failure must not end a turn.
@@ -2455,10 +2488,11 @@ class SqliteStore:
 
         *budget* is how long this write may keep trying, and it is **not** read
         from the statement: the same ``INSERT`` serves a turn (twelve busy
-        windows) and an HTTP request (one, then ``503 store_busy``). It comes
-        from the caller's scope, :func:`write_budget_scope` — one seam, one set
-        of numbers (T1104). The error carries the **measured** wait, never the
-        budget.
+        windows) and an HTTP request (one, then ``503 store_busy``). It is a
+        **required** keyword parameter (T1146): the calling store method passes
+        :func:`current_write_budget` explicitly (the request/turn scope), and a
+        call that omits it is a ``TypeError`` rather than a silent default read.
+        The error carries the **measured** wait, never the budget.
 
         T1103 observability: every locked/busy refusal and retry emits a
         grep-able ``store.busy_write{phase=...}`` warning with ``attempt``,
@@ -2469,7 +2503,7 @@ class SqliteStore:
         retry policy itself is unchanged.
         """
 
-        limit = _write_budget.get()
+        limit = budget
         attempt = 0
         started = time.monotonic()
         session_label = session or "-"
@@ -3769,6 +3803,7 @@ class SqliteStore:
                 # pairing digest for a guest-created one.
                 row.get("owner_code_id"),
             ),
+            budget=current_write_budget(),
             session=row["id"],
         )
 
@@ -3937,6 +3972,7 @@ class SqliteStore:
         await self._write(
             f"UPDATE sessions SET {assignments} WHERE id=?",
             (*updates.values(), session_id),
+            budget=current_write_budget(),
             session=session_id,
         )
 
@@ -4224,6 +4260,7 @@ class SqliteStore:
             "  remote=COALESCE(excluded.remote, projects.remote),"
             "  last_used=COALESCE(excluded.last_used, projects.last_used)",
             tuple(row.get(column) for column in self._PROJECT_COLUMNS),
+            budget=current_write_budget(),
         )
 
     async def get_project(self, project_id: str) -> dict[str, Any] | None:
@@ -4316,6 +4353,7 @@ class SqliteStore:
                 _dumps(row.get("data")),
                 row["created_at"],
             ),
+            budget=current_write_budget(),
             session=row.get("session") or row.get("session_id"),
         )
 
@@ -4430,7 +4468,9 @@ class SqliteStore:
             updates["data"] = _dumps(updates["data"])
         assignments = ", ".join(f"{key}=?" for key in updates)
         await self._write(
-            f"UPDATE messages SET {assignments} WHERE id=?", (*updates.values(), message_id)
+            f"UPDATE messages SET {assignments} WHERE id=?",
+            (*updates.values(), message_id),
+            budget=current_write_budget(),
         )
 
     @staticmethod
@@ -4461,6 +4501,7 @@ class SqliteStore:
             "INSERT INTO message_authors(message_id, session, actor_kind, pairing_id, label, at)"
             " VALUES(?,?,?,?,?,?) ON CONFLICT(message_id) DO NOTHING",
             (message_id, session, kind, pairing_id, label, at or iso_now()),
+            budget=current_write_budget(),
             session=session,
         )
 
@@ -4550,6 +4591,7 @@ class SqliteStore:
                 payload,
                 row["created_at"],
             ),
+            budget=current_write_budget(),
             session=row.get("session"),
         )
 
@@ -4625,6 +4667,7 @@ class SqliteStore:
             await self._write(
                 "INSERT INTO events(seq, v, type, session, data, ts) VALUES(?,?,?,?,?,?)",
                 (seq, v, type, session, _dumps(data), ts),
+                budget=current_write_budget(),
                 session=session,
             )
         except sqlite3.IntegrityError as exc:
@@ -5103,6 +5146,7 @@ class SqliteStore:
             "   expires_at=excluded.expires_at"
             " WHERE prompt_keys.expires_at <= excluded.created_at",
             (session, key, message_id, body_hash, created_at, expires_at),
+            budget=current_write_budget(),
             session=session,
         )
         created = cursor.rowcount > 0
@@ -5113,6 +5157,7 @@ class SqliteStore:
             await self._write(
                 "DELETE FROM prompt_keys WHERE expires_at <= ? AND NOT (session=? AND key=?)",
                 (created_at, session, key),
+                budget=current_write_budget(),
                 session=session,
             )
         cursor = await self.db.execute(

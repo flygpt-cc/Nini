@@ -86,7 +86,7 @@ from .question import (
 )
 from .roots import RootSet, project_id, project_row, real_path
 from .skills import Skill, expand_skills, load_skills, referenced_skills, skill_base_dirs
-from .store import SessionBefore, SessionCursor, SqliteStore, Store
+from .store import SessionBefore, SessionCursor, SqliteStore, Store, spawn_in_turn
 from .subagent import (
     SUBAGENT_MAX_DEPTH,
     SUBAGENT_SYSTEM_PROMPT,
@@ -3031,7 +3031,9 @@ class RuntimeBase:
     def _schedule_drain(self, session_id: str) -> None:
         if self._stopping:
             return
-        task = asyncio.get_running_loop().create_task(self._drain_queue(session_id))
+        # T1146: a request handler (queue prompt / break watcher) can schedule
+        # this drain; the helper keeps it on the turn budget, not the request's.
+        task = spawn_in_turn(self._drain_queue(session_id), name=f"nini-queue-drain-{session_id}")
         self._queue_tasks.add(task)
         task.add_done_callback(self._queue_tasks.discard)
 
@@ -3650,9 +3652,8 @@ class RuntimeBase:
                 except RuntimeError:  # pragma: no cover - loop gone at shutdown
                     log.debug("could not schedule the break drain for %s", session_id)
 
-        watcher = asyncio.get_running_loop().create_task(
-            _watch(), name=f"nini-break-watch-{session_id}"
-        )
+        # T1146: created inside a break request; keep its budget long-lived.
+        watcher = spawn_in_turn(_watch(), name=f"nini-break-watch-{session_id}")
         self._break_retire_tasks.add(watcher)
         watcher.add_done_callback(self._break_retire_tasks.discard)
 
