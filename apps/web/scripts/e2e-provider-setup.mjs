@@ -9,14 +9,10 @@
  * starting point is the echo demo. The only fake part is the remote endpoint:
  * a local `/v1/models` stub answers both probes, so no request leaves the box.
  *
- * KNOWN RED (T1099) — product bug, card
- * `task-e2e-provider-setup-echo-provider-modelpicker-providerdialog-modelcontrolmode-hidden-52ae75`.
- * The echo demo reports `modelControlMode: hidden`, and `ModelPicker` (the top
- * bar's model trigger) is the **only** way into `ProviderDialog`. So in the demo
- * there is no reachable provider setup at all, and the 顶栏模型按钮 stays empty —
- * `A. 顶栏模型按钮有值` times out (3/3 runs). The script stays red on purpose; the
- * fix belongs to the product (give the demo a reachable entry, or drop the dead
- * echo copy inside ModelPicker). Do not loosen the assertion.
+ * T1113: the echo demo keeps the model picker (`modelControlMode` = picker), and
+ * that picker is the **only** entry into `ProviderDialog` — so the demo has a
+ * reachable provider setup. The trigger shows the T844-masked state (选择模型 +
+ * the 演示 tag); its visible copy never contains the literal "echo".
  *
  * A. preset — open the model dropdown → "+ 添加模型提供商" → DeepSeek card fills
  *    name / endpoint / suggested models → point the Base URL at the stub → key →
@@ -26,7 +22,7 @@
  *    readable network error (never the raw `ConnectError`) → save still works;
  * C. delete — the custom provider is the default; cancel the first confirmation,
  *    then confirm: the toast says the model fell back to the demo model and the
- *    top bar returns to echo.
+ *    top bar returns to the demo state (选择模型 + 演示 tag).
  *
  * Screenshots land in `apps/web/screenshots/provider-*.png`.
  */
@@ -66,7 +62,7 @@ const PYTHON = path.join(REPO_ROOT, '.venv', 'bin', 'python');
 
 const KEY = 'sk-e2e-provider-secret';
 /** T1181: assertions this script prints on a clean pass; summary() fails on drift. */
-const EXPECTED_CHECKS = 4;
+const EXPECTED_CHECKS = 46;
 const runner = createRunner().expect(EXPECTED_CHECKS);
 
 async function startModelsStub() {
@@ -431,8 +427,9 @@ async function main() {
       15000,
     );
     await must(
-      '删除后顶栏回到 echo 演示模型',
-      `document.querySelector('.model-trigger-name')?.textContent === 'echo'`,
+      '删除后顶栏回到演示态（选择模型 + 演示标记）',
+      `document.querySelector('.model-trigger-name')?.textContent === '选择模型' &&
+       Boolean(document.querySelector('.model-trigger .model-tag'))`,
       15000,
     );
 

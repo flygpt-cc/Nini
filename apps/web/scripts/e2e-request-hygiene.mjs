@@ -14,14 +14,11 @@
  *        page + one git probe + one file tree), 1 × WebSocket. Nothing scales
  *        with the session/message count.
  *
- * KNOWN RED (T1099) — product bug, card
- * `task-resumefromforeground-onhello-hellos-1-4-2-6e9e66`. Section F counts what
- * a foreground resume puts on the wire. It gets **four** reads
- * (snapshot, sessions, snapshot, sessions) where the store's own comment promises
- * "exactly 2 reads": `resumeFromForeground` refreshes the list + the open tail,
- * and the stream it re-attaches then fires `server.hello` → `onHello` (hellos>1)
- * → the same two refreshes again. Script stays red on purpose; do not change
- * `=== 2` to `<= 4`.
+ * Section F counts what a foreground resume puts on the wire. The store's own
+ * comment promises "exactly 2 reads" (session list + conversation tail), and
+ * T1116 makes that true: the stream re-attached on resume performs its own
+ * handshake, and that first `server.hello` no longer triggers the `onHello`
+ * refresh a second time.
  *   B. opening another conversation → 1 snapshot, 0 info, 0 sessions.
  *   C. re-opening an already loaded conversation → 0 requests.
  *   D. scroll to the bottom of the session list → exactly 1 more page request.
@@ -790,7 +787,7 @@ async function runScenario({ runner, page, service, real, webBase, token }) {
 async function main() {
   const real = process.argv.includes('--real');
   /** T1181: assertions this script prints on a clean pass; summary() fails on drift. */
-  const EXPECTED_CHECKS = 34;
+  const EXPECTED_CHECKS = 35;
   const runner = createRunner().expect(EXPECTED_CHECKS);
   const tmp = await mkdtemp(path.join(os.tmpdir(), 'nini-hygiene-e2e-'));
   let chrome = null;

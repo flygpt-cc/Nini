@@ -334,7 +334,8 @@ test('有活动会话 + 能力位 → PATCH /api/sessions/{id}，body {model: re
   const picker = readFileSync(path.join(SRC, 'components/ModelPicker.tsx'), 'utf8');
   assert.match(
     picker,
-    /const target = modelSwitchTarget\(server\?\.capabilities, activeSessionId\)/,
+    /const target = echoSession\s*\?\s*'default'\s*:\s*modelSwitchTarget\(server\?\.capabilities, activeSessionId\)/,
+    'T1113: 回音会话走 default，其余按共享 helper 分流',
   );
   assert.match(
     picker,

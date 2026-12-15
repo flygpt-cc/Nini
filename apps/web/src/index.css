@@ -399,7 +399,7 @@ textarea {
   font-family: var(--mono);
 }
 
-.model-trigger.is-echo .model-trigger-name {
+.model-trigger.is-demo .model-trigger-name {
   color: var(--text-muted);
 }
 

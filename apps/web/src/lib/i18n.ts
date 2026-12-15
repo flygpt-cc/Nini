@@ -3928,8 +3928,8 @@ export const MESSAGES: Record<string, Entry> = {
     en: 'No real model yet',
   },
   'model.echo.body': {
-    zh: '当前是 echo 演示，不会真正推理。',
-    en: 'This is the echo demo; it does not reason.',
+    zh: '当前是演示引擎，不会真正推理。',
+    en: 'This is the demo engine; it does not reason.',
   },
   'model.switchDone': {
     zh: '已切换到 {model}',

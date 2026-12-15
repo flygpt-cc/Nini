@@ -300,6 +300,56 @@ test('foreground: reconnect with since=lastSeq and refresh exactly two panels', 
   assert.ok(fresh.some((call) => call.path.endsWith('/snapshot')));
 });
 
+test('foreground: the resume handshake does not refresh a second time (T1116)', async () => {
+  reset();
+  await connect();
+  await flush();
+  const hello = (seq) => ({
+    v: 1,
+    seq,
+    ts: '2026-12-02T00:00:05.000Z',
+    type: 'server.hello',
+    session: null,
+    data: { protocol: 1, server_id: 'srv', name: 'nini-test', version: '0' },
+  });
+  // First handshake of the live connection (hellos = 1): not a reconnect.
+  const first = FakeWebSocket.instances[0];
+  first.open();
+  first.deliver(hello(0));
+  await flush();
+
+  useStore.getState().pauseForBackground();
+  await flush();
+  const before = calls.length;
+
+  await useStore.getState().resumeFromForeground();
+  const resumed = FakeWebSocket.instances.at(-1);
+  resumed.open();
+  // The resume stream's own handshake is the reconnect the foreground refresh
+  // already covered; it must not trigger a second pair of reads.
+  resumed.deliver(hello(8));
+  await flush();
+
+  const fresh = calls.slice(before);
+  assert.equal(fresh.length, 2, `expected 2 refreshes, got ${JSON.stringify(fresh)}`);
+  assert.equal(fresh.filter((call) => call.path === '/api/sessions').length, 1);
+  assert.equal(fresh.filter((call) => call.path.endsWith('/snapshot')).length, 1);
+
+  // A later, real reconnect still refreshes both visible panels.
+  const afterResume = calls.length;
+  resumed.deliver(hello(9));
+  await flush();
+  const later = calls.slice(afterResume);
+  assert.ok(
+    later.some((call) => call.path === '/api/sessions'),
+    'reconnect re-reads the list',
+  );
+  assert.ok(
+    later.some((call) => call.path.endsWith('/snapshot')),
+    'reconnect re-reads the tail',
+  );
+});
+
 test('a hello frame that carries the live max seq does not swallow the replay', () => {
   const state = {
     lastSeq: 101,

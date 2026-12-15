@@ -10,8 +10,9 @@
  *      或 `/api/agents` 缺席时合成的行），其余按目录顺序，echo 不在里面；
  *   2. 选 Nini → 模型下拉（`ModelPicker`）；选其它 agent → 只有只读文案，
  *      DOM 里没有 `<select>` / `combobox`，也没有模型触发按钮；
- *   3. `engine === "echo"` 的会话：详情条不出现 agent / 模型 / 项目，
- *      列表行也不出现项目名，整段 HTML 搜不到 "echo"；
+ *   3. `engine === "echo"` 的会话：详情条不出现 agent / 项目两项，但保留
+ *      模型下拉（T1113：`ProviderDialog` 的唯一入口），列表行不出现项目名，
+ *      整段 HTML 搜不到 "echo"；
  *   4. 没有 `projects.select`：项目过滤器不渲染，列表行/详情头/空态里都不出现
  *      项目名（判定唯一实现是 `projects.ts#sessionProjectLabel`）；
  *   5. 老 daemon（响应没有 `engine` 字段）：`agent == null && model != null`
@@ -310,7 +311,12 @@ test('2b. 模型控件的三态由 engine 决定', () => {
   );
   assert.equal(
     modelControlMode({ engine: 'echo', hasSession: true, capabilities: caps }),
-    'hidden',
+    'picker',
+    'T1113: echo keeps the picker — it is the only ProviderDialog entry',
+  );
+  assert.equal(
+    modelControlMode({ engine: 'echo', hasSession: false, capabilities: caps }),
+    'picker',
   );
   assert.equal(modelControlMode({ engine: null, hasSession: true, capabilities: caps }), 'hidden');
   assert.equal(agentManagedModelLabel('openai/gpt-4'), 'gpt-4 · 模型由该 agent 自己管理');
@@ -341,7 +347,7 @@ test('3. 选 Nini → 模型下拉；选其它 agent → DOM 里没有 select/co
   assert.match(other, /claude/, '跟随该 agent 自己报告的模型');
 });
 
-test('3b. 会话详情：Nini 用 picker，其它 agent 只读；echo 三项全消失', () => {
+test('3b. 会话详情：Nini 用 picker，其它 agent 只读；echo 保留模型入口', () => {
   setLang('zh');
   seed({ session: sessionRow({ engine: 'nini', agent: null }) });
   const nini = render(createElement(ContextBar));
@@ -369,7 +375,10 @@ test('3b. 会话详情：Nini 用 picker，其它 agent 只读；echo 三项全�
   const echo = render(createElement(ContextBar));
   assert.doesNotMatch(echo, /context-project/);
   assert.doesNotMatch(echo, /context-agent/);
-  assert.doesNotMatch(echo, /context-model/);
+  // T1113: the model chip stays — ModelPicker is the only ProviderDialog entry,
+  // so the demo has one. Its visible copy never says "echo".
+  assert.match(echo, /context-model/);
+  assert.match(echo, /model-trigger/);
   assert.doesNotMatch(echo, /ProjectAlpha/);
   assert.doesNotMatch(echo, /echo/i, 'UI 文案里不出现 echo');
 });

@@ -173,7 +173,7 @@ export function engineAgent(
  * What the model control is:
  *   - `picker`   — the only state that may render a selection control (nini);
  *   - `readonly` — a text line (external agent, or a daemon that cannot PATCH);
- *   - `hidden`   — no model control at all (echo / nothing to name).
+ *   - `hidden`   — no model control at all (nothing to name).
  */
 export type ModelControlMode = 'picker' | 'readonly' | 'hidden';
 
@@ -183,8 +183,14 @@ export type ModelControlMode = 'picker' | 'readonly' | 'hidden';
  * `nini` keeps the picker: a new session writes `PUT /api/providers/default`,
  * an open conversation writes `PATCH … {model}` **when** the daemon advertises
  * `sessions.model` (an older daemon keeps the read-only line there). Any other
- * agent manages its own model, so there is never a picker. Echo has no model at
- * all — the control does not exist.
+ * agent manages its own model, so there is never a picker.
+ *
+ * T1113: echo keeps the picker too. The picker is the **only** entry into
+ * `ProviderDialog`; hiding it made the demo a dead end with no way to configure
+ * the first real provider. The echo label carries no model name (T844 masks
+ * `model` / `model_source`, the trigger shows `选择模型` + the demo tag), and a
+ * pick on an echo conversation aims `PUT /api/providers/default` (there is no
+ * session model to PATCH).
  */
 export function modelControlMode(input: {
   engine: string | null | undefined;
@@ -193,7 +199,7 @@ export function modelControlMode(input: {
 }): ModelControlMode {
   const { engine, hasSession, capabilities } = input;
   if (!engine) return 'hidden';
-  if (isEchoEngine(engine)) return 'hidden';
+  if (isEchoEngine(engine)) return 'picker';
   if (isNiniEngine(engine)) {
     if (!hasSession) return 'picker';
     return hasSessionModelCapability(capabilities) ? 'picker' : 'readonly';

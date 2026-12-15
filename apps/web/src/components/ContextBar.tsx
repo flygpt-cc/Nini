@@ -16,15 +16,16 @@
  *     无重试；422 给出可选 agent 一键换；没有别的 agent 时点击只弹说明；
  *   - 模型 chip：T818 三态 —— 主引擎（nini）在时就是 ModelPicker 本身
  *     （`PATCH … {model}` / 新会话 `PUT default`）；其它 agent 只给一行只读文案
- *     「模型由该 agent 自己管理」；`engine === "echo"` 时 agent / 模型 / 项目
- *     三项都不渲染，文案里也不出现 echo。
+ *     「模型由该 agent 自己管理」；`engine === "echo"` 时 agent / 项目两项不渲染，
+ *     但模型 chip **保留** ModelPicker（T1113：它是 `ProviderDialog` 的唯一入口，
+ *     演示态必须能配置第一个真实 provider；文案不出现 echo）。
  *
  * 能力位缺失时的降级（三处都必须成立）：
  *
  *   - 无 `projects.select` → {@link projectChip} 返回 `null`，项目 chip 不渲染
  *     （`projects.list` 只说明有项目行，不代表能选项目）；
  *   - 无 `sessions.model` → nini 的会话模型退回只读文本；
- *   - echo 会话 → 三项都不渲染（见 `lib/engine.ts#modelControlMode`）。
+ *   - echo 会话 → agent / 项目不渲染，模型 chip 保留（见 `lib/engine.ts#modelControlMode`）。
  *
  * 视觉：去胶囊 —— 静息态只有文字和 `·`，hover 才有浅底；模型前不再挂 ◆，
  * 只保留 `▾`。行在 `.chat-scroll` 之外（属于底部覆盖层），永远不参与消息流
@@ -104,7 +105,7 @@ export function ContextBar({
    * T818 — the engine this bar describes. An open conversation answers from its
    * row (`session.engine`, with the pre-T812 `agent/model` inference); the
    * new-session state answers from the picker's current row. Echo hides the
-   * project/agent/model trio entirely.
+   * project/agent chips but keeps the model picker (T1113).
    */
   const engine = useMemo(
     () => (session ? sessionEngine(session) : newSessionEngine(agents, server, agentSelection)),
