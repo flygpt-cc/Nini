@@ -408,3 +408,46 @@ test('T1035: an adapter daemon issues /api/agents beside the first page, never b
     agentsGate = null;
   }
 });
+
+test('T1036: needsAgentCatalogue is one predicate across both ends (one-end drift fails)', () => {
+  // T840 owns the rule; this pins the *text* so changing only one end can no
+  // longer stay green on both (the shared fixture only pins equal numbers).
+  const read = (relative) => readFileSync(path.join(repoRoot, relative), 'utf8');
+  const bodyOf = (source, label) => {
+    const start = source.indexOf('export function needsAgentCatalogue(');
+    assert.ok(start >= 0, `${label}: needsAgentCatalogue missing`);
+    const open = source.indexOf('{', source.indexOf('): boolean', start));
+    assert.ok(open > start, `${label}: needsAgentCatalogue body not found`);
+    const end = source.indexOf('\n}', open);
+    assert.ok(end > open, `${label}: needsAgentCatalogue body not closed`);
+    return source
+      .slice(open + 1, end)
+      .replace(/\s+/g, ' ')
+      .trim();
+  };
+  const webAgents = read('apps/web/src/lib/agents.ts');
+  const mobileAgents = read('apps/mobile/src/agents/agents.ts');
+  const web = bodyOf(webAgents, 'web');
+  const mobile = bodyOf(mobileAgents, 'mobile');
+  assert.equal(
+    web,
+    mobile,
+    'needsAgentCatalogue diverged across ends (T1036).\n' +
+      `  web   : ${web}\n` +
+      `  mobile: ${mobile}\n` +
+      '若本次改了判据：两端必须同步改（apps/web/src/lib/agents.ts 与 ' +
+      'apps/mobile/src/agents/agents.ts），并同步 fixtures/agents/single-agent-directory.json。',
+  );
+  for (const source of [web, mobile]) {
+    assert.match(source, /isMultiAgent\(info\.capabilities\)/);
+    assert.match(source, /info\.runtime === ADAPTER_RUNTIME/);
+  }
+  assert.match(webAgents, /export const ADAPTER_RUNTIME = 'adapter';/);
+  assert.match(mobileAgents, /export const ADAPTER_RUNTIME = 'adapter';/);
+  // The intentional UI difference (Web dropdown vs App agent-chip + sheet) is
+  // written down where the dropdown lives, so a future reader does not "fix" it.
+  const sessionFilters = read('apps/web/src/components/SessionFilters.tsx');
+  assert.match(sessionFilters, /T1036/);
+  assert.match(sessionFilters, /agent-chip/);
+  assert.match(sessionFilters, /ProjectFilterSheet/);
+});
