@@ -456,3 +456,43 @@ def test_duplicate_durable_events_are_still_dropped() -> None:
     # Replaying the same durable frames changes nothing.
     store.apply([created, delta])
     assert store.last_seq == 2
+
+
+def test_permission_host_only_is_preserved_for_the_waiting_state() -> None:
+    store = TuiStore()
+    request = {
+        "id": "perm_host",
+        "session": "ses_1",
+        "tool": "write",
+        "title": "Write a.py",
+        "payload": {},
+        "created_at": "2026-12-15T10:00:00.000Z",
+        "message_id": None,
+    }
+    store.apply(
+        [
+            event(
+                1,
+                "permission.requested",
+                {"host_only": True, "request": request},
+            )
+        ]
+    )
+    assert store.permissions[0].host_only is True
+    assert store.permissions[0].id == "perm_host"
+
+    store2 = TuiStore()
+    store2.apply(
+        [
+            event(
+                2,
+                "permission.requested",
+                {"request": {**request, "id": "perm_queue", "host_only": True}},
+            )
+        ]
+    )
+    assert store2.permissions[0].host_only is True
+
+    store3 = TuiStore()
+    store3.apply([event(3, "permission.requested", {"request": {**request, "id": "perm_plain"}})])
+    assert store3.permissions[0].host_only is False

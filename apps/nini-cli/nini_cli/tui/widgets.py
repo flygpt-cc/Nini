@@ -3145,10 +3145,12 @@ class ApprovalBar(Static):
     def __init__(self) -> None:
         super().__init__(id="approval")
         self.entry: PermissionEntry | None = None
+        self.waiting_host = False
         self._plain = ""
 
-    def show(self, entry: PermissionEntry) -> None:
+    def show(self, entry: PermissionEntry, *, waiting_host: bool = False) -> None:
         self.entry = entry
+        self.waiting_host = waiting_host
         title = entry.title or ""
         text = Text()
         text.append(t("tui.approval.title"), style=f"bold {pal.WARN}")
@@ -3158,13 +3160,18 @@ class ApprovalBar(Static):
             text.append(f"  {summary}", style=pal.DIM)
         if title and title != entry.tool:
             text.append(f"  · {compact(title, 60)}", style=pal.DIM)
-        text.append("\n  " + t("tui.approval.hint"), style=pal.FAINT)
+        if waiting_host:
+            # T1110: a non-host caller gets a waiting state, never dead buttons.
+            text.append("\n  " + t("tui.approval.hostOnly.waiting"), style=pal.FAINT)
+        else:
+            text.append("\n  " + t("tui.approval.hint"), style=pal.FAINT)
         self._plain = text.plain
         self.update(text)
         self.display = True
 
     def hide(self) -> None:
         self.entry = None
+        self.waiting_host = False
         self.display = False
         self.remove_class("hovered")
         self.app.hover_leave()
@@ -3173,7 +3180,7 @@ class ApprovalBar(Static):
         """Repaint the same request in the active language (``/lang`` switch)."""
 
         if self.entry is not None:
-            self.show(self.entry)
+            self.show(self.entry, waiting_host=self.waiting_host)
 
     def on_mouse_move(self, event: Any) -> None:
         if not self.has_class("hovered"):
@@ -3188,15 +3195,23 @@ class ApprovalBar(Static):
         return self._plain
 
     def action_allow(self) -> None:
+        if self.waiting_host:
+            return
         self.app.approve_permission("allow", remember=False)
 
     def action_deny(self) -> None:
+        if self.waiting_host:
+            return
         self.app.approve_permission("deny", remember=False)
 
     def action_allow_all(self) -> None:
+        if self.waiting_host:
+            return
         self.app.approve_permission("allow", remember=True, scope="session")
 
     def action_allow_turn(self) -> None:
+        if self.waiting_host:
+            return
         self.app.approve_permission("allow", scope="turn")
 
 

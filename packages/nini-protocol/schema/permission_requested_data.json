@@ -130,7 +130,13 @@
     }
   },
   "additionalProperties": true,
+  "description": "``permission.requested`` — contract §21 / §43.5.2 (T1110).\n\n``host_only`` is the service's one-bit answer to \"may this caller settle\nit?\": ``true`` means only the machine owner may approve; every client, and\nabove all a paired visitor, must render a waiting state rather than an\napprove button that can only answer ``403 host_only_approval``. It carries a\nboolean only — never the initiator's identity (that lives on\n``request.author``, T1109/§25). The field defaults to ``false`` so a\npre-T1110 daemon that omits it keeps the old behaviour (the service still\nrefuses a guest's settle with 403 — safe, just less discoverable), and a\nhost-only queue row also echoes ``host_only`` on the nested request.",
   "properties": {
+    "host_only": {
+      "default": false,
+      "title": "Host Only",
+      "type": "boolean"
+    },
     "request": {
       "$ref": "#/$defs/PermissionRequest"
     }

@@ -57,6 +57,29 @@ def build_index(schemas: dict[str, dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def render_schema_files() -> dict[str, str]:
+    """Render every generated schema file (``<stem>.json`` plus ``index.json``)."""
+    schemas = build_schemas()
+    files: dict[str, str] = {f"{stem}.json": _render(schema) for stem, schema in schemas.items()}
+    files["index.json"] = _render(build_index(schemas))
+    return files
+
+
+def stale_schema_files(files: dict[str, str] | None = None) -> list[str]:
+    """Every expected schema file whose committed text differs (sorted).
+
+    **One** comparison for both ``--check`` and the sync test (T1133): reporting
+    only the first mismatch hid the second file of a two-file model change.
+    """
+    files = render_schema_files() if files is None else files
+    stale = []
+    for name, content in sorted(files.items()):
+        path = SCHEMA_DIR / name
+        if not path.exists() or path.read_text(encoding="utf-8") != content:
+            stale.append(name)
+    return stale
+
+
 def _render(schema: dict[str, Any]) -> str:
     return json.dumps(schema, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
 
@@ -70,16 +93,10 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    schemas = build_schemas()
-    files: dict[str, str] = {f"{stem}.json": _render(schema) for stem, schema in schemas.items()}
-    files["index.json"] = _render(build_index(schemas))
+    files = render_schema_files()
 
     if args.check:
-        stale = []
-        for name, content in sorted(files.items()):
-            path = SCHEMA_DIR / name
-            if not path.exists() or path.read_text(encoding="utf-8") != content:
-                stale.append(name)
+        stale = stale_schema_files(files)
         if stale:
             print(f"stale schemas ({len(stale)}): {', '.join(stale)}", file=sys.stderr)
             return 1

@@ -779,19 +779,30 @@ curl -s -H "Authorization: Bearer $TOKEN" \
 ```bash
 # 只看内置引擎（多 agent daemon 上 id 通常是 nini）
 curl -s -H "Authorization: Bearer $TOKEN" "$BASE/api/sessions?agent=nini" | jq -r '.items[].agent'
-# → 全是 nini
+# → 全是 nini（内建引擎 daemon 上就是整张列表）
 
 # 项目 + agent 取交集：先按项目取行，再只留该 agent 的
 curl -s -H "Authorization: Bearer $TOKEN" \
   "$BASE/api/sessions?project=<id>&agent=nini" | jq '{n:(.items|length), pinned:(.pinned|length)}'
 
-# 这个 daemon 没配置的 id → 404，不是空列表
+# 目录里列出、但这个 daemon 没有 store 的 id（如单 adapter 上的 nini）→ 200 + 空集
+curl -s -H "Authorization: Bearer $TOKEN" "$BASE/api/sessions?agent=nini" | jq '{n:(.items|length)}'
+# → {"n":0}
+
+# 既不可服务、目录里也没有的 id → 404，不是空列表
 curl -s -H "Authorization: Bearer $TOKEN" "$BASE/api/sessions?agent=nope" | jq -r .code
 # → unknown_agent
 ```
 
-- 未知 id → `404 {"code":"unknown_agent"}`，和 `POST /api/sessions {agent}` 同一条规则；
-  静默回空列表会让「过滤没生效」看起来像「一条都没有」。
+- **判定与 `GET /api/agents` 同一份目录（T1034）**：目录里有的 id 一定被认 —— 可服务的 id 回
+  它的真实集合；目录里列出但本 daemon 不能服务的 id（单 adapter / 没有 `core` profile 的
+  router 上的 `nini`）回 `200` + 空集，**不是 404**（客户端选择器就摆着这个 id）。
+- 既不可服务、目录里也没有的 id → `404 {"code":"unknown_agent"}`。
+  ⚠️ **写路径不是同一个状态码**：`POST /api/sessions {agent}` /
+  `PATCH /api/sessions/{id} {agent}` 对「目录里有但不可服务」回 `422 agent_not_available`，
+  对未知 id 回 `422 unknown_agent`，`echo` 回 `400 invalid_agent`（见 §16.3）。
+- **权威口径**：判定表与兼容矩阵见 `docs/protocol/contract-v1.md` **§51**（单 agent / router /
+  单 adapter 三种形状，过滤 / 创建 / 改绑三个入口）。本节是客户端速查，两者冲突时以 §51 为准。
 - **不传 `agent`** → 响应与加这个参数之前逐字节一致（`{items, pinned, has_more, next_before}`，
   行内字段不变）；单 agent / 老 daemon 永远走这条。
 - 分页：`before` 只描述**过滤后**的列表（`?project=` 的游标在项目内翻页，`agent` 再筛），
@@ -1344,14 +1355,18 @@ nini workspace remove <path> [--force] [--yes]
 
 - 单 profile（旧行为）→ **没有** `agents` 字段，`capabilities` 也**不含** `agents.multi`，
   客户端据能力位决定是否展示 agent 选择。
-- `agents.items` 表示 `items[].id` 可以直接作为 `POST /api/sessions` 的 `agent`。
+- `agents.items` 表示 `items[].id` 在**可服务时**可以直接作为 `POST /api/sessions` 的
+  `agent`；目录里列出但本 daemon 不能承载的 id（例如没有 `core` profile 的 router 上的
+  `nini`）会得到 `422 agent_not_available`（判定见 §16.3 / contract-v1 §51）。
   `transport = "core"` 的一行是 daemon 内置 runtime（`pid` 为 `null`）。
 - `running`/`pid` 反映 agent 进程现状；懒启动，第一次用到才拉起。
 
 ### 16.2 `GET /api/agents`
 
-返回与 `/api/info.agents` 相同的 `{items, default}`。单 agent daemon 没有目录，返回
-`404 agents_unsupported`。
+返回 `{items, default}` —— **唯一的 agent 目录**（多 agent router 与 `/api/info.agents`
+同形；单 agent daemon 也有目录，返回内置引擎行 `[{id: "nini", ...}]`，返回 `200`，
+旧版「单 agent daemon 没有目录 / 404」已移除）。`?agent=` 过滤、创建 / 改绑（§16.3）、
+agent 历史（§16.4）都读这一份目录，口径见 `docs/protocol/contract-v1.md` §51。
 
 内置 Nini 行带 `"model"`（T818：选择器里那一行只读/下拉用的模型）：
 
@@ -1373,11 +1388,48 @@ curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:7654/api/agents
 ```
 
 - 响应与 `GET /api/sessions/{id}`、`snapshot.session` 都带 `"agent": "doubao"`。
-- 不传 `agent` → 绑到 `default`；老数据（`sessions.agent` 为空）不输出该字段。
-- 未知 id → `422`，body `{"code": "unknown_agent", "message": "..."}`。
+- 不传 `agent` → 绑到 `default`（单 agent runtime 走它自己的 id）；老数据
+  （`sessions.agent` 为空）不输出该字段。
 - 绑定是持久的：同一会话后续 `prompt`/`abort`/`snapshot` 都路由回该 agent，事件信封
   额外带 `"agent": "<id>"`。
-- 单 agent daemon 只认它自己那一个 id（旧 adapter 是 `"default"`），其它 id 一律 422。
+- **显式 `agent` 的判定（T1034 / T1049，与 `?agent=` 同源，权威表见 contract-v1 §51）**：
+
+| 请求里的 id | 状态码 | `code` | 说明 |
+| --- | --- | --- | --- |
+| 可服务（router 的 profile、单 adapter 自己的 id、内建引擎 `nini`） | `201` | — | 行绑到该 agent |
+| 目录里有但不可服务（单 adapter / 无 `core` profile 的 router 上的 `nini`） | `422` | `agent_not_available` | **不写任何东西**，不静默吸附到别的引擎 |
+| 既不可服务、目录里也没有 | `422` | `unknown_agent` | 不写任何东西 |
+| `echo`（保留字） | `400` | `invalid_agent` | 先于能力探测；`PATCH` 同 body |
+
+- **单 adapter daemon 的可服务集合**是它自己的 id（旧配置 `"default"`，或配置的 `"ext"`）：
+  `"nini"` 出现在目录里但不可服务 → `422 agent_not_available`，其它 id → `422 unknown_agent`。
+- `PATCH /api/sessions/{id} {"agent": ...}` 复用同一判定与错误码（`422 agent_not_available`
+  / `422 unknown_agent` / `400 invalid_agent`）；运行时没有 `bind_session_agent` 时，
+  对**可服务** id 的改绑回 `501 agent_switch_unsupported`（`422` 判定仍先于 `501`）。
+- 手写客户端照此实现的机器可读表（测试读取，见 `apps/nini-service/tests/test_api_doc_agents_guard.py`）：
+
+<!-- agents-status-table:start -->
+```json
+{
+  "GET /api/sessions?agent=<id>": {
+    "servable": {"status": 200, "code": null},
+    "listed_unservable": {"status": 200, "code": null},
+    "unknown": {"status": 404, "code": "unknown_agent"}
+  },
+  "POST /api/sessions": {
+    "servable": {"status": 201, "code": null},
+    "listed_unservable": {"status": 422, "code": "agent_not_available"},
+    "unknown": {"status": 422, "code": "unknown_agent"},
+    "echo": {"status": 400, "code": "invalid_agent"}
+  },
+  "PATCH /api/sessions/{id}": {
+    "listed_unservable": {"status": 422, "code": "agent_not_available"},
+    "unknown": {"status": 422, "code": "unknown_agent"},
+    "echo": {"status": 400, "code": "invalid_agent"}
+  }
+}
+```
+<!-- agents-status-table:end -->
 
 ### 16.4 agent 自己的历史：浏览与接入（adopt）
 
@@ -1430,8 +1482,10 @@ curl -s -H "Authorization: Bearer $TOKEN" \
 - 分页与 `GET /api/sessions` 同一个信封：`limit` + 不透明 `before` → `has_more` /
   `next_before`；`before` 也可以用上一页最后一行的 `id`。计数是**过滤之后**的行数
   （`scope=workspace` 的分页不会因为机器上还有别的项目而偏短）。
-- 未知 agent → `404 {"code":"unknown_agent"}`；agent 不支持 → `501
-  {"code":"agent_history_unsupported"}`。**不需要**先绑定会话——这是列表场景。
+- 未知 agent（既不可服务也不在目录）→ `404 {"code":"unknown_agent"}`；目录里列出但本 daemon
+  不可服务（如单 adapter 上的 `nini`）或不支持 `sessions.remote` → `501
+  {"code":"agent_history_unsupported"}`（判断同 §9.2 / contract-v1 §51）。**不需要**先绑定
+  会话——这是列表场景。
 
 #### 接入：`POST /api/agents/{id}/sessions/adopt`
 
@@ -1478,8 +1532,9 @@ curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/
     本地只有置顶/改名元数据，不会把旧行留下来。
   - **`DELETE /api/sessions/{id}` 只删 Nini 侧绑定与 UI 元数据**，不调用 agent 的删除：
     agent 的原生历史不受影响，删完还能在 `GET /api/agents/{id}/sessions` 里看到并再次接入。
-- 错误：未知 agent → `404 unknown_agent`；agent 不支持（没有 `sessions.adopt`）→ `501
-  agent_history_unsupported`；agent 不认识这个会话 id → `404 not_found`。
+- 错误：未知 agent（既不可服务也不在目录）→ `404 unknown_agent`；agent 不可服务或不支持
+  （没有 `sessions.adopt`）→ `501 agent_history_unsupported`；agent 不认识这个会话 id →
+  `404 not_found`。
 
 ---
 
@@ -1543,6 +1598,11 @@ curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/
   `{kind:"guest", id, label}`；缺省表示无法判断。只有主机能批一条由访客回合触发的
   审批（访客请求得 `403 host_only_approval{capability, approval_id}`，弹窗保持
   pending）；缺省/`unknown` 也按主机处理（老 adapter 的安全默认值）。
+- `permission.requested.data.host_only`（T1110，布尔，缺省 `false`）：服务端派生的判定位，
+  `true` 表示**只有主机能批**。访客端（Web / Mobile / CLI 非 `host` 角色）读到 `true` 时
+  只显示「等待主机批准」状态，不产生可点的批准按钮；主机端仍可正常批准。
+  旧客户端忽略未知字段 → 行为不变（服务端照旧 `403 host_only_approval`，安全）；
+  旧 daemon 不发该字段 → 按 `false` 读。权威定义见 contract-v1 §43.5.2。
 
 ### 17.2 轮次上限：`max_iterations`（默认 32）
 

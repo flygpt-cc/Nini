@@ -151,6 +151,10 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
         "`y` 允许 · `a` 本会话允许 · `n` 拒绝",
         "`y` allow · `a` allow this session · `n` deny",
     ),
+    "tui.approval.hostOnly.waiting": (
+        "等待主机批准（只有主机能处理这条请求）",
+        "Waiting for the host to approve (only the host can settle this)",
+    ),
     "tui.empty.transcript": (
         "还没有消息，输入后回车发送。",
         "No messages yet. Type and press Enter.",
@@ -1178,6 +1182,10 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
     ),
     "cli.permission.prompt": ("允许 {tool}？ {choices} ", "Allow {tool}? {choices} "),
     "cli.permission.requested": ("请求审批：{label}", "permission requested: {label}"),
+    "cli.permission.hostOnly.waiting": (
+        "等待主机批准：{label}",
+        "waiting for the host to approve: {label}",
+    ),
     "cli.permission.timeout": (
         "{seconds}s 内没有回答 —— 拒绝 {tool}",
         "no answer in {seconds}s — denying {tool}",

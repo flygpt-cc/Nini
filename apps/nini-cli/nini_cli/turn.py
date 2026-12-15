@@ -34,7 +34,7 @@ from nini_client import NiniClient, NiniClientError
 
 from nini_cli.events import EventPrinter
 from nini_cli.i18n import error_title, t
-from nini_cli.permissions import Decision, PermissionBroker
+from nini_cli.permissions import Decision, PermissionBroker, permission_host_only
 from nini_cli.questions import (
     BY,
     QuestionBroker,
@@ -163,7 +163,7 @@ async def _consume(
                 if request_id:
                     pending.add(request_id)
                 try:
-                    decision = await _answer_permission(client, printer, request, broker)
+                    decision = await _answer_permission(client, printer, request, broker, data=data)
                 except PermissionDeliveryError as exc:
                     result.status = "error"
                     result.error = str(exc)
@@ -341,11 +341,14 @@ async def _answer_permission(
     printer: EventPrinter,
     request: dict[str, Any],
     broker: PermissionBroker,
+    *,
+    data: dict[str, Any] | None = None,
 ) -> Decision:
     request_id = str(request.get("id") or "")
     if not request_id:
         return Decision("deny", "auto")
-    decision = await broker.decide(request)
+    host_only = permission_host_only(request, data)
+    decision = await broker.decide(request, host_only=host_only)
     printer.permission(request, decision.decision, source=decision.source)
     if decision.source == "auto":
         printer.notice(f"skipped permission {request_id} (non-interactive)")
@@ -361,6 +364,10 @@ async def _answer_permission(
             "scoped_tool": decision.tool,
         },
     )
+    if decision.source == "host_only":
+        # T1110: a non-host caller must not submit a resolve (the service would
+        # answer 403); the host settles it and the caller retries.
+        return decision
     # T815: `by` names the channel, not *how* it was allowed. Only the two
     # unattended sources travel on the wire (`yes` = `--yes`, `auto` = no input
     # channel); an interactive/always/timeout/interrupt decision omits the field

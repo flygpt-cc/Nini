@@ -33,14 +33,19 @@ Decisions and where they come from:
 ``auto``     non-interactive (``--json``, ``--no-input``, no TTY): deny
 ``timeout``  nobody answered within the (default 30s) window: deny
 ``interrupt`` Ctrl-C while the prompt was up: deny, keep the client alive
+``host_only`` a non-host caller cannot settle a host-only ask: wait, never prompt
 ===========  ===========================================================
+
+T1110: the CLI is a host-token client (``/api/info.actor_role == "host"``), so a
+host-only ask is its own to approve. The role-aware guard below still keeps a
+future patched/guest connection from drawing a dead approve prompt.
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -68,7 +73,7 @@ class Decision:
     """One answer to one permission request."""
 
     decision: str  # allow | deny
-    source: str  # yes | always | you | auto | timeout | interrupt
+    source: str  # yes | always | you | auto | timeout | interrupt | host_only
     scope: str = "once"  # once | turn | session (contract §23)
     tool: str | None = None  # the granted tool; "*" = every tool this turn
 
@@ -84,6 +89,28 @@ class Decision:
     @property
     def auto(self) -> bool:
         return self.source != "you"
+
+
+def permission_host_only(request: Mapping[str, Any], data: Mapping[str, Any] | None = None) -> bool:
+    """T1110: read ``host_only`` from the event data (top level) or the request.
+
+    The service writes the derived boolean at the top level of a runtime ask and
+    the host-only queue view also echoes it inside ``request``; either true means
+    only the machine owner may settle it.
+    """
+    if isinstance(data, Mapping) and data.get("host_only") is True:
+        return True
+    return request.get("host_only") is True
+
+
+def waits_for_host(host_only: object, actor_role: object) -> bool:
+    """A paired visitor (``member`` / ``admin``) cannot settle a host-only ask.
+
+    Same role rule as web/mobile (`isGuestConnection`): the host (or an old
+    daemon that does not report ``actor_role`` on this direct CLI connection)
+    may still approve. A guest sees a waiting line, never an allowed prompt.
+    """
+    return host_only is True and actor_role in {"member", "admin"}
 
 
 def tool_name(request: dict[str, Any]) -> str:
@@ -146,8 +173,10 @@ class PermissionBroker:
         timeout: float = DEFAULT_PROMPT_TIMEOUT,
         reader: Reader | None = None,
         notice: Callable[[str], None] | None = None,
+        actor_role: str | None = None,
     ) -> None:
         self.interactive = bool(interactive)
+        self.actor_role = actor_role
         self.allow_all = bool(allow_all)
         self.timeout = max(float(timeout), 0.0)
         self.reader = reader
@@ -155,7 +184,10 @@ class PermissionBroker:
         self.always: set[str] = set()
 
     # ------------------------------------------------------------------ api
-    async def decide(self, request: dict[str, Any]) -> Decision:
+    async def decide(self, request: dict[str, Any], *, host_only: bool = False) -> Decision:
+        if waits_for_host(host_only or permission_host_only(request), self.actor_role):
+            self.notice(t("cli.permission.hostOnly.waiting", label=request_label(request)))
+            return Decision("deny", "host_only")
         tool = tool_name(request)
         if self.allow_all:
             return Decision("allow", "yes")
@@ -236,6 +268,8 @@ def _uncancel() -> None:
 
 __all__ = [
     "ALL_TOOLS",
+    "permission_host_only",
+    "waits_for_host",
     "DEFAULT_PROMPT_TIMEOUT",
     "Decision",
     "PARAM_PREVIEW_CHARS",

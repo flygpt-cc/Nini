@@ -392,6 +392,24 @@ def test_client_kind_does_not_gain_system() -> None:
     assert set(get_args(DecidedBy)) == {"cli", "web", "mobile", "system", "policy"}
 
 
+def test_permission_requested_data_carries_host_only_default_false() -> None:
+    """T1110: `host_only` is declared on the event payload; absent means false."""
+    request = PermissionRequest(id="per_1", session="ses_1", message_id="msg_1", tool="bash")
+    plain = PermissionRequestedData(request=request)
+    assert plain.host_only is False
+    assert plain.model_dump(mode="json")["host_only"] is False
+
+    host_only = PermissionRequestedData.model_validate(
+        {"request": request.model_dump(mode="json"), "host_only": True}
+    )
+    assert host_only.host_only is True
+    assert PermissionRequestedData.model_validate_json(host_only.model_dump_json()) == host_only
+
+    # The old wire shape (no host_only key) still validates and stays host-settleable.
+    old = PermissionRequestedData.model_validate({"request": request.model_dump(mode="json")})
+    assert old.host_only is False
+
+
 def test_attachment_is_optional_rich() -> None:
     bare = Attachment(name="a.png")
     assert bare.path is None and bare.data is None
@@ -945,7 +963,12 @@ def test_export_schema_script_builds_every_model() -> None:
 
 
 def test_committed_schema_files_are_in_sync() -> None:
-    """`schema/` must be regenerated (`python scripts/export_schema.py`) after model edits."""
+    """`schema/` must be regenerated (`python packages/nini-protocol/scripts/export_schema.py`).
+
+    T1133: report **every** stale file at once (the loop used to raise on the
+    first mismatch, hiding a second stale envelope schema such as
+    `permission_requested_data.json`). Uses the same collector as `--check`.
+    """
     import sys
     from pathlib import Path
 
@@ -955,25 +978,44 @@ def test_committed_schema_files_are_in_sync() -> None:
     try:
         import export_schema
 
-        expected = {
-            f"{stem}.json": json.loads(rendered)
-            for stem, rendered in (
-                (stem, export_schema._render(schema))
-                for stem, schema in export_schema.build_schemas().items()
-            )
-        }
-        expected["index.json"] = json.loads(
-            export_schema._render(export_schema.build_index(export_schema.build_schemas()))
-        )
+        files = export_schema.render_schema_files()
+        stale = export_schema.stale_schema_files(files)
     finally:
         sys.path.remove(str(scripts_dir))
 
-    on_disk = {path.name: json.loads(path.read_text()) for path in schema_dir.glob("*.json")}
-    assert on_disk.keys() == expected.keys(), (
-        "run `python packages/nini-protocol/scripts/export_schema.py`"
+    on_disk = {path.name for path in schema_dir.glob("*.json")}
+    extra = sorted(on_disk - set(files))
+    assert not stale, (
+        f"stale schemas ({len(stale)}): {', '.join(stale)}\n"
+        "run `uv run python packages/nini-protocol/scripts/export_schema.py`"
     )
-    for name, schema in expected.items():
-        assert on_disk[name] == schema, f"stale schema: {name}"
+    assert not extra, (
+        f"unexpected schema files ({len(extra)}): {', '.join(extra)}\n"
+        "run `uv run python packages/nini-protocol/scripts/export_schema.py`"
+    )
+
+
+def test_stale_schema_collector_reports_every_stale_file(tmp_path, monkeypatch) -> None:
+    """T1133 counter-proof: two stale files are both named, never just the first."""
+    import sys
+    from pathlib import Path
+
+    scripts_dir = Path(__file__).resolve().parents[1] / "scripts"
+    sys.path.insert(0, str(scripts_dir))
+    try:
+        import export_schema
+
+        files = export_schema.render_schema_files()
+        monkeypatch.setattr(export_schema, "SCHEMA_DIR", tmp_path)
+        for name, content in files.items():
+            (tmp_path / name).write_text(content, encoding="utf-8")
+        stale_names = ["permission_request.json", "permission_requested_data.json"]
+        for name in stale_names:
+            (tmp_path / name).write_text('{"stale": true}\n', encoding="utf-8")
+        assert export_schema.stale_schema_files() == sorted(stale_names)
+        assert export_schema.main(["--check"]) == 1
+    finally:
+        sys.path.remove(str(scripts_dir))
 
 
 def test_a_failed_turns_data_survives_the_snapshot_round_trip() -> None:

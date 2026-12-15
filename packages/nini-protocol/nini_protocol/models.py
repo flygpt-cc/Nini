@@ -1072,7 +1072,21 @@ class ToolResultData(NiniModel):
 
 
 class PermissionRequestedData(NiniModel):
+    """``permission.requested`` — contract §21 / §43.5.2 (T1110).
+
+    ``host_only`` is the service's one-bit answer to "may this caller settle
+    it?": ``true`` means only the machine owner may approve; every client, and
+    above all a paired visitor, must render a waiting state rather than an
+    approve button that can only answer ``403 host_only_approval``. It carries a
+    boolean only — never the initiator's identity (that lives on
+    ``request.author``, T1109/§25). The field defaults to ``false`` so a
+    pre-T1110 daemon that omits it keeps the old behaviour (the service still
+    refuses a guest's settle with 403 — safe, just less discoverable), and a
+    host-only queue row also echoes ``host_only`` on the nested request.
+    """
+
     request: PermissionRequest
+    host_only: bool = False
 
 
 class PermissionResolvedData(NiniModel):

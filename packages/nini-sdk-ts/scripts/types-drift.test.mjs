@@ -58,26 +58,13 @@ const SCHEMA_TO_TS = new Map([
  * protocol model must not enter the repo without a decision about the SDK.
  */
 const UNMIRRORED_SCHEMA_MODELS = new Set([
+  // Non-event REST helpers that the SDK deliberately models differently
+  // (`Items[]` via generic `Items<T>`, `SessionPage` via `SessionsPage`).
   'AnswerQuestionsInput',
-  'CompactionUsageData',
-  'ConsoleCallFinishedData',
-  'ConsoleCallRequestData',
-  'ConsoleCallResponseData',
-  'ConsoleCallStartedData',
-  'ConsoleCallUsageData',
-  'ConsolePrefixData',
-  'ContextCompactSkippedData',
-  'ContextCompactedData',
   'Items[FileNode]',
   'Items[Message]',
   'Items[Session]',
-  'QuestionOption',
-  'QuestionPrompt',
-  'QuestionRequest',
-  'QuestionRequestedData',
-  'QuestionResolved',
   'SessionPage',
-  'TurnCheckpointData',
 ]);
 
 function parseSdkTypes() {
@@ -196,6 +183,53 @@ function loadSchema(file) {
   }
   return { schema, root: schema };
 }
+
+/** The EventType enum values from `models.py` (the protocol source of truth). */
+function protocolEventTypes() {
+  const modelsFile = path.join(
+    repoRoot,
+    'packages',
+    'nini-protocol',
+    'nini_protocol',
+    'models.py',
+  );
+  const source = readFileSync(modelsFile, 'utf8');
+  const block = /class EventType\(StrEnum\):([\s\S]*?)(?=\n\nclass )/.exec(source);
+  assert.ok(block, 'EventType enum not found in models.py');
+  const names = [...block[1].matchAll(/^\s+[A-Z_]+\s*=\s*"([^"]+)"/gm)].map((m) => m[1]);
+  assert.ok(names.length >= 30, `expected the full EventType catalogue, got ${names.length}`);
+  return names;
+}
+
+/** The string literals in the `EVENT_TYPES` const array of `types.ts`. */
+function sdkEventTypes() {
+  for (const stmt of parsed.sf.statements) {
+    if (!ts.isVariableStatement(stmt)) continue;
+    for (const decl of stmt.declarationList.declarations) {
+      if (!ts.isIdentifier(decl.name) || decl.name.text !== 'EVENT_TYPES') continue;
+      let init = decl.initializer;
+      while (init && (ts.isAsExpression(init) || ts.isSatisfiesExpression(init))) init = init.expression;
+      assert.ok(init && ts.isArrayLiteralExpression(init), 'EVENT_TYPES must be a literal array');
+      return init.elements.map((el) => {
+        assert.ok(ts.isStringLiteral(el), 'EVENT_TYPES entries must be string literals');
+        return el.text;
+      });
+    }
+  }
+  assert.fail('EVENT_TYPES not found in src/types.ts');
+}
+
+test('EVENT_TYPES matches the protocol EventType catalogue and EventDataMap covers it', () => {
+  const protocol = protocolEventTypes();
+  const sdk = sdkEventTypes();
+  assert.deepEqual([...sdk].sort(), [...protocol].sort(), 'EVENT_TYPES drifted from models.EventType');
+  assert.equal(new Set(sdk).size, sdk.length, 'EVENT_TYPES has duplicates');
+
+  const map = parsed.interfaces.get('EventDataMap');
+  assert.ok(map, 'EventDataMap interface is missing');
+  const missing = [...new Set(protocol)].filter((type) => !map.props.has(type));
+  assert.deepEqual(missing, [], `EventDataMap is missing event payloads: ${missing.join(', ')}`);
+});
 
 test('every schema model mirrored by an SDK interface has no missing field', () => {
   const failures = [];

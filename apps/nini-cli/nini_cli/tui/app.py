@@ -41,6 +41,7 @@ from textual.widgets import Input, Static
 
 from nini_cli import compact_ui, loop_ui
 from nini_cli.i18n import t
+from nini_cli.permissions import waits_for_host
 from nini_cli.questions import QuestionEntry, questions_capable
 from nini_cli.retention import RETENTION_DEFAULT_MONTHS
 from nini_cli.tui import palette as pal
@@ -771,6 +772,8 @@ class NiniTUIApp(App[None]):
             info = await client.info()
             if isinstance(info, dict):
                 self.store.server = dict(info)
+                role = info.get("actor_role")
+                self.store.actor_role = role if isinstance(role, str) and role else None
                 caps = info.get("capabilities")
                 if isinstance(caps, list):
                     self.capabilities = [str(item) for item in caps if isinstance(item, str)]
@@ -1743,14 +1746,20 @@ class NiniTUIApp(App[None]):
                 if had_focus:
                     self.prompt.focus()
             return
-        if bar.entry is None or bar.entry.id != pending.id:
-            bar.show(pending)
+        waiting = waits_for_host(pending.host_only, self.store.actor_role)
+        if bar.entry is None or bar.entry.id != pending.id or bar.waiting_host != waiting:
+            bar.show(pending, waiting_host=waiting)
         if not bar.has_focus and len(self.screen_stack) == 1:
             bar.focus()
 
     def _sync_permissions(self) -> None:
         pending = self.store.pending_permission()
-        if pending is not None and (pending.session, pending.tool) in self._session_allow:
+        waiting = pending is not None and waits_for_host(pending.host_only, self.store.actor_role)
+        if (
+            pending is not None
+            and not waiting
+            and (pending.session, pending.tool) in self._session_allow
+        ):
             self.run_worker(self._resolve_permission(pending, "allow"), name="permission")
         self._refresh_approval()
 

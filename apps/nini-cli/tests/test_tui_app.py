@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 
 import pytest
+from nini_cli.i18n import t
 from nini_cli.tui.widgets import (
     CommandPaletteScreen,
     FilesScreen,
@@ -165,6 +166,40 @@ async def test_permission_y_allows() -> None:
         assert fake.resolved == [("perm_1", "allow")]
         assert app.approval.display is False
         assert app.prompt.has_focus
+
+
+async def test_permission_host_only_waits_for_host_on_a_guest_connection() -> None:
+    """T1110: a paired visitor sees a waiting line, never actionable y/n keys."""
+    fake = fake_client()
+    original_info = fake.info
+
+    async def member_info():
+        info = await original_info()
+        info["actor_role"] = "member"
+        return info
+
+    fake.info = member_info  # type: ignore[method-assign]
+    request = {
+        "id": "perm_host",
+        "session": "ses_1",
+        "tool": "write",
+        "title": "Write src/main.py",
+        "payload": {"path": "src/main.py"},
+        "created_at": "2026-12-15T10:00:00.000Z",
+        "message_id": None,
+    }
+    async with tui(fake) as (app, pilot):
+        fake.push(fake.make("permission.requested", {"host_only": True, "request": request}))
+        await settle(pilot)
+        assert app.approval.display is True
+        assert app.approval.waiting_host is True
+        assert t("tui.approval.hostOnly.waiting") in app.approval.plain_text
+        assert t("tui.approval.hint") not in app.approval.plain_text
+
+        await pilot.press("y")
+        await settle(pilot)
+        assert fake.resolved == []
+        assert app.approval.display is True
 
 
 async def test_permission_n_denies() -> None:

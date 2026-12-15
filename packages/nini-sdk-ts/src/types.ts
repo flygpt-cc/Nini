@@ -39,12 +39,22 @@ export const EVENT_TYPES = [
   'tool.result',
   'permission.requested',
   'permission.resolved',
+  'question.requested',
+  'question.resolved',
   'pty.data',
   'pty.exit',
   'file.changed',
-  'error',
   'turn.started',
+  'turn.checkpoint',
   'turn.finished',
+  'console.call.started',
+  'console.call.finished',
+  'context.compacted',
+  'context.compact_skipped',
+  'skill.index.loaded',
+  'skill.body.loaded',
+  'skill.denied',
+  'error',
   'resync.required',
 ] as const;
 
@@ -52,7 +62,7 @@ export type EventType = (typeof EVENT_TYPES)[number];
 
 const EVENT_TYPE_SET: ReadonlySet<string> = new Set<string>(EVENT_TYPES);
 
-/** True when `type` is one of the 22 types this protocol version knows. */
+/** True when `type` is one of the 32 types this protocol version knows. */
 export function isKnownEventType(type: string): type is EventType {
   return EVENT_TYPE_SET.has(type);
 }
@@ -89,6 +99,11 @@ export type TurnReason =
   | 'max_iterations'
   | 'empty'
   | 'checkpoint_exhausted';
+
+/** `question.resolved.by` (contract §40): a client or `system`. */
+export type QuestionBy = ClientKind | 'system';
+/** Why a decision card closed without an answer (contract §40). */
+export type QuestionReason = 'timeout' | 'no_channel' | 'aborted' | 'restart' | 'loop';
 
 export interface TurnStartedData {
   message_id: string;
@@ -504,6 +519,8 @@ export interface FileNode {
   type: FileNodeType;
   size?: number | null;
   children?: FileNode[] | null;
+  /** T911: why `stat()` failed (`"unreadable"`); absent on a readable entry. */
+  error?: string | null;
   [key: string]: unknown;
 }
 
@@ -650,6 +667,13 @@ export interface ToolResultData {
 
 export interface PermissionRequestedData {
   request: PermissionRequest;
+  /**
+   * T1110 / contract §43.5.2: service-derived boolean — `true` means only the
+   * machine owner may settle the ask (a guest must render a waiting state,
+   * never an approve button). Omitted by old daemons -> treated as `false`.
+   */
+  host_only?: boolean;
+  [key: string]: unknown;
 }
 
 export interface PermissionResolvedData {
@@ -663,6 +687,178 @@ export interface PermissionResolvedData {
   scope?: PermissionScope | null;
   /** Contract §23: tool the granted scope applies to (`"*"` = every tool). */
   tool?: string | null;
+}
+
+/* -------------------------------------------------- question / checkpoint */
+
+export interface QuestionOption {
+  label: string;
+  description: string;
+  [key: string]: unknown;
+}
+
+export interface QuestionPrompt {
+  question: string;
+  header: string;
+  options: QuestionOption[];
+  multiple?: boolean;
+  [key: string]: unknown;
+}
+
+export interface QuestionRequest {
+  id: string;
+  session: string;
+  questions: QuestionPrompt[];
+  tool_call_id?: string | null;
+  created_at?: Timestamp;
+  expires_at?: Timestamp | null;
+  [key: string]: unknown;
+}
+
+export interface QuestionRequestedData {
+  request: QuestionRequest;
+  [key: string]: unknown;
+}
+
+export interface QuestionResolved {
+  request_id: string;
+  by: QuestionBy;
+  answers?: string[][];
+  tool_call_id?: string | null;
+  reason?: QuestionReason | null;
+  [key: string]: unknown;
+}
+
+/** Contract §34: the tool-round budget was reached; the turn continues. */
+export interface TurnCheckpointData {
+  message_id: string;
+  step?: number;
+  attempt?: number;
+  max_auto_continues?: number;
+  auto?: boolean;
+  tokens_used?: number | null;
+  elapsed_ms?: number | null;
+  [key: string]: unknown;
+}
+
+/* ------------------------------------------------------- console.call.* */
+
+export interface ConsoleCallRequestData {
+  messages?: number;
+  chars?: number;
+  tools?: number;
+  roles?: Record<string, number>;
+  [key: string]: unknown;
+}
+
+export interface ConsolePrefixData {
+  system_hash?: string;
+  tools_hash?: string;
+  common_prefix?: number | null;
+  diverged_at?: number | null;
+  reason?: string;
+  [key: string]: unknown;
+}
+
+export interface ConsoleCallUsageData {
+  input?: number;
+  output?: number;
+  cached?: number;
+  reasoning?: number;
+  [key: string]: unknown;
+}
+
+export interface ConsoleCallResponseData {
+  text_chars?: number;
+  tool_calls?: number;
+  preview?: string;
+  [key: string]: unknown;
+}
+
+export interface ConsoleCallStartedData {
+  call_id: string;
+  session?: string | null;
+  turn?: string | null;
+  model?: string | null;
+  request?: ConsoleCallRequestData;
+  prefix?: ConsolePrefixData;
+  started_at?: Timestamp;
+  [key: string]: unknown;
+}
+
+export interface ConsoleCallFinishedData {
+  call_id: string;
+  usage?: ConsoleCallUsageData;
+  cache_hit_rate?: number | null;
+  duration_ms?: number;
+  response?: ConsoleCallResponseData;
+  error?: string | null;
+  prefix?: ConsolePrefixData | null;
+  [key: string]: unknown;
+}
+
+/* -------------------------------------------------------- context.compact */
+
+export interface CompactionUsageData {
+  input?: number;
+  output?: number;
+  cached?: number;
+  reasoning?: number;
+  [key: string]: unknown;
+}
+
+export interface ContextCompactedData {
+  session?: string | null;
+  floor: string;
+  count?: number;
+  summary_chars?: number;
+  dropped_messages?: number;
+  kept_messages?: number;
+  before_chars?: number;
+  after_chars?: number;
+  usage?: CompactionUsageData;
+  kept_units?: number;
+  dropped_units?: number;
+  mode?: string;
+  [key: string]: unknown;
+}
+
+export interface ContextCompactSkippedData {
+  session?: string | null;
+  reason?: 'too_small' | 'disabled' | 'already_running' | 'failed';
+  detail?: string | null;
+  mode?: string;
+  [key: string]: unknown;
+}
+
+/* ------------------------------------------------ skill.* (§53 events) */
+
+export interface SkillIndexLoadedData {
+  names?: string[];
+  sources?: string[];
+  count?: number;
+  tokens_est?: number;
+  max_tokens?: number;
+  trimmed?: string[];
+  [key: string]: unknown;
+}
+
+export interface SkillBodyLoadedData {
+  name: string;
+  source: string;
+  permission?: string;
+  bytes?: number;
+  tokens_est?: number;
+  truncated?: boolean;
+  [key: string]: unknown;
+}
+
+export interface SkillDeniedData {
+  name: string;
+  reason: string;
+  source?: string | null;
+  permission?: string | null;
+  [key: string]: unknown;
 }
 
 export interface PtyDataData {
@@ -708,12 +904,22 @@ export interface EventDataMap {
   'tool.result': ToolResultData;
   'permission.requested': PermissionRequestedData;
   'permission.resolved': PermissionResolvedData;
+  'question.requested': QuestionRequestedData;
+  'question.resolved': QuestionResolved;
   'pty.data': PtyDataData;
   'pty.exit': PtyExitData;
   'file.changed': FileChangedData;
-  error: ErrorData;
   'turn.started': TurnStartedData;
+  'turn.checkpoint': TurnCheckpointData;
   'turn.finished': TurnFinishedData;
+  'console.call.started': ConsoleCallStartedData;
+  'console.call.finished': ConsoleCallFinishedData;
+  'context.compacted': ContextCompactedData;
+  'context.compact_skipped': ContextCompactSkippedData;
+  'skill.index.loaded': SkillIndexLoadedData;
+  'skill.body.loaded': SkillBodyLoadedData;
+  'skill.denied': SkillDeniedData;
+  error: ErrorData;
   'resync.required': ResyncRequiredData;
 }
 
