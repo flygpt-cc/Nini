@@ -123,7 +123,10 @@ const overflowExpr = (extraAllow = []) => `(() => {
   // 证明不成立（或根本没有这个证明）就照旧报出来（带 unproven / why）。
   // 所以「把真 bug 容器塞进白名单」不会变绿，只会换来一条 why。
   const ALLOW = ${JSON.stringify(
-    [...ALLOWED_HORIZONTAL_SCROLLERS, ...extraAllow].map(({ selector, proof }) => ({ selector, proof })),
+    [...ALLOWED_HORIZONTAL_SCROLLERS, ...extraAllow].map(({ selector, proof }) => ({
+      selector,
+      proof,
+    })),
   )};
   const label = (el) => {
     const cls = typeof el.className === 'string' ? el.className.trim().split(/\\s+/).filter(Boolean).join('.') : '';
@@ -1061,9 +1064,14 @@ async function whitelistSelfTest({ runner, cdp, base }) {
   const broken = await page.evaluate(overflowExpr());
   const brokenPage = (broken.scrollers ?? []).filter((row) => row.sel.includes('settings-page'));
   log(
-    `· 旧 CSS 实测：${brokenPage
-      .map((row) => `${row.sel} scroll=${row.scroll} client=${row.client} over=${row.scroll - row.client}`)
-      .join('; ') || '(没抓到)'}`,
+    `· 旧 CSS 实测：${
+      brokenPage
+        .map(
+          (row) =>
+            `${row.sel} scroll=${row.scroll} client=${row.client} over=${row.scroll - row.client}`,
+        )
+        .join('; ') || '(没抓到)'
+    }`,
   );
   runner.check(
     '白名单自检：旧 CSS 必抓到（.settings-page 横向滚，overflow 数字进报告）',
@@ -1075,9 +1083,7 @@ async function whitelistSelfTest({ runner, cdp, base }) {
   const noProof = await page.evaluate(
     overflowExpr([{ selector: '.settings-page', proof: 'settings-page-is-fine' }]),
   );
-  log(
-    `· 反证①（无证明）：${JSON.stringify(noProof.scrollers?.[0] ?? null)}`,
-  );
+  log(`· 反证①（无证明）：${JSON.stringify(noProof.scrollers?.[0] ?? null)}`);
   runner.check(
     '反证①：白名单里塞 .settings-page（无证明）仍然红（unknown-proof）',
     !probeOk(noProof) &&
@@ -1108,7 +1114,8 @@ async function whitelistSelfTest({ runner, cdp, base }) {
   );
   runner.check(
     '反证③：白名单 selector 打错 → 溢出照旧被报（不是按名字放行）',
-    !probeOk(typo) && typo.scrollers.some((row) => row.sel.includes('settings-page') && !row.unproven),
+    !probeOk(typo) &&
+      typo.scrollers.some((row) => row.sel.includes('settings-page') && !row.unproven),
     JSON.stringify(typo.scrollers),
   );
 

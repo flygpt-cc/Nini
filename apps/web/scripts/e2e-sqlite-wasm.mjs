@@ -316,7 +316,10 @@ async function main() {
     // --- A. no COOP/COEP: the relaxed gate (T653) -----------------------------
     state.isolated = false;
     page = await openPage(cdp, 'about:blank');
-    const unisolated = await runPage(page, `${base}/?phase=write&database=nini-client-smoke-unisolated`);
+    const unisolated = await runPage(
+      page,
+      `${base}/?phase=write&database=nini-client-smoke-unisolated`,
+    );
     checkEnvironment(runner, unisolated, { isolated: false });
     checkRelaxedGate(runner, unisolated);
     const bodyText = await page.evaluate(`document.body.innerText.trim().length`);

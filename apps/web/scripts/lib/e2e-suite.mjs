@@ -534,7 +534,8 @@ for (const name of selected) {
     for (const { label, allowance, blocked } of skipLines) {
       let tag;
       if (!allowance) tag = 'NOT in SKIP_ALLOW → FAIL (T1150)';
-      else if (allowance.stale) tag = `allowlist entry STALE (review passed ${allowance.entry.review}) → FAIL`;
+      else if (allowance.stale)
+        tag = `allowlist entry STALE (review passed ${allowance.entry.review}) → FAIL`;
       else tag = `allowlisted until ${allowance.entry.review}`;
       process.stdout.write(`      ${blocked ? '✖' : '✓'} ${label}   [${tag}]\n`);
     }

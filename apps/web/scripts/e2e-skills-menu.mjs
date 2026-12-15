@@ -90,8 +90,18 @@ const FILES = [
 
 /** The registry behind `/api/skills` — both sources, one description-less row. */
 const SKILLS = [
-  { name: 'code-review', description: 'Review a diff before merging', source: 'nini', triggers: [] },
-  { name: 'release-notes', description: 'Turn a git log into release notes', source: 'nini', triggers: ['changelog'] },
+  {
+    name: 'code-review',
+    description: 'Review a diff before merging',
+    source: 'nini',
+    triggers: [],
+  },
+  {
+    name: 'release-notes',
+    description: 'Turn a git log into release notes',
+    source: 'nini',
+    triggers: ['changelog'],
+  },
   { name: 'deploy', description: 'Ship a service to k8s', source: 'opencode', triggers: [] },
   { name: 'silent-skill', description: '', source: 'opencode', triggers: [] },
 ];
@@ -344,11 +354,7 @@ async function main() {
     await must('进入控制台', `!!document.querySelector('.composer textarea')`, 30000);
     await must('会话列表已加载', `!!document.querySelector('.session-item')`, 15000);
     await page.evaluate(clickExpression('.session-item'));
-    await must(
-      '输入框可用',
-      `!document.querySelector('[data-composer-input]').disabled`,
-      10000,
-    );
+    await must('输入框可用', `!document.querySelector('[data-composer-input]').disabled`, 10000);
   };
 
   /** Close the files/terminal panel: screenshots show the composer only. */
@@ -437,7 +443,11 @@ async function main() {
 
     // ---- 3. a description-less skill shows the placeholder ------------------
     await page.evaluate(typeExpression('[data-composer-input]', '@skill:silent'));
-    await must('@skill: 过滤到无描述项', `!!document.querySelector('.composer-menu-item[data-group="skills"]')`, 5000);
+    await must(
+      '@skill: 过滤到无描述项',
+      `!!document.querySelector('.composer-menu-item[data-group="skills"]')`,
+      5000,
+    );
     const silent = await page.evaluate(skillRows);
     runner.check(
       '描述缺失显示占位',
@@ -447,14 +457,22 @@ async function main() {
 
     // ---- 4. Enter inserts `@skill:name ` (trailing space, panel closed) ----
     await page.evaluate(typeExpression('[data-composer-input]', '@skill:deploy'));
-    await must('deploy 单行', `document.querySelectorAll('.composer-menu-item[data-group="skills"]').length === 1`, 5000);
+    await must(
+      'deploy 单行',
+      `document.querySelectorAll('.composer-menu-item[data-group="skills"]').length === 1`,
+      5000,
+    );
     await page.evaluate(pressExpression('Enter', `{ shiftKey: false }`));
     await sleep(250);
     const draft = await page.evaluate(`document.querySelector('[data-composer-input]').value`);
     const caret = await page.evaluate(
       `document.querySelector('[data-composer-input]').selectionStart`,
     );
-    runner.check('Enter 插入 @skill:name 空格结尾', draft === '@skill:deploy ', `draft=${JSON.stringify(draft)}`);
+    runner.check(
+      'Enter 插入 @skill:name 空格结尾',
+      draft === '@skill:deploy ',
+      `draft=${JSON.stringify(draft)}`,
+    );
     runner.check('光标在末尾', caret === draft.length, `caret=${caret} len=${draft.length}`);
     const closedAfterPick = await page.evaluate(`!document.querySelector('.composer-menu')`);
     runner.check('选择后菜单关闭', closedAfterPick);
@@ -466,11 +484,19 @@ async function main() {
 
     // ---- 5. Tab completes a skill too -------------------------------------
     await page.evaluate(typeExpression('[data-composer-input]', '@skill:code'));
-    await must('code 单行', `document.querySelectorAll('.composer-menu-item[data-group="skills"]').length === 1`, 5000);
+    await must(
+      'code 单行',
+      `document.querySelectorAll('.composer-menu-item[data-group="skills"]').length === 1`,
+      5000,
+    );
     await page.evaluate(pressExpression('Tab'));
     await sleep(250);
     const tabbed = await page.evaluate(`document.querySelector('[data-composer-input]').value`);
-    runner.check('Tab 补全 @skill:', tabbed === '@skill:code-review ', `draft=${JSON.stringify(tabbed)}`);
+    runner.check(
+      'Tab 补全 @skill:',
+      tabbed === '@skill:code-review ',
+      `draft=${JSON.stringify(tabbed)}`,
+    );
 
     // ---- 6. send keeps the reference in the prompt text --------------------
     await page.evaluate(typeExpression('[data-composer-input]', '@skill:deploy summarise this'));
@@ -495,7 +521,11 @@ async function main() {
     await closePanel();
     const searchesBefore = fake.fileSearches().length;
     await page.evaluate(typeExpression('[data-composer-input]', '@sk'));
-    await must('@sk 出现 Skills 组', `!!document.querySelector('.composer-menu-group[data-group="skills"]')`, 5000);
+    await must(
+      '@sk 出现 Skills 组',
+      `!!document.querySelector('.composer-menu-group[data-group="skills"]')`,
+      5000,
+    );
     const onlySkills = await page.evaluate(
       `!document.querySelector('.composer-menu-group[data-group="files"]') && !document.querySelector('.composer-menu-item[data-group="files"]')`,
     );
@@ -538,13 +568,19 @@ async function main() {
     // hand-built version could not tell a product bug from an impossible event
     // sequence. The input is focused first, exactly like a user's caret.
     await page.evaluate(typeExpression('[data-composer-input]', ''));
-    await page.evaluate(`(() => { document.querySelector('[data-composer-input]').focus(); return true; })()`);
+    await page.evaluate(
+      `(() => { document.querySelector('[data-composer-input]').focus(); return true; })()`,
+    );
     await page.send('Input.imeSetComposition', { text: '@', selectionStart: 1, selectionEnd: 1 });
     await sleep(250);
     const duringCompose = await page.evaluate(`!document.querySelector('.composer-menu')`);
     runner.check('组字期间不弹菜单', duringCompose);
     await page.send('Input.insertText', { text: '@' });
-    await must('组字结束后重新判定', `!!document.querySelector('.composer-menu[data-kind="at"]')`, 5000);
+    await must(
+      '组字结束后重新判定',
+      `!!document.querySelector('.composer-menu[data-kind="at"]')`,
+      5000,
+    );
 
     // ---- 10. empty registry state -----------------------------------------
     fake.emptySkills = true;

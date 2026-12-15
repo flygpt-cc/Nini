@@ -283,7 +283,7 @@ function overlap(a, b) {
   const w = Math.min(a.right, b.right) - Math.max(a.x, b.x);
   const h = Math.min(a.bottom, b.bottom) - Math.max(a.y, b.y);
   if (w <= 0 || h <= 0) return 0;
-  return Math.round(w * 100) / 100 * Math.round(h * 100) / 100;
+  return ((Math.round(w * 100) / 100) * Math.round(h * 100)) / 100;
 }
 
 function inside(inner, outer) {
@@ -358,7 +358,9 @@ function checkTargets(runner, label, m, layout = { plus: 'glyph' }) {
   }
   runner.check(
     `${label}「↵」圆视觉仍是 32×32（由 ::after 画出的圆是 32，不是 44）`,
-    Boolean(m.send.ring) && m.send.ring.w === `${SEND_VISUAL}px` && m.send.ring.h === `${SEND_VISUAL}px`,
+    Boolean(m.send.ring) &&
+      m.send.ring.w === `${SEND_VISUAL}px` &&
+      m.send.ring.h === `${SEND_VISUAL}px`,
     JSON.stringify(m.send.ring),
   );
 
@@ -732,16 +734,16 @@ const main = async () => {
           x: Math.max(0, m.composer.x - 8),
           y: Math.max(0, m.composer.y - 8),
           width: Math.min(viewport.width, m.composer.w + 16),
-          height: Math.min(
-            viewport.height - Math.max(0, m.composer.y - 8),
-            m.composer.h + 16,
-          ),
+          height: Math.min(viewport.height - Math.max(0, m.composer.y - 8), m.composer.h + 16),
         });
 
         // 运行态（`■`）在宽屏也是同一套：44 盒 / 32 圆，且不与 `＋` 相交。
         await page.evaluate(setterExpression('.composer textarea', '触控目标：运行态'));
         await page.evaluate(clickExpression('[data-composer-send]'));
-        const running = await page.waitFor(`!!document.querySelector('[data-composer-stop]')`, 15000);
+        const running = await page.waitFor(
+          `!!document.querySelector('[data-composer-stop]')`,
+          15000,
+        );
         if (running) {
           await sleep(250);
           const run = await page.evaluate(MEASURE);

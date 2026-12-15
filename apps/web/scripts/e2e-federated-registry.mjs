@@ -176,7 +176,10 @@ function makeStub({ user, rows, noUserAt = null }) {
       });
       return true;
     }
-    if (req.method === 'GET' && (pathname === '/api/search/recent' || pathname === '/api/search/recent/')) {
+    if (
+      req.method === 'GET' &&
+      (pathname === '/api/search/recent' || pathname === '/api/search/recent/')
+    ) {
       json(res, 200, pageFor(rows ?? [], url));
       return true;
     }
@@ -345,7 +348,12 @@ function fingerprintDiff(left, right, at = 'body') {
   for (let index = 0; index < length; index += 1) {
     const a = left.children[index];
     const b = right.children[index];
-    if (!a || !b) return { at: `${at}>${left.tag}[${index}]`, left: a ? a.tag : 'missing', right: b ? b.tag : 'missing' };
+    if (!a || !b)
+      return {
+        at: `${at}>${left.tag}[${index}]`,
+        left: a ? a.tag : 'missing',
+        right: b ? b.tag : 'missing',
+      };
     const found = fingerprintDiff(a, b, `${at}>${left.tag}[${index}]`);
     if (found) return found;
   }
@@ -410,16 +418,22 @@ try {
   // ---- A / B：两个跨源 stub（R2-8） ------------------------------------
   const portA = await freePort();
   const stubA = makeStub({ user: USER_A, rows: rowsFor('a') });
-  servers.push(await startStaticServer({ port: portA, distDir: DIST, handleRequest: stubA.handle }));
+  servers.push(
+    await startStaticServer({ port: portA, distDir: DIST, handleRequest: stubA.handle }),
+  );
 
   const portB = await freePort();
   const stubB = makeStub({ user: USER_B, rows: rowsFor('b') });
-  servers.push(await startStaticServer({ port: portB, distDir: DIST, handleRequest: stubB.handle }));
+  servers.push(
+    await startStaticServer({ port: portB, distDir: DIST, handleRequest: stubB.handle }),
+  );
 
   // ---- G：门禁专用（同一个 user_id 的另一台 + 没有 user_id 的老机） ----
   const portG = await freePort();
   const stubG = makeStub({ user: USER_A, rows: [], noUserAt: '/legacy' });
-  servers.push(await startStaticServer({ port: portG, distDir: DIST, handleRequest: stubG.handle }));
+  servers.push(
+    await startStaticServer({ port: portG, distDir: DIST, handleRequest: stubG.handle }),
+  );
 
   log(`· 端口：console=${portC} stubA=${portA} stubB=${portB} gates=${portG}`);
 
@@ -463,7 +477,11 @@ try {
   stubG.hits.length = 0;
   await page.send('Page.navigate', { url: `${base}/?lang=zh` });
   await page.waitFor(`document.readyState === 'complete'`, 20000);
-  await must('G-ZERO 冷启动：控制台挂载', `!!document.querySelector('[data-testid="session-search"]')`, 25000);
+  await must(
+    'G-ZERO 冷启动：控制台挂载',
+    `!!document.querySelector('[data-testid="session-search"]')`,
+    25000,
+  );
 
   const settledCold = await page.evaluate(SETTLED);
   runner.check('G-ZERO 冷启动在取指纹前已稳定（无骨架/加载中）', settledCold === true);
@@ -474,10 +492,16 @@ try {
   const infoCold = current.infoCount;
   const crossOriginCold = stubA.hits.length + stubB.hits.length + stubG.hits.length;
   const seamCold = await evaluate(`typeof window.__niniHosts`);
-  const crossOriginDuringCold = current.requests.filter((line) => line.includes('/api/search')).length;
+  const crossOriginDuringCold = current.requests.filter((line) =>
+    line.includes('/api/search'),
+  ).length;
   log(`· 冷启动：/api/info=${infoCold} 跨源=${crossOriginCold} keys=${JSON.stringify(keysCold)}`);
 
-  runner.check('G-ZERO #1 无 federated-* 节点', countsCold.federated === 0, JSON.stringify(countsCold));
+  runner.check(
+    'G-ZERO #1 无 federated-* 节点',
+    countsCold.federated === 0,
+    JSON.stringify(countsCold),
+  );
   runner.check('G-ZERO #2 无 host-* 节点', countsCold.host === 0, JSON.stringify(countsCold));
   runner.check('G-ZERO #1b 既有搜索框仍在（单台路径没被拆）', countsCold.sessionSearch === true);
   runner.check(
@@ -519,7 +543,11 @@ try {
   stubG.hits.length = 0;
   await page.send('Page.reload');
   await page.waitFor(`document.readyState === 'complete'`, 20000);
-  await must('G-ZERO 热启动：控制台挂载', `!!document.querySelector('[data-testid="session-search"]')`, 25000);
+  await must(
+    'G-ZERO 热启动：控制台挂载',
+    `!!document.querySelector('[data-testid="session-search"]')`,
+    25000,
+  );
 
   const settledWarm = await page.evaluate(SETTLED);
   runner.check('G-ZERO 热启动在取指纹前已稳定（无骨架/加载中）', settledWarm === true);
@@ -539,7 +567,9 @@ try {
     const onlyWarm = skeletonWarm.filter((line) => !skeletonCold.includes(line));
     log(`· 结构差异（多重集）：onlyCold=${JSON.stringify(onlyCold.slice(0, 5))}`);
     log(`· 结构差异（多重集）：onlyWarm=${JSON.stringify(onlyWarm.slice(0, 5))}`);
-    log(`· 结构差异（树的第一个不同点）：${JSON.stringify(fingerprintDiff(fingerprintCold, fingerprintWarm))}`);
+    log(
+      `· 结构差异（树的第一个不同点）：${JSON.stringify(fingerprintDiff(fingerprintCold, fingerprintWarm))}`,
+    );
   }
   runner.check(
     'G-ZERO #3 同构建差分：结构骨架的多重集相等（排除文本节点与兄弟顺序）',
@@ -567,7 +597,12 @@ try {
       !keysWarm.local.includes('nini.web.hostSecrets') &&
       !keysWarm.session.includes('nini.web.hostSecrets') &&
       JSON.stringify(keysWarm.session) === JSON.stringify(keysCold.session),
-    JSON.stringify({ hostsBytes, local: keysWarm.local, session: keysWarm.session, coldSession: keysCold.session }),
+    JSON.stringify({
+      hostsBytes,
+      local: keysWarm.local,
+      session: keysWarm.session,
+      coldSession: keysCold.session,
+    }),
   );
   runner.check(
     'G-ZERO #6 热启动按 #4(b) 断：请求量仍是 1 次 /api/info、0 跨源',
@@ -596,11 +631,23 @@ try {
     JSON.stringify(e2eHostsResources),
   );
 
-  const addA = await evaluate(`window.__niniHosts.add({ config: { mode: 'direct', baseUrl: 'http://127.0.0.1:${portA}', token: 'stub-secret-a' }, label: 'stub-a' })`);
-  const addB = await evaluate(`window.__niniHosts.add({ config: { mode: 'direct', baseUrl: 'http://127.0.0.1:${portB}', token: 'stub-secret-b' }, label: 'stub-b' })`);
-  log(`· addHost(A)=${JSON.stringify({ ok: addA?.ok, code: addA?.code, hostId: addA?.entry?.hostId })}`);
-  log(`· addHost(B)=${JSON.stringify({ ok: addB?.ok, code: addB?.code, hostId: addB?.entry?.hostId })}`);
-  runner.check('R2-8 stub A 走真 G-ADD 探测入册（同源之前先跨源预检）', addA?.ok === true, JSON.stringify(addA));
+  const addA = await evaluate(
+    `window.__niniHosts.add({ config: { mode: 'direct', baseUrl: 'http://127.0.0.1:${portA}', token: 'stub-secret-a' }, label: 'stub-a' })`,
+  );
+  const addB = await evaluate(
+    `window.__niniHosts.add({ config: { mode: 'direct', baseUrl: 'http://127.0.0.1:${portB}', token: 'stub-secret-b' }, label: 'stub-b' })`,
+  );
+  log(
+    `· addHost(A)=${JSON.stringify({ ok: addA?.ok, code: addA?.code, hostId: addA?.entry?.hostId })}`,
+  );
+  log(
+    `· addHost(B)=${JSON.stringify({ ok: addB?.ok, code: addB?.code, hostId: addB?.entry?.hostId })}`,
+  );
+  runner.check(
+    'R2-8 stub A 走真 G-ADD 探测入册（同源之前先跨源预检）',
+    addA?.ok === true,
+    JSON.stringify(addA),
+  );
   runner.check('R2-8 stub B 走真 G-ADD 探测入册', addB?.ok === true, JSON.stringify(addB));
   runner.check(
     'R2-8 两个 hostId 等于 R2-1 冻结向量（不是「端口不同所以必然不同」的推理）',
@@ -634,7 +681,9 @@ try {
     `document.querySelectorAll('[data-testid="host-row"]').length === 2`,
     20000,
   );
-  const settingsRows = await evaluate(`Array.from(document.querySelectorAll('[data-testid="host-row"]')).map((el) => el.getAttribute('data-host') + ':' + el.textContent)`);
+  const settingsRows = await evaluate(
+    `Array.from(document.querySelectorAll('[data-testid="host-row"]')).map((el) => el.getAttribute('data-host') + ':' + el.textContent)`,
+  );
   log(`· 设置页主机行：${JSON.stringify(settingsRows)}`);
   runner.check(
     '设置页两条行按 hostId 区分，且文案不出现明文 token',
@@ -656,12 +705,22 @@ try {
   // /search：两台都 ok、共享消息 hostCount=2、cursor 续第二页
   await page.send('Page.navigate', { url: `${base}/search?mock=1&lang=zh` });
   await page.waitFor(`document.readyState === 'complete'`, 20000);
-  await must('R2-8 /search 打开且提交可用', `!!document.querySelector('[data-testid="federated-search-page"]') && !document.querySelector('[data-testid="federated-search-submit"]').disabled`, 20000);
+  await must(
+    'R2-8 /search 打开且提交可用',
+    `!!document.querySelector('[data-testid="federated-search-page"]') && !document.querySelector('[data-testid="federated-search-submit"]').disabled`,
+    20000,
+  );
   await evaluate(setterExpression('[data-testid="federated-search-input"]', 'deploy'));
   await evaluate(clickExpression('[data-testid="federated-search-submit"]'));
-  await must('R2-8 合并结果出现', `document.querySelectorAll('[data-testid="federated-item"]').length > 0`, 20000);
+  await must(
+    'R2-8 合并结果出现',
+    `document.querySelectorAll('[data-testid="federated-item"]').length > 0`,
+    20000,
+  );
 
-  const statuses = await evaluate(`Array.from(document.querySelectorAll('[data-testid="federated-status-item"]')).map((el) => ({ host: el.getAttribute('data-host'), status: el.getAttribute('data-status'), label: el.textContent }))`);
+  const statuses = await evaluate(
+    `Array.from(document.querySelectorAll('[data-testid="federated-status-item"]')).map((el) => ({ host: el.getAttribute('data-host'), status: el.getAttribute('data-status'), label: el.textContent }))`,
+  );
   log(`· 状态条：${JSON.stringify(statuses)}`);
   runner.check(
     'R2-8 两台 stub 都是 status: ok',
@@ -693,7 +752,11 @@ try {
     for (let i = 1; i < stamps.length; i += 1) if (stamps[i - 1] < stamps[i]) ok = false;
     return { ok, count: stamps.length, first: stamps[0], last: stamps[stamps.length - 1] };
   })()`);
-  runner.check('R2-8 合并顺序按时间倒序（不回头）', order.ok && order.count > 1, JSON.stringify(order));
+  runner.check(
+    'R2-8 合并顺序按时间倒序（不回头）',
+    order.ok && order.count > 1,
+    JSON.stringify(order),
+  );
   await screenshot(page, 't688-registry-search-2hosts.png');
 
   await evaluate(clickExpression('[data-testid="federated-more"]'));
@@ -701,7 +764,11 @@ try {
     `(() => { const rows = document.querySelectorAll('[data-testid="federated-item"]').length; return rows > ${order.count} ? rows : 0; })()`,
     20000,
   );
-  runner.check('R2-8 cursor 能续出第二页（行数增加）', typeof paged === 'number' && paged > order.count, String(paged));
+  runner.check(
+    'R2-8 cursor 能续出第二页（行数增加）',
+    typeof paged === 'number' && paged > order.count,
+    String(paged),
+  );
 
   /* ================= G-ADD 门禁（#3 / #4b） ================= */
 
@@ -713,15 +780,21 @@ try {
   const beforeGates = await evaluate(`localStorage.getItem('nini.web.hosts')`);
   const storageKeysBefore = await evaluate(`Object.keys(localStorage).sort()`);
 
-  const noUser = await evaluate(`window.__niniHosts.add({ config: { mode: 'direct', baseUrl: 'http://127.0.0.1:${portG}/legacy', token: 'x' } })`);
+  const noUser = await evaluate(
+    `window.__niniHosts.add({ config: { mode: 'direct', baseUrl: 'http://127.0.0.1:${portG}/legacy', token: 'x' } })`,
+  );
   log(`· addHost(老 daemon)=${JSON.stringify(noUser)}`);
   runner.check(
     'G-ADD #3 缺 user_id ⇒ 拒绝入册，文案写明版本过旧',
-    noUser?.ok === false && noUser?.code === 'missing_user_id' && /版本过旧|too old/.test(noUser?.message ?? ''),
+    noUser?.ok === false &&
+      noUser?.code === 'missing_user_id' &&
+      /版本过旧|too old/.test(noUser?.message ?? ''),
     JSON.stringify(noUser),
   );
 
-  const differentTarget = await evaluate(`window.__niniHosts.add({ config: { mode: 'direct', baseUrl: 'http://127.0.0.1:${portG}', token: 'x' } })`);
+  const differentTarget = await evaluate(
+    `window.__niniHosts.add({ config: { mode: 'direct', baseUrl: 'http://127.0.0.1:${portG}', token: 'x' } })`,
+  );
   log(`· addHost(同 userId 不同端口)=${JSON.stringify(differentTarget)}`);
   runner.check(
     'G-ADD #4b 同 hostId 同 userId 不同 target ⇒ 不静默覆盖（要确认）',
@@ -734,7 +807,8 @@ try {
   runner.check(
     'G-ADD 门禁失败不写任何键（条目字节逐字节不变）',
     afterGates === beforeGates &&
-      JSON.stringify(await evaluate(`Object.keys(localStorage).sort()`)) === JSON.stringify(storageKeysBefore),
+      JSON.stringify(await evaluate(`Object.keys(localStorage).sort()`)) ===
+        JSON.stringify(storageKeysBefore),
     JSON.stringify({ same: afterGates === beforeGates }),
   );
   const stubAEntry = listedAfter.find((row) => row.hostId === HOST_A);
@@ -745,7 +819,9 @@ try {
   );
 
   // 确认后才替换（换 target 不改 hostId）
-  const confirmed = await evaluate(`window.__niniHosts.add({ config: { mode: 'direct', baseUrl: 'http://127.0.0.1:${portG}', token: 'x' }, confirmTargetChange: true })`);
+  const confirmed = await evaluate(
+    `window.__niniHosts.add({ config: { mode: 'direct', baseUrl: 'http://127.0.0.1:${portG}', token: 'x' }, confirmTargetChange: true })`,
+  );
   runner.check(
     'G-ADD #4b 用户确认后替换地址，hostId 不变（I2）',
     confirmed?.ok === true && confirmed?.entry?.hostId === HOST_A,
@@ -760,7 +836,5 @@ try {
   process.exitCode = 1;
 } finally {
   await stopChrome(chrome);
-  await Promise.all(
-    servers.map((server) => new Promise((resolve) => server.close(resolve))),
-  );
+  await Promise.all(servers.map((server) => new Promise((resolve) => server.close(resolve))));
 }

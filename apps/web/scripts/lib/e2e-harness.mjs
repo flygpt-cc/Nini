@@ -74,7 +74,9 @@ export function createRunner() {
       const passed = results.filter((item) => item.ok && !item.skipped).length;
       const failed = results.length - passed - skipped;
       log('');
-      log(`${label}: ${passed} passed, ${failed} failed, ${skipped} skipped, ${results.length} total`);
+      log(
+        `${label}: ${passed} passed, ${failed} failed, ${skipped} skipped, ${results.length} total`,
+      );
       if (failed > 0) {
         for (const item of results.filter((entry) => !entry.ok)) {
           log(`  FAILED: ${item.name}${item.detail ? ` — ${item.detail}` : ''}`);

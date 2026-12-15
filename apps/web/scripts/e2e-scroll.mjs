@@ -762,7 +762,9 @@ async function runImportedScenario({ runner, cdp, webBase, service }) {
   const anchorAfter = anchorBefore ? await second.evaluate(anchorAt(anchorBefore.id)) : null;
   runner.check(
     '真实 service：加载更早后视口未跳变',
-    Boolean(anchorBefore) && anchorAfter !== null && Math.abs(anchorAfter - anchorBefore.offset) <= 2,
+    Boolean(anchorBefore) &&
+      anchorAfter !== null &&
+      Math.abs(anchorAfter - anchorBefore.offset) <= 2,
     `${JSON.stringify(anchorBefore)} → ${anchorAfter}`,
   );
   return {
@@ -770,7 +772,9 @@ async function runImportedScenario({ runner, cdp, webBase, service }) {
     dom: opened.dom,
     afterLoadDom: after.dom,
     anchorKept:
-      anchorBefore !== null && anchorAfter !== null && Math.abs(anchorAfter - anchorBefore.offset) <= 2,
+      anchorBefore !== null &&
+      anchorAfter !== null &&
+      Math.abs(anchorAfter - anchorBefore.offset) <= 2,
   };
 }
 

@@ -407,7 +407,12 @@ class FakeUploadService {
     });
     this.emit('part.updated', {
       message_id: userId,
-      part: { id: `prt_user_text_${index}`, message_id: userId, type: 'text', text: body.text || '' },
+      part: {
+        id: `prt_user_text_${index}`,
+        message_id: userId,
+        type: 'text',
+        text: body.text || '',
+      },
     });
     (Array.isArray(body.attachments) ? body.attachments : []).forEach((attachment, at) => {
       this.emit('part.updated', {
@@ -461,12 +466,20 @@ class FakeUploadService {
         }
         if (message.type === 'ping') this.send(socket, { type: 'pong', seq: this.seq });
       });
-      this.send(socket, this.envelope('server.hello', null, {
-        server_id: 'srv_upload_e2e',
-        version: '0.1.0-upload',
-        protocol: 1,
-        workspace: '/tmp/nini-upload',
-      }, 0));
+      this.send(
+        socket,
+        this.envelope(
+          'server.hello',
+          null,
+          {
+            server_id: 'srv_upload_e2e',
+            version: '0.1.0-upload',
+            protocol: 1,
+            workspace: '/tmp/nini-upload',
+          },
+          0,
+        ),
+      );
       for (const event of this.events) if (event.seq > since) this.send(socket, event);
     });
   }
@@ -649,10 +662,13 @@ async function main() {
     await must('Esc 关闭灯箱', `!document.querySelector('[data-lightbox]')`);
 
     // B. attach button → pick 2 images → 2 chips.
-    await must('附件按钮存在且可用', `(() => {
+    await must(
+      '附件按钮存在且可用',
+      `(() => {
       const b = document.querySelector('[data-composer-attach]');
       return !!b && !b.disabled && !!b.getAttribute('aria-label');
-    })()`);
+    })()`,
+    );
     await evaluate(
       pickFilesExpression([
         { name: 'shot-a.png', type: 'image/png', pngBase64: PNG_B64 },
@@ -671,7 +687,10 @@ async function main() {
     await capture(page, 'upload-composer.png');
 
     // C. send → prompt body carries ids, never base64; chips are cleared.
-    await must('发送按钮可用（有附件）', `!document.querySelector('.composer-actions .btn.primary')?.disabled`);
+    await must(
+      '发送按钮可用（有附件）',
+      `!document.querySelector('.composer-actions .btn.primary')?.disabled`,
+    );
     await evaluate(clickExpression('.composer-actions .btn.primary'));
     await must('发送后 chip 清空', `${CHIP_COUNT} === 0`, 10000);
     // Wait for the recorded prompt through the service object (polled below).
@@ -718,10 +737,7 @@ async function main() {
     // The <img> is in the DOM before its network read finishes; wait for the
     // route hit instead of racing the request.
     const lazyDeadline = Date.now() + 10000;
-    while (
-      !service.uploadGets.some((item) => item.id === 'up_old') &&
-      Date.now() < lazyDeadline
-    ) {
+    while (!service.uploadGets.some((item) => item.id === 'up_old') && Date.now() < lazyDeadline) {
       await sleep(100);
     }
     runner.check(
@@ -733,7 +749,11 @@ async function main() {
     // F. limits: 5 images → 4 kept + one readable error.
     await evaluate(
       pickFilesExpression(
-        [1, 2, 3, 4, 5].map((n) => ({ name: `five-${n}.png`, type: 'image/png', pngBase64: PNG_B64 })),
+        [1, 2, 3, 4, 5].map((n) => ({
+          name: `five-${n}.png`,
+          type: 'image/png',
+          pngBase64: PNG_B64,
+        })),
       ),
     );
     await must('5 张只保留 4 个 chip', `${CHIP_COUNT} === 4`, 15000);
@@ -753,9 +773,7 @@ async function main() {
     runner.check('11 MiB 没有产生 chip', (await evaluate(CHIP_COUNT)) === 0);
 
     // SVG → rejected.
-    await evaluate(
-      pickFilesExpression([{ name: 'icon.svg', type: 'image/svg+xml', size: 128 }]),
-    );
+    await evaluate(pickFilesExpression([{ name: 'icon.svg', type: 'image/svg+xml', size: 128 }]));
     await must('SVG 被拒并提示支持的类型', `${TOAST_TEXT}.includes('PNG')`, 10000);
     runner.check('SVG 没有产生 chip', (await evaluate(CHIP_COUNT)) === 0);
 

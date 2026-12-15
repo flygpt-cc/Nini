@@ -134,10 +134,13 @@ async function runStates({ runner, page }) {
     '空态：data-state=idle',
     (await evaluate(`document.querySelector('.composer')?.dataset.state`)) === 'idle',
   );
-  runner.check('空态：composer 是带标签的 group', (await evaluate(`(() => {
+  runner.check(
+    '空态：composer 是带标签的 group',
+    (await evaluate(`(() => {
     const el = document.querySelector('.composer');
     return el?.getAttribute('role') === 'group' && (el?.getAttribute('aria-label') || '').length > 0;
-  })()`)) === true);
+  })()`)) === true,
+  );
   runner.check(
     '空态：没有左侧竖线（rail 已删）',
     (await evaluate(`!document.querySelector('.composer-rail')`)) === true,
@@ -186,8 +189,9 @@ async function runStates({ runner, page }) {
   );
   runner.check(
     '空态：Send aria-label = 发送',
-    (await evaluate(`document.querySelector(${JSON.stringify(SEND)})?.getAttribute('aria-label')`)) ===
-      '发送',
+    (await evaluate(
+      `document.querySelector(${JSON.stringify(SEND)})?.getAttribute('aria-label')`,
+    )) === '发送',
   );
   runner.check(
     '空态：输入框有可读标签',
@@ -202,8 +206,7 @@ async function runStates({ runner, page }) {
   );
   runner.check(
     '空态：placeholder 缩短为「问点什么…」',
-    (await evaluate(`document.querySelector('.composer textarea')?.placeholder`)) ===
-      '问点什么…',
+    (await evaluate(`document.querySelector('.composer textarea')?.placeholder`)) === '问点什么…',
   );
   runner.check(
     '空态：表面是 raised-2 / 四边 1px 描边 / 22px 圆角',
@@ -319,9 +322,8 @@ async function runStates({ runner, page }) {
   );
   runner.check(
     '运行中：esc 中断 贴在 Stop 旁',
-    (await evaluate(
-      `document.querySelector('[data-composer-stop-hint]')?.innerText.trim()`,
-    )) === 'esc 中断',
+    (await evaluate(`document.querySelector('[data-composer-stop-hint]')?.innerText.trim()`)) ===
+      'esc 中断',
   );
   runner.check(
     '运行中：光晕在呼吸（animation-name = composer-edge-breathe, 2.4s）',
