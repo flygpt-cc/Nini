@@ -921,9 +921,13 @@ class RelayClient:
             "code": display_pairing_code(code),
             # T799: the code's stable identity and birthday, so a host UI can
             # say "this one is the iPhone, minted 10 minutes ago" without ever
-            # holding the code. `id` is `base64url(sha256(canonical_code))` and
-            # appears **only here**, next to the plaintext it hashes (T866): the
-            # roster names a code by `pairing_id`, never by this digest.
+            # holding the code. `pairing_id` (uuid, T872) is the address the
+            # roster uses — a UI can carry it into PATCH/DELETE and reconcile
+            # the row. `id` is `base64url(sha256(canonical_code))` and appears
+            # **only here**, next to the plaintext it hashes (§44.3's one
+            # exemption, T866): it is deprecated since T872 — new clients use
+            # `pairing_id`; the roster never carries the digest.
+            "pairing_id": entry.id,
             "id": entry.code_sha256,
             "created_at": iso_utc(entry.created_at) if entry.created_at else None,
             "expires_at": body.get("expires_at") if isinstance(body, dict) else None,
@@ -949,6 +953,9 @@ class RelayClient:
         entry = self.remember_code(str(body["code"]))
         return {
             "code": str(body["code"]),
+            # T872: same stable addressing key as the roster; `id` is the
+            # deprecated digest exemption (§44.3 / §49.1).
+            "pairing_id": entry.id,
             "id": entry.code_sha256,
             "created_at": iso_utc(entry.created_at) if entry.created_at else None,
             "expires_at": body.get("expires_at"),

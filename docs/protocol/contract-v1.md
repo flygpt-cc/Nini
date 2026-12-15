@@ -276,7 +276,7 @@ FileDiff { path, diff }
 ```
 - 启动时若 `enabled`，service 主动连 relay（指数退避 1/2/4/8/16/30s，永不放弃）。
 - 新增端点：
-  - `POST /api/relay/pair` → `{code, id, created_at, expires_at, relay_url, machine_id, single_use}`（调用 relay 的 `POST /v1/pairing/register`，只登记摘要；未连接时 503 `relay_offline`。`id` / `created_at` 是 §49.1 的增量字段）
+  - `POST /api/relay/pair` → `{code, pairing_id, id, created_at, expires_at, relay_url, machine_id, single_use}`（调用 relay 的 `POST /v1/pairing/register`，只登记摘要；未连接时 503 `relay_offline`。`pairing_id` / `id` / `created_at` 是 §49.1 的增量字段；`id` 自 T872 起 deprecated，用 `pairing_id` 寻址）
   - `GET /api/relay/status` → `{enabled, connected, relay_url, machine_id, paired_clients, pairings}`（`pairings` 是 §49.2 的增量计数）
 - 收到 relay `open` → 建一个虚拟 WS 会话，喂给与 `/ws` **同一套**处理逻辑（事件补发、ping、RPC）。
 - 客户端断开 → 关闭虚拟会话并释放订阅。
@@ -3169,6 +3169,15 @@ CREATE INDEX idx_message_authors_session ON message_authors(session);
   **新开通道**，读它可见的会话（不是「撤销全机码」那么轻，是冒充一个具体访客）。
   因此本端点只按 `pairing_id`（uuid）命名一张码，摘要既不出现、也不接受（旧摘要路径 →
   `404`，§49.2）。消息正文 / `participants` / 事件流同样干净（一直如此）。
+- **唯一例外（T943/T872，可判定）**：`POST /api/relay/pair` 响应里的 `id`
+  （= `code_id` = `base64url(sha256(canonical_code))`）。**为什么这里可以**：同一个响应体
+  里紧挨着明文 `code`，拿到响应的人已经拿到明文，摘要不增加任何信息（hash of a string
+  you already have）。由此得出唯一豁免的边界：**除此之外任何 REST/事件响应体都不带摘要**，
+  包括 `/api/relay/pairings`、`/api/relay/status`、`/api/info`、`/api/policy/**`、
+  `/api/guest/**`、`/api/sessions/**`；**任何端点都不拿摘要做路径参数**。
+  该 `id` 字段自 T872 起 **deprecated**：新客户端改用 `pairing_id`（与 §49.2 名册行同一个
+  稳定 uuid，可跨端点对账）；服务端为兼容旧客户端暂保留 `id`，回归断言钉住
+  `id == code_sha256(明文)` 且 `pairing_id` 与名册一致。
 - `machine_id` **保留**（T866 的判断）：它是**本机身份**，不是凭证 —— 由本机生成，原本就在
   `/api/relay/status`、`POST /api/relay/pair` 响应（§16）与本端点的信封里下发，作用只是让
   host 区分多台机器；它与任何配对码的摘要无关，反推不出码。本条禁发清单约束的是
@@ -3187,8 +3196,10 @@ CREATE INDEX idx_message_authors_session ON message_authors(session);
   2. `GET /api/policy/guest/denied` 与 `/audit` 出网前把 `code_id` 换成 `entry_id`。
   3. `GET/POST/PATCH /api/sessions*` 的 `Session` 线形不再携带 `owner_code_id`
      （`nini_service.models.session_wire` 剥掉；存储列与 §43 行级规则不变）。
-- `POST /api/relay/pair` 的 `id` 也是摘要（`relay.py:830`、`:855`）。它紧挨着明文 `code`
-  一起下发，T866 当时保留了它（拿到它的人已经拿到明文），由 **T872** 收口——不在 T871 范围。
+- `POST /api/relay/pair` 的 `id` 也是摘要，但它是 §44.3 写明的**唯一豁免**（明文 `code`
+  在同一响应体里）；T872 给响应补了稳定寻址键 `pairing_id` 并把 `id` 标为 deprecated，
+  不再新增任何摘要出口。逐端点摘要守卫（`test_t1252_digest_registry.py`）把该端点显式列为
+  带理由的豁免。
 
 ### 44.4 兼容性
 
@@ -3648,14 +3659,15 @@ schema v15）。但**管理**一个码的动作一直缺三样东西：生成时
 > `DELETE` / `PATCH` 的路径参数。这是错的 —— 50 bit 的码在 GPU 面前等于明文，摘要即凭证
 > （§44.3）。列表行里已删除 `id`，路径参数改为 `pairing_id`（uuid），旧摘要路径返回 `404`。
 
-### 49.1 生成端点：只加 `id` 与 `created_at`
+### 49.1 生成端点：`pairing_id` / `id`（deprecated）与 `created_at`
 
 `POST /api/relay/pair` 响应（§16 的字段一个不少）：
 
 ```jsonc
 {
   "code": "AB12C-DE34F",             // 明文，见下方不变量
-  "id": "1pTa2rYTWd5...",            // = code_id = base64url(sha256(canonical_code))
+  "pairing_id": "<32 位小写 hex>",    // uuid，T872：与 §49.2 名册同一张码的寻址键
+  "id": "1pTa2rYTWd5...",            // deprecated（T872）；= code_id = base64url(sha256(canonical_code))
   "created_at": "2026-12-13T06:09:54Z",
   "expires_at": "2026-12-13T07:09:54Z",  // 可为 null
   "relay_url": "wss://relay.example/v1/agent",
@@ -3664,10 +3676,13 @@ schema v15）。但**管理**一个码的动作一直缺三样东西：生成时
 }
 ```
 
+- `pairing_id` 是这张码的稳定 uuid（`PairingEntry.id`，`uuid4().hex`），与
+  `GET /api/relay/pairings` 里同一张码的 `pairing_id` **相等** —— 客户端可以拿它直接
+  `PATCH` / `DELETE` / 和名册行对账（T872）。旧版中继回落路径（`_legacy_pair`）同样返回。
 - `id` 与 §43.1 的 `code_id` 是**同一个字符串**：
   `base64url(sha256(utf8(canonical_code)))`，无 padding。它**只在这一响应里**出现，因为明文码
-  就在旁边（T866）；此后它既不接受为路径参数，也不出现在任何列表里 —— 配对管理的寻址键是
-  `pairing_id`（§49.2）。
+  就在旁边 —— 这就是 §44.3 的唯一豁免。T872 起 **deprecated**：新客户端用 `pairing_id`；
+  它既不接受为路径参数，也不出现在任何列表/后续响应里（§49.2）。
 - `created_at` 是 ISO8601 秒精度（`…Z`），来自 `guest_users.codes[].created_at`。
 - **不变量（T799 的硬约束，三条都有测试）**：
   1. 明文配对码**只在这一个响应里出现**：既不落库（库里只有 `code_id` 摘要），也不写

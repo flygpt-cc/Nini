@@ -60,7 +60,8 @@ PROBES: tuple[tuple[str, str], ...] = (
 EXEMPT: dict[tuple[str, str], str] = {
     ("DELETE", "/api/guest/users/{user_id}"): "mutation ack only; walked by store tests",
     ("POST", "/api/relay/pair"): (
-        "needs a live relay; pair body is scrutinised in test_pairing_admin"
+        "§44.3's ONE documented digest exemption (T943/T872): `id` == code_sha256(code) "
+        "next to the plaintext it hashes; pinned in test_pairing_admin"
     ),
     ("POST", "/api/relay/rotate-key"): "rotation ack tested in test_pairing_admin (no creds, T907)",
     ("POST", "/api/relay/channels/{ch}/close"): "channel close ack; presence test in T1247",

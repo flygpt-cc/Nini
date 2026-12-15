@@ -141,6 +141,7 @@ async def test_pair_answers_id_and_created_at_and_stores_only_a_digest(
         # -- the answer: the old fields plus `id` + `created_at` ---------------
         assert set(body) == {
             "code",
+            "pairing_id",
             "id",
             "created_at",
             "expires_at",
@@ -150,8 +151,12 @@ async def test_pair_answers_id_and_created_at_and_stores_only_a_digest(
         }, body
         # `id` **is** `base64url(sha256(canonical_code))`: the digest of a code
         # whose plaintext is right next to it, so nothing is leaked here (T866
-        # removed it from the roster for exactly that reason).
+        # removed it from the roster for exactly that reason; §44.3 has the one
+        # documented exemption, T943/T872). `pairing_id` is the stable uuid the
+        # roster addresses the same code by (T872).
         assert body["id"] == pairing_code_hash(canonical)
+        stored_entry = h.relay.pairing.entry_for(body["id"])
+        assert stored_entry is not None and body["pairing_id"] == stored_entry.id
         assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", body["created_at"])
 
         # -- the store: a digest, and a `created_at` that matches the answer ---
@@ -203,6 +208,41 @@ async def test_the_plaintext_never_appears_in_a_later_response(
         entry = h.relay.pairing.entry_for(paired["id"])
         assert [row["pairing_id"] for row in rows] == [entry.id]
         assert paired["id"] not in roster, "the digest must not reach the roster"
+
+
+@pytest.mark.asyncio
+async def test_pair_pairing_id_reconciles_with_the_roster_and_is_the_only_digest_exemption(
+    workspace: Path, tmp_path: Path
+) -> None:
+    """T872/T943: `pairing_id` addresses the minted row; `id` is the §44.3 exemption.
+
+    The pair answer is the **only** endpoint allowed to carry `code_id`
+    (`id` == base64url(sha256(canonical_code))) because the plaintext `code` is
+    right next to it — no information is added. Every other response stays
+    digest-free (T866); the roster row this code becomes is addressed by the
+    same uuid `pairing_id` the pair answer returned.
+    """
+    from test_relay import wait_until
+
+    def fake_post(url: str, payload: dict[str, Any], timeout: float) -> tuple[int, Any]:
+        return 200, {"expires_at": None, "single_use": payload["single_use"]}
+
+    async with await _harness(workspace, tmp_path / "home", pairing_post=fake_post) as h:
+        await wait_until(lambda: h.relay.connected, label="relay ready")
+        async with await h.api() as api:
+            paired = (await api.post("/api/relay/pair")).json()
+            roster = (await api.get("/api/relay/pairings")).json()
+            info = (await api.get("/api/info")).json()
+    canonical = paired["code"].replace("-", "")
+    assert paired["id"] == _digest(paired["code"])
+    assert paired["id"] == __import__(
+        "nini_service.pairing", fromlist=["pairing_code_hash"]
+    ).pairing_code_hash(canonical)
+    rows = roster["pairings"]
+    assert [row["pairing_id"] for row in rows] == [paired["pairing_id"]]
+    assert paired["id"] not in json.dumps(roster)
+    assert paired["id"] not in json.dumps(info)
+    assert "id" not in rows[0], "the roster stays addressed by pairing_id only (T866)"
 
 
 # ------------------------------------------------------------- 2. the roster
