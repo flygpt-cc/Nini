@@ -202,3 +202,23 @@ def test_no_reserved_word_in_any_model_bearing_payload(unconfigured) -> None:
             body = _without_capability_bits(body)
         blob = json.dumps(_without_engine_names(body))
         assert "echo" not in blob, (path, blob)
+
+
+def test_delete_provider_response_never_wires_the_reserved_name(unconfigured) -> None:
+    """T855: `DELETE /api/providers/{id}` is part of the same all-endpoint sweep.
+
+    With no provider the runtime's model is the reserved demo word; deleting a
+    provider used to echo it straight back in `model` / `model_source`.
+    """
+    created = unconfigured.post(
+        "/api/providers",
+        json={"id": "tmp-provider", "name": "Tmp", "base_url": "https://tmp.test/v1"},
+    )
+    assert created.status_code == 201, created.text
+    deleted = unconfigured.delete("/api/providers/tmp-provider")
+    assert deleted.status_code == 200, deleted.text
+    body = deleted.json()
+    assert body["default"] is None
+    assert body["model"] is None
+    assert body["model_source"] is None
+    assert "echo" not in json.dumps(body).lower()

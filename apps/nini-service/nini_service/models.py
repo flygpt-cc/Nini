@@ -12,7 +12,7 @@ from typing import Any, Literal
 
 # The reserved-name predicate is owned by core (`_compat` serialises sessions);
 # importing it directly keeps one implementation across the two layers.
-from nini_core._compat import RESERVED_NAMES, is_reserved_name
+from nini_core import RESERVED_NAMES, is_reserved_name
 from nini_protocol import MessageAuthor, Participant, SessionCompaction
 from pydantic import BaseModel, Field, field_serializer
 
@@ -35,6 +35,30 @@ ECHO_PROJECT_ID = "echo"
 #: implementation; both names below are aliases, never a second copy.
 RESERVED_ENGINES: frozenset[str] = RESERVED_NAMES
 is_reserved_engine = is_reserved_name
+
+
+def mask_model_name(model: Any) -> Any:
+    """T844/T855: one model-name field with the reserved demo engine masked out.
+
+    `echo` is the name of `EchoProvider`, so an unconfigured daemon reports it as
+    its *model*. It is server-side only (the same predicate as the engine id and
+    the echo bucket), so it must not reach a picker as a model name. `None` is
+    the documented "nothing to report" value and keeps the key present.
+    """
+    return None if is_reserved_engine(model) else model
+
+
+def mask_model_pair(model: Any, source: Any) -> tuple[Any, Any]:
+    """T844/T855: the reserved demo engine is masked as a *pair* (`null`/`null`).
+
+    `/api/info`, the built-in `/api/agents` row and `DELETE /api/providers/{id}`
+    all publish `model` + `model_source`; `echo` on either side (the provider name
+    or the source label) is the same leak. One function, three call sites — no
+    endpoint copies the rule (T855).
+    """
+    if is_reserved_engine(model) or is_reserved_engine(source):
+        return None, None
+    return model, source
 
 
 def now() -> datetime:
@@ -236,11 +260,11 @@ def session_wire(session: Any) -> dict[str, Any]:
     if engine == ECHO_ENGINE:
         payload["agent"] = None
         payload["model"] = None
-    elif is_reserved_engine(payload.get("model")):
+    else:
         # T854: a session's own `model` can be the reserved word (an unconfigured
         # daemon stores `echo` as the model while the engine stays real). Mask
         # the field on its own — `engine` is what clients switch on.
-        payload["model"] = None
+        payload["model"] = mask_model_name(payload.get("model"))
     if payload.get("project_id") == ECHO_PROJECT_ID or engine == ECHO_ENGINE:
         # The echo bucket is an internal archive only: clients get null for the
         # project id and no relative path (never a literal "echo" marker).

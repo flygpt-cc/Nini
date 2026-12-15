@@ -10,6 +10,7 @@ Public entry points
 from __future__ import annotations
 
 from ._version import __version__
+from ._compat import RESERVED_NAMES, is_reserved_name
 from .api import PROTOCOL_VERSION, Runtime
 from .bus import EventBus, Subscription
 from .context import ContextBudget
@@ -107,6 +108,7 @@ __all__ = [
     "NothingToCompact",
     "OpenAICompatProvider",
     "PROTOCOL_VERSION",
+    "RESERVED_NAMES",
     "PathEscape",
     "PermissionManager",
     "PermissionNotFound",
@@ -149,6 +151,7 @@ __all__ = [
     "default_tools",
     "expand_skills",
     "load_identity",
+    "is_reserved_name",
     "load_skills",
     "os_username",
     "parse_frontmatter",

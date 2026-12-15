@@ -1960,7 +1960,9 @@ Request = {
 
 - **幂等、先到先得**：第二次提交返回已存的那一份（不改写、不 `409`）。
 - 未知 id → `404 code=unknown_question`（**刻意**与 §40.5 的 `expire_question` 相反，
-  理由见本节末「两种未知 id」）。
+  理由见本节末「两种未知 id」）。T901：**404 只表示卡不存在**——路由只捕获
+  `QuestionNotFound`，存储层的普通 `KeyError` 等内部错误向上冒泡为 `500`（并记日志），
+  不会伪装成 `404 unknown_question`。
 - `answers` 形状非法（不是“数组的数组的字符串”）→ `400 code=bad_answers`。
 - `by` 只收 `cli|web|mobile`；`system` 不能由客户端声明。
 - `reason` **可选**，白名单只有一个值 `no_channel`：
@@ -3884,6 +3886,13 @@ core 之后把单 agent 列表清空（T840 的教训）。
 > `nini` 行是 T812 的「主引擎」行：单 adapter 部署下它**不是**「本 daemon 的默认引擎」
 > 的别名，而是「内建 core 引擎」这个**引擎本身**。没有 core store 的 daemon 上它不可服务
 > （见 51.2 第三行），这是 T1034 推翻的旧语义（旧实现把 `agent:"nini"` 静默当成默认引擎）。
+
+> **T1106 补充：内置行的 id 来自 core profile，不是写死的 `nini`。** 当 router 的 core
+> profile 配成别的 id（例如 `id = "core"` + `transport = "core"`）时，目录里的内置行
+> 必须是 `core_spec().id`（`core`），而不是再硬插一行永远绑不上的 `nini`
+> （`422 agent_not_available`）。`_builtin_agent_ids` 与 `_ensure_builtin_agent` 读同一处
+> `core_spec()`；只有没有 core profile 的 runtime 才用常量 `nini`。目录里每个列出的 id
+> 都由 `POST /api/sessions {"agent": id}` 在可服务时 `201` 接受。
 
 ### 51.2 判定表（三个判定 × 三个入口）
 

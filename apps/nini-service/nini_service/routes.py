@@ -14,6 +14,7 @@ from fastapi import APIRouter, Query, Request, Response
 from fastapi.responses import StreamingResponse
 from nini_adapter.signature import declares, note_drop, takes
 from nini_adapter.signature import params as signature_params
+from nini_core.errors import QuestionNotFound
 from nini_core.roots import real_path
 from nini_protocol import PROTOCOL_VERSION
 from pydantic import BaseModel, Field
@@ -40,8 +41,9 @@ from nini_service.models import (
     Message,
     Session,
     dump,
-    is_reserved_engine,
     iso,
+    mask_model_name,
+    mask_model_pair,
     now,
     parse_ts,
     session_wire,
@@ -1018,6 +1020,26 @@ def _builtin_engine_ids(runtime: Any) -> set[str]:
     return {NINI_ENGINE}
 
 
+def _builtin_agent_id(runtime: Any) -> str:
+    """The id the daemon's built-in engine row answers to (T1106).
+
+    One reading of "core profile" with :func:`_builtin_engine_ids`: a router
+    names its core profile (`core_spec().id`, which may be configured as e.g.
+    `core`), every other runtime is the built-in engine called `nini`. Used by
+    `_ensure_builtin_agent` so the directory row and the binder judgement name
+    the same id.
+    """
+    registry = getattr(runtime, "registry", None)
+    if registry is not None:
+        core_spec = getattr(registry, "core_spec", None)
+        spec = core_spec() if callable(core_spec) else None
+        if spec is not None and str(getattr(spec, "transport", "") or "") in {"core", ""}:
+            spec_id = getattr(spec, "id", None)
+            if isinstance(spec_id, str) and spec_id:
+                return spec_id
+    return NINI_ENGINE
+
+
 async def _agent_catalogue(runtime: Any) -> dict[str, Any]:
     """The exact payload ``GET /api/agents`` answers — **the** agent directory.
 
@@ -1042,7 +1064,11 @@ async def _agent_catalogue(runtime: Any) -> dict[str, Any]:
             result = dict(result)
             _ensure_builtin_agent(result, runtime)
             return result
-    return {"default": NINI_ENGINE, "items": [_builtin_agent_row(runtime, default=True)]}
+    builtin_id = _builtin_agent_id(runtime)
+    return {
+        "default": builtin_id,
+        "items": [_builtin_agent_row(runtime, default=True, agent_id=builtin_id)],
+    }
 
 
 async def _directory_agent_ids(runtime: Any) -> set[str]:
@@ -1531,10 +1557,9 @@ async def info(request: Request) -> dict[str, Any]:
     # pickers. Mask them as a pair (`null`): clients derive 「演示模型」 from
     # their own `source ?? 'echo'` fallback, so the label survives unchanged
     # while the reserved word stays server-side. A real provider is untouched.
-    info_model = runtime_info.get("model")
-    info_model_source = runtime_info.get("model_source", "echo")
-    if is_reserved_engine(info_model) or is_reserved_engine(info_model_source):
-        info_model, info_model_source = None, None
+    info_model, info_model_source = mask_model_pair(
+        runtime_info.get("model"), runtime_info.get("model_source", "echo")
+    )
     payload = {
         "server_id": settings.server_id(),
         "name": settings.name,
@@ -1625,7 +1650,9 @@ async def agents(request: Request) -> dict[str, Any]:
     return await _agent_catalogue(runtime_of(request))
 
 
-def _builtin_agent_row(runtime: Any, *, default: bool = False) -> dict[str, Any]:
+def _builtin_agent_row(
+    runtime: Any, *, default: bool = False, agent_id: str = NINI_ENGINE
+) -> dict[str, Any]:
     info: dict[str, Any] = {}
     reader = getattr(runtime, "info", None)
     if callable(reader):
@@ -1637,29 +1664,47 @@ def _builtin_agent_row(runtime: Any, *, default: bool = False) -> dict[str, Any]
             info = {}
     model = info.get("model") or getattr(runtime, "default_model", None)
     return {
-        "id": NINI_ENGINE,
+        # T1106: the built-in row names *this daemon's* core profile id, not a
+        # constant — a core profile may be configured under another id (e.g.
+        # `core`), and the directory must not offer an id the binder refuses.
+        "id": agent_id,
         "name": "Nini",
         "transport": "core",
         "builtin": True,
-        # T844: with no provider configured the runtime's default model *is* the
-        # reserved demo engine (`echo`), which a picker would render as a model
-        # name. Report "no model" instead — `null` is the documented shape for a
-        # row that has nothing to report, and it keeps the key present.
-        "model": None if is_reserved_engine(model) else model,
+        # T844/T855: with no provider configured the runtime's default model
+        # *is* the reserved demo engine (`echo`), which a picker would render as
+        # a model name. Report "no model" instead — `null` is the documented
+        # shape for a row that has nothing to report, and it keeps the key present.
+        "model": mask_model_name(model),
         "default": default,
     }
 
 
 def _ensure_builtin_agent(result: dict[str, Any], runtime: Any) -> None:
-    """Add the built-in nini row when the catalogue lacks it, drop echo (T812).
+    """Add the built-in engine row when the catalogue lacks it, drop echo (T812).
 
-    A router whose config has no `transport="core"` entry would otherwise hide
-    the main engine even though the daemon can serve it; an entry literally named
-    ``echo`` is the reserved fallback and must never reach a client.
+    T1106: "the built-in row" is named by this daemon's core profile id
+    (:func:`_builtin_agent_id`), not by a hard-coded `nini`. A core profile
+    configured as `id = "core"` used to make the directory advertise a `nini`
+    row that `_require_bindable_agent` always refuses (`422 agent_not_available`)
+    — the listed id and the servable id are one reading now.
+
+    A router whose config has no `transport="core"` entry still gets the `nini`
+    row (T1034: every listed id is queryable; an id with no store behind it
+    answers 422 on create); an entry literally named ``echo`` is the reserved
+    fallback and must never reach a client.
     """
+    builtin_id = _builtin_agent_id(runtime)
     items = [item for item in result.get("items") or [] if item.get("id") != ECHO_ENGINE]
-    if not any(item.get("id") == NINI_ENGINE for item in items):
-        items.insert(0, _builtin_agent_row(runtime, default=result.get("default") == NINI_ENGINE))
+    if not any(item.get("id") == builtin_id for item in items):
+        items.insert(
+            0,
+            _builtin_agent_row(
+                runtime,
+                default=result.get("default") == builtin_id,
+                agent_id=builtin_id,
+            ),
+        )
     result["items"] = items
 
 
@@ -3723,8 +3768,14 @@ async def answer_question(
             )
     try:
         row = await _answer_question(runtime, request_id, body.answers, body.by, body.reason)
-    except (LookupError, KeyError):
+    except QuestionNotFound:
         raise ApiError(404, "unknown_question", f"unknown question {request_id}") from None
+    except Exception:
+        # T901: only `QuestionNotFound` is a 404. Anything else (an unexpected
+        # `KeyError` in the store, a programming bug) is a 500 and must be logged
+        # with its traceback instead of masquerading as "no such card".
+        log.exception("answering question %s failed", request_id)
+        raise
     row = row if isinstance(row, Mapping) else {}
     status = str(row.get("status") or "resolved")
     answers = row.get("answers")
