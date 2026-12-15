@@ -211,20 +211,41 @@ test('T749 切到非 core agent：仍然清空 + 只发一页，且游标不带�
 });
 
 /* -------------------------------------------------------------------------- */
-/* 5. T1300 — echo-only effective hides the agent filter                      */
+/* 5. T1300 / T1302 — the agent filter needs agents.select                    */
 /* -------------------------------------------------------------------------- */
 
-test('T1300: effective 无 agents.use/agents.select 时过滤入口隐藏；legacy 保持', async () => {
+test('T1300/T1302: 只有 agents.select 才显示过滤入口；默认访客/agents.use 隐藏；legacy 保持', async () => {
   assert.equal(
     typeof effectivePolicy.agentFilterAllowed,
     'function',
     'agentFilterAllowed 必须存在于共享判定模块',
   );
   const echoOnly = { capabilities: ['sessions.list', 'info.read'], source: 'default' };
+  // Shipped default guest matrix (§43.3): agents.use allow, agents.select deny.
+  const guestDefault = {
+    capabilities: [
+      'sessions.list',
+      'sessions.read',
+      'sessions.prompt',
+      'agents.list',
+      'agents.use',
+      'projects.list',
+      'files.read',
+      'git.read',
+      'questions.answer',
+      'info.read',
+    ],
+    source: 'default',
+  };
   const withUse = { capabilities: ['sessions.list', 'agents.use'], source: 'default' };
   const withSelect = { capabilities: ['sessions.list', 'agents.select'], source: 'host' };
   assert.equal(effectivePolicy.agentFilterAllowed(echoOnly), false);
-  assert.equal(effectivePolicy.agentFilterAllowed(withUse), true);
+  assert.equal(
+    effectivePolicy.agentFilterAllowed(guestDefault),
+    false,
+    '默认访客隐藏 agent 过滤器',
+  );
+  assert.equal(effectivePolicy.agentFilterAllowed(withUse), false, 'agents.use 单独不足');
   assert.equal(effectivePolicy.agentFilterAllowed(withSelect), true);
   assert.equal(effectivePolicy.agentFilterAllowed(undefined), true);
   assert.equal(effectivePolicy.agentFilterAllowed(null), true);

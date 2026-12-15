@@ -143,10 +143,10 @@ export function SessionFilters() {
   // `agent-chip` on the Sessions toolbar that opens `ProjectFilterSheet`. Both
   // gate on `isMultiAgent(capabilities)` and read the same catalogue; do not
   // "fix" one end to look like the other.
-  // T1300: an echo-only caller (effective without agents.use / agents.select)
-  // has no agent filter entry — the built-in-engine default would only empty
-  // the list against an agent they cannot use. Old daemons (no `effective`)
-  // keep the pre-T1300 multi-agent + catalogue behaviour.
+  // T1300 / T1302: only `agents.select` opens the agent filter entry — a
+  // default guest (`agents.use` only) cannot pick another agent, and the
+  // built-in-engine default would only empty the list against one. Old daemons
+  // (no `effective`) keep the pre-T1300 multi-agent + catalogue behaviour.
   const agentModel =
     canUseAgentFilter(server?.effective) && isMultiAgent(server?.capabilities)
       ? agentFilterModel(agents, agentFilter)

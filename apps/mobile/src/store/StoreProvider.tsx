@@ -1977,9 +1977,9 @@ export function StoreProvider({ children }: PropsWithChildren) {
       // right default list filter: elsewhere `?agent=<core>` is a 404
       // (`unknown_agent`) and the list would open empty.
       const multi = isMultiAgent(capabilitiesRef.current);
-      // T1300: an echo-only caller (effective without agents.use / agents.select)
-      // has no agent filter entry and must not send `?agent=`; keep the stored
-      // preference for a later permission grant but normalize this state to null.
+      // T1300 / T1302: a caller without agents.select has no agent filter entry
+      // and must not send `?agent=`; keep the stored preference for a later
+      // permission grant but normalize this state to null.
       const permitted = canUseAgentFilter(effectiveRef.current);
       setAgents(catalogue);
       setAgentsError(undefined);

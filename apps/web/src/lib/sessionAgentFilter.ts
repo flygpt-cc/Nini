@@ -53,11 +53,11 @@ export const AGENT_FILTER_ALL = '*';
 export const CORE_TRANSPORT = 'core';
 
 /**
- * T1300 — may this caller see the session-list agent filter? Thin wrapper over
- * the shared rule (`apps/mobile/src/sessions/effective-policy.ts`): an
- * `/api/info.effective` snapshot without `agents.use` / `agents.select` is an
- * echo-only caller (hidden + no `?agent=`); an old daemon without `effective`
- * keeps the pre-T1300 multi-agent + catalogue behaviour.
+ * T1300 / T1302 — may this caller see the session-list agent filter? Thin
+ * wrapper over the shared rule (`apps/mobile/src/sessions/effective-policy.ts`):
+ * an `/api/info.effective` snapshot without `agents.select` hides the filter and
+ * sends no `?agent=` (the default guest has `agents.use` only); an old daemon
+ * without `effective` keeps the pre-T1300 multi-agent + catalogue behaviour.
  */
 export function canUseAgentFilter(effective?: unknown): boolean {
   return agentFilterAllowed(effective);

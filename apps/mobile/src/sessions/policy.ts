@@ -95,9 +95,10 @@ export function canCreateSession(
 }
 
 /**
- * T1300 — may this caller see the session-list agent filter? Shared with the
- * web console through `effective-policy.ts#agentFilterAllowed` (effective
- * without `agents.use` / `agents.select` ⇒ echo-only ⇒ hidden; legacy ⇒ true).
+ * T1300 / T1302 — may this caller see the session-list agent filter? Shared
+ * with the web console through `effective-policy.ts#agentFilterAllowed`
+ * (effective without `agents.select` ⇒ hidden, including the default guest
+ * that only has `agents.use`; legacy without `effective` ⇒ true).
  */
 export function canUseAgentFilter(effective?: unknown): boolean {
   return agentFilterAllowed(effective);

@@ -167,8 +167,8 @@ export function SessionsScreen({
   const empty = guestEmpty
     ? { title: t('mobile.visitor.empty.title'), body: t('mobile.visitor.empty.body') }
     : sessionEmptyCopy(writable);
-  // T1300: echo-only callers (effective without agents.use / agents.select)
-  // get no agent filter entry at all — neither the chip nor the sheet section.
+  // T1300 / T1302: callers without `agents.select` get no agent filter entry
+  // at all — neither the chip nor the sheet section (default guest = agents.use only).
   const showAgentFilter = canUseAgentFilter(effective);
   // ADR-0006: the chip (and the sheet) exist only on a multi-agent daemon.
   const multi =

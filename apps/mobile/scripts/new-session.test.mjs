@@ -525,7 +525,7 @@ test('T998 (B): 新建会话的 agent 是有意不持久化的——冷启动回
 /* 13. T1300 — echo-only hides agent filter; no create permission hides `+`    */
 /* -------------------------------------------------------------------------- */
 
-test('13. T1300: effective 无 agents.use/agents.select 时隐藏 agent 过滤入口', () => {
+test('13. T1300/T1302: 只有 agents.select 才显示 agent 过滤入口（默认访客/agents.use 隐藏）', () => {
   const screen = source('src/screens/SessionsScreen.tsx');
   assert.match(
     screen,
@@ -544,15 +544,37 @@ test('13. T1300: effective 无 agents.use/agents.select 时隐藏 agent 过滤�
   );
 
   const echoOnly = { capabilities: ['sessions.list', 'info.read'], source: 'default' };
+  // Shipped default guest matrix (§43.3): agents.use allow, agents.select deny.
+  const guestDefault = {
+    capabilities: [
+      'sessions.list',
+      'sessions.read',
+      'sessions.prompt',
+      'agents.list',
+      'agents.use',
+      'projects.list',
+      'files.read',
+      'git.read',
+      'questions.answer',
+      'info.read',
+    ],
+    source: 'default',
+  };
   const withUse = { capabilities: ['sessions.list', 'agents.use'], source: 'default' };
   const withSelect = { capabilities: ['sessions.list', 'agents.select'], source: 'host' };
   assert.equal(typeof canUseAgentFilter, 'function', 'canUseAgentFilter 必须导出');
   assert.equal(canUseAgentFilter(echoOnly), false);
-  assert.equal(canUseAgentFilter(withUse), true);
+  assert.equal(canUseAgentFilter(guestDefault), false, '默认访客隐藏 agent 过滤器');
+  assert.equal(canUseAgentFilter(withUse), false, 'agents.use 单独不足');
   assert.equal(canUseAgentFilter(withSelect), true);
   assert.equal(canUseAgentFilter(undefined), true, '老 daemon 无 effective 保持原行为');
   assert.equal(canUseAgentFilter(null), true);
   assert.equal(canUseAgentFilter({}), true);
+  assert.equal(
+    canCreateSession(['sessions.list'], 'relay', guestDefault),
+    false,
+    '默认访客 sessions.create deny：新建按钮不渲染',
+  );
 });
 
 test('14. T1300: 无 sessions.create 时 Mobile 新建按钮不渲染（不是仅禁用）', () => {

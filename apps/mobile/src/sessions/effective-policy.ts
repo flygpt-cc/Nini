@@ -140,23 +140,22 @@ export function effectiveSourceOf(value: unknown): EffectivePolicySource | null 
 }
 
 /**
- * T1300 — may this caller see/use the session-list agent filter?
+ * T1300 / T1302 — may this caller see/use the session-list agent filter?
  *
- * When `/api/info.effective` is present, a caller with neither `agents.use` nor
- * `agents.select` lands every new session on the virtual `echo` engine and has
- * no other agent permission: the filter is hidden and no `?agent=` is sent
- * (otherwise the built-in-engine default would empty the list). With either bit
- * the existing multi-agent / catalogue gates apply unchanged; an old daemon
- * without `effective` keeps its old behaviour (true here, then the caller's
- * daemon-capability + catalogue checks decide).
+ * Only `agents.select` opens the agent filter. When `/api/info.effective` is
+ * present the filter is shown only to a caller who may pick an agent other than
+ * the built-in engine: `agents.use` alone (the shipped default guest matrix)
+ * lets a visitor drive the built-in engine but leaves no other agent to pick,
+ * so the filter stays hidden and no `?agent=` is sent (otherwise the
+ * built-in-engine default would filter a list the caller cannot change). With
+ * `agents.select` the existing multi-agent / catalogue gates apply unchanged;
+ * an old daemon without `effective` keeps its old behaviour (true here, then
+ * the caller's daemon-capability + catalogue checks decide).
  */
 export function agentFilterAllowed(effective?: unknown): boolean {
   const effectiveCapabilities = effectiveCapabilitiesOf(effective);
   if (effectiveCapabilities === null) return true;
-  return (
-    effectiveCapabilities.includes(AGENTS_USE_CAPABILITY) ||
-    effectiveCapabilities.includes(AGENTS_SELECT_CAPABILITY)
-  );
+  return effectiveCapabilities.includes(AGENTS_SELECT_CAPABILITY);
 }
 
 /**

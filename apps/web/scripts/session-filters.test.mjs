@@ -562,13 +562,43 @@ test('T1300: echo-only effective 不发 ?agent=，也不把旧的持久化偏好
   );
 });
 
-test('T1300: effective 允许 agents.use 或 agents.select 时保持内置引擎默认过滤', async () => {
-  for (const bit of ['agents.use', 'agents.select']) {
-    reset({ effective: { capabilities: ['sessions.list', bit], source: 'default' } });
+test('T1300/T1302: 只有 effective 允许 agents.select 才保留默认 ?agent=nini', async () => {
+  reset({ effective: { capabilities: ['sessions.list', 'agents.select'], source: 'default' } });
+  await connect();
+  await flush();
+  assert.equal(listCalls()[0].search, '?limit=30&agent=nini', 'agents.select 保持默认 agent');
+  assert.equal(useStore.getState().agentFilter, 'nini');
+
+  // T1302: agents.use alone (the shipped default guest matrix) does NOT open
+  // the agent filter and must not put `?agent=` on the wire.
+  for (const capabilities of [
+    ['sessions.list', 'agents.use'],
+    [
+      'sessions.list',
+      'sessions.read',
+      'sessions.prompt',
+      'agents.list',
+      'agents.use',
+      'projects.list',
+      'files.read',
+      'git.read',
+      'questions.answer',
+      'info.read',
+    ],
+  ]) {
+    reset({
+      effective: { capabilities, source: 'default' },
+      stored: { 'nini.web.agentFilter': 'nini' },
+    });
     await connect();
     await flush();
-    assert.equal(listCalls()[0].search, '?limit=30&agent=nini', `${bit} 保持默认 agent`);
-    assert.equal(useStore.getState().agentFilter, 'nini');
+    assert.equal(listCalls()[0].search, '?limit=30', 'agents.use 不带 agent 参数');
+    assert.equal(useStore.getState().agentFilter, null, '过滤器归一为所有 agent');
+    assert.equal(
+      storage.get('nini.web.agentFilter'),
+      'nini',
+      '旧偏好保留，不因当前无权限而改写成用户选择',
+    );
   }
 });
 

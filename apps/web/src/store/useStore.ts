@@ -3768,9 +3768,8 @@ export const useStore = create<WebStore>()((set, get) => {
       // catalogue as well — once, cached, in the same batch as the first page.
       // A built-in-only daemon (`nini_core` / `stub`) still sends nothing, and
       // the history-only daemon keeps its own reason to ask (`agents.history`).
-      // T1300: an echo-only caller (effective without agents.use / agents.select)
-      // never sends `?agent=`; drop the in-memory preference (the stored one is
-      // kept for a later permission grant).
+      // T1300 / T1302: a caller without agents.select never sends `?agent=`;
+      // drop the in-memory preference (the stored one is kept for a later grant).
       if (!canUseAgentFilter(info.effective)) set({ agentFilter: null });
       if (isMultiAgent(info.capabilities)) {
         await get().loadAgents({ capabilities: info.capabilities, effective: info.effective });
@@ -4373,9 +4372,8 @@ export const useStore = create<WebStore>()((set, get) => {
         // is still in the catalogue (see `lib/sessionAgentFilter.ts`) — and
         // T758 ⑤: not when the user **picked** 所有 agent themselves, or a
         // reconnect (every `loadAgents`) would put the core engine back.
-        // T1300: an echo-only caller (effective without agents.use /
-        // agents.select) has no agent filter: normalize to 所有 agent (`null`)
-        // without rewriting the stored preference.
+        // T1300 / T1302: a caller without agents.select has no agent filter:
+        // normalize to 所有 agent (`null`) without rewriting the stored preference.
         const filter =
           multi && allowed
             ? defaultAgentFilter(catalogue, get().agentFilter, {
