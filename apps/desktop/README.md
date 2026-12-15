@@ -82,6 +82,17 @@ QA hooks for this layer:
 | `NINI_DESKTOP_SHOW_ABOUT=1` | open the About panel at launch |
 | `NINI_DESKTOP_EVAL=<js>` / `…_EVAL_LABEL` / `…_EVAL_DELAY` | eval a script in one console window |
 
+## Screen preview (T365)
+
+Tray → **屏幕预览…** / **Screen preview…** opens a read-only window showing
+`~/.nini/computer-use/last.png` (what `nini-computer-use` last captured). It
+never accepts a path, never uploads and only polls the local file's metadata
+every second via `nini_desktop_screen_state` / `nini_desktop_screen_image`;
+**暂停 / Pause** stops polling and **继续 / Resume** restarts it. QA hooks:
+`NINI_DESKTOP_OPEN_SCREEN=1` opens the window at launch and
+`NINI_DESKTOP_SNAPSHOT_SCREEN=<png>` captures it. Contract check:
+`node apps/desktop/scripts/screen-preview.test.mjs`.
+
 ## Language (中 / EN)
 
 The native surfaces (tray menu, window titles, dialogs, notifications, the About

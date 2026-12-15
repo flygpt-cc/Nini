@@ -1,9 +1,14 @@
 # WALLCLOCK.md — 墙钟判据登记清单
 
-> **用法（唯一要求）：新增一条带 `sleep` / 时间比的断言前，先看这份清单，说明为什么这一条不会被负载影响。**
+> **用法（T1178 升级，唯一要求）：查表：你的用途落在哪一行；表里没有的，先补一行再写断言。**
+>
+> 具体：新增带 `sleep` / 时间比 / `settle()` 的断言前，先查 §4.1（A 类 20 轮实测 min/median/max 对上限）与
+> `附录 A2`（343 处 `settle()` 逐行分级）；新增的时间阈值必须附「命令 + 20 轮实测 + 余量倍数」，`< 2×` 必须改；
+> 固定窗口后的负断言（等一会儿再断言没发生）禁止新增，改为等待确定性屏障。
 
 一句话：**没有任何一条断言可以"因为机器慢"而变红或变绿**。要么断言的是结构（顺序、所有权、事件序列、
-计数），要么断言的时间项必须有 `≥ 5×` 的真实余量、并且在慢机器上只会**变绿**不会变红。
+计数），要么断言的时间项必须有 `≥ 5×` 的实测余量（T1178 口径：20 轮 min/median/max 对阈值）、
+并且在慢机器上只会**变绿**不会变红。
 
 本清单由 T1173 全树扫描产出，登记而不是审判：多数条目是**合理**的，写在这里是为了下一轮不要再把同一份清单
 当成罪证重扫一遍。
@@ -107,6 +112,47 @@ grep -rnE 'assert\.(ok|strictEqual)\([^)]*\b(elapsed|ms|took|duration|latency|p9
 > 唯一例外是 `test_write_budget_by_path.py:231` 的**比值**形态 —— 但方向仍然是"坏产品 → 比值变化 → 红"，
 > 所以它是假红源而不是假绿源。
 
+### 4.1 T1178 实测：25 处「会假红」20 轮真实值（替代估算）
+
+口径：每个点跑 20 轮、在断言前记录实际变量（未改判据本身；样本 JSONL：
+`/Users/jerry/aitest/reports/assets/20261218-t1251/t1178-20runs.jsonl`，汇总同目录 `t1178-summary.json`）。
+原表 4 处条目在当前 main 上已不命中（`test_tui_markdown.py`、`test_tui_app.py`、`test_tui_splash.py`、
+`test_service_restart_api.py`；已被 T1130/T1177 等改掉或行号漂移），补入当前 4 处新条目（`test_usage_stats_api.py:575`、
+`test_t1157_turn_closing.py:74/87`、`test_skill_system.py:494`），合计仍为 25 处。
+
+| 文件:行 | 判据（阈值） | 20 轮 min / median / max | 实测余量 | T1178 重判 |
+| --- | --- | --- | --- | --- |
+| `packages/nini-core/tests/test_migrate.py:354` | `elapsed_ms < 250` | 0.81 / 0.83 / 0.91 ms | **275×** | 降级：极宽，非风险（原估「5k 行易超 250ms」不成立） |
+| `apps/nini-cli/tests/test_lazy_startup.py:267` | `elapsed < 3*_DELAY` (0.9s) | 0.658 / 0.681 / 0.688 s | **1.31×**（23.5% 余量） | **仍贴线**：实测最紧的绝对值阈值；line-trace 加 ~30% 开销即 0.99s 红 |
+| `packages/nini-core/tests/test_console_log_ttft.py:103` | `80 <= first_token_ms <= 200` | 100 / 100 / 100 ms | 下界 1.25× / 上界 2× | **仍贴线**：双向区间，事件循环一次 >100ms 抖动即越上界 |
+| `packages/nini-core/tests/test_console_log_ttft.py:193` | `80 <= first_token_ms <= 200` | 100 / 100 / 101 ms | 下界 1.25× / 上界 1.98× | **仍贴线**（同上） |
+| `packages/nini-core/tests/test_write_budget_by_path.py:233` | `refused_ms*2 < released_after_ms` (比值 >2) | 比值 3.88 / 4.36 / 4.82 | **1.94×** | **仍贴线（比值形态）**：T1165 同病，负载下两个实测时长之比 |
+| `packages/nini-acp-bridge/tests/test_acp_auth.py:502` | `elapsed < 5.0` | 0.806 / 0.809 / 1.68 s | 2.98×（max 口径） | 会假红(低)：单轮 1.68s 离群已接近 3×，建议记单轮极值 |
+| `packages/nini-acp-bridge/tests/test_prompt_timeout.py:144` | `elapsed < 2.0` | 0.325 / 0.327 / 0.330 s | 6.06× | 降级：余量 >5× |
+| `packages/nini-acp-bridge/tests/test_auth_quiet.py:247` | `elapsed < 3.0` | 0.303 / 0.305 / 0.306 s | 9.80× | 降级：余量 >5× |
+| `packages/nini-acp-bridge/tests/test_acp_auth.py:416` | `elapsed < 5.0` | 0.405 / 0.409 / 0.416 s | 12.0× | 降级 |
+| `packages/nini-acp-bridge/tests/test_acp_auth.py:141` | `elapsed < 2.0` | 0.0245 / 0.0251 / 0.0395 s | 50.6× | 降级 |
+| `packages/nini-acp-bridge/tests/test_acp_auth.py:315` | `elapsed < 2.0` | 0.0236 / 0.0242 / 0.0360 s | 55.6× | 降级 |
+| `packages/nini-acp-bridge/tests/test_acp_auth.py:469` | `elapsed < 2.0` | 0.00108 / 0.00121 / 0.00176 s | 1136× | 降级 |
+| `packages/nini-core/tests/test_agent.py:717` | `elapsed < 5.0` | 0.0216 / 0.0226 / 0.0227 s | 220× | 降级 |
+| `packages/nini-core/tests/test_migrate.py:837` | `elapsed < 5.0` | 0.0334 / 0.0343 / 0.0367 s | **136×** | 降级：原估「1000 sessions 5s 边缘」被实测推翻 |
+| `packages/nini-core/tests/test_autocompact.py:267` | `elapsed < 1.0` | 0.0129 / 0.0146 / 0.0303 s | 33× | 降级 |
+| `apps/nini-cli/tests/test_lazy_startup.py:292` | `elapsed < 5.0` | 1.50 / 1.50 / 1.51 s | 3.31× | 会假红(低) |
+| `apps/nini-cli/tests/test_tui_sessions.py:357` | `elapsed < 0.25` | 0.00245 / 0.00301 / 0.00318 s | **78.6×** | 降级：原估最易误报不成立（纯内存） |
+| `apps/nini-cli/tests/test_tui_store.py:411` | `elapsed < 1.0` | 0.00286 / 0.00296 / 0.00789 s | 127× | 降级 |
+| `apps/nini-service/tests/test_agents_api.py:383` | `elapsed < 1.0` | 0.0194 / 0.0322 / 0.0367 s | 27.3× | 降级（原行号 325 已漂移） |
+| `apps/nini-service/tests/test_usage_stats_api.py:575` | `elapsed < 1.0` | 0.0151 / 0.0175 / 0.0225 s | 44.5× | 降级 |
+| `apps/nini-service/tests/test_t1157_turn_closing.py:74` | `0.02 <= elapsed < 0.5` | 0.0442 / 0.0453 / 0.0455 s | 上界 11.0× / 下界 2.2× | 下界方向安全（产品坏成立即返回才红） |
+| `apps/nini-service/tests/test_t1157_turn_closing.py:87` | `elapsed < 0.2` | 0.0000218 / 0.0000254 / 0.0000317 s | 6300× | 降级 |
+| `packages/nini-core/tests/test_skill_system.py:494` | `elapsed < 2.0` | 0.0215 / 0.0221 / 0.0228 s | 87.7× | 降级 |
+| `apps/web/scripts/sqlite-wasm.test.mjs:439` | `Date.now()-started < 2000` | 31 / 31 / 32 ms | 62.5× | 降级 |
+| `apps/web/scripts/local-search.test.mjs:455` | `elapsed < 1000` | 0 / 0 / 1 ms | 1000× | 降级 |
+
+**修正后的 A 类风险数**：25 处「会假红」估算里，**按 25 个登记点计 4 个点仍贴线**（`lazy_startup.py:267`、
+`ttft:103`、`ttft:193`、`write_budget_by_path.py:233`）；其余 21 个点实测余量 ≥ 2.98×，其中 19 个 ≥ 5×。无一处设置 `skip` / 删断言 / `noqa`。另：用行级 trace 插件量这 25 点时，`lazy_startup.py:267`
+（0.99s > 0.9s）与 `migrate.py:837`（5.44s > 5s，trace 使这个函数慢 ~160×）会直接红，证明 trace/负载能放大固定阈值，
+进一步支持「固定绝对值阈值只保留结构断言或 ≥5× 实测余量」的用法句。
+
 ## 5. B 类：`sleep` 后立刻断言（161 对 + 342 处 `settle()`）
 
 复现：
@@ -121,7 +167,7 @@ grep -rnA4 -E '(time\.sleep\(|asyncio\.sleep\()' --include='*.py' packages/*/tes
 
 # 固定窗口的 sleep 包装：settle()（6 个 TUI 文件 + relay）
 grep -rn -A4 -E '^(async )?def (settle|tick|advance|pump|_sleep|spin)\(' --include='*.py' packages/*/tests apps/*/tests | grep -v .venv
-grep -rn "await settle(" apps/nini-cli/tests/*.py | wc -l   # → 342
+grep -rn "await settle(" apps/nini-cli/tests/*.py | wc -l   # → 343 (T1178 实测)
 ```
 
 **判据规则（本节的机械口径）**：`sleep(...)` 之后 6 行内出现 `assert`，记为一对。全量 161 对见 **附录 A**。
@@ -133,7 +179,7 @@ grep -rn "await settle(" apps/nini-cli/tests/*.py | wc -l   # → 342
 | `sleep(0)` / `sleep(0.01)` 在**轮询循环内** | 66 对 | **合理** | 是"让出一次事件循环"或轮询间隔，退出条件不是它 |
 | 正断言 + 期望值必然更晚出现 | ~70 对 | **会假红** | 就是 T1140/T1161 的 `test_media_api.py:517` 形态；慢机器上值还没到 |
 | 负断言（`assert not …` / `== []` / `is None`） | **23 对**（其中 13 对不在轮询循环内） | **会假绿** | 见下表 |
-| `settle()` 后断言渲染结果 | 342 处 | 多数**合理** | 只是把 Textual 的消息队列刷完；少数等的是**异步产品动作**，属会假红 |
+| `settle()` 后断言渲染结果 | **343 处**（T1178 逐行分级见 §5.2 / 附录 A2） | **逐行实分**（不再写「多数合理」） | 机械判据：46 处无紧随断言（仅刷队列，合理）、0 处有后续等待屏障、**35 处负断言（假绿风险）**、**262 处正断言（固定窗口，假红风险）**；多数正断言测的是同步 UI 状态，但按「不依赖时间」口径全部登记，新增同类必须改确定性屏障 |
 
 ### 5.1 负断言 / 固定窗口（会假绿的高危子集，13 对不在轮询循环内）
 
@@ -152,6 +198,59 @@ grep -rn "await settle(" apps/nini-cli/tests/*.py | wc -l   # → 342
 | `apps/nini-cli/tests/test_import_cmd.py:419` | `await asyncio.sleep(0.05)` → `assert asyncio.run(_run()) == []` | **合理** | `await task` 是真屏障，计数是确定性的 |
 | `apps/nini-cli/scripts/tui_picker_scope_screenshot.py:274` | `time.sleep(0.2)` → 断言 `fake.calls[-1]["project"] is None` | **合理** | 截图脚本，不进门禁 |
 | `apps/nini-service/scripts/e2e_relay_service.py:278` | `time.sleep(0.2)` → `assert body['paired_clients'] == 0` | **合理** | e2e 辅助脚本，非断言门 |
+
+### 5.2 T1178：`settle()` 343 处逐行分级（生成脚本 + 结果）
+
+机械口径（复跑脚本：`/Users/jerry/aitest/reports/assets/20261218-t1251/wallclock_settle_table.py`，读 `apps/nini-cli/tests/*.py` 的 AST）：
+
+1. 每个 `await settle(...)` 调用点按「同一语句块的下一条语句」分类：到下一个 `settle` 或函数结束为止；
+2. 若先遇到 `wait_until / wait_for / _until / poll_until / while` 等等待屏障 → `合理-有等待屏障`；
+3. 若遇到 `assert`：负断言（`assert not`、`not in`、`!=`、`is None`、`== None/False/0/''/[]`、`len(x)==0`）→
+   `假绿风险`；其余 → `假红风险`（固定窗口正断言）；
+4. 若到下个 `settle` / 函数结束还没有 `assert` → `合理-无紧随断言/仅刷队列`。
+
+| 分级 | 行数 | 处置 |
+| --- | --- | --- |
+| `合理-仅刷队列`（无紧随断言） | 46 | 保留；只是把 Textual 消息队列刷完 |
+| `合理-有等待屏障` | 0 | （当前无 `settle` 后接等待 helper 的写法） |
+| **`假绿风险`（负断言 + 固定窗口）** | **35** | 逐行列在附录 A2 的「假绿风险」行；不要求本卡全改（会有大量 diff），但**新增禁止**；下一轮按 T1207 方式改 sentinel / 等待屏障 |
+| **`假红风险`（正断言 + 固定窗口）** | **262** | 逐行列在附录 A2；多数为同步 UI 状态，实测 20 轮无红；按「不依赖时间」口径登记，新增同类要么改 `wait_until`，要么附 20 轮余量证据 |
+
+**结论修正**：原 WALLCLOCK §5 写「342 处多数合理」是**按规则推断**；T1178 逐行给出分级后，
+高风险集中在 **35 处负断言**（固定窗口内断言「没发生」）与 **262 处正断言**（固定窗口内断言「已发生」），
+零处 `settle()` 后面接了确定性等待屏障。逐行明细见 **附录 A2（343 行，一行一调用点）**。
+
+### 5.3 其他包 30% 抽样（T1178 要求）
+
+**抽样方式**：`grep -rnE "await (_)?settle\(|def _?settle\(" --include='*.py' apps packages | grep -v apps/nini-cli/`
+命中 4 个文件：1 个 relay 固定窗口 helper（`apps/nini-relay/tests/relay_helpers.py:21`，`time.sleep(0.05)`，
+14 个调用点）+ 2 个 service 的「等条件」helper（`test_echo_area_router.py:213`、`test_message_authors_api.py:107`，
+都是 `while is_running: await asyncio.sleep(...)` + deadline）+ 2 个产品代码同名方法（不算测试）。
+非 cli 的 `settle` 形态总共只有 3 个 helper 文件，**本次 3/3 全量核对（100%，≥ 要求的 30%）**：
+sample 单位 = helper 文件，若按调用点算同样覆盖（service 两个 helper 的调用不逐条展开，因为它们的实现是
+「等 `is_running == False`」的确定性循环，不是固定窗口）。
+
+| 文件:调用行 | 它等什么 | 分级 | 处置 |
+| --- | --- | --- | --- |
+| `apps/nini-relay/tests/test_admin.py:392` | 关连接后的统计落账（紧随 `total_connects == 1`） | 假红风险（固定 50ms） | 保留登记；新增改 `wait_until` |
+| `apps/nini-relay/tests/test_agent_lifecycle.py:51` | 断开后 registry 清理（紧随 `machines == 0`） | 假红风险（固定 50ms） | 同上 |
+| `apps/nini-relay/tests/test_agent_lifecycle.py:78` | 断开后 key 记忆保留（下个动作前无 assert） | 合理-仅刷队列 | 保留 |
+| `apps/nini-relay/tests/test_bridge.py:134` | 关闭通道后清理（循环结束，无紧随 assert） | 合理-仅刷队列 | 保留 |
+| `apps/nini-relay/tests/test_logging.py:42` | 连接关闭事件落日志（随后断言事件集合） | 假红风险（固定 50ms） | 保留登记；新增改 `wait_until` |
+| `apps/nini-relay/tests/test_logging.py:65` | `pairing.issued` 日志落盘（随后断言记录） | 假红风险（固定 50ms） | 同上 |
+| `apps/nini-relay/tests/test_pairing_hash.py:237` | offline machine 清理（随后 ws 连接，无立即 assert） | 合理-仅刷队列 | 保留 |
+| `apps/nini-relay/tests/test_pairing_hash.py:389` | 断开后 rotate 前的清理（下个语句是 POST） | 合理-仅刷队列 | 保留 |
+| `apps/nini-relay/tests/test_pairing_hash.py:409` | 配对通道收尾（helper 返回，无立即 assert） | 合理-仅刷队列 | 保留 |
+| `apps/nini-relay/tests/test_privacy.py:109` | 连接对象清理（前面已有断言，后面无 assert） | 合理-仅刷队列 | 保留 |
+| `apps/nini-relay/tests/test_privacy.py:143` | 每个连接关闭后的清理（循环内，下一次连接） | 合理-仅刷队列 | 保留 |
+| `apps/nini-relay/tests/test_privacy.py:152` | 限流拒绝后的日志/清理（随后断言事件集合） | 假红风险（固定 50ms） | 保留登记；新增改 `wait_until` |
+| `apps/nini-relay/tests/test_relay_health.py:27` | 客户端断开后 `/health` `clients==0` | 假红风险（固定 50ms） | 同上 |
+| `apps/nini-relay/tests/test_relay_health.py:30` | 机器断开后 `/health` `machines==0` | 假红风险（固定 50ms） | 同上 |
+| `apps/nini-service/tests/test_echo_area_router.py:213` | `while agent.is_running(session_id)` + 10s deadline | 合理-有等待屏障 | 保留 |
+| `apps/nini-service/tests/test_message_authors_api.py:107` | `while runtime.agent.is_running(...)` 400×0.01 deadline | 合理-有等待屏障 | 保留 |
+
+> 非 cli 结论：14 个 relay 调用点里 **7 个正断言依赖固定 50ms**（潜在假红）、7 个仅刷队列；
+> **0 个固定窗口负断言**；service 两个 `settle` 是带 deadline 的条件等待（不是固定窗口）。
 
 ## 6. C 类：轮询等待的墙钟上限（11 个 `wait` helper / 262 个调用点）
 
@@ -535,6 +634,354 @@ grep -rnE '(_wait_until|wait_until|poll_until|eventually|_until)\(' --include='*
    1 apps/nini-service/tests/test_guest_policy.py
    1 apps/nini-cli/tests/test_tui_keymap.py
 ```
+
+### 附录 A2：`settle()` 343 处逐行分级（T1178）
+> 输出格式：文件:调用行 / settle 的 delay / 它在等什么 / 分级 / 处置
+| 文件:调用行 | delay | 它在等什么 | 分级 | 处置 |
+| --- | --- | --- | --- | --- |
+| `apps/nini-cli/tests/test_agent_caps.py:189` | `default` | L190：assert not isinstance(app.screen, ModelsScreen) | **假绿风险** | 会假绿：下一轮按 T1207 改确定性屏障/sentinel；**新增禁止** |
+| `apps/nini-cli/tests/test_agent_caps.py:204` | `default` | L205：assert fake.pin_calls == [] | **假绿风险** | 会假绿：下一轮按 T1207 改确定性屏障/sentinel；**新增禁止** |
+| `apps/nini-cli/tests/test_agent_caps.py:237` | `0.2` | L238：assert app.subagents_supported(app.store.active) is True | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_i18n.py:262` | `default` | L264：assert t('onboard.tui.title') in text | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_i18n.py:290` | `default` | L291：assert t('status.connection.connected') in app_.status_bar.plain_text | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_i18n.py:302` | `default` | L304：assert t('tui.approval.title').strip() in text | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_i18n.py:313` | `default` | L314：assert fake.resolved == [('perm_1', 'allow')] | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_i18n_runtime.py:62` | `0.2` | 下个 settle/函数结束前无 assert（仅刷队列） | **合理-无紧随断言** | 保留（仅刷 Textual 消息队列，无紧随断言） |
+| `apps/nini-cli/tests/test_i18n_runtime.py:192` | `0.2` | L194：assert '快捷键帮助' in rows | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_loop_ui.py:83` | `delay` | 下个 settle/函数结束前无 assert（仅刷队列） | **合理-无紧随断言** | 保留（仅刷 Textual 消息队列，无紧随断言） |
+| `apps/nini-cli/tests/test_loop_ui.py:133` | `0.2` | L135：assert fake.loop_actions == [('ses_1', 'pause')] | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_pointer_targets.py:196` | `0.12` | 下个 settle/函数结束前无 assert（仅刷队列） | **合理-无紧随断言** | 保留（仅刷 Textual 消息队列，无紧随断言） |
+| `apps/nini-cli/tests/test_pointer_targets.py:198` | `0.18` | L209：assert 0 <= y < transcript.size.height | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_pointer_targets.py:223` | `0.12` | 下个 settle/函数结束前无 assert（仅刷队列） | **合理-无紧随断言** | 保留（仅刷 Textual 消息队列，无紧随断言） |
+| `apps/nini-cli/tests/test_pointer_targets.py:225` | `0.15` | L228：assert panel.visible | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_pointer_targets.py:236` | `0.15` | L237：assert app.file_complete.visible | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_project_add.py:100` | `0.2` | L101：assert isinstance(app.screen, ProjectsScreen) | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_project_add.py:105` | `0.2` | L106：assert isinstance(app.screen, ProjectAddScreen) | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_project_add.py:117` | `0.2` | L120：assert ids[-1] == ProjectsScreen.NEW_ID | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_project_add.py:128` | `0.2` | L132：assert ProjectsScreen.NEW_ID not in ids | **假绿风险** | 会假绿：下一轮按 T1207 改确定性屏障/sentinel；**新增禁止** |
+| `apps/nini-cli/tests/test_project_add.py:143` | `0.3` | L146：assert client.register_calls == ['/Users/me/newrepo'] | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_project_add.py:164` | `0.3` | L167：assert isinstance(app.screen, ProjectAddScreen) | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_project_add.py:177` | `0.2` | L178：assert isinstance(app.screen, ProjectAddScreen) | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_question_reason.py:509` | `0.12` | 下个 settle/函数结束前无 assert（仅刷队列） | **合理-无紧随断言** | 保留（仅刷 Textual 消息队列，无紧随断言） |
+| `apps/nini-cli/tests/test_reasoning_inline.py:273` | `default` | 下个 settle/函数结束前无 assert（仅刷队列） | **合理-无紧随断言** | 保留（仅刷 Textual 消息队列，无紧随断言） |
+| `apps/nini-cli/tests/test_reasoning_inline.py:276` | `0.05` | L280：assert '▾ thinking' in transcript.visible_text(20) | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_reasoning_inline.py:289` | `0.03` | L290：assert transcript.virtual_size.height == height, f'grew at step {index}' | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_session_path.py:227` | `0.2` | 下个 settle/函数结束前无 assert（仅刷队列） | **合理-无紧随断言** | 保留（仅刷 Textual 消息队列，无紧随断言） |
+| `apps/nini-cli/tests/test_session_path.py:300` | `0.4` | L302：assert fake.searches, 'completion asked the daemon for files' | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_session_path.py:308` | `0.3` | L310：assert fake.trees[-1][0] == 'src' | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_stable_view.py:122` | `default` | L124：assert calls == [] | **假绿风险** | 会假绿：下一轮按 T1207 改确定性屏障/sentinel；**新增禁止** |
+| `apps/nini-cli/tests/test_stable_view.py:300` | `default` | L301：assert app.store.turn_is_running() is True | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_stable_view.py:314` | `0.05` | L316：assert '▸ thinking' in text | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_stable_view.py:322` | `default` | L323：assert app.store.turn_is_running() is False | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_app.py:55` | `0.25` | L57：assert fake.prompts == [('ses_1', 'hi')] | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_app.py:83` | `0.12` | L84：assert 'Hel' in transcript_text(app) | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_app.py:88` | `0.12` | L89：assert 'Hello' in transcript_text(app) | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_app.py:110` | `default` | L115：assert 'bash' in text | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_app.py:131` | `default` | L133：assert 'done' in collapsed | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_app.py:141` | `0.08` | L143：assert 'line four' in expanded | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_app.py:159` | `default` | L160：assert app.approval.display is True | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_app.py:165` | `default` | L166：assert fake.resolved == [('perm_1', 'allow')] | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_app.py:193` | `default` | L194：assert app.approval.display is True | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_app.py:200` | `default` | L201：assert fake.resolved == [] | **假绿风险** | 会假绿：下一轮按 T1207 改确定性屏障/sentinel；**新增禁止** |
+| `apps/nini-cli/tests/test_tui_app.py:215` | `default` | 下个 settle/函数结束前无 assert（仅刷队列） | **合理-无紧随断言** | 保留（仅刷 Textual 消息队列，无紧随断言） |
+| `apps/nini-cli/tests/test_tui_app.py:217` | `default` | L218：assert fake.resolved == [('perm_2', 'deny')] | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_app.py:238` | `default` | 下个 settle/函数结束前无 assert（仅刷队列） | **合理-无紧随断言** | 保留（仅刷 Textual 消息队列，无紧随断言） |
+| `apps/nini-cli/tests/test_tui_app.py:240` | `default` | L241：assert ('perm_3', 'allow') in fake.resolved | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_app.py:244` | `default` | L245：assert ('perm_4', 'allow') in fake.resolved | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_app.py:254` | `0.25` | L255：assert fake.created == ['New session'] | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_app.py:266` | `0.25` | 下个 settle/函数结束前无 assert（仅刷队列） | **合理-无紧随断言** | 保留（仅刷 Textual 消息队列，无紧随断言） |
+| `apps/nini-cli/tests/test_tui_app.py:283` | `0.25` | L284：assert toasts and '不在已登记的项目根内' in toasts[0] | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_app.py:294` | `0.25` | L295：assert fake.created == ['New session'] | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_app.py:308` | `0.2` | L309：assert isinstance(app.screen, SessionsScreen) | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_app.py:339` | `0.2` | L340：assert not isinstance(app.screen, CommandPaletteScreen) | **假绿风险** | 会假绿：下一轮按 T1207 改确定性屏障/sentinel；**新增禁止** |
+| `apps/nini-cli/tests/test_tui_app.py:368` | `0.2` | L369：assert isinstance(app.screen, FilesScreen) | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_app.py:375` | `0.2` | L376：assert 'MCP 管理尚未在 TUI 内实现' in transcript_text(app) | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_app.py:385` | `0.2` | L388：assert app.prompt.text == '/wild' | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_app.py:399` | `0.15` | L400：assert 'abc' in transcript_text(app) | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_app.py:409` | `0.2` | L410：assert app.connection == 'reconnecting' | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_app.py:415` | `0.4` | L417：assert 'abcdef' in text | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_app.py:426` | `0.15` | L427：assert 'temporary' in transcript_text(app) | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_app.py:448` | `0.3` | L450：assert 'rebuilt from snapshot' in text | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_app.py:460` | `0.2` | L462：assert text.count('zzdup') == 1 | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_app.py:483` | `0.15` | L484：assert app.store.turn_running is True | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_app.py:487` | `0.2` | L488：assert fake.aborts == ['ses_1'] | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_at_complete.py:175` | `0.4` | L176：assert isinstance(app.file_complete, FileCompletePanel) | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_at_complete.py:193` | `0.4` | L194：assert app.file_complete.visible | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_at_complete.py:196` | `0.1` | L197：assert not app.file_complete.visible | **假绿风险** | 会假绿：下一轮按 T1207 改确定性屏障/sentinel；**新增禁止** |
+| `apps/nini-cli/tests/test_tui_at_complete.py:204` | `0.5` | L205：assert app.file_complete.visible | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_at_complete.py:215` | `0.4` | L216：assert app.file_complete.visible | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_at_complete.py:224` | `0.3` | L225：assert not app.file_complete.visible | **假绿风险** | 会假绿：下一轮按 T1207 改确定性屏障/sentinel；**新增禁止** |
+| `apps/nini-cli/tests/test_tui_at_complete.py:231` | `0.2` | L232：assert fake.prompts and fake.prompts[0][1].startswith('@') | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_at_complete.py:240` | `0.4` | L241：assert app.file_complete.visible | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_at_complete.py:249` | `0.4` | L250：assert app.prompt.text.startswith('@src') | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_at_complete.py:255` | `0.1` | L256：assert app.prompt.text.endswith('/') | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_at_complete.py:265` | `0.5` | L266：assert not app.file_complete.visible | **假绿风险** | 会假绿：下一轮按 T1207 改确定性屏障/sentinel；**新增禁止** |
+| `apps/nini-cli/tests/test_tui_at_complete.py:297` | `default` | L298：assert app.prompt.text == '' | **假绿风险** | 会假绿：下一轮按 T1207 改确定性屏障/sentinel；**新增禁止** |
+| `apps/nini-cli/tests/test_tui_at_complete.py:302` | `default` | L303：assert '内嵌终端尚未实现' in app.transcript.visible_text(20) | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_at_complete.py:307` | `0.2` | L310：assert isinstance(app.screen, HelpScreen) | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_at_complete.py:312` | `0.1` | 下个 settle/函数结束前无 assert（仅刷队列） | **合理-无紧随断言** | 保留（仅刷 Textual 消息队列，无紧随断言） |
+| `apps/nini-cli/tests/test_tui_block_render.py:90` | `default` | L93：assert len(fold) == 1, text | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_block_render.py:105` | `default` | 下个 settle/函数结束前无 assert（仅刷队列） | **合理-无紧随断言** | 保留（仅刷 Textual 消息队列，无紧随断言） |
+| `apps/nini-cli/tests/test_tui_block_render.py:107` | `0.1` | L109：assert 'pnpm test' in text and 'pnpm build' in text | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_block_render.py:130` | `default` | L132：assert '✕ 失败 · http_error' in text | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_block_render.py:158` | `default` | L160：assert '∅ 空响应' in text | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_block_render.py:181` | `default` | 下个 settle/函数结束前无 assert（仅刷队列） | **合理-无紧随断言** | 保留（仅刷 Textual 消息队列，无紧随断言） |
+| `apps/nini-cli/tests/test_tui_block_render.py:186` | `0.1` | L189：assert blocks[-2:] == ['subagent', 'background'], blocks | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_block_render.py:199` | `0.1` | L201：assert 'explore' in expanded and '14 次工具' in expanded | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_block_render.py:209` | `default` | 下个 settle/函数结束前无 assert（仅刷队列） | **合理-无紧随断言** | 保留（仅刷 Textual 消息队列，无紧随断言） |
+| `apps/nini-cli/tests/test_tui_block_render.py:212` | `0.1` | L214：assert text.count('↳ 已自动继续 ×2') == 1, text | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_block_render.py:222` | `default` | 下个 settle/函数结束前无 assert（仅刷队列） | **合理-无紧随断言** | 保留（仅刷 Textual 消息队列，无紧随断言） |
+| `apps/nini-cli/tests/test_tui_block_render.py:237` | `0.1` | 下个 settle/函数结束前无 assert（仅刷队列） | **合理-无紧随断言** | 保留（仅刷 Textual 消息队列，无紧随断言） |
+| `apps/nini-cli/tests/test_tui_block_render.py:239` | `0.15` | L242：assert '1 次批准' in folded | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_block_render.py:245` | `0.1` | L247：assert '✓ ▸ shell' in expanded | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_checkpoint.py:136` | `0.15` | L139：assert '↳ 已自动继续 ×1' in text | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_checkpoint.py:144` | `0.15` | L145：assert '↳ 已自动继续 ×2' in transcript_text(app) | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_checkpoint.py:154` | `0.15` | L155：assert '↳' not in transcript_text(app) | **假绿风险** | 会假绿：下一轮按 T1207 改确定性屏障/sentinel；**新增禁止** |
+| `apps/nini-cli/tests/test_tui_checkpoint.py:170` | `0.2` | L172：assert app.store.turn_state == 'checkpoint_exhausted' | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_checkpoint.py:183` | `0.3` | L185：assert fake.prompts[-1] == (SESSION, '继续') | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_checkpoint.py:197` | `0.2` | L198：assert app.store.is_checkpoint_exhausted() is True | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_checkpoint.py:212` | `0.2` | L213：assert app.store.is_checkpoint_exhausted() is False | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_checkpoint.py:237` | `0.2` | L240：assert app.store.turn_budget_hit == 'tokens' | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_checkpoint.py:263` | `0.2` | L266：assert app.store.turn_budget_hit == 'seconds' | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_checkpoint.py:278` | `0.2` | L281：assert '已连续自动继续' not in status | **假绿风险** | 会假绿：下一轮按 T1207 改确定性屏障/sentinel；**新增禁止** |
+| `apps/nini-cli/tests/test_tui_checkpoint.py:293` | `0.2` | L294：assert app.store.turn_budget_hit == '' | **假绿风险** | 会假绿：下一轮按 T1207 改确定性屏障/sentinel；**新增禁止** |
+| `apps/nini-cli/tests/test_tui_chrome.py:288` | `0.12` | 下个 settle/函数结束前无 assert（仅刷队列） | **合理-无紧随断言** | 保留（仅刷 Textual 消息队列，无紧随断言） |
+| `apps/nini-cli/tests/test_tui_chrome.py:290` | `0.15` | L292：assert queue.visible | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_compact.py:100` | `0.25` | L102：assert fake.compact_calls == [('ses_1', 6)] | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_compact.py:111` | `0.2` | L112：assert fake.compact_calls == [('ses_1', 12)] | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_compact.py:116` | `0.2` | L117：assert fake.compact_calls == [], '非法参数不发请求' | **假绿风险** | 会假绿：下一轮按 T1207 改确定性屏障/sentinel；**新增禁止** |
+| `apps/nini-cli/tests/test_tui_compact.py:130` | `0.15` | L132：assert fake.compact_calls == [('ses_1', 8)] | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_compact.py:139` | `0.25` | L140：assert not app.prompt_notice.visible, '结果出来后那行就收掉' | **假绿风险** | 会假绿：下一轮按 T1207 改确定性屏障/sentinel；**新增禁止** |
+| `apps/nini-cli/tests/test_tui_compact.py:168` | `0.2` | L169：assert fake.prompts == [] | **假绿风险** | 会假绿：下一轮按 T1207 改确定性屏障/sentinel；**新增禁止** |
+| `apps/nini-cli/tests/test_tui_compact.py:179` | `0.2` | L181：assert fake.compact_calls == [], '回合进行中不上线路' | **假绿风险** | 会假绿：下一轮按 T1207 改确定性屏障/sentinel；**新增禁止** |
+| `apps/nini-cli/tests/test_tui_compact.py:189` | `0.2` | L190：assert bare.compact_calls == [] | **假绿风险** | 会假绿：下一轮按 T1207 改确定性屏障/sentinel；**新增禁止** |
+| `apps/nini-cli/tests/test_tui_compact.py:197` | `0.2` | L198：assert no_seam.compact_calls == [] | **假绿风险** | 会假绿：下一轮按 T1207 改确定性屏障/sentinel；**新增禁止** |
+| `apps/nini-cli/tests/test_tui_compact.py:214` | `0.2` | L215：assert app.file_complete.visible | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_completion.py:190` | `0.15` | L191：assert app.file_complete.visible | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_completion.py:204` | `0.15` | L205：assert app.file_complete.visible | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_completion.py:209` | `0.1` | L210：assert app.prompt.text == '/model ' | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_completion.py:214` | `0.3` | L217：assert isinstance(app.screen, ModelsScreen) | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_completion.py:219` | `0.1` | 下个 settle/函数结束前无 assert（仅刷队列） | **合理-无紧随断言** | 保留（仅刷 Textual 消息队列，无紧随断言） |
+| `apps/nini-cli/tests/test_tui_completion.py:226` | `0.15` | L230：assert first is not None and second is not None | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_completion.py:240` | `0.15` | L241：assert app.file_complete.visible | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_completion.py:243` | `0.1` | L244：assert not app.file_complete.visible | **假绿风险** | 会假绿：下一轮按 T1207 改确定性屏障/sentinel；**新增禁止** |
+| `apps/nini-cli/tests/test_tui_completion.py:253` | `0.15` | 下个 settle/函数结束前无 assert（仅刷队列） | **合理-无紧随断言** | 保留（仅刷 Textual 消息队列，无紧随断言） |
+| `apps/nini-cli/tests/test_tui_completion.py:255` | `0.2` | L256：assert app.prompt.text == '/wild' | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_completion.py:270` | `0.4` | L271：assert app.file_complete.visible | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_completion.py:279` | `0.2` | L280：assert app.prompt.text == '@skill:skill-runner ' | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_completion.py:288` | `0.4` | L289：assert app.file_complete.visible | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_completion.py:293` | `0.2` | L294：assert app.prompt.text.startswith('@src') | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_completion.py:302` | `0.4` | L303：assert app.file_complete.visible | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_completion.py:333` | `0.4` | L334：assert fake.skill_calls == 1 | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_completion.py:341` | `0.4` | L342：assert app.file_complete.visible | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_completion.py:344` | `0.3` | L345：assert not app.file_complete.visible | **假绿风险** | 会假绿：下一轮按 T1207 改确定性屏障/sentinel；**新增禁止** |
+| `apps/nini-cli/tests/test_tui_completion.py:355` | `0.3` | L356：assert not app.file_complete.visible | **假绿风险** | 会假绿：下一轮按 T1207 改确定性屏障/sentinel；**新增禁止** |
+| `apps/nini-cli/tests/test_tui_completion.py:358` | `0.3` | L359：assert app.file_complete.visible | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_completion.py:368` | `0.1` | 下个 settle/函数结束前无 assert（仅刷队列） | **合理-无紧随断言** | 保留（仅刷 Textual 消息队列，无紧随断言） |
+| `apps/nini-cli/tests/test_tui_completion.py:370` | `0.4` | L371：assert fake.shells == [('echo hi', '/tmp/nini-ws')] | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_completion.py:390` | `0.1` | 下个 settle/函数结束前无 assert（仅刷队列） | **合理-无紧随断言** | 保留（仅刷 Textual 消息队列，无紧随断言） |
+| `apps/nini-cli/tests/test_tui_completion.py:392` | `0.4` | L400：assert system, app.store.messages | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_completion.py:418` | `0.3` | L420：assert memory.read_text(encoding='utf-8').splitlines() == ['测试结论'] | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_completion.py:431` | `0.2` | 下个 settle/函数结束前无 assert（仅刷队列） | **合理-无紧随断言** | 保留（仅刷 Textual 消息队列，无紧随断言） |
+| `apps/nini-cli/tests/test_tui_completion.py:433` | `0.2` | L436：assert isinstance(app.screen, HistorySearchScreen) | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_completion.py:438` | `0.2` | L439：assert app.prompt.text == 'remember me' | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_completion.py:447` | `0.3` | L450：assert isinstance(app.screen, FilesScreen) | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_completion.py:452` | `0.1` | 下个 settle/函数结束前无 assert（仅刷队列） | **合理-无紧随断言** | 保留（仅刷 Textual 消息队列，无紧随断言） |
+| `apps/nini-cli/tests/test_tui_completion.py:459` | `0.3` | L460：assert '导入' in transcript_text(app) | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_completion.py:498` | `0.4` | L499：assert app.file_complete.visible | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_keymap.py:482` | `0.25` | L483：assert fake.created == ['New session'] | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_keymap.py:569` | `0.25` | L570：assert fake.created == ['New session'] | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_keymap.py:591` | `0.2` | L592：assert fake.created == [] | **假绿风险** | 会假绿：下一轮按 T1207 改确定性屏障/sentinel；**新增禁止** |
+| `apps/nini-cli/tests/test_tui_keymap.py:607` | `0.3` | L608：assert app.store.active_session == 'ses_2' | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_keymap.py:616` | `0.3` | L617：assert app.store.active_session == 'ses_2' | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_keymap.py:624` | `0.3` | L625：assert app.store.active_session == 'ses_2' | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_keymap.py:627` | `0.3` | L628：assert app.store.active_session == 'ses_1' | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_keymap.py:652` | `0.3` | L653：assert fake.deleted == ['ses_1'] | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_keymap.py:680` | `0.2` | L681：assert app.store.active is not None | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_keymap.py:697` | `0.2` | L698：assert app.store.default_model == 'gpt-mini' | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_keymap.py:701` | `0.25` | L702：assert fake.created_models == ['gpt-mini'] | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_keymap.py:735` | `0.2` | 下个 settle/函数结束前无 assert（仅刷队列） | **合理-无紧随断言** | 保留（仅刷 Textual 消息队列，无紧随断言） |
+| `apps/nini-cli/tests/test_tui_keymap.py:766` | `0.15` | L767：assert fake.prompts == [('ses_1', 'a\nb\nc')] | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_keymap.py:782` | `0.4` | L783：assert app.prompt.text == 'edited via editor' | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_keymap.py:794` | `0.15` | L795：assert len(app._notifications) == before + 1 | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_keymap.py:824` | `0.15` | L825：assert app.store.turn_running | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_keymap.py:827` | `0.2` | L828：assert fake.aborts == ['ses_1'] | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_keymap.py:839` | `0.1` | L840：assert copied and 'ready when you are' in copied[0] | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_keymap.py:849` | `0.1` | L850：assert len(app._notifications) == before + 1 | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_keymap.py:873` | `0.1` | 下个 settle/函数结束前无 assert（仅刷队列） | **合理-无紧随断言** | 保留（仅刷 Textual 消息队列，无紧随断言） |
+| `apps/nini-cli/tests/test_tui_keymap.py:876` | `0.1` | L877：assert len(app._notifications) == before + 2 | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_lazy_load.py:133` | `default` | L134：assert app.store.active_session == 's1' | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_lazy_load.py:458` | `0.3` | L459：assert app.store.active_session == 's1' | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_markdown.py:247` | `0.08` | L249：assert '▾ thinking' in expanded | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_markdown.py:312` | `default` | L318：assert '│ ▸ bash · running' not in text | **假绿风险** | 会假绿：下一轮按 T1207 改确定性屏障/sentinel；**新增禁止** |
+| `apps/nini-cli/tests/test_tui_markdown.py:443` | `0.25` | L444：assert app.store.active_session == 'ses_2' | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_motion.py:131` | `0.12` | L142：assert motion.frame(0) in first and '1 进行中' in first | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_motion.py:153` | `0.12` | L159：assert motion.STATIC in text | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_motion.py:169` | `0.12` | L170：assert app.transcript.has_live_markers() is True | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_motion.py:189` | `0.12` | L190：assert app.transcript.has_live_markers() is False | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_project_picker.py:90` | `0.25` | 下个 settle/函数结束前无 assert（仅刷队列） | **合理-无紧随断言** | 保留（仅刷 Textual 消息队列，无紧随断言） |
+| `apps/nini-cli/tests/test_tui_project_picker.py:97` | `0.25` | 下个 settle/函数结束前无 assert（仅刷队列） | **合理-无紧随断言** | 保留（仅刷 Textual 消息队列，无紧随断言） |
+| `apps/nini-cli/tests/test_tui_project_picker.py:141` | `0.25` | L143：assert client.pinned[-1] == ('ses_6a44f17c0000_0', True) | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_project_picker.py:183` | `0.3` | L185：assert app.project_filter_id() == '6a44f17c0000' | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_projects.py:68` | `0.2` | 下个 settle/函数结束前无 assert（仅刷队列） | **合理-无紧随断言** | 保留（仅刷 Textual 消息队列，无紧随断言） |
+| `apps/nini-cli/tests/test_tui_projects.py:235` | `0.25` | L236：assert client.created_cwds[-1] == '/Users/me/web' | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_projects.py:276` | `0.25` | L278：assert isinstance(screen, SessionsScreen) | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_projects.py:330` | `0.2` | L332：assert isinstance(screen, SessionsScreen) | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_projects.py:355` | `0.25` | L357：assert isinstance(screen, SessionsScreen) | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_projects.py:360` | `0.35` | L363：assert app.project_filter_id() == '0b12cd340000' | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_projects.py:381` | `0.25` | L383：assert isinstance(screen, SessionsScreen) | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_projects.py:388` | `0.3` | L390：assert app.project_filter_id() == '6a44f17c0000' | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_projects.py:415` | `0.25` | L417：assert isinstance(screen, SessionsScreen) | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_projects.py:420` | `0.35` | L422：assert app.project_filter_id() is None | **假绿风险** | 会假绿：下一轮按 T1207 改确定性屏障/sentinel；**新增禁止** |
+| `apps/nini-cli/tests/test_tui_questions.py:106` | `0.12` | 下个 settle/函数结束前无 assert（仅刷队列） | **合理-无紧随断言** | 保留（仅刷 Textual 消息队列，无紧随断言） |
+| `apps/nini-cli/tests/test_tui_questions.py:135` | `0.15` | L137：assert fake.answered == [('qst_1', [['Staging (Recommended)']])] | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_questions.py:149` | `0.1` | L150：assert fake.answered == [] | **假绿风险** | 会假绿：下一轮按 T1207 改确定性屏障/sentinel；**新增禁止** |
+| `apps/nini-cli/tests/test_tui_questions.py:155` | `0.15` | L157：assert fake.answered == [('qst_m', [['Tests', 'Lint']])] | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_questions.py:166` | `0.1` | L168：assert editor.display is True and editor.has_focus | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_questions.py:172` | `0.15` | L174：assert fake.answered == [('qst_1', [['nightly']])] | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_questions.py:184` | `0.1` | L186：assert fake.answered == [] | **假绿风险** | 会假绿：下一轮按 T1207 改确定性屏障/sentinel；**新增禁止** |
+| `apps/nini-cli/tests/test_tui_questions.py:192` | `0.1` | L193：assert bar.collapsed is False | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_questions.py:197` | `0.15` | L198：assert fake.answered == [('qst_1', [['Production']])] | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_questions.py:238` | `0.15` | L240：assert '(2/2)' in bar.plain_text | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_questions.py:244` | `0.15` | L245：assert fake.answered == [('qst_a', [['A']]), ('qst_b', [['B']])] | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_questions.py:256` | `0.1` | L257：assert 'second?' in bar.plain_text | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_questions.py:260` | `0.1` | L261：assert fake.answered == [] | **假绿风险** | 会假绿：下一轮按 T1207 改确定性屏障/sentinel；**新增禁止** |
+| `apps/nini-cli/tests/test_tui_questions.py:264` | `0.1` | L265：assert '确认答案' in bar.plain_text | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_questions.py:269` | `0.15` | L270：assert fake.answered == [('qst_two', [['A'], ['C']])] | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_questions.py:305` | `0.1` | L306：assert bar.editor.display is True | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_questions.py:309` | `0.1` | L311：assert bar.card is not None and bar.card.stage == 'pick' | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_questions.py:323` | `0.1` | L324：assert app.store.turn_running is True | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_questions.py:329` | `0.1` | L330：assert fake.aborts == [] | **假绿风险** | 会假绿：下一轮按 T1207 改确定性屏障/sentinel；**新增禁止** |
+| `apps/nini-cli/tests/test_tui_questions.py:334` | `0.15` | L335：assert fake.aborts == ['ses_1'] | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_questions.py:383` | `0.2` | L385：assert app.question_bar.visible_state is True | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_queue.py:53` | `0.1` | L54：assert app.store.turn_running is True | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_queue.py:66` | `0.12` | L69：assert fake.prompts == [('ses_1', 'the first question')] | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_queue.py:90` | `0.1` | 下个 settle/函数结束前无 assert（仅刷队列） | **合理-无紧随断言** | 保留（仅刷 Textual 消息队列，无紧随断言） |
+| `apps/nini-cli/tests/test_tui_queue.py:92` | `0.12` | L94：assert '#1' in panel and '#2' in panel | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_queue.py:106` | `0.12` | L108：assert app.prompt.text == 'please keep me' | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_queue.py:120` | `0.12` | L121：assert '#1' in app.queue_panel.plain_text | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_queue.py:124` | `0.12` | L125：assert app.queue_panel.visible is False | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_queue.py:129` | `0.12` | L130：assert 'queued two' in app.queue_panel.plain_text | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_queue.py:137` | `0.12` | L138：assert app.queue_panel.visible is False | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_queue.py:146` | `0.12` | L147：assert app.queue_panel.visible is True | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_queue.py:151` | `0.2` | L153：assert fake.aborts == ['ses_1'] | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_queue.py:174` | `0.15` | L175：assert 'ses_1' in fake.queue_get_calls | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_queue.py:191` | `0.15` | L192：assert 'after reconnect' in app.queue_panel.plain_text | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_queue.py:202` | `0.15` | L204：assert app.prompt.text == 'retry me' | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_queue.py:221` | `0.12` | 下个 settle/函数结束前无 assert（仅刷队列） | **合理-无紧随断言** | 保留（仅刷 Textual 消息队列，无紧随断言） |
+| `apps/nini-cli/tests/test_tui_queue.py:223` | `0.12` | L225：assert fake.priority_calls == [('ses_1', 'urgent')] | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_queue.py:264` | `0.12` | L265：assert fake.priority_calls == [('ses_1', 'hello')] | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_queue.py:284` | `0.1` | L285：assert isinstance(app.screen, QueueScreen) | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_queue.py:303` | `0.12` | L304：assert fake.queue_promote_calls == [('ses_1', 'q3')] | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_queue.py:311` | `0.12` | L312：assert fake.queue_remove_calls == [('ses_1', 'q3')] | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_queue.py:325` | `0.1` | L327：assert isinstance(screen, QueueScreen) | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_queue.py:341` | `0.12` | L342：assert [item.queue_id for item in app.store.queue_items('ses_1')] == ['q2', 'q1'] | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_queue.py:347` | `0.12` | L348：assert [item.queue_id for item in app.store.queue_items('ses_1')] == ['q1', 'q2'] | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_queue.py:357` | `0.1` | L358：assert isinstance(app.screen, QueueScreen) | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_queue.py:366` | `0.15` | L367：assert isinstance(app.screen, QueueScreen) | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_queue.py:381` | `0.1` | L383：assert isinstance(screen, QueueScreen) | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_queue.py:394` | `0.12` | L395：assert 'gone' not in [item.queue_id for item in app.store.queue_items('ses_1')] | **假绿风险** | 会假绿：下一轮按 T1207 改确定性屏障/sentinel；**新增禁止** |
+| `apps/nini-cli/tests/test_tui_row_actions.py:108` | `0.3` | 下个 settle/函数结束前无 assert（仅刷队列） | **合理-无紧随断言** | 保留（仅刷 Textual 消息队列，无紧随断言） |
+| `apps/nini-cli/tests/test_tui_row_actions.py:297` | `0.1` | L299：assert app.prompt.text == 'dpebug' | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_row_actions.py:327` | `0.1` | L329：assert fake.deleted == [] | **假绿风险** | 会假绿：下一轮按 T1207 改确定性屏障/sentinel；**新增禁止** |
+| `apps/nini-cli/tests/test_tui_row_actions.py:358` | `0.2` | L360：assert fake.pinned == [('b', True)] | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_row_actions.py:372` | `0.2` | L374：assert fake.pinned == [('b', True), ('b', False)] | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_row_actions.py:392` | `0.2` | L394：assert fake.pinned == [('a', True)] | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_sessions.py:447` | `0.3` | L449：assert client.deleted == [target_id] | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_sessions.py:467` | `0.2` | L468：assert len(screen.timeline.rows) == 60 | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_sessions.py:483` | `0.2` | L484：assert len(screen.timeline.rows) == 60 | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_sessions.py:683` | `0.15` | L685：assert calls == [None] | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_shell_background.py:73` | `0.2` | 下个 settle/函数结束前无 assert（仅刷队列） | **合理-无紧随断言** | 保留（仅刷 Textual 消息队列，无紧随断言） |
+| `apps/nini-cli/tests/test_tui_shell_background.py:102` | `0.2` | L105：assert 'ready in 300ms' in text | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_shell_background.py:156` | `0.3` | L158：assert len(app.store.shell_jobs) == SHELL_JOB_HISTORY | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_shell_background.py:176` | `0.3` | L178：assert fake.killed == ['job_1'] | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_shell_background.py:200` | `0.3` | L202：assert fake.killed == ['job_1'] | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_shell_background.py:218` | `0.3` | L220：assert fake.killed == ['job_2'] | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_shell_background.py:234` | `0.3` | 下个 settle/函数结束前无 assert（仅刷队列） | **合理-无紧随断言** | 保留（仅刷 Textual 消息队列，无紧随断言） |
+| `apps/nini-cli/tests/test_tui_shell_background.py:237` | `0.3` | L239：assert fake.killed == [] | **假绿风险** | 会假绿：下一轮按 T1207 改确定性屏障/sentinel；**新增禁止** |
+| `apps/nini-cli/tests/test_tui_shell_background.py:256` | `0.3` | L259：assert 'socket closed' in text | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_sidebar.py:228` | `0.05` | L229：assert len(row_ids(widget, SIDEBAR_CURRENT)) == 5 | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_sidebar.py:234` | `0.05` | L235：assert len(row_ids(widget, SIDEBAR_CURRENT)) == 3 | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_sidebar.py:248` | `0.25` | L249：assert fake.created == ['New session'] | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_sidebar.py:290` | `0.1` | L291：assert app.store.active_session == 'a' | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_sidebar.py:330` | `0.2` | L331：assert app.store.active_session == 'c' | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_sidebar.py:345` | `0.25` | L346：assert app.store.active_session == 'b' | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_sidebar.py:369` | `0.2` | L370：assert fake.pinned == [('a', True)] | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_sidebar.py:386` | `0.2` | L387：assert app.store.sessions['a'].pinned is False | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_sidebar.py:398` | `0.2` | L399：assert fake.pinned == [('a', True)] | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_sidebar.py:402` | `0.2` | L403：assert fake.pinned == [('a', True), ('a', False)] | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_sidebar.py:424` | `0.05` | L425：assert row_titles(app.query_one(SessionList)) == ['beta 会话'] | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_sidebar.py:429` | `0.05` | L430：assert len(row_titles(app.query_one(SessionList))) == 3 | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_sidebar.py:446` | `0.05` | L449：assert older and older[0].title == t('tui.sidebar.searchOlder') | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_sidebar.py:458` | `0.05` | L460：assert row_titles(widget) == [] | **假绿风险** | 会假绿：下一轮按 T1207 改确定性屏障/sentinel；**新增禁止** |
+| `apps/nini-cli/tests/test_tui_sidebar.py:502` | `0.25` | L503：assert fake.renamed == [('a', '新标题')] | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_sidebar.py:518` | `0.2` | L519：assert app.store.sessions['a'].title == '旧标题' | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_steer.py:45` | `0.12` | L46：assert app.store.turn_running is True | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_steer.py:64` | `0.12` | L67：assert fake.prompt_queue_calls == [('ses_1', 'second question')] | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_steer.py:84` | `0.15` | L86：assert fake.prompt_delivery_calls == [('ses_1', 'change of plan', 'steer')] | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_steer.py:98` | `0.15` | 下个 settle/函数结束前无 assert（仅刷队列） | **合理-无紧随断言** | 保留（仅刷 Textual 消息队列，无紧随断言） |
+| `apps/nini-cli/tests/test_tui_steer.py:112` | `0.15` | L114：assert app.store.steer_chips()[0].state == 'consumed' | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_steer.py:125` | `0.15` | 下个 settle/函数结束前无 assert（仅刷队列） | **合理-无紧随断言** | 保留（仅刷 Textual 消息队列，无紧随断言） |
+| `apps/nini-cli/tests/test_tui_steer.py:141` | `0.15` | L143：assert app.store.steer_chips()[0].state == 'queued' | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_steer.py:152` | `0.15` | 下个 settle/函数结束前无 assert（仅刷队列） | **合理-无紧随断言** | 保留（仅刷 Textual 消息队列，无紧随断言） |
+| `apps/nini-cli/tests/test_tui_steer.py:166` | `0.15` | L168：assert app.store.steer_chips()[0].state == 'discarded' | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_steer.py:183` | `0.18` | L185：assert fake.prompt_delivery_calls == [('ses_1', 'queue me behind the turn', 'queue')] | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_steer.py:207` | `0.2` | L209：assert fake.prompt_delivery_calls[-1] == ('ses_1', 'stop and do this instead', 'break') | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_steer.py:227` | `0.2` | L229：assert '已打断 · 回合退场后立即发送（第 1 位）' in transcript(app) | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_steer.py:247` | `0.15` | L249：assert '5 条插话已滑出上下文' in transcript(app) | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_steer.py:258` | `0.15` | L259：assert len(app.store.steer_chips()) == 1 | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_steer.py:264` | `0.12` | L266：assert app.prompt.text == 'edit me again' | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_subagents.py:379` | `0.3` | L381：assert app.readonly is True | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_subagents.py:395` | `0.3` | L396：assert app.readonly is False | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_subagents.py:418` | `0.3` | L419：assert app.readonly is True | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_subagents.py:430` | `0.3` | L431：assert app.readonly is True | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_subagents.py:446` | `0.3` | L447：assert fake.child_calls == ['ses_root'] | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_subagents.py:485` | `0.3` | L486：assert screen._child_error['ses_root'] == 'children failed' | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_subagents.py:493` | `0.3` | L494：assert 'ses_root' not in screen._child_error | **假绿风险** | 会假绿：下一轮按 T1207 改确定性屏障/sentinel；**新增禁止** |
+| `apps/nini-cli/tests/test_tui_theme_runtime.py:45` | `0.2` | 下个 settle/函数结束前无 assert（仅刷队列） | **合理-无紧随断言** | 保留（仅刷 Textual 消息队列，无紧随断言） |
+| `apps/nini-cli/tests/test_tui_theme_runtime.py:220` | `0.2` | L221：assert app.file_complete.visible | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_turn_animate.py:266` | `0.15` | L267：assert app.turn_timer_active is True | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_turn_animate.py:277` | `0.15` | L278：assert app.turn_timer_active is False | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_turn_animate.py:286` | `0.25` | L287：assert app.turn_status.plain_text == '' | **假绿风险** | 会假绿：下一轮按 T1207 改确定性屏障/sentinel；**新增禁止** |
+| `apps/nini-cli/tests/test_tui_turn_animate.py:300` | `0.15` | L312：assert first in SPINNER_FRAMES and second in SPINNER_FRAMES | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_turn_animate.py:322` | `0.15` | L325：assert BAR_FILLED * 2 + BAR_EMPTY * 4 in text | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_turn_animate.py:343` | `0.15` | L344：assert 'esc 中断' in app.turn_status.plain_text | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_turn_animate.py:359` | `0.15` | L360：assert 'alt+enter 插队' in app.turn_status.plain_text | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_turn_animate.py:369` | `0.12` | 下个 settle/函数结束前无 assert（仅刷队列） | **合理-无紧随断言** | 保留（仅刷 Textual 消息队列，无紧随断言） |
+| `apps/nini-cli/tests/test_tui_turn_animate.py:376` | `0.15` | L378：assert '完成' in app.turn_status.plain_text | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_turn_animate.py:396` | `0.15` | L409：assert 'bash · 12s' in app.transcript.visible_text(40) | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_turn_animate.py:427` | `0.12` | L437：assert 'bash · 12s' in text | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_turn_animate.py:462` | `0.12` | 下个 settle/函数结束前无 assert（仅刷队列） | **合理-无紧随断言** | 保留（仅刷 Textual 消息队列，无紧随断言） |
+| `apps/nini-cli/tests/test_tui_turn_animate.py:483` | `0.2` | L486：assert 'progress 100%' in text | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_turn_animate.py:517` | `0.15` | L522：assert "cat <<'EOF' > notes.md" in text | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_turn_animate.py:535` | `0.2` | L538：assert cell_len(app.turn_status.plain_text) <= width | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_turn_animate.py:547` | `0.12` | 下个 settle/函数结束前无 assert（仅刷队列） | **合理-无紧随断言** | 保留（仅刷 Textual 消息队列，无紧随断言） |
+| `apps/nini-cli/tests/test_tui_turn_animate.py:560` | `0.15` | L561：assert app.turn_status.plain_text.startswith('!') | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_turn_status.py:67` | `0.12` | L69：assert '回合进行中' in app.turn_status.plain_text | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_turn_status.py:89` | `0.15` | L96：assert '回合进行中' in app.turn_status.plain_text | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_turn_status.py:119` | `0.1` | 下个 settle/函数结束前无 assert（仅刷队列） | **合理-无紧随断言** | 保留（仅刷 Textual 消息队列，无紧随断言） |
+| `apps/nini-cli/tests/test_tui_turn_status.py:121` | `0.12` | L124：assert '完成' in text | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_turn_status.py:146` | `0.1` | 下个 settle/函数结束前无 assert（仅刷队列） | **合理-无紧随断言** | 保留（仅刷 Textual 消息队列，无紧随断言） |
+| `apps/nini-cli/tests/test_tui_turn_status.py:148` | `0.12` | L149：assert needle in app.turn_status.plain_text | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_turn_status.py:157` | `0.15` | 下个 settle/函数结束前无 assert（仅刷队列） | **合理-无紧随断言** | 保留（仅刷 Textual 消息队列，无紧随断言） |
+| `apps/nini-cli/tests/test_tui_turn_status.py:161` | `0.12` | L162：assert app.transcript.total_lines == lines | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_turn_status.py:170` | `0.12` | L171：assert app.fade_timer_pending is True | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_turn_status.py:186` | `0.05` | L187：assert app.store.turn_state == 'idle' | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_turn_status.py:198` | `0.35` | L199：assert app.store.turn_state == 'completed' | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_turn_status.py:214` | `0.12` | 下个 settle/函数结束前无 assert（仅刷队列） | **合理-无紧随断言** | 保留（仅刷 Textual 消息队列，无紧随断言） |
+| `apps/nini-cli/tests/test_tui_turn_status.py:228` | `0.12` | L232：assert 'bash · done · 1.2s' in transcript | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_tui_turn_status.py:239` | `0.1` | 下个 settle/函数结束前无 assert（仅刷队列） | **合理-无紧随断言** | 保留（仅刷 Textual 消息队列，无紧随断言） |
+| `apps/nini-cli/tests/test_tui_turn_status.py:242` | `0.2` | L243：assert '已停止' in app.turn_status.plain_text | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_turn_status.py:122` | `0.15` | L125：assert '回合进行中' in row | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_turn_status.py:152` | `0.12` | L155：assert '回合进行中' in row | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_turn_status.py:178` | `0.12` | L179：assert '回合进行中' in app.turn_status.plain_text | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_turn_status.py:182` | `0.12` | L184：assert '模型输出中' in row | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_turn_status.py:214` | `0.15` | L215：assert '模型输出中' in app.turn_status.plain_text | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_turn_status.py:218` | `0.15` | L221：assert row.startswith('✓') | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_turn_status.py:235` | `0.15` | L236：assert app.store.turn_phase() == 'streaming' | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_turn_status.py:248` | `0.15` | L249：assert app.store.turn_is_running() is True | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_turn_status.py:267` | `0.15` | L270：assert '模型输出中' in row | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
+| `apps/nini-cli/tests/test_turn_status.py:315` | `0.15` | L323：assert 'bash · 12s' in card | **假红风险** | 会假红：保留登记；新增同类改 wait_until 或附 20 轮实测余量 |
 
 ## 附录 C：本清单不覆盖的东西
 

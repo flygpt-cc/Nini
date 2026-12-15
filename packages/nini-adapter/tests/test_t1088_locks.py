@@ -37,7 +37,7 @@ cache = SessionMetaCache(path)
 cache.set_pin("ses_parent", pinned_at="2026-12-14T00:00:00Z")
 pid = os.fork()
 if pid == 0:
-    child_file.write_text(str(os.getpid()), encoding="utf-8")
+    child_file.write_text(str(os.getpid()) + "\n", encoding="utf-8")
     time.sleep(30)
     os._exit(0)
 os._exit(0)
@@ -68,6 +68,25 @@ def test_the_same_path_never_hands_out_two_live_locks(tmp_path: Path) -> None:
     assert all(item is first for item in others)
 
 
+def _read_child_pid(path: Path) -> int | None:
+    """The complete pid line the forked child wrote, or None while incomplete.
+
+    T1183: a bare ``exists()`` + ``read_text()`` raced the writer's open()/close()
+    and read ``""`` (17/200 with a 5 ms write gap). The newline is the writer's
+    "close" marker: only a newline-terminated, integer-parsable file counts.
+    """
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+    if not text.endswith("\n"):
+        return None
+    try:
+        return int(text.strip())
+    except ValueError:
+        return None
+
+
 def test_a_forked_child_does_not_hold_a_zombie_claim(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -82,11 +101,16 @@ def test_a_forked_child_does_not_hold_a_zombie_claim(
     child_pid: int | None = None
     try:
         proc.wait(timeout=20)
+        # T1183: wait for the *content* (a complete pid line), not exists():
+        # Path.write_text creates the inode on open() and fills it on close(), so
+        # an exists() poll can observe an empty file (probe: 17/200 @ 5 ms gap).
         deadline = time.monotonic() + 10
-        while time.monotonic() < deadline and not child_file.exists():
+        while time.monotonic() < deadline:
+            child_pid = _read_child_pid(child_file)
+            if child_pid is not None:
+                break
             time.sleep(0.02)
-        assert child_file.exists(), "the forked child never started"
-        child_pid = int(child_file.read_text(encoding="utf-8"))
+        assert child_pid is not None, "the forked child never wrote its pid"
         assert os.kill(child_pid, 0) is None, "the forked child should still be alive"
 
         caplog.set_level(logging.DEBUG, logger="nini_adapter.session_cache")

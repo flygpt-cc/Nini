@@ -38,6 +38,7 @@ pub const STRINGS: &[Entry] = &[
     Entry { key: "tray.openLogs", zh: "打开日志", en: "Open logs" },
     Entry { key: "tray.connectors", zh: "连接器…", en: "Connectors…" },
     Entry { key: "tray.importOpencode", zh: "导入 opencode…", en: "Import opencode…" },
+    Entry { key: "tray.screen", zh: "屏幕预览…", en: "Screen preview…" },
     Entry { key: "tray.workspaces", zh: "工作区", en: "Workspaces" },
     Entry { key: "tray.wsNew", zh: "新建工作区…", en: "New workspace…" },
     Entry { key: "tray.wsEdit", zh: "编辑身份…", en: "Edit identity…" },
@@ -70,6 +71,7 @@ pub const STRINGS: &[Entry] = &[
     Entry { key: "title.identity", zh: "Nini — 工作区与身份", en: "Nini — Workspaces & identity" },
     Entry { key: "title.connectors", zh: "Nini — 连接器", en: "Nini — Connectors" },
     Entry { key: "title.import", zh: "Nini — 导入 opencode", en: "Nini — Import opencode" },
+    Entry { key: "title.screen", zh: "Nini — 屏幕预览", en: "Nini — Screen preview" },
 
     // Native dialogs.
     Entry { key: "dialog.chooseProject", zh: "选择项目目录", en: "Choose a project folder" },
@@ -103,6 +105,7 @@ pub const STRINGS: &[Entry] = &[
     Entry { key: "error.openIdentity", zh: "无法打开编辑窗口", en: "Could not open the editor window" },
     Entry { key: "error.openConnectors", zh: "无法打开连接器窗口", en: "Could not open the connectors window" },
     Entry { key: "error.openImport", zh: "无法打开导入窗口", en: "Could not open the import window" },
+    Entry { key: "error.openScreen", zh: "无法打开屏幕预览窗口", en: "Could not open the screen preview window" },
     Entry { key: "error.openClient", zh: "无法打开远程窗口", en: "Could not open the remote window" },
     Entry { key: "error.openHostProject", zh: "无法打开本机项目", en: "Could not open the local project" },
     Entry { key: "error.stopService", zh: "停止服务失败", en: "Could not stop the service" },
@@ -168,6 +171,7 @@ pub fn menu_labels(lang: Lang) -> Value {
         "tray.hostService",
         "tray.connectors",
         "tray.importOpencode",
+        "tray.screen",
         "tray.workspaces",
         "tray.connectLocal",
         "tray.autostart",

@@ -114,21 +114,23 @@ async def _until(predicate, timeout: float = 3.0) -> None:
     raise AssertionError("timed out")
 
 
-async def _settle() -> None:
-    """Let the sender task drain its queue (frames are delivered by a task)."""
-    for _ in range(3):
-        await asyncio.sleep(0.02)
-
-
 @contextlib.asynccontextmanager
 async def guest_stream(
     app: Any, actor: dict[str, Any] | None, since: int = 0
 ) -> AsyncIterator[FakeSocket]:
+    """Open a guest stream and wait on a real product event (`server.hello`).
+
+    T1207: this helper used to call `_settle()` (3 x 20 ms = a fixed 60 ms
+    window named like "wait for stability"). Every wait here now checks a
+    condition with `_until` (a deadline-bounded wait whose timeout raises, never
+    an observation window), and tests that assert "nothing arrived" publish a
+    later allowed sentinel and wait for *that* (stream order proves the earlier
+    forbidden frame would already have been delivered).
+    """
     socket = FakeSocket()
     task = asyncio.create_task(serve_stream(socket, app, since, actor))
     try:
         await _until(lambda: any(f.get("type") == "server.hello" for f in socket.frames))
-        await _settle()
         yield socket
     finally:
         await socket.close()
@@ -353,7 +355,6 @@ async def test_ws_replay_and_live_both_filter_by_scope(live_app: Any) -> None:
     app = live_app
     host_work = await _host_session(app)
     shared = await _echo_session(app, title="watched")
-    await _settle()
 
     async with guest_stream(app, GUEST_A) as socket:
         # Replay: the echo session.created is there, the host's is not.
@@ -369,13 +370,21 @@ async def test_ws_replay_and_live_both_filter_by_scope(live_app: Any) -> None:
         await app.state.stream.publish("message.created", host_work.id, {"x": 1})
         await app.state.stream.publish("message.created", shared.id, {"x": 2})
         await _until(lambda: socket.of("message.created"))
-        await _settle()
+        # Frame order is the product's seq order: the allowed `shared` frame
+        # (seq N+1) arrives only after the filtered `host_work` frame (seq N)
+        # would have been sent, so no observation window is needed here.
         assert [f["session"] for f in socket.of("message.created")] == [shared.id]
 
-        # Host-only families never reach a guest at all.
+        # Host-only families never reach a guest at all. Wait for a later
+        # allowed sentinel frame instead of sleeping: if `file.changed` /
+        # `favorites.changed` leaked (even late), it precedes the sentinel in
+        # seq order and is already in `socket.frames` when the sentinel lands.
         await app.state.stream.publish("file.changed", None, {"path": "/etc/passwd"})
         await app.state.stream.publish("favorites.changed", None, {"id": "msg_hidden"})
-        await _settle()
+        await app.state.stream.publish("message.created", shared.id, {"sentinel": True})
+        await _until(
+            lambda: any(f.get("data", {}).get("sentinel") for f in socket.of("message.created"))
+        )
         assert not socket.of("file.changed")
         assert not socket.of("favorites.changed")
 
@@ -387,7 +396,6 @@ async def test_the_filter_survives_a_resync(live_app: Any) -> None:
     shared = await _echo_session(app, title="after resync")
     for index in range(3):
         await app.state.stream.publish("message.created", host_work.id, {"n": index})
-    await _settle()
 
     # Shrink the replay window so `since=0` MUST answer `resync.required`.
     previous = app.state.stream.replay_limit
@@ -404,8 +412,9 @@ async def test_the_filter_survives_a_resync(live_app: Any) -> None:
             # And the live tail after the resync is filtered by the same rule.
             await app.state.stream.publish("message.created", host_work.id, {"after": 1})
             await app.state.stream.publish("message.created", shared.id, {"after": 2})
+            # Seq order: the filtered host frame was published before `shared`;
+            # once the allowed frame lands, a leak would already be visible.
             await _until(lambda: socket.of("message.created"))
-            await _settle()
             assert [f["session"] for f in socket.of("message.created")] == [shared.id]
     finally:
         app.state.stream.replay_limit = previous
@@ -416,8 +425,10 @@ async def test_guest_denied_never_crosses_to_another_guest(live_app: Any) -> Non
     async with guest_stream(app, GUEST_A) as a, guest_stream(app, GUEST_B) as b:
         await app.state.stream.publish("guest.denied", None, {"code_id": "code-B", "x": 1})
         await app.state.stream.publish("guest.denied", None, {"code_id": "code-A", "x": 2})
-        await _until(lambda: a.of("guest.denied"))
-        await _settle()
+        # Wait until BOTH allowed deliveries happened (each has its own event);
+        # a leak of the other guest's frame would precede the allowed one in
+        # seq order and be present in the same list.
+        await _until(lambda: a.of("guest.denied") and b.of("guest.denied"))
         assert [f["data"]["code_id"] for f in a.of("guest.denied")] == ["code-A"]
         assert [f["data"]["code_id"] for f in b.of("guest.denied")] == ["code-B"]
 

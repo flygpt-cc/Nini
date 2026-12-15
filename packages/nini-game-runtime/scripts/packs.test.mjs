@@ -212,6 +212,28 @@ test('escape-room: the wall switch is a real toggle', () => {
   assert.deepEqual(on.narration, ['灯亮了。墙皮上的裂缝看得很清楚。']);
 });
 
+test('escape-room: the main puzzle route (note -> 7) still reaches the stair', () => {
+  const pack = builtInPack('escape-room');
+  // T881: the brass key is a second route (chosen option B), never a
+  // replacement — the intended note -> digit-pad path must stay playable.
+  let state = startRun(pack, { seed: 5 }).state;
+  state = step(pack, state, click('note')).state;
+  assert.equal(state.scene, 'note');
+  assert.equal(state.vars.note_read, true);
+  state = step(pack, state, click('remember')).state;
+  assert.equal(state.vars.clue, 7);
+  assert.equal(state.scene, 'hall');
+  state = step(pack, state, click('door')).state;
+  assert.equal(state.scene, 'door');
+  const choices = engine.projectView(pack, state, { kind: 'public' }).choices.map((c) => c.id);
+  assert.ok(choices.includes('seven'), 'the digit pad still offers 7');
+  assert.ok(!choices.includes('unlock'), 'without the key the key route is not offered');
+  const opened = step(pack, state, click('seven'));
+  assert.equal(opened.ok, true);
+  assert.equal(opened.state.vars.open, true);
+  assert.equal(opened.state.scene, 'stair');
+});
+
 test('escape-room: the key is pushed into the bag and popped when it unlocks the door', () => {
   const pack = builtInPack('escape-room');
   let state = startRun(pack, { seed: 5 }).state;
@@ -231,4 +253,10 @@ test('escape-room: the key is pushed into the bag and popped when it unlocks the
   assert.deepEqual(opened.state.vars.bag, [], 'pop takes the key back out');
   assert.equal(opened.state.vars.has_key, false, 'the key is now in the lock');
   assert.equal(opened.state.scene, 'stair');
+  // T881 option B: the second route is narrated as an intentional way out
+  // (key opens the lock, the stair is right behind it), not as an oversight.
+  assert.deepEqual(opened.narration, [
+    '你用口袋里的黄铜钥匙打开了门锁——门后就是通往楼下的楼梯。钥匙留在了锁孔里。',
+    '门后是一段没有灯的楼梯，往下走三步就看不见脚了。',
+  ]);
 });

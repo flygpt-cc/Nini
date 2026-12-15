@@ -215,6 +215,13 @@ fn build_menu(app: &AppHandle) -> tauri::Result<(Menu<Wry>, TrayItems)> {
         true,
         None::<&str>,
     )?;
+    let screen_preview = MenuItem::with_id(
+        app,
+        "screen-preview",
+        tr(lang, "tray.screen"),
+        true,
+        None::<&str>,
+    )?;
     let new_window =
         MenuItem::with_id(app, "new-window", tr(lang, "tray.newWindow"), true, None::<&str>)?;
     let connect_local = MenuItem::with_id(
@@ -296,6 +303,7 @@ fn build_menu(app: &AppHandle) -> tauri::Result<(Menu<Wry>, TrayItems)> {
             &PredefinedMenuItem::separator(app)?,
             &host_menu,
             &connectors,
+            &screen_preview,
             &import_opencode,
             &PredefinedMenuItem::separator(app)?,
             &workspace_menu,
@@ -647,6 +655,7 @@ pub fn activate(app: &AppHandle, id: &str) {
         WS_EDIT => windows::open_identity_window(app, None),
         "connectors" => windows::open_connectors_window(app),
         "import-opencode" => windows::open_import_window(app),
+        "screen-preview" => windows::open_screen_window(app),
         "shortcut" => toggle_shortcut(app),
         "autostart" => toggle_autostart(app),
         "lang-zh" => apply_lang(app, Lang::Zh),

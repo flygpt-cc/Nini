@@ -174,6 +174,61 @@ check "the second run stamped the label with its own number" \
 "$STAMP" --restore --app-dir "$FX" --backup-dir "$BACKUP2" >/dev/null
 check "restored again" "$(shasum -a 256 "$FX/src/build-info.ts" | cut -d' ' -f1)" "$BEFORE_INFO"
 
+# ---- 7. T776: two stamp+restore cycles leave a git worktree clean ----------
+# The repository never keeps a stamped number: the committed values are the
+# baseline/sentinel, the stamp rewrites only for the compile window, and
+# --restore puts the sources back byte for byte. Pin that so a future change
+# cannot leave `git status` dirty after a packaging run (the 85256932 chore).
+GITFX=$(mktemp -d "${TMPDIR:-/tmp}/nini-stamp-git.XXXXXX")
+mkdir -p "$GITFX/src" "$GITFX/ios/Nini"
+cp "$FX/app.json" "$GITFX/app.json"
+printf "export const BUILD_INFO = { version: '1.0.0', build: 'dev', commit: 'unknown' };\n" > "$GITFX/src/build-info.ts"
+cp "$FX/ios/Nini/Info.plist" "$GITFX/ios/Nini/Info.plist"
+# The generated ios/ tree is gitignored in the real repo; mirror that so this
+# check is about app.json + src/build-info.ts (the committed source pair).
+printf 'ios/\n.nini-build-state.json\n' > "$GITFX/.gitignore"
+(
+  cd "$GITFX"
+  git init -q
+  git config user.email test@example.com
+  git config user.name test
+  git add -A
+  git commit -qm baseline
+  export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.com GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.com
+  N1G=$("$STAMP" --print --app-dir "$GITFX" --build-dir ios/build)
+  eval "$("$STAMP" --app-dir "$GITFX" --build-dir ios/build --config Release)"
+  BG1=$BUILD_BACKUP
+  "$STAMP" --restore --app-dir "$GITFX" --backup-dir "$BG1" >/dev/null
+  # state file / build record are machine-local (gitignored in the real repo;
+  # the fixture does not commit them) -> status must show only tracked files.
+  DIRTY1=$(git status --porcelain --untracked-files=no)
+  eval "$("$STAMP" --app-dir "$GITFX" --build-dir ios/build --config Release)"
+  N2G=$BUILD_NUMBER
+  BG2=$BUILD_BACKUP
+  "$STAMP" --restore --app-dir "$GITFX" --backup-dir "$BG2" >/dev/null
+  DIRTY2=$(git status --porcelain --untracked-files=no)
+  if [ "$N1G" != "$N2G" ] && [ "$N2G" -gt "$N1G" ]; then
+    echo "$N1G $N2G clean1=[$DIRTY1] clean2=[$DIRTY2]"
+  else
+    echo "BADNUM $N1G $N2G $DIRTY1 $DIRTY2"
+  fi
+) > "$GITFX/result.txt" 2>"$GITFX/err.txt" || true
+RESULT=$(cat "$GITFX/result.txt" 2>/dev/null || true)
+case "$RESULT" in
+  *" clean1=[] clean2=[]")
+    set -- $RESULT
+    if [ "$1" != "$2" ] && [ "$2" -gt "$1" ]; then
+      ok "T776 two builds differ ($1 -> $2) and git status stays clean after each restore"
+    else
+      fail "T776 build numbers did not increase: $RESULT"
+    fi
+    ;;
+  *)
+    fail "T776 git tree was dirty after a build or numbers were not monotonic: result=[$RESULT] err=$(cat "$GITFX/err.txt" 2>/dev/null | tail -2)"
+    ;;
+esac
+rm -rf "$GITFX"
+
 if [ "$FAILED" != "0" ]; then
   echo "build stamp tests: FAILED" >&2
   exit 1

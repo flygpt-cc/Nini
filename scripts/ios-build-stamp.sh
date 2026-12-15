@@ -39,8 +39,14 @@
 # (see src/build-info.ts), so a package built by plain `xcodebuild` says
 # "unstamped" instead of showing a number that belongs to somebody else's build.
 #
-# --backup-dir saves the two source files before they are rewritten; the caller
-# restores them with --restore so the working tree ends exactly as it started.
+# T776 (chosen option b: build values live only in the product, the repository
+# is never written back): the two source files are rewritten solely for the
+# compile window and the caller restores them with --restore, so after a build
+# `git status` is clean and the committed files stay the sentinel/baseline —
+# `Info.plist` in the built product and `<build-dir>/nini-build.json` are the
+# only places a build number lands permanently. --backup-dir saves the two
+# source files before they are rewritten so the working tree ends byte-for-byte
+# as it started.
 set -euo pipefail
 
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

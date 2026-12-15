@@ -472,8 +472,11 @@ TestFlight 流程：上传 → App Store Connect 处理（几分钟到半小时�
 版本号：`app.json` 的 `expo.version` 由 `release.sh` 同步；`ios.buildNumber` 需要
 单调递增（EAS 可 `autoIncrement`），否则上传被拒。
 
-**本地 Xcode / TestFlight 也必须先打号**（T1199/T1200）。`app.json` 里提交的
-`ios.buildNumber` 只是上一次构建的水位，不是新包的号：两条装机通道
+**本地 Xcode / TestFlight 也必须先打号**（T1199/T1200）。选型（T776 option b）：
+**仓库源文件不回写**——打号脚本在编译窗口内临时写 `app.json` / `src/build-info.ts`，
+退出（含失败路径）一律 `--restore` 还原，构建号只永久留在产物 `Info.plist` 与
+`<build-dir>/nini-build.json`；因此打包后 `git status` 保持干净、不再出现把构建号提交回
+仓库的 chore commit。`app.json` 里提交的 `ios.buildNumber` 只是上一次构建的水位，不是新包的号：两条装机通道
 （`scripts/ios-ota.sh`、`scripts/ios-device.sh`）都会在编译前调用
 `scripts/ios-build-stamp.sh`，把同一个单调递增的号与当前 commit 同时写进
 `app.json`、产物 `Info.plist:CFBundleVersion` 和 `apps/mobile/src/build-info.ts`
@@ -507,6 +510,16 @@ Play Console：
 签名：首次上传即锁定 Play App Signing；本地 keystore（`*.jks`）已被 `.gitignore`，
 **不要提交**。`versionCode` 必须单调递增（EAS `autoIncrement` 或
 `android/app/build.gradle` 手动改）。
+
+**T784**：`app.json` 现在带 `expo.android.versionCode`（首版 = 1），并新增
+`scripts/android-build-stamp.sh` 做独立 +1 计数（与 iOS 12 位时间戳 buildNumber
+解耦，互不消耗）：打包前运行 `./scripts/android-build-stamp.sh`（或先 `--print`
+看下一个号），它会同步改写 `app.json` 与已 prebuild 的 `android/app/build.gradle`
+（`versionCode` 与 `app.json` 一致，`versionName` 仍是钉死的 `1.0.0`），
+`--restore --backup-dir <dir>` 还原源文件，`--verify` 校验两者一致；
+`./scripts/android-build-stamp.test.sh` 覆盖连续两次递增与还原。当前没有
+Android OTA 发布通道，这条是为 `expo prebuild -p android` / 后续打包铺路，
+不影响现有 iOS 发布与 `bump-version.py --check`。
 
 **回滚**：Play 支持「暂停发布」和「回滚到上一版本」（正式轨道、未全量发布时）；
 已全量发布的版本只能发新版本修复。
