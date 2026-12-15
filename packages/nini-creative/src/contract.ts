@@ -66,6 +66,7 @@ export function buildContractMarkdown(input: {
     '## 4. 验收标准',
     `- ${spec.acceptance}。`,
     '- 每章完成后把 work.json 中该章 `status` 改为 `done`；失败或未完成写 `failed`。',
+    '- 每章正文写完后，在文件最后一行写 `<!-- nini:chapter:end -->`；写了一半不要写这一行（半截文件会被判为未完成并重写）。',
     '',
     '## 5. 纪律：一次只写一章',
     '- 一个回合只写一章；写完立刻停，绝不连着写下一章。',

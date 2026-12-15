@@ -18,6 +18,7 @@
 
 import {
   DEFAULT_ESTIMATION,
+  chapterContentState,
   createWork,
   normalizeWork,
   parseMetaJson,
@@ -48,6 +49,11 @@ export interface WorkDetail {
    * 网络断了）——「不知道」不能被写成「没有文件」，否则每章都会被当成待写。
    */
   chapterFiles: ChapterFile[] | null;
+  /**
+   * T882: non-done chapters whose file exists but lacks the end marker (a turn
+   * killed mid-write). Treated as unwritten so the next turn rewrites them.
+   */
+  partialFiles?: string[];
 }
 
 /** `chapters/` 里的一个文件。`size` 是老 daemon 不给时的 `null`（不知道，不冒充 0）。 */
@@ -132,11 +138,12 @@ async function listFiles(
  * `creation.test.mjs` 的 T912 用例钉住，别把它当成「两端一致」。
  */
 export function chapterBytesOf(
-  detail: Pick<WorkDetail, 'chapterFiles'>,
+  detail: Pick<WorkDetail, 'chapterFiles' | 'partialFiles'>,
   chapter: Pick<WorkChapter, 'file'>,
 ): number | null {
   if (!detail.chapterFiles) return null;
   const name = chapter.file.split('/').pop() ?? chapter.file;
+  if ((detail.partialFiles ?? []).includes(chapter.file)) return 0;
   const entry = detail.chapterFiles.find((row) => row.name === name);
   return entry ? entry.size : 0;
 }
@@ -240,8 +247,21 @@ export async function loadWorkDetail(
   }
 
   const chapterFiles = await listFiles(client, `${dir}/chapters`, options.signal);
+  const partialFiles: string[] = [];
+  if (meta?.chapter_end_marker === true && chapterFiles) {
+    for (const chapter of work.chapters) {
+      if (chapter.status === 'done') continue;
+      const name = chapter.file.split('/').pop() ?? chapter.file;
+      const entry = chapterFiles.find((row) => row.name === name);
+      if (!entry || entry.size === null || entry.size <= 0) continue;
+      const text = await readChapterText(client, slug, chapter.file, options);
+      if (chapterContentState(text, { requireMarker: true }) === 'partial') {
+        partialFiles.push(chapter.file);
+      }
+    }
+  }
   return {
-    detail: { slug, work, meta, metaError, chapterFiles },
+    detail: { slug, work, meta, metaError, chapterFiles, partialFiles },
     error: null,
   };
 }

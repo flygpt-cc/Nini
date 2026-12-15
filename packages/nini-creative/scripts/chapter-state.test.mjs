@@ -70,3 +70,29 @@ test('unknown content falls back to status, so a finished work never restarts at
     'a broken size is not content',
   );
 });
+
+
+/* ── T882 — 半截文件（缺完成标记）不是完成 ─────────────────────────────── */
+
+test('a truncated chapter (no end marker) is partial, not complete', () => {
+  const full = '# 第 1 章\n\n正文写到一半……\n\n<!-- nini:chapter:end -->\n';
+  const half = '# 第 1 章\n\n正文写到一半';
+  assert.equal(typeof creative.chapterContentState, 'function');
+  assert.equal(
+    creative.chapterContentState(full, { requireMarker: true }),
+    'complete',
+    'text ending in the end marker is complete',
+  );
+  assert.equal(
+    creative.chapterContentState(half, { requireMarker: true }),
+    'partial',
+    'a non-empty file without the end marker is a half-written chapter',
+  );
+  assert.equal(creative.chapterContentState('  \n', { requireMarker: true }), 'empty');
+  assert.equal(
+    creative.chapterContentState(half, { requireMarker: false }),
+    'complete',
+    'legacy works (before the marker) stay content-only',
+  );
+  assert.equal(creative.CHAPTER_END_MARKER.trim().startsWith('<!--'), true);
+});

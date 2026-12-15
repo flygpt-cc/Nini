@@ -12,7 +12,20 @@ import {
   type AgentPort,
 } from '../entertainment/agent';
 import { createGameArchive, type PlayedEntry } from '../entertainment/archive';
-import { formatTokens, planCost, PRICE_NOTE_KEY } from '../entertainment/cost';
+import { formatTokens, planCost, PRICE_NOTE_KEY, usageTextKey } from '../entertainment/cost';
+import {
+  dailyAvailability,
+  dailyEstimate,
+  dailySeed,
+  ensureDailyGame,
+  localDateKey,
+  type DailyRecord,
+} from '../entertainment/daily';
+import {
+  buildReplayEntry,
+  type ReplayEntry,
+  type ReplaySummary,
+} from '../entertainment/replay';
 import { isResumable, loadSave, type GameSave } from '../entertainment/save';
 import { createGameSession, type GameSession } from '../entertainment/session';
 import { t } from '../i18n';
@@ -20,6 +33,7 @@ import { useLang } from '../lang/useLang';
 import { useStore } from '../store/StoreProvider';
 import { radius, spacing, useThemedStyles, type Palette } from '../theme';
 
+import { EntertainmentReplayScreen } from './EntertainmentReplayScreen';
 import { EntertainmentRunScreen } from './EntertainmentRunScreen';
 
 /**
@@ -38,7 +52,8 @@ import { EntertainmentRunScreen } from './EntertainmentRunScreen';
 type Flow =
   | { name: 'home' }
   | { name: 'confirm'; pack: GamePack }
-  | { name: 'run'; pack: GamePack; session: GameSession; resumed: boolean };
+  | { name: 'run'; pack: GamePack; session: GameSession; resumed: boolean }
+  | { name: 'replay'; entry: ReplayEntry };
 
 export function EntertainmentScreen() {
   const styles = useThemedStyles(makeStyles);
@@ -51,6 +66,18 @@ export function EntertainmentScreen() {
   const [played, setPlayed] = useState<PlayedEntry[]>([]);
   const [saves, setSaves] = useState<Record<string, GameSave | null>>({});
   const [notice, setNotice] = useState<string | null>(null);
+  const [replays, setReplays] = useState<ReplaySummary[]>([]);
+  const today = useMemo(() => localDateKey(new Date()), []);
+  const [daily, setDaily] = useState<{
+    available: boolean;
+    reasonKey: string | null;
+    record: DailyRecord | null;
+    busy: boolean;
+  }>(() => ({
+    ...dailyAvailability('local'),
+    record: null,
+    busy: false,
+  }));
 
   const refresh = useCallback(async () => {
     // Storage is best effort here: a broken archive must not take the tab down.
@@ -71,11 +98,16 @@ export function EntertainmentScreen() {
         }),
       );
       setSaves(Object.fromEntries(entries));
+      setReplays(await archive.listReplays());
+      const cachedDaily = await archive.readDaily(today);
+      if (cachedDaily) {
+        setDaily((prev) => ({ ...prev, available: true, reasonKey: null, record: cachedDaily }));
+      }
     } catch {
       setPlayed([]);
       setSaves({});
     }
-  }, [archive]);
+  }, [archive, today]);
 
   useEffect(() => {
     void refresh();
@@ -96,6 +128,70 @@ export function EntertainmentScreen() {
     return 'nini';
   }, [store.config?.mode, store.phase, store.api]);
 
+  const oldDaemon = useMemo(() => {
+    const caps: unknown = store.capabilities;
+    return Array.isArray(caps) && caps.length > 0 && !caps.includes('snapshot');
+  }, [store.capabilities]);
+
+  useEffect(() => {
+    const availability = dailyAvailability(mode, { oldDaemon });
+    setDaily((prev) => ({
+      ...prev,
+      available: prev.record ? true : availability.available,
+      reasonKey: prev.record ? null : availability.reasonKey,
+    }));
+  }, [mode, oldDaemon]);
+
+  const generateDaily = useCallback(async () => {
+    if (mode === 'local') return;
+    setDaily((prev) => ({ ...prev, busy: true }));
+    const http = store.api;
+    const port =
+      mode === 'nini' && http
+        ? createNiniAgentPort({
+            request: (method, path, body) => http.transport.request(method, path, body),
+            prefix: '你在为文字游戏应用设计今天的每日一局。',
+            title: '每日一局',
+            timeoutMs: 45_000,
+          })
+        : createLocalAgentPort();
+    try {
+      const availability = dailyAvailability(mode, { oldDaemon });
+      const result = await ensureDailyGame({
+        date: today,
+        now: () => Date.now(),
+        cache: {
+          read: (date) => archive.readDaily(date),
+          write: (record) => archive.writeDaily(record),
+        },
+        port,
+        available: availability.available,
+        unavailableReasonKey: availability.reasonKey,
+      });
+      if (!result.available || !result.record) {
+        setDaily((prev) => ({
+          ...prev,
+          busy: false,
+          available: false,
+          reasonKey: result.reasonKey ?? 'entertainment.daily.unavailable.offline',
+        }));
+        return;
+      }
+      await archive.cachePack(result.record.pack).catch(() => undefined);
+      setDaily((prev) => ({
+        ...prev,
+        busy: false,
+        available: true,
+        reasonKey: null,
+        record: result.record,
+      }));
+    } catch {
+      setDaily((prev) => ({ ...prev, busy: false }));
+    } finally {
+      await port.dispose().catch(() => undefined);
+    }
+  }, [archive, mode, oldDaemon, store.api, today]);
+
   const buildPort = useCallback(
     (pack: GamePack): AgentPort => {
       if (mode === 'local') return createLocalAgentPort();
@@ -112,13 +208,21 @@ export function EntertainmentScreen() {
   );
 
   const startRun = useCallback(
-    (pack: GamePack, resumeState?: GameState) => {
+    (
+      pack: GamePack,
+      resumeState?: GameState,
+      options: { seed?: number; resumeLog?: GameSave['replay']; resumeLabels?: string[] } = {},
+    ) => {
       const port = buildPort(pack);
       const session = createGameSession({
         pack,
         port,
-        seed: resumeState ? undefined : Math.floor(Math.random() * 1_000_000_000),
+        seed: resumeState
+          ? options.seed
+          : (options.seed ?? Math.floor(Math.random() * 1_000_000_000)),
         resumeState,
+        resumeLog: options.resumeLog ?? null,
+        resumeLabels: options.resumeLabels,
         onSave: (save) => {
           void archive.writeSave(save).catch(() => undefined);
           setSaves((prev) => ({ ...prev, [save.packId]: save }));
@@ -132,11 +236,24 @@ export function EntertainmentScreen() {
   const exitRun = useCallback(
     (options: { replay: boolean; ended: boolean; outcome: string | null }) => {
       const current = flow.name === 'run' ? flow : null;
+      const snap = current?.session.snapshot ?? null;
       if (current) void current.session.dispose();
       const pack = current?.pack;
       void (async () => {
         if (pack && options.ended) {
           try {
+            if (snap) {
+              const entry = buildReplayEntry({
+                pack,
+                log: snap.replay,
+                labels: snap.labels,
+                outcome: options.outcome,
+                calls: snap.calls,
+                usage: snap.usage,
+                endedAt: new Date().toISOString(),
+              });
+              if (entry) await archive.writeReplay(entry);
+            }
             await archive.recordPlay({ packId: pack.id, title: pack.title, outcome: options.outcome });
             await archive.clearSave(pack.id);
           } catch {
@@ -152,9 +269,57 @@ export function EntertainmentScreen() {
     [archive, flow, refresh],
   );
 
+  const startDaily = useCallback(() => {
+    const record = daily.record;
+    if (!record) return;
+    setNotice(null);
+    startRun(record.pack, undefined, { seed: record.seed ?? dailySeed(today) });
+  }, [daily.record, startRun, today]);
+
+  const openReplay = useCallback(
+    async (id: string) => {
+      const entry = await archive.readReplay(id);
+      if (!entry) {
+        setNotice(t('entertainment.replay.missing'));
+        return;
+      }
+      setNotice(null);
+      setFlow({ name: 'replay', entry });
+    },
+    [archive],
+  );
+
+  const replayFromRun = useCallback(
+    (pack: GamePack) => {
+      if (flow.name !== 'run') return;
+      const snap = flow.session.snapshot;
+      const entry = buildReplayEntry({
+        pack,
+        log: snap.replay,
+        labels: snap.labels,
+        outcome: snap.outcome,
+        calls: snap.calls,
+        usage: snap.usage,
+        endedAt: new Date().toISOString(),
+      });
+      void flow.session.dispose();
+      if (!entry) {
+        setNotice(t('entertainment.replay.missing'));
+        setFlow({ name: 'home' });
+        return;
+      }
+      void archive.writeReplay(entry).catch(() => undefined);
+      void archive
+        .recordPlay({ packId: pack.id, title: pack.title, outcome: snap.outcome })
+        .catch(() => undefined);
+      setFlow({ name: 'replay', entry });
+    },
+    [archive, flow],
+  );
+
   const resume = useCallback(
-    (save: GameSave) => {
-      const pack = builtInPack(save.packId);
+    async (save: GameSave) => {
+      const pack = builtInPack(save.packId) ?? (await archive.readCachedPack(save.packId));
       if (!pack) {
         setNotice(t('entertainment.save.different'));
         return;
@@ -167,7 +332,11 @@ export function EntertainmentScreen() {
         return;
       }
       setNotice(null);
-      startRun(pack, loaded.state);
+      startRun(pack, loaded.state, {
+        seed: save.seed,
+        resumeLog: save.replay ?? null,
+        resumeLabels: save.labels ?? [],
+      });
     },
     [archive, startRun],
   );
@@ -179,6 +348,19 @@ export function EntertainmentScreen() {
         session={flow.session}
         resumed={flow.resumed}
         onExit={exitRun}
+        onReplay={() => replayFromRun(flow.pack)}
+      />
+    );
+  }
+
+  if (flow.name === 'replay') {
+    return (
+      <EntertainmentReplayScreen
+        entry={flow.entry}
+        onBack={() => {
+          setFlow({ name: 'home' });
+          void refresh();
+        }}
       />
     );
   }
@@ -198,6 +380,60 @@ export function EntertainmentScreen() {
     <ScrollView testID="entertainment-home" style={styles.root} contentContainerStyle={styles.content}>
       <Text style={styles.title}>{t('entertainment.home.title')}</Text>
       <Text style={styles.subtitle}>{t('entertainment.home.subtitle')}</Text>
+
+      <Text style={styles.section}>{t('entertainment.daily.title')}</Text>
+      <Text style={styles.subtitle}>{t('entertainment.daily.subtitle')}</Text>
+      {!daily.available ? (
+        <Text testID="entertainment-daily-unavailable" style={styles.notice}>
+          {t(daily.reasonKey ?? 'entertainment.daily.unavailable.offline')}
+        </Text>
+      ) : daily.record ? (
+        <View testID="entertainment-daily-ready" style={styles.card}>
+          <Text style={styles.cardTitle}>{daily.record.pack.title}</Text>
+          <Text style={styles.cardLine}>
+            {daily.record.source === 'builtin'
+              ? t('entertainment.daily.source.builtin', {
+                  reason: t(
+                    `entertainment.daily.fallback.${daily.record.fallbackReason ?? 'agent_failed'}`,
+                  ),
+                })
+              : t('entertainment.daily.source.agent')}
+          </Text>
+          <Text testID="entertainment-daily-usage" style={styles.cardMeta}>
+            {t('entertainment.daily.usage', {
+              usage: daily.record.usage
+                ? t(usageTextKey(daily.record.usage), {
+                    input: daily.record.usage.input,
+                    output: daily.record.usage.output,
+                    cached: daily.record.usage.cached,
+                  })
+                : t(usageTextKey(null)),
+            })}
+          </Text>
+          <Pressable testID="entertainment-daily-start" style={styles.primary} onPress={startDaily}>
+            <Text style={styles.primaryText}>{t('entertainment.daily.start')}</Text>
+          </Pressable>
+        </View>
+      ) : (
+        <View testID="entertainment-daily-generate-wrap">
+          <Text testID="entertainment-daily-estimate" style={styles.cardMeta}>
+            {t('entertainment.daily.estimate', {
+              calls: dailyEstimate(today).calls,
+              tokens: dailyEstimate(today).tokens,
+            })}
+          </Text>
+          <Pressable
+            testID="entertainment-daily-generate"
+            style={styles.primary}
+            disabled={daily.busy}
+            onPress={() => void generateDaily()}
+          >
+            <Text style={styles.primaryText}>
+              {daily.busy ? t('entertainment.daily.generating') : t('entertainment.daily.generate')}
+            </Text>
+          </Pressable>
+        </View>
+      )}
 
       {resumable ? (
         <Pressable
@@ -247,6 +483,29 @@ export function EntertainmentScreen() {
               </Text>
               {outcomeTitle(row) ? <Text style={styles.playedOutcome}>{outcomeTitle(row)}</Text> : null}
             </View>
+          ))}
+        </View>
+      )}
+
+      <Text style={styles.section}>{t('entertainment.replay.title')}</Text>
+      {replays.length === 0 ? (
+        <Text testID="entertainment-replays-empty" style={styles.empty}>
+          {t('entertainment.replay.empty')}
+        </Text>
+      ) : (
+        <View testID="entertainment-replays">
+          {replays.map((row) => (
+            <Pressable
+              key={row.id}
+              testID={`entertainment-replay-${row.id}`}
+              style={styles.playedRow}
+              onPress={() => void openReplay(row.id)}
+            >
+              <Text style={styles.playedText}>
+                {row.title} · {row.turns}
+              </Text>
+              {row.outcomeTitle ? <Text style={styles.playedOutcome}>{row.outcomeTitle}</Text> : null}
+            </Pressable>
           ))}
         </View>
       )}

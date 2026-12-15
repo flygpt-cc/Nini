@@ -75,7 +75,7 @@ test('a stop that lands after the chapter was written keeps it done and never re
 
   // The turn finished writing just before `pause()` arrived: the file is there,
   // the status is still `writing`, and the daemon answers `aborted: false`.
-  transport.files.set('chapters/ch-01.md', '# 第 1 章\n\n正文已经写好了。\n');
+  transport.files.set('chapters/ch-01.md', '# 第 1 章\n\n正文已经写好了。\n\n<!-- nini:chapter:end -->\n');
   await pipeline.cancel();
   gate.resolve();
 
@@ -124,7 +124,7 @@ test('a stop that lands before the write is re-read: the file decides, not `abor
   assert.deepEqual(statuses(transport), ['failed'], 'with no content, the stop is a failure');
 
   // …then the turn lands the chapter anyway (abort said `aborted: false`).
-  transport.files.set('chapters/ch-01.md', '# 第 1 章\n\n迟到但完整的正文。\n');
+  transport.files.set('chapters/ch-01.md', '# 第 1 章\n\n迟到但完整的正文。\n\n<!-- nini:chapter:end -->\n');
   gate.resolve();
 
   const result = await running;
@@ -209,7 +209,7 @@ test('a failed chapter with no content is still retried', async () => {
 
 test('a failed chapter whose file has content is done on resume, not rewritten', async () => {
   const { transport, events, make } = await setup();
-  transport.files.set('chapters/ch-01.md', '# 第 1 章\n\n崩溃前就已经写入的正文。\n');
+  transport.files.set('chapters/ch-01.md', '# 第 1 章\n\n崩溃前就已经写入的正文。\n\n<!-- nini:chapter:end -->\n');
   const work = JSON.parse(transport.files.get('work.json'));
   work.chapters[0].status = 'failed';
   transport.files.set('work.json', JSON.stringify(work));
@@ -231,7 +231,7 @@ test('a done chapter whose file is empty is not done: it is rewritten', async ()
       // rewrite itself — that is what the assertion below checks.
       hook: async ({ chapterIndex }) => {
         if (chapterIndex === 1) {
-          transport.files.set('chapters/ch-01.md', '# 第 1 章\n\n重写后的正文。\n');
+          transport.files.set('chapters/ch-01.md', '# 第 1 章\n\n重写后的正文。\n\n<!-- nini:chapter:end -->\n');
         }
       },
     },

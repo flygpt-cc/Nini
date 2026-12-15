@@ -52,6 +52,11 @@ export interface MetaDoc {
   budget: Budget;
   cancelled_at: string | null;
   media?: MediaMeta;
+  /**
+   * T882: new works require `CHAPTER_END_MARKER` at the end of a chapter file
+   * before it counts as complete. Absent on legacy works (content-only).
+   */
+  chapter_end_marker?: boolean;
 }
 
 /**
@@ -92,6 +97,7 @@ export type CreativeErrorCode =
   | 'meta_recovered'
   | 'chapter_file_missing'
   | 'chapter_file_empty'
+  | 'chapter_partial'
   | 'chapter_recovered'
   | 'budget_exhausted'
   | 'cancelled'
@@ -182,6 +188,7 @@ export type CreativeEvent =
       reason?: ChapterRecoveryReason;
     }
   | { type: 'chapter:failed'; chapter: number; error: CreativeErrorInfo }
+  | { type: 'chapter:partial'; chapter: number; error: CreativeErrorInfo }
   | { type: 'stopped'; reason: StopReason };
 
 export interface PipelineResult {

@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Pressable, ScrollView, Share, StyleSheet, Text, TextInput, View } from 'react-native';
 import type { ScrollViewInstance } from 'react-native';
 import type { GamePack, GameValue } from '@nini/game-runtime';
 
 import { usageTextKey, type Usage } from '../entertainment/cost';
+import { buildShareCard } from '../entertainment/share';
 import type { GameSession } from '../entertainment/session';
 import { t } from '../i18n';
 import { radius, spacing, useTheme, useThemedStyles, type Palette } from '../theme';
@@ -25,11 +26,13 @@ export function EntertainmentRunScreen({
   session,
   resumed,
   onExit,
+  onReplay,
 }: {
   pack: GamePack;
   session: GameSession;
   resumed: boolean;
   onExit(options: { replay: boolean; ended: boolean; outcome: string | null }): void;
+  onReplay?: () => void;
 }) {
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
@@ -77,6 +80,23 @@ export function EntertainmentRunScreen({
 
   const exit = (replay: boolean): void => {
     onExit({ replay, ended: snapshot.ended, outcome: snapshot.outcome });
+  };
+
+  const shareOutcome = async (): Promise<void> => {
+    const card = buildShareCard({
+      title: pack.title,
+      turns: snapshot.view?.turn ?? 0,
+      outcomeTitle: snapshot.outcome
+        ? (pack.outcomes?.[snapshot.outcome]?.title ?? snapshot.outcome)
+        : null,
+      calls: snapshot.calls,
+      usage: snapshot.usage,
+    });
+    try {
+      await Share.share({ message: card.text, title: pack.title });
+    } catch {
+      // Sharing is best effort; the outcome card stays visible.
+    }
   };
 
   return (
@@ -211,6 +231,24 @@ export function EntertainmentRunScreen({
               : t(usageTextKey(null))}
           </Text>
           <View style={styles.sheetActions}>
+            <Pressable
+              testID="entertainment-share"
+              style={styles.secondary}
+              onPress={() => void shareOutcome()}
+              accessibilityRole="button"
+            >
+              <Text style={styles.secondaryText}>{t('entertainment.share.send')}</Text>
+            </Pressable>
+            {onReplay ? (
+              <Pressable
+                testID="entertainment-replay-open"
+                style={styles.secondary}
+                onPress={onReplay}
+                accessibilityRole="button"
+              >
+                <Text style={styles.secondaryText}>{t('entertainment.replay.open')}</Text>
+              </Pressable>
+            ) : null}
             <Pressable testID="entertainment-back" style={styles.secondary} onPress={() => exit(false)}>
               <Text style={styles.secondaryText}>{t('entertainment.run.back')}</Text>
             </Pressable>

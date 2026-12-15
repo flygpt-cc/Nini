@@ -6817,6 +6817,122 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '已存档，随时可以接着玩',
     en: 'Saved — pick it up any time',
   },
+  'entertainment.daily.title': {
+    zh: '每日一局',
+    en: 'Daily game',
+  },
+  'entertainment.daily.subtitle': {
+    zh: '今天由 agent 现造一局；同一天同一台机器只有这一局。',
+    en: 'One agent-made game per day; same day, same machine, same game.',
+  },
+  'entertainment.daily.generate': {
+    zh: '生成今日一局',
+    en: "Generate today's game",
+  },
+  'entertainment.daily.generating': {
+    zh: '正在生成…',
+    en: 'Generating…',
+  },
+  'entertainment.daily.estimate': {
+    zh: '生成前估算：{calls} 次调用 · 约 {tokens} token',
+    en: 'Estimate: {calls} call · about {tokens} tokens',
+  },
+  'entertainment.daily.start': {
+    zh: '开始今日一局',
+    en: "Play today's game",
+  },
+  'entertainment.daily.usage': {
+    zh: '真实消耗：{usage}',
+    en: 'Real usage: {usage}',
+  },
+  'entertainment.daily.source.agent': {
+    zh: '来源：agent 现造',
+    en: 'Source: agent-made',
+  },
+  'entertainment.daily.source.builtin': {
+    zh: '来源：内置包回落（{reason}）',
+    en: 'Source: built-in fallback ({reason})',
+  },
+  'entertainment.daily.unavailable.offline': {
+    zh: '每日一局暂不可用：离线时只能玩内置包。',
+    en: 'Daily game unavailable offline — only built-in games work.',
+  },
+  'entertainment.daily.unavailable.oldDaemon': {
+    zh: '每日一局暂不可用：当前连接的旧 daemon 不支持生成。',
+    en: 'Daily game unavailable: the connected old daemon cannot generate.',
+  },
+  'entertainment.daily.fallback.offline': {
+    zh: '离线',
+    en: 'offline',
+  },
+  'entertainment.daily.fallback.old_daemon': {
+    zh: '旧 daemon',
+    en: 'old daemon',
+  },
+  'entertainment.daily.fallback.agent_failed': {
+    zh: 'agent 没有返回可用结果',
+    en: 'the agent returned nothing usable',
+  },
+  'entertainment.daily.fallback.invalid_pack': {
+    zh: '生成结果未通过校验',
+    en: 'the generated pack failed validation',
+  },
+  'entertainment.daily.fallback.quality_loop': {
+    zh: '生成结果有死循环或无结局',
+    en: 'the generated pack loops or has no ending',
+  },
+  'entertainment.daily.fallback.quality_turns': {
+    zh: '生成结果不足 3 回合',
+    en: 'the generated pack is shorter than 3 turns',
+  },
+  'entertainment.daily.fallback.quality_outcome': {
+    zh: '生成结果缺少明确的胜负',
+    en: 'the generated pack lacks a clear win/lose',
+  },
+  'entertainment.replay.title': {
+    zh: '我的回放',
+    en: 'My replays',
+  },
+  'entertainment.replay.open': {
+    zh: '回放这一局',
+    en: 'Replay this game',
+  },
+  'entertainment.replay.back': {
+    zh: '返回',
+    en: 'Back',
+  },
+  'entertainment.replay.corrupt': {
+    zh: '回放已损坏',
+    en: 'Replay is corrupted',
+  },
+  'entertainment.replay.missing': {
+    zh: '没有找到这条回放',
+    en: 'Replay not found',
+  },
+  'entertainment.replay.turn': {
+    zh: '第 {turn} 回合 · {label}',
+    en: 'Turn {turn} · {label}',
+  },
+  'entertainment.replay.empty': {
+    zh: '还没有可回放的对局。',
+    en: 'No replays yet.',
+  },
+  'entertainment.share.copy': {
+    zh: '复制分享文本',
+    en: 'Copy share text',
+  },
+  'entertainment.share.download': {
+    zh: '下载分享卡片',
+    en: 'Download share card',
+  },
+  'entertainment.share.send': {
+    zh: '分享这一局',
+    en: 'Share this game',
+  },
+  'entertainment.share.copied': {
+    zh: '已复制分享文本',
+    en: 'Share text copied',
+  },
 
   /* ───────────────────────────── 创作（T775） ─────────────────────────────
    * 三句不许改口径的话（设计文档 §5.4 / §3.4）：

@@ -357,7 +357,10 @@ function fakeTransport(options = {}) {
       if (index !== null) {
         const file = chapterPath(index);
         if (!state.files.has(file)) {
-          state.files.set(file, `# 第 ${index} 章\n\n第 ${index} 章的正文。\n`);
+          state.files.set(
+            file,
+            `# 第 ${index} 章\n\n第 ${index} 章的正文。\n\n<!-- nini:chapter:end -->\n`,
+          );
           state.written.push(file);
         }
       }
@@ -780,6 +783,62 @@ test('a daemon that sends no message_id and never runs the turn fails inside 120
   );
   assert.equal(state.aborts, 1, 'the stuck turn is aborted');
   assert.ok(t <= 120_500, `gave up at ${t} ms, not at the 15 minute ceiling`);
+});
+
+test('a dirty baseline snapshot cannot make an old daemon turn look finished', async () => {
+  // T883: before the prompt the snapshot misses one assistant message (`old1`),
+  // so the count baseline is one too low. The post-prompt snapshot still has no
+  // assistant after the new user message (`u1`) until the second poll.
+  const state = { reads: 0, aborts: 0 };
+  let t = 0;
+  const request = async (method, pathname) => {
+    if (method === 'GET' && pathname.includes('/snapshot')) {
+      state.reads += 1;
+      if (state.reads === 1) {
+        return {
+          session: { id: 'ses_dirty', status: 'idle' },
+          messages: [{ id: 'u0', role: 'user', parts: [] }, {
+            id: 'old2',
+            role: 'assistant',
+            parts: [{ id: 'p2', type: 'text', text: '上一轮。' }],
+          }],
+        };
+      }
+      const messages = [
+        { id: 'u0', role: 'user', parts: [] },
+        { id: 'old1', role: 'assistant', parts: [{ id: 'p1', type: 'text', text: '漏掉的旧回复。' }] },
+        { id: 'old2', role: 'assistant', parts: [{ id: 'p2', type: 'text', text: '上一轮。' }] },
+        { id: 'u1', role: 'user', parts: [] },
+      ];
+      if (state.reads >= 3) {
+        messages.push({
+          id: 'a_new',
+          role: 'assistant',
+          parts: [{ id: 'p3', type: 'text', text: '写好了。' }],
+        });
+      }
+      return { session: { id: 'ses_dirty', status: 'idle' }, messages };
+    }
+    if (method === 'POST' && pathname.endsWith('/prompt')) return {};
+    if (method === 'POST' && pathname.endsWith('/abort')) {
+      state.aborts += 1;
+      return { ok: true, aborted: false };
+    }
+    throw new Error(`unexpected ${method} ${pathname}`);
+  };
+  const transport = transportModule.createDaemonTransport({
+    request,
+    workspace: '/ws',
+    slug: 'book',
+    now: () => t,
+    sleep: async (ms) => {
+      t += ms;
+    },
+  });
+  await transport.prompt({ sessionId: 'ses_dirty', text: '[[nini:chapter:1]]' });
+  assert.equal(state.reads, 3, 'baseline + one non-finishing poll + one that sees the reply');
+  assert.equal(t, 500, 'the dirty snapshot did not end the turn on the first poll');
+  assert.equal(state.aborts, 0);
 });
 
 test('missing capability bits degrade instead of pretending', async () => {

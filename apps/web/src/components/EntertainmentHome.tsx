@@ -14,9 +14,14 @@ import { builtInPack } from '@nini/game-runtime/packs';
 
 import {
   classLabelKey,
+  fallbackReasonKey,
+  usageTextKey,
+  type DailyAvailability,
+  type DailyRecord,
   type GameSave,
   type PackCard,
   type PlayedEntry,
+  type ReplaySummary,
 } from '../lib/entertainment/shared';
 import { getLang, t } from '../lib/i18n';
 
@@ -44,6 +49,12 @@ function turnOf(save: GameSave): string {
   }
 }
 
+export interface DailySectionState extends DailyAvailability {
+  record: DailyRecord | null;
+  busy?: boolean;
+  estimate?: { calls: number; tokens: number };
+}
+
 export interface EntertainmentHomeProps {
   cards: readonly PackCard[];
   resumable: GameSave | null;
@@ -51,6 +62,21 @@ export interface EntertainmentHomeProps {
   notice: string | null;
   onPick(packId: string): void;
   onResume(save: GameSave): void;
+  daily?: DailySectionState | null;
+  replays?: readonly ReplaySummary[];
+  onGenerateDaily?: () => void;
+  onStartDaily?: () => void;
+  onOpenReplay?: (id: string) => void;
+}
+
+function dailyUsageText(record: DailyRecord): string {
+  const usage = record.usage;
+  if (!usage) return t(usageTextKey(null));
+  return t(usageTextKey(usage), {
+    input: usage.input,
+    output: usage.output,
+    cached: usage.cached,
+  });
 }
 
 export function EntertainmentHome({
@@ -60,12 +86,71 @@ export function EntertainmentHome({
   notice,
   onPick,
   onResume,
+  daily = null,
+  replays = [],
+  onGenerateDaily,
+  onStartDaily,
+  onOpenReplay,
 }: EntertainmentHomeProps) {
   return (
     <div className="ent-page" data-testid="entertainment-home">
       <div className="ent-scroll">
         <h2 className="ent-title">{t('entertainment.home.title')}</h2>
         <p className="ent-subtitle">{t('entertainment.home.subtitle')}</p>
+
+        {daily ? (
+          <section className="ent-daily" data-testid="entertainment-daily">
+            <h3 className="ent-section">{t('entertainment.daily.title')}</h3>
+            <p className="ent-subtitle">{t('entertainment.daily.subtitle')}</p>
+            {!daily.available ? (
+              <p className="ent-notice" data-testid="entertainment-daily-unavailable" role="status">
+                {t(daily.reasonKey ?? 'entertainment.daily.unavailable.offline')}
+              </p>
+            ) : daily.record ? (
+              <div className="ent-daily-ready" data-testid="entertainment-daily-ready">
+                <p className="ent-daily-title">{daily.record.pack.title}</p>
+                <p className="ent-daily-source">
+                  {daily.record.source === 'builtin'
+                    ? t('entertainment.daily.source.builtin', {
+                        reason: t(fallbackReasonKey(daily.record.fallbackReason ?? 'agent_failed')),
+                      })
+                    : t('entertainment.daily.source.agent')}
+                </p>
+                <p className="ent-daily-usage" data-testid="entertainment-daily-usage">
+                  {t('entertainment.daily.usage', { usage: dailyUsageText(daily.record) })}
+                </p>
+                <button
+                  type="button"
+                  className="ent-card"
+                  data-testid="entertainment-daily-start"
+                  onClick={() => onStartDaily?.()}
+                >
+                  {t('entertainment.daily.start')}
+                </button>
+              </div>
+            ) : (
+              <div className="ent-daily-generate">
+                <p className="ent-sheet-line" data-testid="entertainment-daily-estimate">
+                  {t('entertainment.daily.estimate', {
+                    calls: daily.estimate?.calls ?? 1,
+                    tokens: daily.estimate?.tokens ?? 0,
+                  })}
+                </p>
+                <button
+                  type="button"
+                  className="ent-card"
+                  data-testid="entertainment-daily-generate"
+                  disabled={daily.busy === true}
+                  onClick={() => onGenerateDaily?.()}
+                >
+                  {daily.busy
+                    ? t('entertainment.daily.generating')
+                    : t('entertainment.daily.generate')}
+                </button>
+              </div>
+            )}
+          </section>
+        ) : null}
 
         {resumable ? (
           <button
@@ -132,6 +217,33 @@ export function EntertainmentHome({
                 {outcomeTitle(row) ? (
                   <span className="ent-played-outcome">{outcomeTitle(row)}</span>
                 ) : null}
+              </li>
+            ))}
+          </ul>
+        )}
+
+        <h3 className="ent-section">{t('entertainment.replay.title')}</h3>
+        {replays.length === 0 ? (
+          <p className="ent-empty" data-testid="entertainment-replays-empty">
+            {t('entertainment.replay.empty')}
+          </p>
+        ) : (
+          <ul className="ent-played" data-testid="entertainment-replays">
+            {replays.map((row) => (
+              <li key={row.id} className="ent-played-row">
+                <button
+                  type="button"
+                  className="ent-card"
+                  data-testid={`entertainment-replay-${row.id}`}
+                  onClick={() => onOpenReplay?.(row.id)}
+                >
+                  <span className="ent-played-text">
+                    {row.title} · {row.turns}
+                  </span>
+                  {row.outcomeTitle ? (
+                    <span className="ent-played-outcome">{row.outcomeTitle}</span>
+                  ) : null}
+                </button>
               </li>
             ))}
           </ul>

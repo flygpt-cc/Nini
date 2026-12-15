@@ -229,3 +229,54 @@ test('the assistant text counter ignores tool-only messages and blank text', asy
   assert.equal(creative.repliedAfter(snapshot, 'missing'), false);
   assert.equal(creative.repliedAfter(snapshot, ''), false);
 });
+
+
+/* ── T883 — 脏读 baseline（少回 1 条）不能误判完成 ───────────────────────── */
+
+test('a dirty baseline (snapshot under-reports one assistant) does not finish early', async () => {
+  const clock = fakeClock();
+  // Before the prompt the snapshot missed `old1` (dirty read): baseline count is 1
+  // while the session really holds 2 assistant messages. The old `count > baseline`
+  // signal would resolve on the first poll, while the new turn has not replied yet.
+  const before = idle([user('u0'), assistant('old2')]);
+  const baseline = creative.countAssistantText(before);
+  assert.equal(baseline, 1);
+  let poll = 0;
+  const result = await creative.waitForTurnEnd({
+    messageId: null,
+    baseline,
+    baselineUserIds: ['u0'],
+    now: clock.now,
+    sleep: clock.sleep,
+    pollMs: 500,
+    snapshot: async () => {
+      poll += 1;
+      const messages = [user('u0'), assistant('old1'), assistant('old2'), user('u1')];
+      if (poll >= 2) messages.push(assistant('a_new', '写好了。'));
+      return idle(messages);
+    },
+    abort: async () => assert.fail('the new turn does finish on the second poll'),
+  });
+
+  assert.equal(poll, 2, 'the first poll (2 assistants > baseline 1) must NOT count as done');
+  assert.equal(clock.at(), 500);
+  assert.equal(result.diagnostic, 'no_message_id');
+});
+
+test('without a new user message a grown assistant count never ends the turn', async () => {
+  const clock = fakeClock();
+  await assert.rejects(
+    creative.waitForTurnEnd({
+      messageId: null,
+      baseline: 1,
+      baselineUserIds: ['u0'],
+      now: clock.now,
+      sleep: clock.sleep,
+      pollMs: 60_000,
+      snapshot: async () => idle([user('u0'), assistant('old1'), assistant('old2')]),
+      abort: async () => undefined,
+    }),
+    /no_message_id/,
+  );
+  assert.ok(clock.at() === 120_000);
+});

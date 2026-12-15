@@ -19,29 +19,43 @@ import { BUILT_IN_PACKS, builtInPack } from '@nini/game-runtime/packs';
 import type { GamePack, GameState } from '@nini/game-runtime';
 
 import {
+  buildReplayEntry,
   createGameSession,
   createLocalAgentPort,
   createNiniAgentPort,
+  dailyAvailability,
+  dailyEstimate,
+  dailySeed,
+  ensureDailyGame,
   gamePromptPrefix,
   isResumable,
+  localDateKey,
   packCards,
   type AgentPort,
+  type DailyRecord,
   type GameSave,
   type GameSession,
   type PlayedEntry,
+  type ReplayEntry,
+  type ReplaySummary,
 } from '../lib/entertainment/shared';
 import { createWebArchive, loadWebSave } from '../lib/entertainment/store';
 import { t } from '../lib/i18n';
 import { useStore } from '../store/useStore';
 
 import { EntertainmentConfirm } from './EntertainmentConfirm';
-import { EntertainmentHome } from './EntertainmentHome';
+import {
+  EntertainmentHome,
+  type DailySectionState,
+} from './EntertainmentHome';
+import { EntertainmentReplay } from './EntertainmentReplay';
 import { EntertainmentRun } from './EntertainmentRun';
 
 type Flow =
   | { name: 'home' }
   | { name: 'confirm'; pack: GamePack }
-  | { name: 'run'; pack: GamePack; session: GameSession; resumed: boolean };
+  | { name: 'run'; pack: GamePack; session: GameSession; resumed: boolean }
+  | { name: 'replay'; entry: ReplayEntry };
 
 export interface EntertainmentPaneProps {
   /** False when the pane is kept mounted but another tab is in front. */
@@ -63,6 +77,16 @@ export function EntertainmentPane({ active, onDetailChange }: EntertainmentPaneP
   const [played, setPlayed] = useState<PlayedEntry[]>([]);
   const [saves, setSaves] = useState<Record<string, GameSave | null>>({});
   const [notice, setNotice] = useState<string | null>(null);
+  const [replays, setReplays] = useState<ReplaySummary[]>([]);
+  const today = useMemo(() => localDateKey(new Date()), []);
+  const [daily, setDaily] = useState<DailySectionState>(() => ({
+    ...dailyAvailability('local'),
+    record: null,
+    estimate: (() => {
+      const est = dailyEstimate(today);
+      return { calls: est.calls, tokens: est.tokens };
+    })(),
+  }));
 
   const refresh = useCallback(async () => {
     // Storage is best effort here: a broken archive must not take the tab down.
@@ -82,11 +106,16 @@ export function EntertainmentPane({ active, onDetailChange }: EntertainmentPaneP
         }),
       );
       setSaves(Object.fromEntries(entries));
+      setReplays(await archive.listReplays());
+      const cachedDaily = await archive.readDaily(today);
+      if (cachedDaily) {
+        setDaily((prev) => ({ ...prev, available: true, reasonKey: null, record: cachedDaily }));
+      }
     } catch {
       setPlayed([]);
       setSaves({});
     }
-  }, [archive]);
+  }, [archive, today]);
 
   // Refresh on mount and every time this tab comes back to the front, so a save
   // written by another tab (or the app) shows up without a reload.
@@ -98,7 +127,7 @@ export function EntertainmentPane({ active, onDetailChange }: EntertainmentPaneP
   // entered a run): a tab switch away and back re-asserts "we are in a detail
   // page", so the bars never sit on top of a running game.
   useEffect(() => {
-    onDetailChange(active && flow.name === 'run');
+    onDetailChange(active && (flow.name === 'run' || flow.name === 'replay'));
   }, [active, flow.name, onDetailChange]);
 
   /** Newest save that is not finished — 「继续上一局」. */
@@ -120,6 +149,81 @@ export function EntertainmentPane({ active, onDetailChange }: EntertainmentPaneP
     return 'nini';
   }, [appMode, status, transport]);
 
+  const serverCaps = useStore((state) => state.server?.capabilities);
+  const oldDaemon = useMemo(() => {
+    const caps: unknown = serverCaps;
+    return Array.isArray(caps) && caps.length > 0 && !caps.includes('snapshot');
+  }, [serverCaps]);
+
+  useEffect(() => {
+    const availability = dailyAvailability(mode, { oldDaemon });
+    setDaily((prev) => ({
+      ...prev,
+      available: availability.available && prev.record !== null ? true : availability.available,
+      reasonKey: prev.record !== null ? null : availability.reasonKey,
+    }));
+  }, [mode, oldDaemon]);
+
+  const generateDaily = useCallback(async () => {
+    if (mode === 'local') return;
+    setDaily((prev) => ({ ...prev, busy: true }));
+    const http = transport;
+    const port: AgentPort =
+      mode === 'nini' && http
+        ? createNiniAgentPort({
+            request: (method, path, body) => http.transport.request(method, path, body),
+            prefix: '你在为文字游戏应用设计今天的每日一局。',
+            title: '每日一局',
+            timeoutMs: 45_000,
+          })
+        : createLocalAgentPort();
+    try {
+      const available = dailyAvailability(mode, { oldDaemon });
+      const result = await ensureDailyGame({
+        date: today,
+        now: () => Date.now(),
+        cache: { read: (date) => archive.readDaily(date), write: (record) => archive.writeDaily(record) },
+        port,
+        available: available.available,
+        unavailableReasonKey: available.reasonKey,
+      });
+      if (!result.available || !result.record) {
+        setDaily((prev) => ({
+          ...prev,
+          busy: false,
+          available: false,
+          reasonKey: result.reasonKey ?? 'entertainment.daily.unavailable.offline',
+        }));
+        return;
+      }
+      await archive.cachePack(result.record.pack).catch(() => undefined);
+      setDaily((prev) => ({
+        ...prev,
+        busy: false,
+        available: true,
+        reasonKey: null,
+        record: result.record,
+      }));
+    } catch {
+      setDaily((prev) => ({ ...prev, busy: false }));
+    } finally {
+      await port.dispose().catch(() => undefined);
+    }
+  }, [archive, mode, oldDaemon, today, transport]);
+
+  const openReplay = useCallback(
+    async (id: string) => {
+      const entry = await archive.readReplay(id);
+      if (!entry) {
+        setNotice(t('entertainment.replay.missing'));
+        return;
+      }
+      setNotice(null);
+      setFlow({ name: 'replay', entry });
+    },
+    [archive],
+  );
+
   const buildPort = useCallback(
     (pack: GamePack): AgentPort => {
       const http = transport;
@@ -135,13 +239,22 @@ export function EntertainmentPane({ active, onDetailChange }: EntertainmentPaneP
   );
 
   const startRun = useCallback(
-    (pack: GamePack, resumeState?: GameState) => {
+    (
+      pack: GamePack,
+      resumeState?: GameState,
+      options: { seed?: number; resumeLog?: GameSave['replay']; resumeLabels?: string[] } = {},
+    ) => {
       const port = buildPort(pack);
       const session = createGameSession({
         pack,
         port,
-        seed: resumeState ? undefined : Math.floor(Math.random() * 1_000_000_000),
+        seed:
+          resumeState
+            ? options.seed
+            : (options.seed ?? Math.floor(Math.random() * 1_000_000_000)),
         resumeState,
+        resumeLog: options.resumeLog ?? null,
+        resumeLabels: options.resumeLabels,
         onSave: (save) => {
           void archive.writeSave(save).catch(() => undefined);
           setSaves((prev) => ({ ...prev, [save.packId]: save }));
@@ -156,12 +269,26 @@ export function EntertainmentPane({ active, onDetailChange }: EntertainmentPaneP
   const exitRun = useCallback(
     (options: { replay: boolean; ended: boolean; outcome: string | null }) => {
       const current = flow.name === 'run' ? flow : null;
+      const snap = current?.session.snapshot ?? null;
       if (current) void current.session.dispose();
       const pack = current?.pack;
       onDetailChange(false);
       void (async () => {
         if (pack && options.ended) {
           try {
+            if (snap) {
+              const endedAt = new Date().toISOString();
+              const entry = buildReplayEntry({
+                pack,
+                log: snap.replay,
+                labels: snap.labels,
+                outcome: options.outcome,
+                calls: snap.calls,
+                usage: snap.usage,
+                endedAt,
+              });
+              if (entry) await archive.writeReplay(entry);
+            }
             await archive.recordPlay({ packId: pack.id, title: pack.title, outcome: options.outcome });
             await archive.clearSave(pack.id);
           } catch {
@@ -177,9 +304,45 @@ export function EntertainmentPane({ active, onDetailChange }: EntertainmentPaneP
     [archive, flow, onDetailChange, refresh],
   );
 
+  const startDaily = useCallback(() => {
+    const record: DailyRecord | null = daily.record;
+    if (!record) return;
+    setNotice(null);
+    startRun(record.pack, undefined, {
+      seed: record.seed ?? dailySeed(today),
+    });
+  }, [daily.record, startRun, today]);
+
+  const replayFromRun = useCallback(
+    (pack: GamePack) => {
+      if (flow.name !== 'run') return;
+      const snap = flow.session.snapshot;
+      const entry = buildReplayEntry({
+        pack,
+        log: snap.replay,
+        labels: snap.labels,
+        outcome: snap.outcome,
+        calls: snap.calls,
+        usage: snap.usage,
+        endedAt: new Date().toISOString(),
+      });
+      void flow.session.dispose();
+      if (!entry) {
+        setNotice(t('entertainment.replay.missing'));
+        setFlow({ name: 'home' });
+        return;
+      }
+      void archive.writeReplay(entry).catch(() => undefined);
+      void archive.recordPlay({ packId: pack.id, title: pack.title, outcome: snap.outcome }).catch(() => undefined);
+      onDetailChange(true);
+      setFlow({ name: 'replay', entry });
+    },
+    [archive, flow, onDetailChange],
+  );
+
   const resume = useCallback(
-    (save: GameSave) => {
-      const pack = builtInPack(save.packId);
+    async (save: GameSave) => {
+      const pack = builtInPack(save.packId) ?? (await archive.readCachedPack(save.packId));
       if (!pack) {
         setNotice(t('entertainment.save.different'));
         return;
@@ -192,7 +355,11 @@ export function EntertainmentPane({ active, onDetailChange }: EntertainmentPaneP
         return;
       }
       setNotice(null);
-      startRun(pack, loaded.state);
+      startRun(pack, loaded.state, {
+        seed: save.seed,
+        resumeLog: save.replay ?? null,
+        resumeLabels: save.labels ?? [],
+      });
     },
     [archive, startRun],
   );
@@ -213,6 +380,18 @@ export function EntertainmentPane({ active, onDetailChange }: EntertainmentPaneP
         resumed={flow.resumed}
         active={active}
         onExit={exitRun}
+        onReplay={() => replayFromRun(flow.pack)}
+      />
+    );
+  } else if (flow.name === 'replay') {
+    content = (
+      <EntertainmentReplay
+        entry={flow.entry}
+        onBack={() => {
+          setFlow({ name: 'home' });
+          onDetailChange(false);
+          void refresh();
+        }}
       />
     );
   } else if (flow.name === 'confirm') {
@@ -232,7 +411,12 @@ export function EntertainmentPane({ active, onDetailChange }: EntertainmentPaneP
         played={played}
         notice={notice}
         onPick={pick}
-        onResume={resume}
+        onResume={(save) => void resume(save)}
+        daily={daily}
+        replays={replays}
+        onGenerateDaily={() => void generateDaily()}
+        onStartDaily={startDaily}
+        onOpenReplay={(id) => void openReplay(id)}
       />
     );
   }

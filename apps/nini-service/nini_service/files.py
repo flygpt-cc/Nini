@@ -15,6 +15,7 @@ import hashlib
 import os
 import shutil
 import subprocess
+import tempfile
 import time
 from collections.abc import Awaitable, Callable, Iterator, Sequence
 from dataclasses import dataclass
@@ -510,7 +511,23 @@ class FileService:
             raise unprocessable(f"content is larger than {MAX_FILE_BYTES} bytes")
         target.parent.mkdir(parents=True, exist_ok=True)
         created = not target.exists()
-        target.write_bytes(data)
+        # T882: whole-file replace, never an in-place truncate. A crash mid-write
+        # leaves either the old file or the new one, never half a chapter.
+        fd, temp_name = tempfile.mkstemp(
+            dir=str(target.parent), prefix=".nini-write-", suffix=".tmp"
+        )
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(data)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temp_name, target)
+        except BaseException:
+            try:
+                os.unlink(temp_name)
+            except OSError:
+                pass
+            raise
         return {
             "path": self.relative(target),
             "hash": _hash(data),

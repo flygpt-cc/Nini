@@ -23,9 +23,11 @@ import type {
   GamePack,
   GameState,
   GameView,
+  RunLog,
   StepInput,
   TurnRequest,
 } from '@nini/game-runtime';
+import { appendReplayTurn, startReplayLog } from './replay';
 import type { AgentPort } from './agent';
 import type { Usage } from './cost';
 import { buildSave, type GameSave } from './save';
@@ -57,6 +59,11 @@ export interface GameSessionSnapshot {
   degraded: boolean;
   /** The per-run call ceiling was reached; asks stop, the run continues. */
   capReached: boolean;
+  /** T783: hash-chain log of this run (null when resumed without a log). */
+  replay: RunLog | null;
+  /** Player-facing label for each recorded turn (choice label / typed text). */
+  labels: string[];
+  seed: number;
 }
 
 export interface GameSessionDeps {
@@ -69,6 +76,9 @@ export interface GameSessionDeps {
   onSave?: (save: GameSave) => void;
   /** Resume: the engine state restored from a save. */
   resumeState?: GameState;
+  /** Resume: the saved hash-chain log + labels (keeps replay verifiable). */
+  resumeLog?: RunLog | null;
+  resumeLabels?: string[];
   /** Overrides `model_policy.calls_cap` (tests, or a stricter local budget). */
   callsCap?: number;
   /** Injected in the test to count steps; the real one is the engine. */
@@ -131,6 +141,9 @@ export function createGameSession(deps: GameSessionDeps): GameSession {
   let busy = false;
   let capReached = false;
   let failures = 0;
+  let runLog: RunLog | null = null;
+  let labels: string[] = [];
+  const seed = deps.seed ?? 0;
   const listeners = new Set<() => void>();
 
   let current: GameSessionSnapshot = {
@@ -147,6 +160,9 @@ export function createGameSession(deps: GameSessionDeps): GameSession {
     error: null,
     degraded: port.kind === 'local' && pack.requires_model !== false,
     capReached: false,
+    replay: null,
+    labels: [],
+    seed,
   };
 
   const notify = (): void => {
@@ -167,6 +183,9 @@ export function createGameSession(deps: GameSessionDeps): GameSession {
       // design, not degraded.
       degraded: (port.kind === 'local' || failures > 0) && pack.requires_model !== false,
       capReached,
+      replay: runLog,
+      labels: labels.slice(),
+      seed,
     };
     for (const listener of listeners) listener();
   };
@@ -186,6 +205,9 @@ export function createGameSession(deps: GameSessionDeps): GameSession {
         calls: port.calls,
         usage: port.usage(),
         now: new Date(deps.now ? deps.now() : Date.now()).toISOString(),
+        seed,
+        replay: runLog,
+        labels,
       }),
     );
   };
@@ -200,6 +222,14 @@ export function createGameSession(deps: GameSessionDeps): GameSession {
       notify();
       return false;
     }
+    if (runLog) {
+      runLog = appendReplayTurn(pack, runLog, input, result);
+    }
+    if (label) labels.push(label);
+    else if (input.kind === 'text') labels.push(input.text);
+    else if (input.kind === 'choice') labels.push(input.id);
+    else if (input.kind === 'timeout') labels.push('timeout');
+    else labels.push(input.kind);
     for (const line of result.narration) pushLine('narration', line);
     state = result.state;
     view = result.view;
@@ -255,8 +285,13 @@ export function createGameSession(deps: GameSessionDeps): GameSession {
       state = deps.resumeState;
       view = projectView(pack, state, { kind: 'public' });
       pending = pendingFromView(pack, view);
+      if (deps.resumeLog && deps.resumeLog.packHash === state.packHash) {
+        runLog = deps.resumeLog;
+        labels = Array.isArray(deps.resumeLabels) ? deps.resumeLabels.slice() : [];
+      }
     } else {
-      const result = startRun(pack, { seed: deps.seed });
+      const result = startRun(pack, { seed });
+      runLog = startReplayLog(pack, seed);
       for (const line of result.narration) pushLine('narration', line);
       state = result.state;
       view = result.view;

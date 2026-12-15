@@ -132,8 +132,8 @@ test('malformed work.json is recovered from chapters/ so the pipeline keeps goin
   const transport = new FakeTransport({
     files: {
       'work.json': '{ definitely not json',
-      'chapters/ch-01.md': '# 第 1 章\n\n已有正文。\n',
-      'chapters/ch-02.md': '# 第 2 章\n\n已有正文。\n',
+      'chapters/ch-01.md': '# 第 1 章\n\n已有正文。\n\n<!-- nini:chapter:end -->\n',
+      'chapters/ch-02.md': '# 第 2 章\n\n已有正文。\n\n<!-- nini:chapter:end -->\n',
     },
   });
   const pipeline = new creative.CreativePipeline({

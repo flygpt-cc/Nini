@@ -70,7 +70,12 @@ log = logging.getLogger("nini.watch")
 
 
 def _interesting(_change: Change, path: str) -> bool:
-    return not any(part in IGNORED_PARTS for part in Path(path).parts)
+    parts = Path(path).parts
+    # T882: the atomic writer's sibling temp file is an implementation detail,
+    # never a workspace change clients should hear about.
+    if parts and parts[-1].startswith(".nini-write-") and parts[-1].endswith(".tmp"):
+        return False
+    return not any(part in IGNORED_PARTS for part in parts)
 
 
 @dataclass
