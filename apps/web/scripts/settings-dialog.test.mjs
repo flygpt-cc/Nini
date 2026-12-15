@@ -30,6 +30,8 @@ import test from 'node:test';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
+import { compileForNode } from './lib/compile-ts.mjs';
+
 const here = path.dirname(fileURLToPath(import.meta.url));
 const webDir = path.resolve(here, '..');
 const repoRoot = path.resolve(webDir, '..', '..');
@@ -335,18 +337,29 @@ test('DangerAction: first press only arms, the second press runs', () => {
 test('both languages define the shared settings copy', () => {
   assert.match(i18n, /'settings\.short': \{\s*zh: '设置',\s*en: 'Settings',/);
   assert.match(i18n, /'settings\.tab\.appearance': \{\s*zh: '外观',\s*en: 'Appearance',/);
-  for (const key of ['pairing', 'language', 'theme']) {
-    assert.match(
-      i18n,
-      new RegExp(`'settings\\.quick\\.${key}': \\{\\s*zh: '[^']+',\\s*en: '[^']+',`),
-      `settings.quick.${key} must exist in both languages`,
+  // T1010 — 左栏删除（T762）后这些键在源码里 0 引用，中英成对删除；
+  // 下面反向断言它们不许回来（否则又会出现「删了左栏还留着文案」的死键）。
+  for (const dead of [
+    'settings.railAria',
+    'settings.quick.pairing',
+    'settings.quick.pairingHint',
+    'settings.quick.language',
+    'settings.quick.languageHint',
+    'settings.quick.theme',
+    'settings.quick.themeHint',
+    'settings.quick.jumpHint',
+    'settings.tab.danger',
+  ]) {
+    assert.equal(
+      i18n.includes(`'${dead}':`),
+      false,
+      `${dead} has no remaining reference and must stay deleted`,
     );
   }
   assert.match(i18n, /'settings\.back': \{\s*zh: '返回控制台',\s*en: 'Back to console',/);
   // T822 ②：新分区 / 危险操作 / ⓘ 三组文案必须两种语言都有。
   for (const key of [
     'settings.tab.storage',
-    'settings.tab.danger',
     'settings.info.more',
     'settings.danger.title',
     'settings.danger.cache',
@@ -406,4 +419,115 @@ test('CSS: 窄屏单列按页宽排版，危险提示可折行（T1045）', () =
     /\.settings-page \{[^}]*overflow-x: hidden;/,
     '不许用 overflow-x: hidden 藏掉设置页的横向溢出',
   );
+});
+
+/* ------------------------------------------------------------ T780 search */
+
+const searchBuild = await compileForNode(
+  [path.join(src, 'lib/settingsSearch.ts')],
+  'nini-settings-search-',
+);
+const search = await searchBuild.load('lib/settingsSearch.js');
+const searchI18n = await searchBuild.load('lib/i18n.js');
+test.after(() => searchBuild.cleanup());
+
+test('T780 search: zh / en / pinyin initials all hit the same item', () => {
+  searchI18n.setLang('zh');
+  const idsOf = (query) => search.searchSettings(query).map((hit) => hit.id);
+  // 中文标题（来自 i18n 的 title）命中「语言」。
+  assert.ok(idsOf('语言').includes('appearance.language'), idsOf('语言').join(','));
+  // 英文标题 / 别名命中同一项（即使当前界面是中文）。
+  assert.ok(idsOf('language').includes('appearance.language'), idsOf('language').join(','));
+  // 拼音首字母（yy = 语言，zt = 主题）。
+  assert.ok(idsOf('yy').includes('appearance.language'), idsOf('yy').join(','));
+  assert.ok(idsOf('zt').includes('appearance.theme'), idsOf('zt').join(','));
+  // 另一项按英文关键词也能命中。
+  assert.ok(idsOf('retention').includes('storage.retention'));
+  assert.ok(idsOf('缓存').includes('storage.cache'));
+  // 多 token 是 AND：pairing code 收窄到配对相关项。
+  const narrow = idsOf('pairing code');
+  assert.ok(narrow.includes('service.pairing'), narrow.join(','));
+  assert.ok(
+    narrow.every((id) => id.includes('pairing') || id.includes('remote')),
+    `pairing code should not hit unrelated rows: ${narrow.join(',')}`,
+  );
+  // 空查询不渲染任何结果（不是「全部」）。
+  assert.deepEqual(search.searchSettings('   '), []);
+  assert.equal(search.hasSearchQuery('   '), false);
+});
+
+test('T780 search: unknown query has no hit and the empty copy says so in both languages', () => {
+  searchI18n.setLang('zh');
+  assert.deepEqual(search.searchSettings('zzzz-no-such-setting'), []);
+  assert.equal(search.firstSearchHit('zzzz-no-such-setting'), null);
+  const zhEmpty = searchI18n.t('settings.search.empty');
+  assert.match(zhEmpty, /没有匹配的设置/);
+  searchI18n.setLang('en');
+  const enEmpty = searchI18n.t('settings.search.empty');
+  assert.doesNotMatch(enEmpty, /[\u4e00-\u9fff]/);
+  assert.match(enEmpty, /No matching settings/i);
+  searchI18n.setLang('zh');
+  // 空查询：不显示任何「没有匹配」的提示（由页面用 hasSearchQuery 控制）。
+  assert.equal(search.hasSearchQuery(''), false);
+});
+
+test('T780 search: index is derived from declared keys/targets, not a second copy', () => {
+  const items = search.SETTINGS_SEARCH_ITEMS;
+  assert.ok(items.length >= 12, `expected the settings rows, got ${items.length}`);
+  const seen = new Set();
+  for (const item of items) {
+    assert.ok(!seen.has(item.id), `duplicate search id ${item.id}`);
+    seen.add(item.id);
+    assert.ok(
+      sections.SETTINGS_SECTIONS.some((s) => s.key === item.section),
+      `${item.id}: bad section`,
+    );
+    assert.ok(
+      item.labelKey in searchI18n.MESSAGES,
+      `${item.id}: labelKey missing ${item.labelKey}`,
+    );
+    if (item.hintKey) {
+      assert.ok(item.hintKey in searchI18n.MESSAGES, `${item.id}: hintKey missing ${item.hintKey}`);
+    }
+    assert.ok(item.keywords.length >= 3, `${item.id}: needs keyword aliases (zh/en/pinyin)`);
+    assert.ok(
+      item.target.startsWith('[data-testid="'),
+      `${item.id}: target must be a data-testid selector`,
+    );
+    // Every item that is rendered on the page carries its testid attribute; the
+    // rows we added for search are checked here so a rename cannot leave a dead jump.
+    const testId = /\[data-testid="([^"]+)"\]/.exec(item.target)?.[1] ?? '';
+    if (
+      item.id.startsWith('appearance.') ||
+      item.id === 'connectors.mcp' ||
+      item.id === 'import.sessions' ||
+      item.id === 'identity.files'
+    ) {
+      assert.ok(page.includes(`data-testid="${testId}"`), `${item.id}: page has no ${testId}`);
+    }
+  }
+  // Queries must never be hardcoded in the index: the display label comes from
+  // the current language's i18n value (zh and en differ for 语言 / Language).
+  searchI18n.setLang('zh');
+  const zhHit = search.firstSearchHit('yy');
+  searchI18n.setLang('en');
+  const enHit = search.firstSearchHit('yy');
+  assert.equal(zhHit.label, '语言');
+  assert.equal(enHit.label, 'Language');
+  searchI18n.setLang('zh');
+});
+
+test('T780 search: page wires input, Enter jump, highlight, and not-blank empty state', () => {
+  assert.match(page, /data-testid="settings-search"/);
+  assert.match(page, /searchSettings\(searchQuery\)/);
+  assert.match(page, /data-testid="settings-search-results"/);
+  assert.match(page, /data-testid="settings-search-empty"/);
+  assert.match(page, /t\('settings\.search\.empty'\)/);
+  assert.match(page, /event\.key === 'Enter'/);
+  assert.match(page, /data-testid={`settings-search-hit-\$\{hit\.id\}`}/);
+  assert.match(page, /target\.classList\.add\('is-search-hit'\)/);
+  assert.match(page, /target\.scrollIntoView\?\.\(/);
+  // The highlight is an outline (no geometry change) and the input is narrow-safe.
+  assert.match(css, /\.is-search-hit \{[\s\S]*?outline: 2px solid var\(--accent\);/);
+  assert.match(css, /\.settings-search-input \{[\s\S]*?max-width: 100%;/);
 });

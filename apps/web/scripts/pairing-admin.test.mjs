@@ -381,6 +381,39 @@ test('generated: big 10-char code + copy + the "type it over there" hint', () =>
 
 /* --------------------------------------------------------------- F. wiring */
 
+test('T910: pairing page reads one consistent response and polls a disconnected relay only 3 times', () => {
+  // 计数与列表来自同一个 `GET /api/relay/pairings`；不再单独请求 /api/relay/status
+  // （T801 起顶层已同时给 enabled / connected / paired_clients / pairings[]）。
+  const page = readFileSync(path.join(src, 'components/SettingsPage.tsx'), 'utf8');
+  assert.equal(page.includes('/api/relay/status'), false, 'no second status request');
+  assert.equal(
+    (page.match(/request\('GET', '\/api\/relay\/pairings'\)/g) ?? []).length,
+    1,
+    'exactly one pairings read',
+  );
+  assert.match(page, /parseRoster\(await request\('GET', '\/api\/relay\/pairings'\)\)/);
+  // 有限重试：只在中继 connected=false 时，每次 5s，最多 3 次。
+  assert.equal(admin.PAIRING_RETRY_DELAY_MS, 5000);
+  const disconnected = {
+    enabled: true,
+    connected: false,
+    relayUrl: null,
+    machineId: null,
+    pairedClients: 0,
+    rows: [],
+    deviceNames: false,
+  };
+  assert.equal(admin.pairingPollDelay(disconnected, 0), 5000);
+  assert.equal(admin.pairingPollDelay(disconnected, 1), 5000);
+  assert.equal(admin.pairingPollDelay(disconnected, 2), 5000);
+  assert.equal(admin.pairingPollDelay(disconnected, 3), null, 'stops after 3 retries');
+  assert.equal(admin.pairingPollDelay({ ...disconnected, connected: true }, 0), null);
+  assert.equal(admin.pairingPollDelay({ ...disconnected, enabled: false }, 0), null);
+  assert.equal(admin.pairingPollDelay(null, 0), null);
+  assert.match(page, /pairingPollDelay\(pairingRoster, pairingPollRetries\)/);
+  assert.match(page, /PAIRING_RETRY_DELAY_MS/);
+});
+
 test('F. copy exists in both languages for every pairing key', () => {
   const keys = Object.keys(MESSAGES).filter((key) => key.startsWith('settings.pairing.'));
   assert.ok(keys.length >= 40, `expected the pairing copy catalog, found ${keys.length}`);

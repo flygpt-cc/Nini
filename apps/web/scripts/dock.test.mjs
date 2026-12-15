@@ -377,12 +377,14 @@ test('10. --context-bar-h 仍被手机端定位规则引用（降级路径）', 
 /* F. 交互语义未变                                                            */
 /* -------------------------------------------------------------------------- */
 
-test('11. 三个 chip 的点击处理未变（复用既有函数）', () => {
+test('11. 三个 chip 的点击处理（T1091：agent 改为可改绑菜单）', () => {
   // 项目：同一个 picking 开关，打开的仍是 ProjectMenu。
   assert.match(CONTEXT_BAR, /onClick=\{\(\) => setPicking\(\(value\) => !value\)\}/);
   assert.match(CONTEXT_BAR, /<ProjectMenu/);
-  // agent：只弹说明，没有任何切换动作。
-  assert.match(CONTEXT_BAR, /onClick=\{\(\) => notify\(agent\.note, 'info'\)\}/);
+  // agent：T1091 不再是只读 toast，而是改绑菜单（`toggleAgentMenu` → PATCH agent）。
+  assert.match(CONTEXT_BAR, /onClick=\{toggleAgentMenu\}/);
+  assert.doesNotMatch(CONTEXT_BAR, /onClick=\{\(\) => notify\(agent\.note, 'info'\)\}/);
+  assert.match(CONTEXT_BAR, /switchSessionAgent\(session\.id, agentId\)/);
   assert.doesNotMatch(CONTEXT_BAR, /selectAgent|setSessionAgent/);
   // 模型：能力位在时仍是 ModelPicker（PATCH sessions.model 的那条路径）。
   assert.match(CONTEXT_BAR, /<ModelPicker \/>/);

@@ -193,6 +193,11 @@ import {
   switchSessionModelOnServer,
 } from '../lib/sessionModel';
 import {
+  switchAgentFailure,
+  switchSessionAgentOnServer,
+  type SwitchAgentOutcome,
+} from '../lib/sessionAgent';
+import {
   normalizeSessionTitle,
   renameFailureMessage,
   renameSessionOnServer,
@@ -604,6 +609,15 @@ export interface WebStore extends DataState {
    * untouched and answers one readable line. No toast: the caller owns the copy.
    */
   moveSessionToProject(sessionId: string, cwd: string): Promise<SessionModelOutcome>;
+  /**
+   * T1091 — `PATCH /api/sessions/{id}` with `{"agent": <id>}` (rebind future
+   * turns). The 501 (`agent_switch_unsupported`) and 422 (`agent_not_available`)
+   * refusals come back as distinct `kind`s; the 422 carries the selectable
+   * agent options from the catalogue (`/api/agents`). The row is replaced
+   * wholesale on success and left untouched on failure. No toast: caller owns
+   * the copy.
+   */
+  switchSessionAgent(sessionId: string, agentId: string): Promise<SwitchAgentOutcome>;
   /** `POST /api/providers`; refreshes the catalogue before resolving. */
   createProvider(input: ProviderCreatePayload): Promise<ProviderActionResult>;
   /**
@@ -986,6 +1000,11 @@ function errorMessage(error: unknown): string {
   // Unknown codes keep the old message-verbatim fallback.
   const service = serviceErrorText(error);
   if (service) return service;
+  // T1227 — a §43 capability refusal is a known code too: never glue a
+  // `（HTTP 403）` tail onto 「缺少权限：…」. Unknown 4xx errors still get the
+  // technical tail below (diagnosis stays available).
+  const denied = permissionDeniedFromError(error);
+  if (denied) return `${denied.title} · ${denied.body}`;
   if (error instanceof NiniApiError) {
     return error.status > 0 ? `${error.message}（HTTP ${error.status}）` : error.message;
   }
@@ -4944,6 +4963,39 @@ export const useStore = create<WebStore>()((set, get) => {
         const message = modelSwitchFailureMessage(error);
         get().notify(message, 'error');
         return { ok: false, code: errorCodeOf(error), message };
+      }
+    },
+
+    switchSessionAgent: async (id, agentId) => {
+      const transport = get().transport;
+      const previous = get().sessions[id];
+      const clean = typeof agentId === 'string' ? agentId.trim() : '';
+      if (!clean) {
+        return {
+          ok: false,
+          kind: 'failed',
+          code: 'invalid_agent',
+          message: t('context.agent.failed', { message: t('error.unknown') }),
+        };
+      }
+      if (!transport || !previous) return { ok: false, kind: 'failed', code: 'offline' };
+      try {
+        const confirmed = await switchSessionAgentOnServer(transport, id, clean);
+        if (get().transport !== transport) return { ok: false, kind: 'failed', code: 'stale' };
+        // The acknowledgement is the authoritative row (same dump as
+        // `GET /api/sessions/{id}`): replace it wholesale, never patch by hand.
+        const session = confirmed ? parseSession(confirmed, id) : null;
+        if (session) set((state) => ({ sessions: { ...state.sessions, [id]: session } }));
+        return {
+          ok: true,
+          kind: 'switched',
+          message: t('context.agent.switched', { agent: session?.agent ?? clean }),
+        };
+      } catch (error) {
+        if (isAbortError(error)) return { ok: false, kind: 'failed', code: 'aborted' };
+        // No optimistic write happened: the cached row still names the old
+        // agent. 501 and 422 are separated here — 422 also gets the options.
+        return switchAgentFailure(error, { catalogue: get().agents, targetId: clean });
       }
     },
 

@@ -52,7 +52,7 @@ const DIST = path.join(WEB_DIR, 'dist');
 const OUT = screenshots(WEB_DIR);
 
 /** T1181: assertions this script prints on a clean pass; summary() fails on drift. */
-const EXPECTED_CHECKS = 35;
+const EXPECTED_CHECKS = 40;
 const runner = createRunner().expect(EXPECTED_CHECKS);
 
 const COUNT_BACKDROPS = `document.querySelectorAll('.modal-backdrop').length`;
@@ -66,6 +66,18 @@ async function click(page, selector) {
     const el = document.querySelector(${JSON.stringify(selector)});
     if (!el) return false;
     el.click();
+    return true;
+  })()`);
+}
+
+/** React controlled input: set through the native setter, then fire `input`. */
+async function typeSearch(page, value) {
+  return await page.evaluate(`(() => {
+    const input = document.querySelector('[data-testid="settings-search"]');
+    if (!input) return false;
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+    setter.call(input, ${JSON.stringify(value)});
+    input.dispatchEvent(new Event('input', { bubbles: true }));
     return true;
   })()`);
 }
@@ -229,6 +241,81 @@ try {
     await sleep(200);
   }
   await page.waitFor(`document.documentElement.getAttribute('data-theme') === 'dark'`, 5000);
+
+  /* ------------------- T780 settings search: zh / pinyin initial / Enter jump
+     / not-blank empty state. The input is the page's own search entry; the
+     index derives every label from the i18n keys the rows render. */
+  const typedPinyin = await typeSearch(page, 'yy');
+  const searchHit = await page.waitFor(
+    `!!document.querySelector('[data-testid="settings-search-hit-appearance.language"]')`,
+    5000,
+  );
+  const readHit = () =>
+    page.evaluate(`(() => {
+      const row = document.querySelector('[data-testid="settings-search-hit-appearance.language"]');
+      return row ? { text: row.textContent.replace(/\\s+/g, ' ').trim(), section: row.getAttribute('data-section') } : null;
+    })()`);
+  const hitCopy = await readHit();
+  await typeSearch(page, 'language');
+  await sleep(150);
+  const enHit = await readHit();
+  await typeSearch(page, '语言');
+  await sleep(150);
+  const zhHit = await readHit();
+  await typeSearch(page, 'yy');
+  await sleep(150);
+  runner.check(
+    'T780 搜索中文 / 英文 / 拼音首字母 yy → 命中「语言」（来自 i18n 文案，不是手写列表）',
+    typedPinyin === true &&
+      searchHit === true &&
+      hitCopy?.section === 'appearance' &&
+      hitCopy.text.includes('语言') &&
+      enHit !== null &&
+      zhHit !== null,
+    JSON.stringify({ hitCopy, enHit, zhHit }),
+  );
+
+  await page.evaluate(`(() => {
+    const input = document.querySelector('[data-testid="settings-search"]');
+    input?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    return true;
+  })()`);
+  const jumped = await page.waitFor(
+    `document.querySelector('[data-testid="settings-appearance-language"]')?.classList.contains('is-search-hit') === true`,
+    5000,
+  );
+  const jumpState = await page.evaluate(`({
+    section: document.querySelector('[data-testid="settings-section-appearance"]') !== null,
+    hit: document.querySelector('[data-testid="settings-appearance-language"]')?.classList.contains('is-search-hit') === true,
+    top: document.querySelector('[data-testid="settings-appearance-language"]')?.getBoundingClientRect().top ?? null,
+  })`);
+  runner.check(
+    'T780 回车跳到目标项并高亮（is-search-hit，目标在视口内）',
+    jumped === true &&
+      jumpState.section === true &&
+      jumpState.hit === true &&
+      typeof jumpState.top === 'number' &&
+      jumpState.top >= 0 &&
+      jumpState.top <= 900,
+    JSON.stringify(jumpState),
+  );
+
+  await typeSearch(page, 'zzzz-no-such-setting');
+  const emptyShown = await page.waitFor(
+    `!!document.querySelector('[data-testid="settings-search-empty"]')`,
+    5000,
+  );
+  const emptyState = await page.evaluate(`({
+    text: document.querySelector('[data-testid="settings-search-empty"]')?.textContent.trim() || '',
+    results: document.querySelectorAll('[data-testid="settings-search-results"]').length,
+  })`);
+  runner.check(
+    'T780 无匹配 → 明确显示「没有匹配的设置」而不是空白',
+    emptyShown === true && emptyState.text === '没有匹配的设置' && emptyState.results === 0,
+    JSON.stringify(emptyState),
+  );
+  await typeSearch(page, '');
+  await page.waitFor(`!document.querySelector('[data-testid="settings-search-empty"]')`, 3000);
 
   /* ------------------- D. six sections, and no `danger` section */
   const sections = [];
@@ -500,26 +587,69 @@ try {
   /* --------------------- K. 危险提示在窄屏**文字完整**（不是靠裁掉换绿） */
   /* 「没有横向滚动条」可以被 `overflow:hidden` 伪造：内容被裁掉、数字变好看。
      这里直接量提示本身：`text-overflow:ellipsis` 一旦截断，元素自己的
-     scrollWidth 就大于 clientWidth —— 与容器宽度无关。 */
+     scrollWidth 就大于 clientWidth —— 与容器宽度无关。
+
+     T1055 — `scrollWidth > clientWidth` 在内核之间语义并不完全一致（Chrome 对
+     `overflow:visible` 盒子也报溢出内容，别的内核可能更松）。所以判定补两层不
+     依赖 `scrollWidth` 的量具：① Range.getClientRects() 拿到**每一行文本**的矩形
+     （行数 + 每行右沿），② getBoundingClientRect() 与 `.settings-page` 可视右边界
+     对比。文字行右沿越出容器右沿 = 真的被裁/顶出，与滚动条语义无关。 */
   const hintProbe = `(() => {
     const pageEl = document.querySelector('.settings-page');
-    const pageClient = pageEl ? pageEl.clientWidth : 0;
+    if (!pageEl) return { missing: 'settings-page', nodes: [] };
+    const pageRect = pageEl.getBoundingClientRect();
+    const pageLeft = pageRect.left;
+    const pageRight = pageRect.left + pageEl.clientWidth;
+    const pageClient = pageEl.clientWidth;
     const nodes = [...document.querySelectorAll('.settings-danger-hint')].filter((el) => {
       const r = el.getBoundingClientRect();
       return r.width > 0 && r.height > 0;
     });
-    return nodes.map((el) => ({
-      text: (el.textContent || '').trim().slice(0, 24),
-      scroll: el.scrollWidth,
-      client: el.clientWidth,
-      // >0 → text-overflow:ellipsis is eating characters
-      cut: el.scrollWidth - el.clientWidth,
-      // >0 → the hint is itself wider than the visible page (overflow hidden
-      //      would have clipped it silently)
-      widerThanPage: el.clientWidth - pageClient,
-      height: Math.round(el.getBoundingClientRect().height),
-    }));
+    return {
+      missing: null,
+      page: { scroll: pageEl.scrollWidth, client: pageEl.clientWidth, over: pageEl.scrollWidth - pageEl.clientWidth },
+      nodes: nodes.map((el) => {
+        const rect = el.getBoundingClientRect();
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        const lines = [...range.getClientRects()].filter((r) => r.width > 0 && r.height > 0);
+        const textRight = lines.length ? Math.max(...lines.map((r) => r.right)) : rect.right;
+        const textLeft = lines.length ? Math.min(...lines.map((r) => r.left)) : rect.left;
+        const round = (n) => Math.round(n * 100) / 100;
+        return {
+          text: (el.textContent || '').trim().slice(0, 24),
+          scroll: el.scrollWidth,
+          client: el.clientWidth,
+          // >0 → text-overflow:ellipsis is eating characters
+          cut: el.scrollWidth - el.clientWidth,
+          // >0 → the hint is itself wider than the visible page (overflow hidden
+          //      would have clipped it silently)
+          widerThanPage: el.clientWidth - pageClient,
+          // T1055 — kernel-independent geometry: per-line rects and element rect.
+          lines: lines.length,
+          textRightExcess: round(textRight - pageRight),
+          textLeftExcess: round(pageLeft - textLeft),
+          rectRightExcess: round(rect.right - pageRight),
+          rectLeftExcess: round(pageLeft - rect.left),
+          height: Math.round(rect.height),
+        };
+      }),
+    };
   })()`;
+  const hintClean = (probe) =>
+    !probe?.missing &&
+    probe.page.over <= 0 &&
+    probe.nodes.length > 0 &&
+    probe.nodes.every(
+      (item) =>
+        item.cut <= 0 &&
+        item.widerThanPage <= 0 &&
+        item.lines > 0 &&
+        item.textRightExcess <= 1 &&
+        item.textLeftExcess <= 1 &&
+        item.rectRightExcess <= 1 &&
+        item.rectLeftExcess <= 1,
+    );
   await page.send('Emulation.setDeviceMetricsOverride', {
     width: 390,
     height: 844,
@@ -529,17 +659,65 @@ try {
   await sleep(200);
   await click(page, '[data-testid="settings-tab-service"]');
   await sleep(150);
-  const serviceHints = await page.evaluate(hintProbe);
+  const serviceProbe = await page.evaluate(hintProbe);
+  const serviceHints = serviceProbe.nodes ?? [];
   await click(page, '[data-testid="settings-tab-identity"]');
   await sleep(150);
-  const identityHints = await page.evaluate(hintProbe);
-  const allHints = [...serviceHints, ...identityHints];
-  runner.check(
-    '390 下危险提示文字完整（在页内、且没有被 ellipsis 截断）',
+  const identityProbe = await page.evaluate(hintProbe);
+  const identityHints = identityProbe.nodes ?? [];
+  const newClean =
+    hintClean(serviceProbe) &&
+    hintClean(identityProbe) &&
     serviceHints.length >= 2 &&
-      identityHints.length >= 1 &&
-      allHints.every((item) => item.cut <= 0 && item.widerThanPage <= 0),
-    JSON.stringify({ serviceHints, identityHints }),
+    identityHints.length >= 1;
+  runner.check(
+    '390 下危险提示文字完整（在页内、没有 ellipsis 截断；scrollWidth + getClientRects/getBoundingClientRect 双判据）',
+    newClean,
+    JSON.stringify({ serviceProbe, identityProbe }),
+  );
+
+  // T1055 — 量具有效性：注回 T1045 的旧 CSS，同一探针必须抓到溢出
+  // （`.settings-page` 576/390 与提示行右沿越界），移除后必须回到干净。
+  await click(page, '[data-testid="settings-tab-service"]');
+  await sleep(100);
+  await page.evaluate(`(() => {
+    const style = document.createElement('style');
+    style.id = 't1055-old-css';
+    style.textContent = '@media (max-width: 900px) {\\n' +
+      '  .settings-layout { align-items: flex-start; }\\n' +
+      '  .settings-danger-hint { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }\\n' +
+      '}';
+    document.head.append(style);
+    return true;
+  })()`);
+  await sleep(300);
+  const oldProbe = await page.evaluate(hintProbe);
+  const oldClean = hintClean(oldProbe);
+  const oldCaught =
+    !oldClean &&
+    oldProbe.page.over > 0 &&
+    (oldProbe.nodes ?? []).some(
+      (item) =>
+        item.cut > 0 ||
+        item.widerThanPage > 0 ||
+        item.textRightExcess > 1 ||
+        item.rectRightExcess > 1,
+    );
+  runner.check(
+    'T1055 旧 CSS 必抓到（.settings-page 溢出 + 提示行右沿/截断越界）',
+    oldCaught,
+    JSON.stringify({ page: oldProbe.page, nodes: oldProbe.nodes }),
+  );
+  await page.evaluate(`(() => {
+    document.getElementById('t1055-old-css')?.remove();
+    return true;
+  })()`);
+  await sleep(200);
+  const restoredProbe = await page.evaluate(hintProbe);
+  runner.check(
+    'T1055 新 CSS 必为空（移除旧 CSS 后探针回到干净）',
+    hintClean(restoredProbe),
+    JSON.stringify({ page: restoredProbe.page, nodes: restoredProbe.nodes }),
   );
 
   /* ------------------------------------------------------- screenshots */

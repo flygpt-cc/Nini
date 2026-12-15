@@ -250,6 +250,26 @@ test('结构断言 ③：宽表格在手机宽度是行内滚动块（.md table�
   );
 });
 
+test('T1065: 白名单只留运行期会用到的条目 — `.code-block` 空转项已删，`pre` 覆盖代码块', () => {
+  // 代码块的滚动元素是 `<pre>`（`pre` 更近），`.code-block` 自身永远不横滚；
+  // 留着它 = 一条从不执行的证明（规则见 responsive-allowlist.mjs 文件头）。
+  assert.equal(
+    ALLOWED_HORIZONTAL_SCROLLERS.some((entry) => entry.selector === '.code-block'),
+    false,
+    '.code-block 不许回到白名单（运行期永远不会命中它）',
+  );
+  assert.equal('code-block-wrapper' in PROOFS, false, '空转 proof 一并删除');
+  assert.equal(
+    e2e.includes("'code-block-wrapper'"),
+    false,
+    'e2e 里也不许留着永远不会调用的 proof 实现',
+  );
+  // 真正覆盖代码块的条目还在：`pre` → `preformatted-scroll`（内容是 white-space: pre）。
+  const pre = ALLOWED_HORIZONTAL_SCROLLERS.find((entry) => entry.selector === 'pre');
+  assert.ok(pre && pre.proof === 'preformatted-scroll');
+  assert.match(css, /\.md pre \{[^}]*overflow-x: auto;/);
+});
+
 test('结构断言 ④：diff 整行不折行（.git-diff-body）', () => {
   assert.match(
     css,

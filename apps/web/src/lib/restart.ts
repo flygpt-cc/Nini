@@ -96,13 +96,14 @@ export type RestartState =
   | { phase: 'restarting'; alreadyRunning: boolean }
   | { phase: 'recovered'; version: string; alreadyRunning: boolean }
   | { phase: 'timeout'; alreadyRunning: boolean }
-  | { phase: 'failed'; message: string };
+  | { phase: 'failed'; message: string; copy?: string };
 
 export type RestartResult =
   | { kind: 'recovered'; version: string; alreadyRunning: boolean }
   | { kind: 'timeout'; alreadyRunning: boolean }
   | { kind: 'cancelled'; alreadyRunning: boolean }
-  | { kind: 'failed'; message: string };
+  /** `copy` — T1235: the localized sentence for a known server error code. */
+  | { kind: 'failed'; message: string; copy?: string };
 
 export const INITIAL_RESTART_STATE: RestartState = { phase: 'idle' };
 
@@ -145,7 +146,7 @@ export function restartReducer(state: RestartState, event: RestartEvent): Restar
         case 'cancelled':
           return INITIAL_RESTART_STATE;
         case 'failed':
-          return { phase: 'failed', message: result.message };
+          return { phase: 'failed', message: result.message, ...(result.copy ? { copy: result.copy } : {}) };
       }
     }
   }
@@ -158,6 +159,8 @@ export interface RestartView {
   confirmOpen: boolean;
   statusKey: string | null;
   statusParams: Record<string, string | number> | null;
+  /** T1235 — a fully localized line (known server error code); wins over statusKey. */
+  statusText: string | null;
   /** Only set after a timeout: the exact SSH command, never "it will recover". */
   recoveryCommand: string | null;
   tone: 'muted' | 'ok' | 'warn' | 'error';
@@ -189,8 +192,9 @@ export function restartView(state: RestartState, port: number): RestartView {
       });
     case 'failed':
       return base({
-        statusKey: 'restart.state.failed',
-        statusParams: { message: state.message },
+        statusKey: state.copy ? null : 'restart.state.failed',
+        statusParams: state.copy ? null : { message: state.message },
+        statusText: state.copy ?? null,
         tone: 'error',
       });
   }
@@ -202,6 +206,7 @@ function base(patch: Partial<RestartView>): RestartView {
     confirmOpen: false,
     statusKey: null,
     statusParams: null,
+    statusText: null,
     recoveryCommand: null,
     tone: 'muted',
     ...patch,
@@ -294,6 +299,8 @@ export interface PerformRestartOptions extends WatchOptions {
   post: () => Promise<unknown>;
   /** Called once the POST settled, with the phase to show while watching. */
   onPhase?: (phase: 'restarting' | 'busy') => void;
+  /** T1235 — turn a POST failure into `{message, copy?}`; default keeps message. */
+  describeError?: (error: unknown) => { message: string; copy?: string };
   signal?: AbortSignal;
 }
 
@@ -309,7 +316,10 @@ export async function performRestart(options: PerformRestartOptions): Promise<Re
     await options.post();
   } catch (error) {
     if (!isRestartConflict(error)) {
-      return { kind: 'failed', message: error instanceof Error ? error.message : String(error) };
+      const described = options.describeError
+        ? options.describeError(error)
+        : { message: error instanceof Error ? error.message : String(error) };
+      return { kind: 'failed', message: described.message, ...(described.copy ? { copy: described.copy } : {}) };
     }
     alreadyRunning = true;
   }

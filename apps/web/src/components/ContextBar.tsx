@@ -12,7 +12,8 @@
  *     的「＋ 新建项目…」（daemon 有 `workspaces` 时才出现，与侧栏同一道门）
  *     打开 `ProjectAddDialog`，注册成功后菜单原地重开一次，新项目就在列表里；
  *     **不**自动把当前会话迁过去 —— 移动仍要用户自己点；
- *   - agent chip：只读，点击只弹一句说明（换 agent = 换一条会话）；
+ *   - agent chip：T1091 — 多选项目录时可改绑（PATCH `{agent}`）：501 说不支持、
+ *     无重试；422 给出可选 agent 一键换；没有别的 agent 时点击只弹说明；
  *   - 模型 chip：T818 三态 —— 主引擎（nini）在时就是 ModelPicker 本身
  *     （`PATCH … {model}` / 新会话 `PUT default`）；其它 agent 只给一行只读文案
  *     「模型由该 agent 自己管理」；`engine === "echo"` 时 agent / 模型 / 项目
@@ -52,6 +53,7 @@ import {
 import {
   agentManagedModelLabel,
   engineAgent,
+  engineChoices,
   isEchoEngine,
   isNiniEngine,
   modelControlMode,
@@ -59,6 +61,7 @@ import {
   sessionEngine,
   type ModelControlMode,
 } from '../lib/engine';
+import type { SwitchAgentOutcome } from '../lib/sessionAgent';
 import { projectSwitcherModel } from '../lib/projects';
 import { canAddProject } from '../lib/projectAdd';
 import { useLang } from '../lib/useLang';
@@ -89,6 +92,7 @@ export function ContextBar({
   const agentSelection = useStore((state) => state.agentSelection);
   const notify = useStore((state) => state.notify);
   const moveSessionToProject = useStore((state) => state.moveSessionToProject);
+  const switchSessionAgent = useStore((state) => state.switchSessionAgent);
   // Writable roots (workspace ∪ registered project roots) decide whether a move
   // can run directly or must register the directory first (§「项目可选但不可
   // 移动」). Read lazily: the move asks for it only when it might register.
@@ -103,10 +107,7 @@ export function ContextBar({
    * project/agent/model trio entirely.
    */
   const engine = useMemo(
-    () =>
-      session
-        ? sessionEngine(session)
-        : newSessionEngine(agents, server, agentSelection),
+    () => (session ? sessionEngine(session) : newSessionEngine(agents, server, agentSelection)),
     [session, agents, server, agentSelection],
   );
   const echo = isEchoEngine(engine);
@@ -147,6 +148,18 @@ export function ContextBar({
     () => (echo ? null : agentChip({ catalogue: agents, session, engine })),
     [echo, agents, session, engine],
   );
+  // T1091 — the other selectable agents for a session rebind (built-in first,
+  // then `/api/agents`; the current engine is not offered as a "switch").
+  const agentChoices = useMemo(() => {
+    if (echo || !session) return [];
+    return engineChoices(agents, server).filter(
+      (choice) => choice.id !== engine && !(choice.core && isNiniEngine(engine)),
+    );
+  }, [echo, session, agents, server, engine]);
+  const canSwitchAgent = Boolean(session && agentChoices.length > 0);
+  const [agentMenuOpen, setAgentMenuOpen] = useState(false);
+  const [agentBusy, setAgentBusy] = useState<string | null>(null);
+  const [agentOutcome, setAgentOutcome] = useState<SwitchAgentOutcome | null>(null);
   // §35.5 gate: a *session* switches the model only when the daemon AND this
   // conversation's agent both declare `sessions.model`. The reason decides the
   // read-only chip's tooltip; the picker is not mounted at all when blocked.
@@ -156,8 +169,7 @@ export function ContextBar({
   );
   const canSwitch =
     control === 'picker' &&
-    (modelChipMode({ capabilities, hasSession: Boolean(session) }) === 'switch' ||
-      !session) &&
+    (modelChipMode({ capabilities, hasSession: Boolean(session) }) === 'switch' || !session) &&
     !modelBlock;
   const mode: ModelChipMode = canSwitch ? 'switch' : 'readonly';
   const managedModel = Boolean(engine && !isEchoEngine(engine) && !isNiniEngine(engine));
@@ -202,6 +214,55 @@ export function ContextBar({
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const [moving, setMoving] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
+
+  // T1091 — clicking outside the agent popover (or its chip) closes it; the
+  // popover never traps the page. A failed switch stays open to show its copy.
+  useEffect(() => {
+    if (!agentMenuOpen) return;
+    const onPointer = (event: PointerEvent) => {
+      if (!(event.target instanceof Element)) return;
+      if (
+        event.target.closest('.context-agent-pop') ||
+        event.target.closest('[data-testid="context-agent"]')
+      ) {
+        return;
+      }
+      setAgentMenuOpen(false);
+      setAgentOutcome(null);
+    };
+    window.addEventListener('pointerdown', onPointer);
+    return () => window.removeEventListener('pointerdown', onPointer);
+  }, [agentMenuOpen]);
+
+  const toggleAgentMenu = () => {
+    if (!canSwitchAgent) {
+      notify(agent?.note ?? '', 'info');
+      return;
+    }
+    setAgentOutcome(null);
+    setAgentMenuOpen((open) => !open);
+  };
+
+  const pickAgent = useCallback(
+    async (agentId: string) => {
+      if (!session) return;
+      setAgentBusy(agentId);
+      setAgentOutcome(null);
+      try {
+        const outcome = await switchSessionAgent(session.id, agentId);
+        if (outcome.ok) {
+          const label = agentChoices.find((choice) => choice.id === agentId)?.label ?? agentId;
+          setAgentMenuOpen(false);
+          notify(t('context.agent.switched', { agent: label }), 'success');
+          return;
+        }
+        setAgentOutcome(outcome);
+      } finally {
+        setAgentBusy(null);
+      }
+    },
+    [agentChoices, notify, session, switchSessionAgent],
+  );
 
   // Click outside closes the project popover (the dialog has its own buttons).
   useEffect(() => {
@@ -399,13 +460,15 @@ export function ContextBar({
           <div className="context-item">
             <button
               type="button"
-              className="context-chip context-agent"
+              className={clsx('context-chip context-agent', agentMenuOpen && 'is-open')}
               data-context="agent"
               data-testid="context-agent"
               data-agent={agent.id || undefined}
               title={agent.title}
               aria-label={agent.title}
-              onClick={() => notify(agent.note, 'info')}
+              aria-haspopup={canSwitchAgent ? 'listbox' : undefined}
+              aria-expanded={canSwitchAgent ? agentMenuOpen : undefined}
+              onClick={toggleAgentMenu}
             >
               <span className="context-chip-text">{agent.label}</span>
             </button>
@@ -445,6 +508,66 @@ export function ContextBar({
           </span>
         ) : null}
       </div>
+
+      {agentMenuOpen && agent && session && (
+        <div
+          className="context-agent-pop"
+          role="listbox"
+          aria-label={t('context.agent.switchTitle')}
+          data-testid="agent-switch-menu"
+        >
+          <p className="context-agent-pop-title">{t('context.agent.switchTitle')}</p>
+          {agentBusy && (
+            <p className="muted small" data-testid="agent-switch-busy">
+              {t('context.agent.switching')}
+            </p>
+          )}
+          {(!agentOutcome || agentOutcome.kind === 'failed') && (
+            <div className="context-agent-options" data-testid="agent-switch-options">
+              {agentChoices.map((choice) => (
+                <button
+                  key={choice.id}
+                  type="button"
+                  role="option"
+                  aria-selected={false}
+                  className="context-agent-option"
+                  data-testid={`agent-switch-option-${choice.id}`}
+                  data-agent={choice.id}
+                  disabled={agentBusy !== null}
+                  onClick={() => void pickAgent(choice.id)}
+                >
+                  {choice.label}
+                </button>
+              ))}
+            </div>
+          )}
+          {agentOutcome && (
+            <div
+              className={clsx('context-agent-result', `is-${agentOutcome.kind}`)}
+              data-testid={`agent-switch-${agentOutcome.kind}`}
+            >
+              <p className="context-agent-result-text">{agentOutcome.message}</p>
+              {agentOutcome.kind === 'not_available' && (agentOutcome.options?.length ?? 0) > 0 && (
+                <div className="context-agent-options" data-testid="agent-switch-available">
+                  {agentOutcome.options?.map((option) => (
+                    <button
+                      key={option.id}
+                      type="button"
+                      className="context-agent-option"
+                      data-testid={`agent-switch-pick-${option.id}`}
+                      data-agent={option.id}
+                      disabled={agentBusy !== null}
+                      onClick={() => void pickAgent(option.id)}
+                    >
+                      {option.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       {dialog && (
         <div

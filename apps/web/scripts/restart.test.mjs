@@ -23,6 +23,8 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
+import { compileForNode, webDir } from './lib/compile-ts.mjs';
+
 const here = path.dirname(fileURLToPath(import.meta.url));
 const SRC = path.resolve(here, '..', 'src');
 const libDir = path.join(SRC, 'lib');
@@ -289,6 +291,69 @@ test('7. 409 → busy copy, one POST only; `last_error` warns with the command',
   assert.equal(t('restart.lastError', { error: notice.lastError }), '上次重启失败：helper died');
   assert.match(PANEL, /data-testid="restart-last-error"/);
   assert.match(PANEL, /recoveryCommand\(port\)/);
+});
+
+/* ------------------------------------------------------------------ T1235 */
+
+const errCopyBuild = await compileForNode(
+  [path.join(webDir, 'src/lib/errorCopy.ts'), path.join(webDir, 'src/lib/i18n.ts')],
+  'nini-restart-errcopy-',
+);
+const errCopy = await errCopyBuild.load('lib/errorCopy.js');
+const errI18n = await errCopyBuild.load('lib/i18n.js');
+test.after(() => errCopyBuild.cleanup());
+
+test('8. T1235: `restart_helper_failed` renders the new localized sentence, not a fixed 「重启失败」', async () => {
+  errI18n.setLang('zh');
+  const error = Object.assign(new Error('cannot spawn the helper: ENOENT'), {
+    status: 500,
+    code: 'restart_helper_failed',
+  });
+  const finished = restart.performRestart({
+    post: async () => {
+      throw error;
+    },
+    probe: async () => ({ version: '0.4.11' }),
+    describeError: (caught) => {
+      const message = caught instanceof Error ? caught.message : String(caught);
+      const copy = errCopy.serviceErrorCopyFromError(caught);
+      return copy ? { message, copy: `${copy.title} · ${copy.body}` } : { message };
+    },
+  });
+  const result = await finished;
+  assert.equal(result.kind, 'failed');
+  assert.match(result.copy, /重启助手启动失败/, 'known code gets its localized title');
+  assert.match(result.copy, /手动重启/, 'and the actionable body');
+  assert.doesNotMatch(result.copy, /cannot spawn/, 'raw English detail is not the headline');
+
+  const state = restart.restartReducer(
+    { phase: 'restarting', alreadyRunning: false },
+    { type: 'settled', result },
+  );
+  const view = restart.restartView(state, 4096);
+  assert.equal(view.statusKey, null, 'no fixed 「重启请求失败：…」 line over the new copy');
+  assert.equal(view.statusText, result.copy);
+  assert.equal(view.tone, 'error');
+
+  // Wiring: the panel must pass the real classifier (known code -> copy).
+  assert.match(PANEL, /serviceErrorCopyFromError/);
+  assert.match(PANEL, /describeError:/);
+  assert.match(PANEL, /\{!statusKey && view\.statusText && \(/);
+
+  // Unknown failures keep the old raw-message path (never swallowed).
+  const unknown = restart.performRestart({
+    post: async () => {
+      throw new Error('boom');
+    },
+    probe: async () => ({}),
+  });
+  const unknownResult = await unknown;
+  assert.equal(unknownResult.kind, 'failed');
+  assert.equal(unknownResult.message, 'boom');
+  assert.equal(unknownResult.copy, undefined);
+  const unknownView = restart.restartView({ phase: 'failed', message: 'boom' }, 4096);
+  assert.equal(unknownView.statusKey, 'restart.state.failed');
+  assert.match(t('restart.state.failed', unknownView.statusParams), /重启请求失败：boom/);
 });
 
 /* ------------------------------------------------------------------ contract */

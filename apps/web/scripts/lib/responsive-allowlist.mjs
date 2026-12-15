@@ -23,6 +23,13 @@
  *
  * 加一项白名单 = 同时加一条能被执行的证明；只有 class 名字没有证明的条目，
  * 运行期证明不了自己，等于没加。
+ *
+ * T1065 — 白名单规则（对所有条目生效）：
+ *   **只允许「运行期会被用到」的条目**（选项 A）。「预防性条目」不进白名单：
+ *   一个永远不会成为滚动块的 selector 不是保险，是免费刷绿开关 —— 代码块真正
+ *   横向滚的是 `<pre>`（`pre` 更近，日志里永远是 `pre ← preformatted-scroll`），
+ *   所以 `.code-block` 的外层包装条目已删除。以后若出现非 `pre` 的滚动子元素，
+ *   先有运行期正控与证明，再把它加回来。
  */
 
 /**
@@ -43,8 +50,6 @@ export const PROOFS = {
   // the fixture is removed. Do not put a structural-only proof next to these
   // without saying so.
   'preformatted-scroll': '容器与内容是 white-space: pre（不折行），且能滚到行尾（内容完整可达）',
-  'code-block-wrapper':
-    '.code-block 内含 white-space: pre 的 <pre>，且包装层没有 overflow-x: hidden 把横滚裁掉',
   'diff-preformatted':
     '.git-diff-body 里的 .diff-lines/.diff-line 是 white-space: pre（整行不折行）且能滚到行尾',
   'table-scroll-on-narrow':
@@ -66,12 +71,6 @@ export const ALLOWED_HORIZONTAL_SCROLLERS = [
     reason:
       '围栏/纯文本代码块不折行：长行只能靠横滚看全（`.md pre { overflow-x: auto }`，内容保持 white-space: pre）。',
     proof: 'preformatted-scroll',
-  },
-  {
-    selector: '.code-block',
-    reason:
-      '代码块外层只负责钉复制按钮；它必须允许内部 <pre> 横滚，自己不许用 overflow 把横滚裁掉。',
-    proof: 'code-block-wrapper',
   },
   {
     selector: 'textarea',

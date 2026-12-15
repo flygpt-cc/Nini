@@ -18,7 +18,15 @@ import {
   type PackCard,
   type PlayedEntry,
 } from '../lib/entertainment/shared';
-import { t } from '../lib/i18n';
+import { getLang, t } from '../lib/i18n';
+
+/** T899 — the offline footnote's pack list comes from the cards, never from copy. */
+function offlinePackList(cards: readonly PackCard[]): string {
+  const titles = cards.filter((card) => card.offline).map((card) => card.title);
+  if (getLang() === 'zh') return titles.map((title) => `「${title}」`).join('');
+  if (titles.length <= 1) return titles.join('');
+  return `${titles.slice(0, -1).join(', ')} and ${titles[titles.length - 1]}`;
+}
 
 /** The pack's own outcome title, never the raw id (`clear`, `perfect` …). */
 function outcomeTitle(row: PlayedEntry): string | null {
@@ -129,7 +137,9 @@ export function EntertainmentHome({
           </ul>
         )}
 
-        <p className="ent-footnote">{t('entertainment.home.offlineNote')}</p>
+        <p className="ent-footnote">
+          {t('entertainment.home.offlineNote', { packs: offlinePackList(cards) })}
+        </p>
       </div>
     </div>
   );

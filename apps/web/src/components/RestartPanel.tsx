@@ -14,6 +14,7 @@
 import clsx from 'clsx';
 import { useEffect, useReducer, useRef, useState } from 'react';
 
+import { serviceErrorCopyFromError } from '../lib/errorCopy';
 import { t } from '../lib/i18n';
 import {
   INITIAL_RESTART_STATE,
@@ -104,6 +105,14 @@ export function RestartPanel() {
         onPhase: (phase) => {
           if (phase === 'busy') dispatch({ type: 'busy' });
         },
+        // T1235 — `restart_helper_failed` (and any known server code) shows its
+        // localized sentence instead of the raw English detail behind a fixed
+        // 「重启失败」 line. Unknown failures keep the old message path.
+        describeError: (error) => {
+          const message = error instanceof Error ? error.message : String(error);
+          const copy = serviceErrorCopyFromError(error);
+          return copy ? { message, copy: `${copy.title} · ${copy.body}` } : { message };
+        },
         signal: controller.signal,
       });
       dispatch({ type: 'settled', result });
@@ -168,6 +177,16 @@ export function RestartPanel() {
           data-testid="restart-status"
         >
           {t(statusKey, statusParams)}
+        </p>
+      )}
+
+      {!statusKey && view.statusText && (
+        <p
+          className={clsx('restart-status', `is-${view.tone}`)}
+          role="status"
+          data-testid="restart-status"
+        >
+          {view.statusText}
         </p>
       )}
 
