@@ -50,6 +50,7 @@ const {
   PROJECT_SCOPE_STORAGE_PREFIX,
   agentScopeStorageKey,
   createProjectScope,
+  legacyMigrationTarget,
   machineScopeIdentity,
   migrateLegacyProjectScope,
   projectScopeStorageKey,
@@ -806,9 +807,10 @@ test('接线：server_id 在目录与项目读取之前落定，断开即清空'
   assert.match(teardown, /serverIdRef\.current = null;/);
 
   // The scope reads it per call (a machine switch reuses the same object) and
-  // the legacy migration reads the persisted anchor.
+  // the legacy migration reads the **launch snapshot** of the persisted anchor
+  // (T997: never the live ref, which `server.hello` moves during this launch).
   assert.match(store, /serverId: \(\) => serverIdRef\.current,/);
-  assert.match(store, /lastServerId: \(\) => bootAnchorRef\.current,/);
+  assert.match(store, /lastServerId: \(\) => launchAnchorRef\.current \?\? null,/);
 
   // A user pick is written for the machine in force at that moment.
   const pick = store.slice(
@@ -834,4 +836,82 @@ test('接线：agent 的恢复走目录校验，回退值写回磁盘（下次�
   // The adopted value is the validated one — never the raw saved id.
   assert.match(block, /adoptAgentFilter\(next\)/);
   assert.doesNotMatch(block, /adoptAgentFilter\(saved/);
+});
+
+/* -------------------------------------------------------------------------- *
+ * T997 — the legacy migration must be pinned to the **launch** anchor.
+ *
+ * The race: the global pick belonged to machine A (the persisted boot anchor
+ * `nini.local.boot.v1`). This launch immediately connects to machine B, and
+ * `server.hello` moves the live anchor to B. If the migration reads the live
+ * anchor (or the currently connected `server_id`) it writes A's choice under
+ * B's key — the wrong machine. The target is the anchor as it was at launch.
+ * ------------------------------------------------------------------------- */
+
+test('T997: 迁移目标是启动时的 anchor 快照，而不是本次 hello 后的当前机器', () => {
+  // Pure precedence: launch anchor first, current daemon only as a fallback.
+  assert.equal(
+    legacyMigrationTarget({ launchAnchorServerId: 'srv-a', currentServerId: 'srv-b' }),
+    'srv-a',
+  );
+  assert.equal(legacyMigrationTarget({ launchAnchorServerId: '  ', currentServerId: 'srv-b' }), 'srv-b');
+  assert.equal(legacyMigrationTarget({ launchAnchorServerId: null, currentServerId: '  ' }), null);
+  assert.equal(legacyMigrationTarget({}), null);
+});
+
+test('T997: 启动 anchor=A、随后 hello=B → 旧键落在 A，B 一个字节都没有', async () => {
+  const storage = memoryStorage({
+    [LEGACY_PROJECT_SCOPE_STORAGE_KEY]: JSON.stringify({ project: 'p1' }),
+  });
+  // The store's `lastServerId` is the launch snapshot (A) while `serverId` is
+  // the daemon that just answered `/api/info` (B) — the exact race shape.
+  const scope = harness({
+    server: { current: 'srv-b' },
+    lastServerId: 'srv-a',
+    storage,
+    projects: ROWS,
+    pages: [page([session('s1')])],
+  });
+  await scope.scope.start();
+  assert.equal(storage.map.get('nini.projects.v2.srv-a'), JSON.stringify({ project: 'p1' }));
+  assert.equal(storage.map.has('nini.projects.v2.srv-b'), false, "A's pick is not attributed to B");
+  assert.equal(storage.map.has(LEGACY_PROJECT_SCOPE_STORAGE_KEY), false, 'the legacy key is gone');
+  // The list on B is not filtered by A's project id.
+  assert.equal(scope.scope.selectedId, null);
+  assert.deepEqual(scope.calls.pages.at(-1), { limit: 30, before: null, project: null, fresh: false });
+});
+
+test('T997: 接线——launchAnchorRef 在 hello 能改写之前固化，且与 live anchor 分开', () => {
+  const store = readStore();
+  // The ref exists and is captured from the persisted anchor once at launch.
+  assert.match(store, /const launchAnchorRef = useRef<string \| null \| undefined>\(undefined\);/);
+  assert.match(store, /launchAnchorRef\.current = stored/);
+  // The early-return that protects the live anchor from a late read must not
+  // skip the launch snapshot: the assignment sits before that return.
+  const readEffect = store.slice(
+    store.indexOf('T700 — read the persisted anchor once'),
+    store.indexOf('T700 — persist the anchor whenever hello'),
+  );
+  const snapshotAt = readEffect.indexOf('launchAnchorRef.current = stored');
+  const helloGuardAt = readEffect.indexOf('if (bootAnchorRef.current) return;');
+  assert.ok(snapshotAt > 0, 'the launch snapshot is captured in the boot read effect');
+  assert.ok(helloGuardAt > snapshotAt, 'captured before the hello-won-race early return');
+  // The boot connection effect waits for the persisted anchor itself before
+  // dialling, so a fast `/api/info` cannot reach the migration without it.
+  const bootEffect = store.slice(
+    store.indexOf('/* boot: restore the last connection and reconnect */'),
+  );
+  const bootSnapshot = bootEffect.indexOf('launchAnchorRef.current = stored');
+  const bootConnect = bootEffect.indexOf('await connect(bootPlan.config');
+  assert.ok(bootSnapshot > 0, 'the boot effect snapshots the persisted anchor before dialling');
+  assert.ok(bootSnapshot < bootConnect, 'snapshot precedes connect');
+  // The live anchor is still what hello moves (`bootAnchorRef`), never the snapshot.
+  assert.match(store, /const next = nextPersistedAnchor\(bootAnchorRef\.current, helloServerId\);/);
+  // And the scope's migration target reads the snapshot (`lastMachine`) first,
+  // falling back to the connected daemon only through the pure helper.
+  const projectsSource = readFileSync(path.join(srcDir, 'sessions', 'projects.ts'), 'utf8');
+  assert.match(
+    projectsSource,
+    /migrateLegacyProjectScope\(\s*deps\.storage,\s*legacyMigrationTarget\(\{\s*launchAnchorServerId: lastMachine\(\),\s*currentServerId: machine\(\) \}\),\s*\)/,
+  );
 });

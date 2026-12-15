@@ -83,3 +83,38 @@ export function canReconnectWith(
 ): config is Exclude<ConnectConfigLike, { mode: 'demo' }> {
   return config?.mode === 'direct' || config?.mode === 'relay';
 }
+
+/**
+ * T970 ⑤ — the relay field when opening "pair again with a new code".
+ *
+ * The address-book row's relay is still prefilled (a new code on the same relay
+ * stays one tap), but it is labelled as the **last used** address and can be
+ * cleared in one tap: a row paired before the relay moved used to put the old
+ * address in the form silently, so a new code could never connect and nothing
+ * on screen explained why.
+ */
+export interface NewCodeRelay {
+  relayUrl: string;
+  /** The address-book row's relay while it is still in the field, else `null`. */
+  lastUsedRelay: string | null;
+}
+
+export function newCodeRelayPrefill(relayUrl: string | null | undefined): NewCodeRelay {
+  const value = typeof relayUrl === 'string' ? relayUrl.trim() : '';
+  return value ? { relayUrl: value, lastUsedRelay: value } : { relayUrl: '', lastUsedRelay: null };
+}
+
+/** The last-used address to label, only while the field still holds it. */
+export function lastUsedRelayLabel(
+  relayUrl: string,
+  lastUsedRelay: string | null,
+): string | null {
+  const used = typeof lastUsedRelay === 'string' ? lastUsedRelay.trim() : '';
+  if (!used) return null;
+  return (relayUrl ?? '').trim() === used ? used : null;
+}
+
+/** The one-tap clear: blank field and no remaining "last used" claim. */
+export function clearNewCodeRelay(): NewCodeRelay {
+  return { relayUrl: '', lastUsedRelay: null };
+}

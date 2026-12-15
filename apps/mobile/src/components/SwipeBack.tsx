@@ -6,13 +6,20 @@
  * other touch (vertical scroll, tap, horizontal scroll inside a code block,
  * caret drag in the composer) falls through to the child. See
  * `src/layout/swipe-back.ts` for the exact thresholds (also unit-tested).
+ *
+ * T782 b) — the shell keeps a **single-page stack**, so no dual-page rendering
+ * is done here: sliding the current page reveals the plain backdrop, not the
+ * previous screen. Rendering two pages would keep the previous screen mounted
+ * (its lifecycle, effects and subscriptions run while hidden) and changes the
+ * navigation semantics T760 pinned; the decision is deliberate — single-page
+ * stays, with the plain backdrop accepted.
  */
 
 import { useMemo, useRef, type ReactNode } from 'react';
 import { Animated, PanResponder, StyleSheet, View } from 'react-native';
 
-import { t } from '../i18n';
 import {
+  backOutcomeHandled,
   isBackRelease,
   resistOffset,
   shouldStartSwipe,
@@ -22,8 +29,11 @@ export interface SwipeBackProps {
   children: ReactNode;
   /** `false` = no handlers at all (connect screen / whatever has no previous page). */
   enabled?: boolean;
-  /** Called after the content has slid off-screen. */
-  onBack(): void;
+  /**
+   * Called after the content has slid off-screen. Returns `false` when the
+   * screen had nowhere to go (T782 a); `true` / `void` means handled.
+   */
+  onBack(): boolean | void;
   testID?: string;
 }
 
@@ -73,8 +83,19 @@ export function SwipeBack({
             duration: 160,
             useNativeDriver: true,
           }).start(({ finished }) => {
+            if (!finished) {
+              translateX.setValue(0);
+              return;
+            }
+            const handled = backOutcomeHandled(onBackRef.current());
+            if (!handled) {
+              // T782 a) — the page did not change: slide back visibly and leave
+              // a grep-able diagnostic instead of snapping away silently.
+              springBack();
+              console.warn('[SwipeBack] onBack returned false — navigation did not happen');
+              return;
+            }
             translateX.setValue(0);
-            if (finished) onBackRef.current();
           });
         },
         onPanResponderTerminate: springBack,
@@ -93,7 +114,7 @@ export function SwipeBack({
     <View
       style={styles.wrap}
       testID={testID}
-      accessibilityLabel={enabled ? t('subagents.back') : undefined}
+      accessible={false}
       onLayout={(event) => {
         screenWidth.current = event.nativeEvent.layout.width;
       }}

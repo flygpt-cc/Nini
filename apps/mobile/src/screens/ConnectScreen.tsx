@@ -50,7 +50,10 @@ import { mono, radius, spacing, useTheme, useThemedStyles, type Palette } from '
 import {
   DEFAULT_RELAY_HOST,
   canReconnectWith,
+  clearNewCodeRelay,
   connectFieldsFrom,
+  lastUsedRelayLabel,
+  newCodeRelayPrefill,
   type ConnectMode,
 } from './connect-fields';
 import {
@@ -115,6 +118,8 @@ export function ConnectScreen({
   const [baseUrl, setBaseUrl] = useState(prefill.baseUrl);
   const [token, setToken] = useState(prefill.token);
   const [relayUrl, setRelayUrl] = useState(prefill.relayUrl);
+  /** T970 ⑤ — the address-book row's relay while it is still in the field. */
+  const [lastUsedRelay, setLastUsedRelay] = useState<string | null>(null);
   const [code, setCode] = useState(prefill.code);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -178,7 +183,12 @@ export function ConnectScreen({
   /** Ask for a fresh code, prefill this machine's relay and focus the field. */
   const beginUpdate = (pairing: Pairing) => {
     setMode('relay');
+    // T970 ⑤: keep the row's relay as a labelled "last used" prefill (with a
+    // one-tap clear) instead of silently trusting an address the relay may have
+    // moved away from.
+    const relayFields = newCodeRelayPrefill(pairing.relayUrl);
     setRelayUrl(pairing.relayUrl);
+    setLastUsedRelay(relayFields.lastUsedRelay);
     setPairingTargetId(pairing.id);
     setError(null);
     // The native alert / sheet dismisses first; focusing immediately can be
@@ -421,18 +431,21 @@ export function ConnectScreen({
     const memoToken = usableMemo(probeMemoRef.current?.memo, relay, typed)?.clientToken ?? '';
     const plan = planConnect({ relayUrl: relay, code: typed, clientToken: memoToken });
     try {
-      await connect(plan.dial, pairingTarget ? { pairingId: pairingTarget.id } : undefined);
-      // T953 — who writes the address book, and with what, is a decision of its
-      // own (`planAddressBookWrite`): a *token* dial mints nothing, so the
-      // store's `syncPairing` only `touch`es and this machine would never get a
-      // row — for a `single_use` code that row is the only way back, since the
-      // code is already spent. A *code* dial is the opposite case: the route
-      // mints a fresh token into the store's own path, so writing here too
-      // would race it with a second, different credential.
+      const connected = await connect(plan.dial, pairingTarget ? { pairingId: pairingTarget.id } : undefined);
+      // T953 + T963 — who writes the address book, and with what, is a decision
+      // of its own (`planAddressBookWrite`), now fed by the fact `connect()`
+      // observed on this dial (`issuedToken`): a *token* dial mints nothing, so
+      // the store's `syncPairing` only `touch`es and this machine would never
+      // get a row — for a `single_use` code that row is the only way back,
+      // since the code is already spent. A *code* dial that did mint a token
+      // is recorded by the store's own path; a code dial that minted **none**
+      // is the explicit `none` branch (no row, code not spent) instead of a
+      // silent `store` that wrote nothing.
       const write = planAddressBookWrite({
         dial: plan.dial,
         machineId: pendingPeer.machineId,
         pairingId: pairingTarget ? pairingTarget.id : null,
+        issuedToken: connected.issuedToken,
       });
       if (write.kind === 'remember') {
         const remembered = rememberPairing({
@@ -739,6 +752,32 @@ export function ConnectScreen({
                 onBlur={() => setFocused(null)}
                 style={[styles.input, focused === 'relayUrl' ? styles.inputFocused : null]}
               />
+              {lastUsedRelayLabel(relayUrl, lastUsedRelay) ? (
+                <View style={styles.targetRow} testID="connect-relay-last-used">
+                  <Text style={styles.hint} numberOfLines={2}>
+                    {t('mobile.connect.lastUsedRelay', {
+                      url: lastUsedRelayLabel(relayUrl, lastUsedRelay) ?? '',
+                    })}
+                  </Text>
+                  <Pressable
+                    testID="connect-relay-clear"
+                    onPress={() => {
+                      const cleared = clearNewCodeRelay();
+                      setRelayUrl(cleared.relayUrl);
+                      setLastUsedRelay(cleared.lastUsedRelay);
+                      touch();
+                    }}
+                    hitSlop={8}
+                    accessibilityRole="button"
+                    style={({ pressed }) => [
+                      styles.relayClear,
+                      pressed ? styles.reconnectPressed : null,
+                    ]}
+                  >
+                    <Text style={styles.targetText}>{t('mobile.connect.clearRelay')}</Text>
+                  </Pressable>
+                </View>
+              ) : null}
 
               <Text style={styles.label}>{t('mobile.field.codeLabel')}</Text>
               {pairingTarget ? (
@@ -999,6 +1038,10 @@ const makeStyles = (colors: Palette) =>
     fontSize: 16,
     lineHeight: 18,
     color: colors.muted,
+  },
+  relayClear: {
+    paddingHorizontal: 6,
+    paddingVertical: 2,
   },
   hint: {
     fontSize: 11,

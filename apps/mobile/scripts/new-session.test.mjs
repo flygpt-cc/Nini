@@ -478,3 +478,45 @@ test('12. effective.source (host / code / user / default) has readable copy in b
   const sheet = source('src/components/NewSessionSheet.tsx');
   assert.match(sheet, /view\.policySource/);
 });
+
+/* ---------------- T998 (option B): new-session agent is deliberately not persisted */
+
+test('T998 (B): 新建会话的 agent 是有意不持久化的——冷启动回目录默认，只有列表筛选按机器记忆', () => {
+  // Behaviour pinned at the view layer: no remembered pick -> catalogue default;
+  // an in-run pick applies; an id no longer in the catalogue falls back.
+  assert.equal(view({ selectedAgent: null }).selectedAgent, 'nini');
+  assert.equal(view({ selectedAgent: 'opencode' }).selectedAgent, 'opencode');
+  assert.equal(view({ selectedAgent: 'removed-agent' }).selectedAgent, 'nini');
+  assert.equal(view({ catalogue: null, selectedAgent: 'opencode' }).selectedAgent, 'nini');
+
+  // The store states the decision in so many words next to the state it owns.
+  const store = source('src/store/StoreProvider.tsx');
+  const stateAt = store.indexOf('const [selectedAgent, setSelectedAgent]');
+  assert.ok(stateAt > 0, 'missing selectedAgent state');
+  const commentStart = store.lastIndexOf('/**', stateAt);
+  const comment = store.slice(commentStart, stateAt);
+  assert.match(comment, /T998/);
+  assert.match(comment, /有意不持久化/);
+  assert.match(comment, /deliberately NOT persisted/i);
+  assert.match(comment, /defaultAgentId|目录默认|catalogue default/i);
+  // It names the one persisted agent memory as the *list filter*, a different
+  // concept (T756 `nini.agent.v1.<server_id>`), so nobody "fixes" this as a gap.
+  assert.match(comment, /sessionAgentFilter/);
+  assert.match(comment, /nini\.agent\.v1/);
+  assert.match(comment, /列表筛选|list filter/i);
+
+  // `selectAgent` is in-memory only: it must not read/write storage.
+  const selectAt = store.indexOf('const selectAgent = useCallback(');
+  const selectBlock = store.slice(selectAt, store.indexOf('/** Read the model', selectAt));
+  assert.match(selectBlock, /if \(id\) setSelectedAgent\(id\);/);
+  assert.doesNotMatch(selectBlock, /storage|writeAgentPick|readAgentPick|localStorage/i);
+  // `tearDown` clears the in-memory pick on disconnect / machine switch, and
+  // `loadAgents` falls back to the catalogue default when the id is gone.
+  assert.match(store, /setAgentsError\(undefined\);\s*\n\s*setSelectedAgent\(null\);/);
+  assert.match(
+    store,
+    /setSelectedAgent\(\(current\) =>\s*\n\s*current && catalogue\.items\.some\(\(item\) => item\.id === current\)\s*\n\s*\? current\s*\n\s*: defaultAgentId\(catalogue\),/,
+  );
+  // No separate new-session agent storage key exists anywhere.
+  assert.doesNotMatch(store, /nini\.newSessionAgent|newSessionAgentKey/);
+});

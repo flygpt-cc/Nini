@@ -747,11 +747,36 @@ export type LegacyProjectMigration = 'none' | 'migrated' | 'merged' | 'dropped' 
  * With no machine to attribute the pick to the legacy key is **left alone**
  * (`deferred`): dropping it there would silently lose the user's choice.
  */
+/**
+ * T997 — the machine the pre-T756 global pick belongs to, decided from the
+ * **launch-time** anchor snapshot rather than whatever this launch is talking
+ * to now.
+ *
+ * The race that made this a task: the phone upgrades and the first launch
+ * immediately connects to a *different* machine B. `server.hello` moves the
+ * live boot anchor to B, and `/api/info.server_id` is already B — so reading
+ * either of those writes A's old project id under B's key. The persisted
+ * anchor as it was **before this launch** is the only truthful owner; the
+ * currently connected daemon is a fallback for installs that never wrote an
+ * anchor at all (nothing was persisted to attribute).
+ */
+export function legacyMigrationTarget(input: {
+  /** The persisted anchor (`nini.local.boot.v1`) read once at launch. */
+  launchAnchorServerId?: string | null;
+  /** The daemon currently connected (`/api/info.server_id`), if any. */
+  currentServerId?: string | null;
+}): string | null {
+  const anchor =
+    typeof input.launchAnchorServerId === 'string' ? input.launchAnchorServerId.trim() : '';
+  if (anchor) return anchor;
+  const current = typeof input.currentServerId === 'string' ? input.currentServerId.trim() : '';
+  return current || null;
+}
+
 export async function migrateLegacyProjectScope(
   storage: ProjectScopeStorage | null | undefined,
   serverId: string | null | undefined,
-): Promise<LegacyProjectMigration> {
-  if (!storage) return 'deferred';
+): Promise<LegacyProjectMigration> {  if (!storage) return 'deferred';
   let raw: string | null;
   try {
     raw = await storage.getItem(LEGACY_PROJECT_SCOPE_STORAGE_KEY);
@@ -986,10 +1011,16 @@ export function createProjectScope(deps: ProjectScopeDeps): ProjectScope {
 
   async function readPicked(): Promise<string | null> {
     if (!deps.storage) return null;
-    // The pre-T756 global key moves to the machine connected *last* (or, when
-    // there is no anchor, the one we are talking to now). Once: `ensureStarted`
-    // runs per connection, and the second call finds no legacy key at all.
-    await migrateLegacyProjectScope(deps.storage, machine() ?? lastMachine());
+    // The pre-T756 global key moves to the machine connected *last*, i.e. the
+    // launch-time anchor snapshot — never the daemon this launch happens to be
+    // connected to now (T997: a switch to B must not adopt A's pick). The
+    // current machine is only the fallback when no anchor was ever persisted.
+    // Once: `ensureStarted` runs per connection, and the second call finds no
+    // legacy key at all.
+    await migrateLegacyProjectScope(
+      deps.storage,
+      legacyMigrationTarget({ launchAnchorServerId: lastMachine(), currentServerId: machine() }),
+    );
     return readProjectPick(deps.storage, machine());
   }
 

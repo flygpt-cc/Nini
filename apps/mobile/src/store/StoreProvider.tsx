@@ -337,6 +337,15 @@ function eventSessionIds(event: EventEnvelope): string[] {
   return ids;
 }
 
+/**
+ * T963 — upper bound on how long `connect()` waits to observe this dial's
+ * route/token fact. The relay SDK's ready budget is 20s; an offline relay must
+ * not hold the connect screen's busy state that long. `null` after the bound
+ * means "no fact observed yet" (the store's own `syncPairing` still writes the
+ * row if a late route mints a token).
+ */
+const CONNECT_FACT_TIMEOUT_MS = 5_000;
+
 /** SDK wire phase -> mobile UI phase. */
 function mapPhase(status: ConnState): ConnectionPhase {
   switch (status) {
@@ -407,6 +416,21 @@ export interface ConnectOptions {
    * "pair again with a new code" so a renamed machine still updates in place.
    */
   pairingId?: string | null;
+}
+
+/**
+ * T963 — what `connect()` observed on this dial.
+ *
+ * `issuedToken` is the relay's `client_token` when this connection's route
+ * frame minted one, and `null` when it did not (a `?ct=` token dial mints
+ * nothing by design; a §22-less relay mints nothing on a code route either;
+ * direct / demo never mint). Callers decide "write a row / leave it to the
+ * store / do nothing" from this fact instead of assuming a code route always
+ * mints a token.
+ */
+export interface ConnectResult {
+  ok: true;
+  issuedToken: string | null;
 }
 
 /**
@@ -643,7 +667,7 @@ export interface StoreValue {
   selectSessionAgentFilter(agentId: string | null): Promise<boolean>;
   loadAgents(): Promise<boolean>;
   selectAgent(id: string): void;
-  connect(config: ConnectionConfig, options?: ConnectOptions): Promise<void>;
+  connect(config: ConnectionConfig, options?: ConnectOptions): Promise<ConnectResult>;
   disconnect(): Promise<void>;
   /** `fresh` bypasses the SDK's 3 s GET cache (foreground resume). */
   refreshSessions(options?: { fresh?: boolean }): Promise<boolean>;
@@ -876,6 +900,21 @@ export function StoreProvider({ children }: PropsWithChildren) {
   const agentsRef = useRef<AgentCatalogue | null>(null);
   agentsRef.current = agents;
   const [agentsError, setAgentsError] = useState<string | undefined>(undefined);
+  /**
+   * T998 — which agent the next new session binds to (`selectAgent`, the
+   * `NewSessionSheet` pick).
+   *
+   * **有意不持久化（deliberately NOT persisted）**: a cold start / new
+   * connection always goes back to the catalogue default (`defaultAgentId`),
+   * so a session can never be silently created against an external agent the
+   * user picked in a previous run. This is the product decision (T998 option
+   * B), not a missing `writeAgentPick` — the **list filter**
+   * (`sessionAgentFilter`, persisted per machine as `nini.agent.v1.<server_id>`
+   * by T756) is intentionally the only persisted agent memory, and it is a
+   * different concept (what the list shows, not what a new session binds to).
+   * `apps/web` has the same split (`agentSelection` in memory, only its list
+   * `agentFilter` in localStorage).
+   */
   const [selectedAgent, setSelectedAgent] = useState<string | null>(null);
   /**
    * The **session-list** agent filter (`?agent=`), `null` = 所有 agent.
@@ -927,6 +966,17 @@ export function StoreProvider({ children }: PropsWithChildren) {
   const [bootAnchor, setBootAnchor] = useState<string | null>(null);
   /** Synchronous mirror of `bootAnchor` so effects never read a stale state. */
   const bootAnchorRef = useRef<string | null>(null);
+  /**
+   * T997 — the persisted anchor **as it was at launch**, frozen once before any
+   * `server.hello` of this run can move `bootAnchorRef`.
+   *
+   * Only the one-shot legacy migration reads it (`deps.lastServerId`): the
+   * pre-T756 global pick belonged to the machine that was connected last, so a
+   * launch that immediately connects to a different machine B must still write
+   * the old pick under A's key. `undefined` = the persisted read has not landed
+   * yet; `null` = there is no anchor (first install).
+   */
+  const launchAnchorRef = useRef<string | null | undefined>(undefined);
   /** True while a boot loop is running; a second trigger only moves the target. */
   const localBootRef = useRef<Promise<void> | null>(null);
   /** The server the running boot loop should converge on (switch-mid-boot). */
@@ -967,6 +1017,12 @@ export function StoreProvider({ children }: PropsWithChildren) {
   const reconcileQueueRef = useRef<(sessionId: string | null | undefined) => void>(() => {});
   /** Relay route → address-book resync, wired by `connect` and cleared on teardown. */
   const pairingSyncRef = useRef<(() => void) | null>(null);
+  /**
+   * T963 — hooks for the one dial `connect()` is waiting to observe: the route
+   * frame (with or without a minted token) or a failure before it. Cleared by
+   * `tearDown` and settled exactly once.
+   */
+  const connectFactRef = useRef<{ onRoute(): void; onFailure(): void } | null>(null);
   /** Conversation currently on screen (refreshed on foreground). */
   const openSessionRef = useRef<string | null>(null);
   /**
@@ -1608,6 +1664,11 @@ export function StoreProvider({ children }: PropsWithChildren) {
         onStatus: (status, detail) => {
           const next = mapPhase(status);
           handlePhase(next, detail ?? '');
+          // T963: a failure/reconnect before the route settles "no token on
+          // this dial" immediately, so `connect()` cannot hang on a dead relay.
+          if (next !== 'online' && next !== 'connecting' && next !== 'idle') {
+            connectFactRef.current?.onFailure();
+          }
           // T701: the link is back — the moment to send what was written while
           // it was down. A cold offline start never sees a *second* hello, so
           // the phase transition is the reliable trigger; the loop itself is
@@ -1640,8 +1701,13 @@ export function StoreProvider({ children }: PropsWithChildren) {
           void runLocalReplay();
         },
         onError: (error) => reportError('socket', error),
-        onMachine: () => pairingSyncRef.current?.(),
+        onMachine: () => {
+          pairingSyncRef.current?.();
+          // T963: the route frame landed — observe whether it minted a token.
+          connectFactRef.current?.onRoute();
+        },
         onFatal: (message) => {
+          connectFactRef.current?.onFailure();
           handlePhase('error', message);
           reportError('relay', new Error(message));
         },
@@ -1721,6 +1787,10 @@ export function StoreProvider({ children }: PropsWithChildren) {
     apiRef.current?.close();
     apiRef.current = null;
     pairingSyncRef.current = null;
+    // T963: settle a pending connect fact as "not observed" so a superseded or
+    // torn-down dial cannot leave its caller waiting for the timeout.
+    connectFactRef.current?.onFailure();
+    connectFactRef.current = null;
     setApi(null);
     setTransport(null);
     setModel(null);
@@ -1838,6 +1908,8 @@ export function StoreProvider({ children }: PropsWithChildren) {
     }
   }, [setSessionAgentFilterValue]);
 
+  // T998 (B) — in-memory only on purpose; see the `selectedAgent` comment for
+  // why new-session binding is not persisted.
   const selectAgent = useCallback((id: string) => {
     if (id) setSelectedAgent(id);
   }, []);
@@ -2106,6 +2178,8 @@ export function StoreProvider({ children }: PropsWithChildren) {
       if (nextConfig.mode !== 'demo') await saveConnection(nextConfig);
 
       let client: NiniClient;
+      // T963: resolves with the token this dial's route minted, or null.
+      let issuedTokenFact: Promise<string | null> = Promise.resolve(null);
       if (nextConfig.mode === 'demo') {
         // Same `Transport` seam as direct/relay — screens cannot tell them apart.
         client = NiniClient.fromTransport(new DemoTransport(), 'mobile');
@@ -2130,6 +2204,20 @@ export function StoreProvider({ children }: PropsWithChildren) {
         // cannot ask the transport what it sent; it has to be tracked here.
         let dialledToken = (relayConfig.clientToken ?? '').trim();
         let dialledMachineId = '';
+
+        /**
+         * T963 — the observed fact for this dial: the relay's `client_token`
+         * from the route frame, or `null` when none was minted. Settled once.
+         */
+        let settleIssuedToken: ((token: string | null) => void) | null = null;
+        issuedTokenFact = new Promise<string | null>((resolve) => {
+          settleIssuedToken = resolve;
+        });
+        const settleTokenFact = (token: string | null): void => {
+          const done = settleIssuedToken;
+          settleIssuedToken = null;
+          if (done) done(token);
+        };
 
         /**
          * Address-book write, and only with a real machine identity.
@@ -2184,6 +2272,8 @@ export function StoreProvider({ children }: PropsWithChildren) {
           onClientToken: (token) => {
             issuedToken = token;
             dialledToken = token.trim();
+            // T963: a token minted on this route settles the dial's fact now.
+            settleTokenFact(token);
             void saveConnection({ ...relayConfig, clientToken: token });
           },
           onInvalidToken: () => {
@@ -2222,6 +2312,17 @@ export function StoreProvider({ children }: PropsWithChildren) {
         pairingSyncRef.current = () => {
           void syncPairing();
         };
+        connectFactRef.current = {
+          onRoute: () => {
+            // `onMachine` is invoked inside `onRoute` *before* the token is
+            // extracted and `onClientToken` runs — both synchronously in the
+            // same frame handler. A microtask reads the settled `issuedToken`
+            // (a route with a token has already settled via onClientToken; this
+            // settles "route without token" for relays that mint none).
+            queueMicrotask(() => settleTokenFact(issuedToken));
+          },
+          onFailure: () => settleTokenFact(null),
+        };
         // Also covers a token minted before the first `onMachine` callback was
         // wired; `info()` waits for the route + E2E handshake.
         void syncPairing();
@@ -2231,6 +2332,14 @@ export function StoreProvider({ children }: PropsWithChildren) {
       setTransport(client.kind);
       void loadModelInfo(client);
       startEvents(client);
+      let factTimer: ReturnType<typeof setTimeout> | null = null;
+      const timeoutFact = new Promise<string | null>((resolve) => {
+        factTimer = setTimeout(() => resolve(null), CONNECT_FACT_TIMEOUT_MS);
+      });
+      const issued = await Promise.race([issuedTokenFact, timeoutFact]);
+      if (factTimer) clearTimeout(factTimer);
+      const result: ConnectResult = { ok: true, issuedToken: issued };
+      return result;
     },
     [loadModelInfo, startEvents, tearDown, handlePhase],
   );
@@ -2358,7 +2467,8 @@ export function StoreProvider({ children }: PropsWithChildren) {
       serverId: () => serverIdRef.current,
       // T756: the machine this phone authenticated against last, i.e. the one
       // the pre-T756 global pick was made on (the one-shot migration's target).
-      lastServerId: () => bootAnchorRef.current,
+      // T997: read the **launch snapshot** (frozen before a hello can move it).
+      lastServerId: () => launchAnchorRef.current ?? null,
       // T749: an adopted ACP agent's sessions live outside every project view,
       // so this agent's pages must not carry `project=`. `agentsRef` is read per
       // call; no catalogue ⇒ `true` (the request does not change).
@@ -3339,7 +3449,12 @@ export function StoreProvider({ children }: PropsWithChildren) {
     let cancelled = false;
     void (async () => {
       const stored = await readLocalBootAnchor();
-      if (cancelled || bootAnchorRef.current) return;
+      if (cancelled) return;
+      // T997: capture the launch snapshot before the hello-won-race return below
+      // — the migration target must not follow a `hello` that moved the live
+      // anchor during this launch.
+      launchAnchorRef.current = stored;
+      if (bootAnchorRef.current) return;
       bootAnchorRef.current = stored;
       setBootAnchor(stored);
     })();
@@ -4094,6 +4209,12 @@ export function StoreProvider({ children }: PropsWithChildren) {
   useEffect(() => {
     let cancelled = false;
     void (async () => {
+      // T997: freeze the persisted anchor before the connection dials. `/api/info`
+      // can answer (and the legacy migration run) before this render's async
+      // anchor read lands, so the boot path reads it itself here.
+      const storedAnchor = await readLocalBootAnchor();
+      if (cancelled) return;
+      launchAnchorRef.current = storedAnchor;
       // The address book must be readable before a relay route touches it,
       // otherwise the first `touch` would persist an empty list over yesterday's.
       await hydratePairings();

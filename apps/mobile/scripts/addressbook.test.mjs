@@ -311,3 +311,59 @@ test('T972: address book exposes cleanup only with revoked rows, behind a confir
   // The shell wires the runtime call that returns the real number.
   assert.match(app, /clearRevokedPairings/);
 });
+
+/* ---------------------------------------------------- T970 ④: 用新码更新可达 */
+
+test('T970 ④: 4403 无限退避时不靠横幅；「用新码更新」从每一行都可达', () => {
+  // Chosen option B: stay silent on 4403 (a genuinely powered-off machine would
+  // make a warning noise), but prove the way out is reachable from any row —
+  // including the current one, which a row tap treats as a no-op.
+  const list = source('src/components/PairingList.tsx');
+  const sheet = source('src/components/PairingSheet.tsx');
+  const app = source('App.tsx');
+  const connect = source('src/screens/ConnectScreen.tsx');
+
+  // 1. Every row renders its own manage button, independent of revoked /
+  //    expired / active state (those only change the tap's plan, not this).
+  assert.equal((list.match(/testID=\{`pairing-manage-\$\{pairing\.id\}`\}/g) ?? []).length, 1);
+  assert.match(list, /onPress=\{\(\) => onManage\(pairing\)\}/);
+  const manageAt = list.indexOf('testID={`pairing-manage-');
+  const manageEnd = list.indexOf('</Pressable>', manageAt);
+  const manageBlock = list.slice(manageAt, manageEnd);
+  assert.doesNotMatch(
+    manageBlock,
+    /revoked|expired|active\s*\?/,
+    'the manage button must not be gated on row state',
+  );
+
+  // 2. That button opens PairingSheet, which always offers the update action.
+  assert.match(sheet, /testID="pairing-update-code"/);
+  assert.match(sheet, /onUpdateCode\(pairing\)/);
+  assert.match(sheet, /mobile\.pairings\.updateHint/);
+
+  // 3. The details sheet wires manage → the same PairingSheet in the shell, and
+  //    the shell's `onUpdateCode` opens the connect form aimed at that row.
+  assert.match(app, /onManagePairing=\{\(pairing\) => \{/);
+  assert.match(app, /setManagePairing\(pairing\)/);
+  assert.match(app, /<PairingSheet[\s\S]{0,400}onUpdateCode=\{openUpdateCode\}/);
+  assert.match(app, /setScreen\(\{ name: 'connect', updatePairingId: pairing\.id \}\)/);
+  assert.match(
+    app,
+    /<ConnectScreen[\s\S]{0,500}updatePairing=\{\s*screen\.updatePairingId\s*\?\s*pairingById\(pairingState\.pairings, screen\.updatePairingId\)\s*:\s*null/,
+  );
+
+  // 4. ConnectScreen's update entry prefills + (T970 ⑤) labels/clears the relay.
+  assert.match(connect, /if \(!updatePairing\) return;/);
+  assert.match(connect, /beginUpdate\(updatePairing\)/);
+  assert.match(connect, /newCodeRelayPrefill\(pairing\.relayUrl\)/);
+
+  // 5. Option B's premise: the SDK keeps retrying 4403 with a capped backoff,
+  //    never a fatal stop — so the row stays visible and reachable.
+  const sdk = readFileSync(
+    path.resolve(appRoot, '..', '..', 'packages', 'nini-sdk-ts', 'src', 'relay-transport.ts'),
+    'utf8',
+  );
+  assert.match(sdk, /const OFFLINE_CLOSE_CODES = new Set\(\[4403, 4411\]\)/);
+  assert.match(sdk, /OFFLINE_MAX_RECONNECT_DELAY_MS = 30_000/);
+  assert.doesNotMatch(sdk, /FATAL_CLOSE_CODES = new Set\(\[[^\]]*4403/);
+});

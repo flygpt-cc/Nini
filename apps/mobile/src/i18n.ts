@@ -240,6 +240,17 @@ export const MESSAGES: Record<string, Entry> = {
   },
   'settings.identity.files': { zh: '身份文件', en: 'Identity files' },
   'settings.identity.save': { zh: '保存', en: 'Save' },
+  // T779 — leaving the identity tab with unsaved text asks first.
+  'settings.identity.unsavedTitle': {
+    zh: '身份文件有未保存的改动',
+    en: 'Unsaved identity changes',
+  },
+  'settings.identity.unsavedMessage': {
+    zh: '{file} 有未保存的改动，离开前要先保存吗？',
+    en: '{file} has unsaved changes. Save before leaving?',
+  },
+  'settings.identity.saveAndLeave': { zh: '保存并离开', en: 'Save and leave' },
+  'settings.identity.discard': { zh: '放弃改动', en: 'Discard changes' },
   // T761 — 一行说明；清空是危险操作，见下面 settings.danger.*。
   'settings.identity.hint': {
     zh: '保存后写入工作区，下一次会话生效',
@@ -1744,6 +1755,16 @@ export const MESSAGES: Record<string, Entry> = {
   'connect.error.relayUrlRequired': {
     zh: '请填写 relay 地址，例如默认的 relay.flygpt.cc，或你的自托管地址',
     en: 'Enter a relay URL, for example the default relay.flygpt.cc or your self-hosted one',
+  },
+  // T970 ⑤ — the old relay prefilled for "pair again with a new code" is
+  // labelled as last-used and can be cleared, so a moved relay cannot hide.
+  'mobile.connect.lastUsedRelay': {
+    zh: '上次使用的地址：{url}（若已更换 relay，请改成新地址）',
+    en: 'Last used address: {url} (change it if the relay moved)',
+  },
+  'mobile.connect.clearRelay': {
+    zh: '清空',
+    en: 'Clear',
   },
   'connect.error.retry': {
     zh: '重试',

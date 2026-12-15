@@ -112,7 +112,16 @@ const STAMP = '20261213';
  *   - `ditto -x -k` is the extractor Apple ships, i.e. the path macOS / iOS
  *     actually use. It is kept as a **supplementary** check on darwin only: the
  *     main assertions never depend on it, and it is skipped when the binary is
- *     absent or not working.
+ *     absent or not working. T960: the skip is **never silent** — the test
+ *     prints `[export.test] darwin ditto 补充检查已跳过（原因：…）` (and
+ *     `t.diagnostic`) whenever it does not run, because a guard whose evidence
+ *     silently disappears is the same failure shape as an unrun suite.
+ *
+ * 排障（T960 · T947 自曝）：zip 成员名断言失败时，**先看 UTF-8 位（general
+ * purpose flag 的 bit 11）是否被置上**，再怀疑 `zipStore`。未置该位的中文名
+ * 会被老/非常规 `zipfile` 按 cp437 解码成乱码（这是我们要的语义，不是导出器
+ * 坏了）；`zipStore` 固定置位，`python3` 的 `zipfile` 也只在 bit 11 为 1 时
+ * 按 UTF-8 解码。先查位，再查导出器，能少绕一大圈。
  */
 function writeZip(zipBytes) {
   const file = path.join(outDir, `bundle-${(writeZip.count = (writeZip.count ?? 0) + 1)}.zip`);
@@ -190,29 +199,47 @@ function memberNames(zipBytes) {
   }
 }
 
-let dittoUsable;
+let dittoStatusCache;
 /**
  * Whether `ditto` can extract at all — probed once, with an archive that must
  * work. A missing `ditto` (every Linux box) or a broken one is simply "no extra
- * check"; it never decides whether the suite passes.
+ * check"; it never decides whether the suite passes. T960: the cache also
+ * carries the **reason**, so a skipped supplementary check is printed with its
+ * cause instead of vanishing.
  */
-function dittoWorks() {
-  if (dittoUsable !== undefined) return dittoUsable;
-  dittoUsable = false;
-  if (process.platform !== 'darwin') return dittoUsable;
-  const target = mkdtempSync(path.join(tmpdir(), 'nini-ditto-probe-'));
-  try {
-    const probe = writeZip(
-      zip.zipStore([{ name: 'probe.txt', bytes: new Uint8Array([0x2e]) }], NOW),
-    );
-    execFileSync('ditto', ['-x', '-k', probe, target], { stdio: 'ignore' });
-    dittoUsable = existsSync(path.join(target, 'probe.txt'));
-  } catch {
-    dittoUsable = false;
-  } finally {
-    rmSync(target, { recursive: true, force: true });
+function dittoStatus() {
+  if (dittoStatusCache !== undefined) return dittoStatusCache;
+  let usable = false;
+  let reason = null;
+  if (process.platform !== 'darwin') {
+    reason = `platform ${process.platform}（ditto 只随 macOS 提供）`;
+  } else {
+    const target = mkdtempSync(path.join(tmpdir(), 'nini-ditto-probe-'));
+    try {
+      const probe = writeZip(
+        zip.zipStore([{ name: 'probe.txt', bytes: new Uint8Array([0x2e]) }], NOW),
+      );
+      execFileSync('ditto', ['-x', '-k', probe, target], { stdio: 'ignore' });
+      if (existsSync(path.join(target, 'probe.txt'))) usable = true;
+      else reason = 'ditto 探测未解出 probe.txt';
+    } catch (error) {
+      const message = error instanceof Error ? error.message.split('\n')[0] : String(error);
+      reason = `ditto 探测失败：${message}`;
+    } finally {
+      rmSync(target, { recursive: true, force: true });
+    }
   }
-  return dittoUsable;
+  dittoStatusCache = { usable, reason };
+  return dittoStatusCache;
+}
+
+function dittoWorks() {
+  return dittoStatus().usable;
+}
+
+/** T960 — the one-line notice printed when the supplementary check is skipped. */
+function dittoSkipNotice(reason) {
+  return `[export.test] darwin ditto 补充检查已跳过（原因：${reason ?? '未知'}）`;
 }
 
 /** Supplementary darwin-only view: what Apple's own extractor makes of it. */
@@ -228,7 +255,7 @@ function dittoMemberNames(zipBytes) {
 
 /* ---------------------------------------------------------------------- zip */
 
-test('the archive is a real zip: unzip lists it, extracts it, keeps CJK names', () => {
+test('the archive is a real zip: unzip lists it, extracts it, keeps CJK names', (t) => {
   const chapter = Buffer.from('# 第 1 章\n\n雨声落在旧书脊上。\n', 'utf8');
   const work = Buffer.from('{"title":"雨夜书店"}\n', 'utf8');
   const bytes = zip.zipStore(
@@ -251,13 +278,19 @@ test('the archive is a real zip: unzip lists it, extracts it, keeps CJK names', 
 
   // Supplementary, darwin only: Apple's own extractor must agree about the
   // names. The assertions above do not depend on it — `python3`'s `zipfile`
-  // already proved them, and that is what runs on Linux CI.
-  if (dittoWorks()) {
+  // already proved them, and that is what runs on Linux CI. T960: a skip is
+  // never silent — print why (platform / missing / broken ditto).
+  const ditto = dittoStatus();
+  if (ditto.usable) {
     assert.deepEqual(dittoMemberNames(bytes), [
       'assets/封面.png',
       'chapters/ch-01.md',
       'work.json',
     ]);
+  } else {
+    const notice = dittoSkipNotice(ditto.reason);
+    console.log(notice);
+    t.diagnostic(notice);
   }
 
   // `unzip -t` runs the CRC of every member: the header CRC must be right.
@@ -822,4 +855,24 @@ test('no leftover state: the bundle lives under Paths.cache/seal', () => {
   assert.match(native, /new Directory\(Paths\.cache, SEAL_ROOT\)/);
   assert.match(native, /SEAL_ROOT = 'seal'/);
   assert.ok(!existsSync(path.join(appRoot, 'seal')), 'nothing may be written into the repo');
+});
+
+
+/* ------------------------------------------------------------------ T960 */
+
+test('T960: ditto 跳过时给出可见的原因（不再静默），并把 cp437 陷阱写进排障注释', () => {
+  // The notice names the skip explicitly and carries the reason.
+  assert.equal(dittoWorks(), dittoStatus().usable);
+  const notice = dittoSkipNotice('ditto 探测失败：boom');
+  assert.match(notice, /已跳过/);
+  assert.match(notice, /ditto 探测失败：boom/);
+  assert.match(dittoSkipNotice(null), /未知/);
+
+  // The source carries the troubleshooting note: read bit 11 first, then
+  // suspect the exporter; never turn the supplementary check into an assert.
+  const source = readFileSync(fileURLToPath(import.meta.url), 'utf8');
+  assert.match(source, /先看 UTF-8 位（general[\s\S]{0,60}bit 11/);
+  assert.match(source, /cp437/);
+  assert.match(source, /const notice = dittoSkipNotice\(ditto\.reason\);/);
+  assert.match(source, /t\.diagnostic\(notice\)/);
 });

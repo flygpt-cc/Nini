@@ -50,6 +50,18 @@ export function shouldStartSwipe(
   return Math.abs(dx) > Math.abs(dy) * HORIZONTAL_RATIO;
 }
 
+/**
+ * T782 a) — did `onBack()` actually navigate?
+ *
+ * The shell's `goBack` returns `false` when the screen has no previous page
+ * (`backKind === 'none'`). `true` and the legacy `void` both mean the caller
+ * handled it — `void` stays accepted so a test/embedded caller that does not
+ * read the result is not silently treated as a failure.
+ */
+export function backOutcomeHandled(result: boolean | void): boolean {
+  return result !== false;
+}
+
 /** Does this release commit the back navigation? */
 export function isBackRelease(dx: number, vx: number): boolean {
   if (!Number.isFinite(dx) || !Number.isFinite(vx)) return false;

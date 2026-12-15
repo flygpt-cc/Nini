@@ -41,7 +41,7 @@ const read = (relative) => readFileSync(path.join(appRoot, relative), 'utf8');
 const { backKind } = await import(
   pathToFileURL(path.join(srcDir, 'layout', 'detail-back.ts')).href
 );
-const { isBackRelease, shouldStartSwipe } = await import(
+const { backOutcomeHandled, isBackRelease, shouldStartSwipe } = await import(
   pathToFileURL(path.join(srcDir, 'layout', 'swipe-back.ts')).href
 );
 
@@ -206,5 +206,54 @@ test('不引入新依赖：仍是 PanResponder + Animated', () => {
   assert.match(swipeBack, /from 'react-native'/);
   // 只允许 RN 自带的手势原语（注释里提到这些名字不算引入，import 才算）。
   const imports = [...swipeBack.matchAll(/from '([^']+)'/g)].map((m) => m[1]);
-  assert.deepEqual(imports.sort(), ['../i18n', '../layout/swipe-back', 'react', 'react-native']);
+  assert.deepEqual(imports.sort(), ['../layout/swipe-back', 'react', 'react-native']);
+});
+
+// ── T782: a) no-op onBack, b) single-page decision, c) wrapper a11y ────────
+
+test('T782 a: onBack 返回 false（no-op）必须回弹并留下可诊断日志', () => {
+  // Pure outcome rule: `false` = the page did not change; `true` and legacy
+  // `void` both mean the caller handled navigation.
+  assert.equal(backOutcomeHandled(false), false);
+  assert.equal(backOutcomeHandled(true), true);
+  assert.equal(backOutcomeHandled(undefined), true);
+
+  // App's goBack reports whether it actually moved the stack.
+  assert.match(app, /case 'settingsReturn':\s*\n\s*return settingsReturn;/);
+  assert.match(app, /if \(target === current\) return false;/);
+  assert.match(app, /setScreen\(target\);\s*\n\s*return true;/);
+  const goBackBlock = app.slice(app.indexOf('const goBack = useCallback('), app.indexOf('// Derived from the same table'));
+  assert.match(goBackBlock, /const target(?:: Screen)? = /);
+  assert.match(goBackBlock, /return false;/);
+  assert.match(goBackBlock, /return true;/);
+
+  // SwipeBack reads the outcome; a no-op springs back visibly and warns once
+  // with a grep-able prefix instead of snapping away silently.
+  assert.match(swipeBack, /const handled = backOutcomeHandled\(onBackRef\.current\(\)\);/);
+  assert.match(swipeBack, /if \(!handled\) \{[\s\S]{0,300}springBack\(\);[\s\S]{0,160}console\.warn\(/);
+  assert.match(swipeBack, /console\.warn\(\s*'\[SwipeBack\] onBack returned false/);
+  // Still exactly one call site of onBack in the whole file.
+  assert.equal((swipeBack.match(/onBackRef\.current\(\)/g) ?? []).length, 1);
+});
+
+test('T782 b: 保持单页栈（不做双页渲染），理由写进组件注释', () => {
+  // Decision + reason live next to the component so the next reader does not
+  // "fix" the plain backdrop by keeping two pages mounted.
+  assert.match(swipeBack, /T782 b\)/);
+  assert.match(swipeBack, /single-page/i);
+  assert.match(swipeBack, /dual-page|two pages/i);
+  assert.match(swipeBack, /lifecycle|effects|mounted/i);
+  // Still one current page only — no previous-page prop or second child slot.
+  assert.doesNotMatch(swipeBack, /previous(Page|Screen)?\s*[?:]/);
+  assert.equal((swipeBack.match(/\{children\}/g) ?? []).length, 1);
+});
+
+test('T782 c: wrapper 不再把整屏念成「返回」', () => {
+  // No accessibilityLabel on the full-screen wrapper and no i18n import left
+  // solely for it; explicit accessible={false} keeps it out of the a11y tree.
+  assert.doesNotMatch(swipeBack, /accessibilityLabel=/);
+  assert.match(swipeBack, /accessible=\{false\}/);
+  assert.equal((swipeBack.match(/\{children\}/g) ?? []).length, 1);
+  const imports = [...swipeBack.matchAll(/from '([^']+)'/g)].map((m) => m[1]);
+  assert.deepEqual(imports.sort(), ['../layout/swipe-back', 'react', 'react-native']);
 });

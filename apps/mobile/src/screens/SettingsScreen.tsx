@@ -24,6 +24,14 @@ import {
   type McpServerForm,
 } from './mcp-config';
 import { serviceErrorCopy } from '../lib/error-banner';
+import {
+  identityLeaveOutcome,
+  identitySavedContent,
+  identitySwitchTarget,
+  identityTabTarget,
+  isIdentityDirty,
+  type IdentityLeaveChoice,
+} from '../settings/identity-guard';
 import { setLangChoice, type LangChoice } from '../lang/runtime';
 import { useLang, useLangChoice } from '../lang/useLang';
 import {
@@ -91,6 +99,12 @@ import { formatBytes } from '../uploads/limits';
  * testIDs are keyed by these strings, so nothing else had to move.
  */
 type Tab = 'appearance' | 'storage' | 'connectors' | 'import' | 'identity' | 'pairing' | 'service';
+
+/** T779 — where the user was trying to go when the identity editor was dirty. */
+type IdentityLeaveIntent =
+  | { kind: 'tab'; tab: Tab }
+  | { kind: 'file'; file: string }
+  | { kind: 'back' };
 
 interface McpServer {
   name: string;
@@ -283,11 +297,26 @@ export function SettingsScreen({
    * the tap will do — 「确定吗？」 is not a consequence.
    */
   const confirmDanger = useCallback(
-    (copy: { title: string; message: string; confirm: string }, action: () => void) => {
-      Alert.alert(copy.title, copy.message, [
-        { text: t('action.cancel'), style: 'cancel' },
-        { text: copy.confirm, style: 'destructive', onPress: action },
-      ]);
+    (
+      copy: { title: string; message: string; confirm: string },
+      action: () => void,
+      options?: {
+        /** T779 — custom buttons for a non-destructive choice (保存/放弃/取消). */
+        buttons?: {
+          text: string;
+          style?: 'default' | 'cancel' | 'destructive';
+          onPress?: () => void;
+        }[];
+      },
+    ) => {
+      Alert.alert(
+        copy.title,
+        copy.message,
+        options?.buttons ?? [
+          { text: t('action.cancel'), style: 'cancel' },
+          { text: copy.confirm, style: 'destructive', onPress: action },
+        ],
+      );
     },
     [],
   );
@@ -850,6 +879,9 @@ export function SettingsScreen({
   const [identityFiles, setIdentityFiles] = useState<Record<string, string>>({});
   const [identityFile, setIdentityFile] = useState('SOUL.md');
   const [identityDraft, setIdentityDraft] = useState('');
+  // T779 — derived from the saved server copy, so it can never drift out of sync
+  // with what 保存 would send.
+  const identityDirty = isIdentityDirty(identityDraft, identityFiles, identityFile);
 
   const loadIdentity = useCallback(async () => {
     const raw = (await request('GET', '/api/identity')) as {
@@ -860,12 +892,16 @@ export function SettingsScreen({
     setIdentityDraft(files[identityFile] ?? '');
   }, [identityFile, request]);
 
-  const saveIdentity = () =>
-    run(async () => {
+  const saveIdentity = async (): Promise<boolean> => {
+    let saved = false;
+    await run(async () => {
       await request('PUT', '/api/identity', { file: identityFile, content: identityDraft });
       await loadIdentity();
       setNotice({ ok: true, text: t('settings.connectors.saved') });
+      saved = true;
     });
+    return saved;
+  };
 
   /** T761 — 删除身份：写回空内容（同一个 PUT，没有新的服务端语义）。 */
   const clearIdentity = () =>
@@ -874,6 +910,91 @@ export function SettingsScreen({
       await loadIdentity();
       setNotice({ ok: true, text: t('settings.danger.identityCleared', { file: identityFile }) });
     });
+
+  // T779 — dirty guard. Switching tab, switching identity file or going back
+  // with unsaved identity text asks 保存并离开 / 放弃改动 / 取消 instead of
+  // silently dropping the draft. Clean edits keep the old one-tap behaviour.
+  const applyIdentityLeave = (intent: IdentityLeaveIntent) => {
+    if (intent.kind === 'tab') {
+      setTab(intent.tab);
+    } else if (intent.kind === 'file') {
+      setIdentityFile(intent.file);
+      setIdentityDraft(identitySavedContent(identityFiles, intent.file));
+    } else {
+      onBack();
+    }
+  };
+
+  const promptIdentityLeave = (intent: IdentityLeaveIntent) => {
+    const choose = (choice: IdentityLeaveChoice) => {
+      const outcome = identityLeaveOutcome(choice);
+      if (outcome.draft === 'rollback') {
+        setIdentityDraft(identitySavedContent(identityFiles, identityFile));
+      }
+      if (outcome.save) {
+        // Leave only after the PUT + reload succeeded; a failed save keeps the
+        // draft and shows `run`'s readable notice so it can be retried.
+        void saveIdentity().then((ok) => {
+          if (ok) applyIdentityLeave(intent);
+        });
+        return;
+      }
+      if (outcome.leave) applyIdentityLeave(intent);
+    };
+    confirmDanger(
+      {
+        title: t('settings.identity.unsavedTitle'),
+        message: t('settings.identity.unsavedMessage', { file: identityFile }),
+        confirm: t('settings.identity.discard'),
+      },
+      () => choose('discard'),
+      {
+        buttons: [
+          { text: t('settings.identity.saveAndLeave'), onPress: () => choose('save') },
+          {
+            text: t('settings.identity.discard'),
+            style: 'destructive',
+            onPress: () => choose('discard'),
+          },
+          { text: t('action.cancel'), style: 'cancel', onPress: () => choose('cancel') },
+        ],
+      },
+    );
+  };
+
+  const requestIdentityLeave = (intent: IdentityLeaveIntent) => {
+    if (identityDirty) {
+      promptIdentityLeave(intent);
+      return;
+    }
+    applyIdentityLeave(intent);
+  };
+
+  const selectTab = (next: Tab) => {
+    const target = identityTabTarget({ currentTab: tab, nextTab: next, dirty: identityDirty });
+    if (target.kind === 'stay') return;
+    if (target.kind === 'confirm') {
+      requestIdentityLeave({ kind: 'tab', tab: target.tab });
+      return;
+    }
+    setTab(target.tab);
+  };
+
+  const selectIdentityFile = (next: string) => {
+    const target = identitySwitchTarget({
+      files: identityFiles,
+      currentFile: identityFile,
+      nextFile: next,
+      draft: identityDraft,
+    });
+    if (target.kind === 'stay') return;
+    if (target.kind === 'confirm') {
+      requestIdentityLeave({ kind: 'file', file: target.file });
+      return;
+    }
+    setIdentityFile(target.file);
+    setIdentityDraft(target.draft);
+  };
 
   // Load the active tab's data (the console dialog does the same on mount).
   useEffect(() => {
@@ -989,7 +1110,7 @@ export function SettingsScreen({
     <View style={styles.root} testID="settings-screen">
       <View style={styles.header}>
         <Pressable
-          onPress={onBack}
+          onPress={() => requestIdentityLeave({ kind: 'back' })}
           accessibilityRole="button"
           accessibilityLabel={t('settings.back')}
           style={({ pressed }) => [styles.back, pressed ? styles.pressed : null]}
@@ -1018,7 +1139,7 @@ export function SettingsScreen({
               return (
                 <Pressable
                   key={item.key}
-                  onPress={() => setTab(item.key)}
+                  onPress={() => selectTab(item.key)}
                   accessibilityRole="tab"
                   accessibilityState={{ selected: active }}
                   testID={`settings-tab-${item.key}`}
@@ -1583,10 +1704,7 @@ export function SettingsScreen({
                   return (
                     <Pressable
                       key={file}
-                      onPress={() => {
-                        setIdentityFile(file);
-                        setIdentityDraft(identityFiles[file] ?? '');
-                      }}
+                      onPress={() => selectIdentityFile(file)}
                       style={({ pressed }) => [
                         styles.chip,
                         active ? styles.chipActive : null,

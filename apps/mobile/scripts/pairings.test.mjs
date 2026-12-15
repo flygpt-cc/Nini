@@ -18,7 +18,7 @@
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -707,20 +707,25 @@ function typedConnect(
   const connected = relay.dial(plan.dial);
   assert.equal(connected.ok, true, 'the confirm dial must not re-present a spent code');
 
-  const write = manual.planAddressBookWrite({ dial: plan.dial, machineId });
+  // T963 — the fact the dial produced (the relay's `client_token` or `null`,
+  // returned by `connect()`), injected here instead of being inferred from
+  // "a code dial will surely mint one".
+  const issuedToken = connected.clientToken ?? null;
+  const write = manual.planAddressBookWrite({ dial: plan.dial, machineId, issuedToken });
   if (write.kind === 'remember') {
     const result = h.store.remember(write);
     assert.equal(result.ok, true, JSON.stringify(result));
-  } else if (write.kind === 'store' && connected.clientToken) {
+  } else if (write.kind === 'store') {
     // The branch `StoreProvider.syncPairing` takes for a code dial:
     // `issuedToken ? remember(code, token) : touch`. Pinned here so "the store
     // owns this write" is a checked claim, not a comment.
+    assert.equal(write.issuedToken, issuedToken, 'the store writes the observed token');
     h.store.remember({
       machineId,
       machine: machineId,
       relayUrl,
       code,
-      clientToken: connected.clientToken,
+      clientToken: write.issuedToken,
     });
   }
   return { plan, write, connected, probed };
@@ -797,6 +802,7 @@ test('T953: no memo token → the store records it (a code dial mints its own)',
   assert.equal(plan.recordsPairing, false);
   assert.equal('clientToken' in plan.dial, false, 'the dial carries the code');
   assert.equal(write.kind, 'store', 'the store owns this write, it is not skipped');
+  assert.equal(write.issuedToken, 'ct_2', 'carries the fact observed on this dial');
   assert.equal(connected.clientToken, 'ct_2', 'the confirm dial got its own token');
 
   const state = h.store.getState();
@@ -813,7 +819,10 @@ test('T953: a relay that mints no token leaves the code as the way back', () => 
   const relay = fakeRelay({ singleUse: false, mintToken: false });
   const { write, connected } = typedConnect(relay, h, { dropMemoToken: true });
 
-  assert.equal(write.kind, 'store');
+  // T963 — the observed fact is empty, so this is the "no row, code not spent"
+  // branch. It used to be mislabelled 'store' (the relay-mints assumption).
+  assert.equal(write.kind, 'none');
+  assert.equal(write.reason, 'no-token-minted');
   assert.equal(connected.clientToken, '');
   assert.equal(h.store.getState().pairings.length, 0);
   // The same code still opens the machine a second time (it is not single-use).
@@ -826,16 +835,23 @@ test('T953: no machine identity is reported, not swallowed', () => {
   // row cannot exist at all. The screen must say so (an alert, not a silent
   // no-op): "connected now, gone tomorrow" is the worst outcome here.
   const tokenDial = manual.planConnect({ relayUrl: MT, code: MT_CODE, clientToken: 'ct_1' }).dial;
-  assert.deepEqual(manual.planAddressBookWrite({ dial: tokenDial, machineId: '  ' }), {
-    kind: 'unavailable',
-    reason: 'missing-machine-id',
-  });
-  // A code dial is the store's write, identity or not.
+  assert.deepEqual(
+    manual.planAddressBookWrite({ dial: tokenDial, machineId: '  ', issuedToken: null }),
+    {
+      kind: 'unavailable',
+      reason: 'missing-machine-id',
+    },
+  );
+  // A code dial with a token observed on its route is the store's write.
   const codeDial = manual.planConnect({ relayUrl: MT, code: MT_CODE }).dial;
-  assert.deepEqual(manual.planAddressBookWrite({ dial: codeDial, machineId: '' }), {
-    kind: 'store',
-    reason: 'code-dial',
-  });
+  assert.deepEqual(
+    manual.planAddressBookWrite({ dial: codeDial, machineId: '', issuedToken: 'ct_2' }),
+    {
+      kind: 'store',
+      reason: 'code-dial',
+      issuedToken: 'ct_2',
+    },
+  );
 });
 
 test('T953: the address-book write follows the dial, not a second flag', () => {
@@ -844,16 +860,66 @@ test('T953: the address-book write follows the dial, not a second flag', () => {
   const token = manual.planConnect({ relayUrl: MT, code: MT_CODE, clientToken: 'ct_9' });
   assert.equal(token.recordsPairing, true);
   assert.equal(
-    manual.planAddressBookWrite({ dial: token.dial, machineId: MT_MACHINE }).kind,
+    manual.planAddressBookWrite({ dial: token.dial, machineId: MT_MACHINE, issuedToken: null }).kind,
     'remember',
   );
 
+  // T963: a code dial is decided by the token the relay actually minted on
+  // *this* dial (observed), never by the assumption that a code route mints.
   const code = manual.planConnect({ relayUrl: MT, code: MT_CODE, clientToken: '   ' });
   assert.equal(code.recordsPairing, false);
   assert.equal(
-    manual.planAddressBookWrite({ dial: code.dial, machineId: MT_MACHINE }).kind,
+    manual.planAddressBookWrite({ dial: code.dial, machineId: MT_MACHINE, issuedToken: 'ct_2' }).kind,
     'store',
   );
+  assert.deepEqual(
+    manual.planAddressBookWrite({ dial: code.dial, machineId: MT_MACHINE, issuedToken: null }),
+    { kind: 'none', reason: 'no-token-minted' },
+  );
+});
+
+test('T963: 模拟 relay 不铸令牌 → 不写行、码没被花，且是注入的事实而不是推断', () => {
+  const h = harness();
+  const relay = fakeRelay({ singleUse: false, mintToken: false });
+  const { write, plan, connected } = typedConnect(relay, h, { dropMemoToken: true });
+  // The dial is a code dial; the relay minted nothing; the old code called this
+  // 'store' (silently writing no row). Now the observed fact yields 'none'.
+  assert.equal('clientToken' in plan.dial, false);
+  assert.equal(connected.clientToken, '');
+  assert.deepEqual(write, { kind: 'none', reason: 'no-token-minted' });
+  assert.equal(h.store.getState().pairings.length, 0, 'no row invented');
+  // …and the code is still good for a second dial (it was not single-use).
+  assert.equal(relay.dial({ mode: 'relay', relayUrl: MT, code: MT_CODE }).ok, true);
+});
+
+test('T963: 接线——connect() 回传观测到的 issuedToken，屏幕不再从拨号形状推断', () => {
+  const connectScreen = readFileSync(
+    path.join(appRoot, 'src', 'screens', 'ConnectScreen.tsx'),
+    'utf8',
+  );
+  const store = readFileSync(
+    path.join(appRoot, 'src', 'store', 'StoreProvider.tsx'),
+    'utf8',
+  );
+  // The result carries the fact; a code dial no longer assumes the relay minted.
+  assert.match(connectScreen, /const connected = await connect\(plan\.dial/);
+  assert.match(connectScreen, /issuedToken: connected\.issuedToken/);
+  assert.match(connectScreen, /planAddressBookWrite\(\{[\s\S]{0,240}issuedToken: connected\.issuedToken/);
+  // The store returns it from `connect()` (declared in the context interface too).
+  assert.match(store, /connect\(config: ConnectionConfig, options\?: ConnectOptions\): Promise<ConnectResult>/);
+  assert.match(store, /export interface ConnectResult \{/);
+  assert.match(store, /issuedToken: string \| null;/);
+  assert.match(store, /const result: ConnectResult = \{ ok: true, issuedToken: issued \};/);
+
+  // T963 follow-up: waiting for the fact must be bounded — an offline relay
+  // cannot hold `connect()` (and the connect screen's busy state) for the SDK's
+  // 20s ready budget. `null` means "no fact observed yet"; the store's own
+  // syncPairing still writes the row when a late route mints a token.
+  assert.match(store, /const CONNECT_FACT_TIMEOUT_MS = 5_000;/);
+  assert.match(store, /const timeoutFact = new Promise<string \| null>\(\(resolve\) => \{/);
+  assert.match(store, /const issued = await Promise\.race\(\[issuedTokenFact, timeoutFact\]\);/);
+  assert.match(store, /if \(factTimer\) clearTimeout\(factTimer\);/);
+  assert.match(store, /connectFactRef\.current\?\.onFailure\(\);\s*\n\s*connectFactRef\.current = null;/);
 });
 
 /* ------------------------------------------------------------------------- *
