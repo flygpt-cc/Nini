@@ -389,7 +389,19 @@ def test_client_kind_does_not_gain_system() -> None:
     """`system` is only valid as a *decider*; it is not a connectable client kind."""
     assert set(get_args(ClientKind)) == {"cli", "web", "mobile"}
     # §23 adds `policy`: an approval served from the scope table is not a client action.
-    assert set(get_args(DecidedBy)) == {"cli", "web", "mobile", "system", "policy"}
+    # T1242 adds `external`: a reply made in an external TUI/desktop, not by Nini.
+    assert set(get_args(DecidedBy)) == {"cli", "web", "mobile", "external", "system", "policy"}
+
+
+def test_decided_by_accepts_external_and_rejects_unknown_values() -> None:
+    """T1242: `external` is a legal decider; its neighbours stay unchanged."""
+    wire = {"request_id": "per_1", "decision": "allow", "by": "external"}
+    parsed = PermissionResolvedData.model_validate(wire)
+    assert parsed.by == "external"
+    for legal in ("cli", "web", "mobile", "external", "system", "policy"):
+        assert PermissionResolvedData.model_validate({**wire, "by": legal}).by == legal
+    with pytest.raises(ValidationError):
+        PermissionResolvedData.model_validate({**wire, "by": "tui"})
 
 
 def test_permission_requested_data_carries_host_only_default_false() -> None:

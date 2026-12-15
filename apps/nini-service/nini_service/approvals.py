@@ -159,7 +159,8 @@ async def permission_row(state: Any, request_id: str) -> dict[str, Any] | None:
     Three shapes reach this reader, and the caller must not conflate them:
 
     * core (`SqliteRuntime.permission_row`) — a real ledger row of *this*
-      process, ``author`` included, no ``attributed`` key (implicitly true);
+      process, ``author`` included, carrying ``attributed: True`` explicitly
+      (T1121; the daemon's own statement);
     * an adapter (`RemoteRuntime.permission_row`) — the announcement the agent
       pushed, with ``attributed`` saying whether the agent named the initiator;
     * a runtime that declares no reader at all — the in-memory stub, a third
@@ -178,15 +179,10 @@ async def permission_row(state: Any, request_id: str) -> dict[str, Any] | None:
         return None
     if not isinstance(row, Mapping):
         return None
-    result = dict(row)
-    if "attributed" not in result and getattr(runtime, "store", None) is not None:
-        # T1121: the service's own core ledger (a runtime that owns a store) is
-        # the daemon's own statement, so its row is attributed implicitly true
-        # — the exact marker `nini_core.runtime.permission_row` should carry
-        # explicitly (recorded as a core gap in the T1255 report). Every other
-        # runtime that omits the key is treated fail-closed (see below).
-        result["attributed"] = True
-    return result
+    # T1121: core's `permission_row` marks its own ledger rows `attributed: True`
+    # explicitly now; the service no longer guesses from "does this runtime own
+    # a store". A row that omits the key is fail-closed (see below).
+    return dict(row)
 
 
 def initiated_by_guest(author: Any) -> bool:

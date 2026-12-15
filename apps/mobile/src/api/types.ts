@@ -252,7 +252,7 @@ export interface PermissionRequestedPayload {
 export interface PermissionResolvedPayload {
   request_id?: string;
   decision?: PermissionDecision;
-  by?: 'cli' | 'web' | 'mobile' | 'system' | 'policy';
+  by?: 'cli' | 'web' | 'mobile' | 'external' | 'system' | 'policy';
   /** Contract §21: why the system decided (`timeout|client_lost`). */
   reason?: 'timeout' | 'client_lost' | 'policy' | string;
   /** Contract §23: the granted scope echoed back on a policy approval. */

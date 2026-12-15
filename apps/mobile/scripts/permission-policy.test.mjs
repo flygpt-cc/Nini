@@ -186,6 +186,23 @@ test('a human approval drops the bar without any policy notice', () => {
   assert.equal(state.lastNotice, null);
 });
 
+test('T1242: by="external" leaves an external-TUI notice, not silence', () => {
+  const allow = applyEvent(
+    withRequest(),
+    resolved({ request_id: 'req_policy', decision: 'allow', by: 'external' }),
+  );
+  assert.equal(allow.permissions.length, 0);
+  assert.equal(allow.lastNotice.text, '外部 TUI 已允许');
+  assert.equal(allow.lastNotice.reason, 'external');
+
+  const deny = applyEvent(
+    withRequest(),
+    resolved({ request_id: 'req_policy', decision: 'deny', by: 'external' }),
+  );
+  assert.equal(deny.lastNotice.text, '外部 TUI 已拒绝');
+  assert.equal(deny.lastNotice.reason, 'external');
+});
+
 test('§21 timeouts still read as a system denial, not a policy grant', () => {
   const state = applyEvent(
     withRequest(),

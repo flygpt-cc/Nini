@@ -1155,58 +1155,33 @@ class Harness:
         refused ``409 session_busy`` with ``running_ms`` 19…53; asking first
         refused 0 of 1800.
 
-        So the wait asks the service the question ``POST /prompt`` asks:
-        ``POST /sessions/{id}/force-idle`` answers ``409 session_busy`` while a
-        live turn runs (it never kills one) and a no-op ``200`` once it is gone.
-        ``False`` means the session never freed — a real hang, which the caller
-        reports instead of turning into a mystery 409 two steps later.
-
-        ``200`` with ``reset: true`` is *also* an error: that means the row said
-        ``running`` while nothing ran, i.e. a turn died without resetting it.
-        Every gate here runs after the turn's own ``turn.finished``, where the
-        row must already be ``idle`` — so a reset here would be the product bug
-        this gate must report, never paper over.
-
-        T1158: this is still a *write* endpoint used as a read probe. The
-        preferred fix (option A, a read-only ``GET /sessions/{id}/turn``) lives
-        in ``apps/nini-service`` product code and is out of this card's boundary
-        (recorded as a gap in the T1250 report). The cheap guard (option B) is
-        here: a ``200`` answer may not claim it killed a turn (``killed: true``)
-        nor that a turn is still running (``running: true``). If the route ever
-        grows the side effect of killing a live turn, this raises instead of
-        silently letting the gate "successfully" kill the turn and carry on.
+        T1158: the probe is the read-only ``GET /sessions/{id}/turn`` (contract
+        §28.7) — ``{running, closing, since_ms}``, unknown session → 404. The
+        gate is ``running:false && closing:false``; it writes nothing and cannot
+        kill a turn. ``False`` means the session never freed — a real hang,
+        which the caller reports instead of turning into a mystery 409 two steps
+        later.
         """
         deadline = time.monotonic() + timeout
         while True:
             status, body = await asyncio.to_thread(
-                http_json, f"{api}/api/sessions/{session_id}/force-idle", {}, token
+                http_json, f"{api}/api/sessions/{session_id}/turn", None, token
             )
             if status == 200:
-                if (body or {}).get("reset"):
-                    raise AssertionError(
-                        "the service had to reset a stale 'running' row: a turn ended "
-                        f"without setting the session idle ({body})"
-                    )
-                # T1158 (B): force-idle is a write endpoint used as a read probe.
-                # These two answers would mean the route's semantics changed from
-                # "never touch a live turn" to something with side effects.
-                if (body or {}).get("killed"):
-                    raise AssertionError(
-                        "force-idle answered 200 with killed=true: the probe just "
-                        f"killed a live turn — this gate cannot use a write route as a "
-                        f"read probe any more (T1158) ({body})"
-                    )
-                if (body or {}).get("running"):
-                    raise AssertionError(
-                        "force-idle answered 200 while still reporting running=true: "
-                        f"the session is not idle, retrying would be a lie ({body})"
-                    )
-                return True
-            if status != 409:  # 404/501: not a busy answer — never swallow it
-                raise AssertionError(f"force-idle probe failed: {status} {body}")
-            if time.monotonic() >= deadline:
-                return False
-            await asyncio.sleep(0.05)
+                if not isinstance(body, dict) or not {"running", "closing", "since_ms"} <= set(
+                    body
+                ):
+                    raise AssertionError(f"turn probe returned an unexpected body: {body}")
+                if not body.get("running") and not body.get("closing"):
+                    return True
+                if time.monotonic() >= deadline:
+                    return False
+                await asyncio.sleep(0.05)
+                continue
+            if status == 404:
+                raise AssertionError(f"turn probe: unknown session {session_id}: {body}")
+            # 401/501/5xx: not a lifecycle answer — never swallow it.
+            raise AssertionError(f"turn probe failed: {status} {body}")
 
     async def settle(self, ends: list[End], api: str, token: str, session_id: str) -> int:
         """Wait until the service log stops growing and every end has seen it."""

@@ -51,7 +51,7 @@
 | `tool.call` | `message_id, part_id, tool, input` | |
 | `tool.result` | `message_id, part_id, status, output, duration_ms` | |
 | `permission.requested` | `request: PermissionRequest, host_only?: bool`（T1110；缺省=false） | 任一端可审批；`host_only:true` 只有主机可决议 |
-| `permission.resolved` | `request_id, decision, by` | `by ∈ cli\|web\|mobile` |
+| `permission.resolved` | `request_id, decision, by` | `by ∈ cli\|web\|mobile\|external\|system\|policy` |
 | `pty.data` | `pty_id, data(base64)` | |
 | `pty.exit` | `pty_id, code` | |
 | `file.changed` | `path, kind ∈ created\|modified\|deleted` | |
@@ -376,10 +376,12 @@ FileDiff { path, diff }
 
 ## 21. 审批超时语义
 
-- `permission.resolved.by` 枚举增加 `system`。
+- `permission.resolved.by` 枚举：`cli|web|mobile|external|system|policy`（原增 `system`；
+  T1242 增 `external`）。`external` 表示**非 Nini 客户端**（opencode TUI/desktop 等外部界面里的
+  真人回复）：它是人的决定，不得再写成 `system` 冒充系统/策略/超时。
 - 超时拒绝写作 `{decision:"deny", by:"system", reason:"timeout"}`。
 - `reason` 为可选字符串，枚举 `timeout|client_lost|policy|no_approval_channel|restart`。
-  「用户主动拒绝」不设 reason：它由 `by ∈ cli|web|mobile` 表达。
+  「用户主动拒绝」不设 reason：它由 `by ∈ cli|web|mobile|external` 表达。
 - **审批不能活过守护进程**（T928）：daemon 重启时，上一个进程遗留的 `pending` 审批行一律收口为
   `{decision:"deny", by:"system", reason:"restart"}`，并补发一条 `permission.resolved`，让重连的
   客户端撤掉一条已经无法回答的审批条——与 §40.5 的决策卡同一口径（`start()` 里两条 sweep 相邻）。
@@ -433,7 +435,8 @@ FileDiff { path, diff }
 - 时序：`permission.resolved` 在 `seq` 上先于被它放行的工具随后产生的事件（`tool.*`）——写行走在派发之前，
   播报走在唤醒之后但仍在同一个协程、同一个总线锁内取号，所以重放不会出现「先跑了、后批准」。
 - **审批来源 `source`（T815，`resolved_by_source` 列）**：`by` 只说明**哪个客户端**提交
-  （`cli`/`web`/`mobile`），区分不了「人点了允许」与「`--yes` / 无输入通道自动放行」。因此
+  （`cli`/`web`/`mobile`；外部 TUI 回复记 `external` 且不带 source），区分不了「人点了允许」与
+  「`--yes` / 无输入通道自动放行」。因此
   `POST /api/permissions/{id}` 增加可选 `source`，白名单 `user | auto | yes`；缺省（含旧客户端）
   记 `user`，其他值 `400 bad_source` 且不得收口该请求。落库列名 `resolved_by_source`（迁移
   v18，可空），`permission.resolved` 事件带同名字段 `source`；CLI 只在 `--yes` 发 `yes`、
@@ -3400,7 +3403,8 @@ T803 把访客的文件根集收成「echo 桶 ∪ 自己会话的 cwd」，但 
 | --- | --- | --- |
 | `echo/**`（作用域里有可见 echo 行） | **200**（经 `/files/{content,raw,tree,search}`） | **403 `path_escape`** |
 | `echo/**`（作用域里**没有**可见 echo 行） | **403 `path_escape`**（pre-T836 形状不变） | 同上 |
-| `$NINI_HOME` 本身 / `$NINI_HOME/<其它>` | **403 `path_escape`** | **403 `path_escape`** |
+| `$NINI_HOME` 本身 / `$NINI_HOME/<其它>`（显式 `?root=` 形态） | **403 `path_escape`** | **403 `path_escape`** |
+| `$NINI_HOME` 本身 / `$NINI_HOME/<其它>`（绝对 `path` / `..`，text 路由） | **403**（text 路由历史 `forbidden`，raw 为 `path_escape`；T1001 措辞精确化） | 同左 |
 | `..` 或符号链接逃出 echo 桶 | **403**（text 路由历史 `forbidden`，raw 为 `path_escape`） | 同左 |
 | `?session=<不在作用域的 id>` | **404 `not_found`**（§43：不确认 id 存在） | 不适用（主机全可见） |
 

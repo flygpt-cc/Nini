@@ -46,7 +46,7 @@ execFileSync(
   { stdio: ['ignore', 'ignore', 'inherit'] },
 );
 
-const { isSystemDecision, permissionToolLabel, systemPermissionText } = await import(
+const { isExternalDecision, isSystemDecision, permissionToolLabel, systemPermissionText } = await import(
   pathToFileURL(path.join(outDir, 'store/permission.js')).href
 );
 
@@ -72,6 +72,18 @@ test('other system reasons stay distinguishable', () => {
     '无人值守，没有客户端可以应答，已直接拒绝',
   );
   assert.equal(systemPermissionText(undefined), '系统已处理该审批');
+});
+
+test('T950: a restart sweep says why the approval vanished', () => {
+  assert.equal(systemPermissionText('restart'), '系统拒绝（守护进程重启，审批已作废）');
+  // Unknown reasons still fall back instead of crashing or blanking out.
+  assert.equal(systemPermissionText('some_future_reason'), '系统已处理该审批');
+});
+
+test('T1242: external TUI replies are not treated as system decisions', () => {
+  assert.equal(isExternalDecision('external'), true);
+  assert.equal(isExternalDecision('system'), false);
+  assert.equal(isSystemDecision('external'), false);
 });
 
 test('the external_path pseudo-tool reads as a sentence, not an identifier', () => {

@@ -4622,6 +4622,20 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '系统已处理该审批',
     en: 'The system handled the approval',
   },
+  // T950: §21 restart sweep — pending approvals cannot outlive the daemon.
+  'mobile.permission.system.restart': {
+    zh: '系统拒绝（守护进程重启，审批已作废）',
+    en: 'Denied by the system (daemon restarted, approval void)',
+  },
+  // T1242: a reply made in an external TUI/desktop, not by a Nini client.
+  'mobile.permission.external.allow': {
+    zh: '外部 TUI 已允许',
+    en: 'Allowed in the external TUI',
+  },
+  'mobile.permission.external.deny': {
+    zh: '外部 TUI 已拒绝',
+    en: 'Denied in the external TUI',
+  },
   // T1029: a host approval releases the next attempt (the refused call ended).
   'mobile.permission.retry': {
     zh: '已批准，可重试',

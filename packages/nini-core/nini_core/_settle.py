@@ -25,6 +25,14 @@ announced the opposite decision (``deny``) for the same request.
 
 The rule both now follow is the same one, so it lives here once: **read the row
 back before you claim anything about it.**
+
+Wake rule (T930): *what the verdict decides is the choice*.
+:attr:`WriteVerdict.WRITTEN` means the closer owns the row — it announces once
+and then wakes the waiter (if one is parked) with the same outcome. ``LOST`` /
+``PENDING`` / ``UNKNOWN`` mean the row is not this closer's to settle: it stays
+silent and wakes nobody (the winner already woke the waiter, or the next sweep
+owns the row). Business differences (who/reason/status) stay at the call site;
+only the conditional-write + announce/wake gate is shared.
 """
 
 from __future__ import annotations

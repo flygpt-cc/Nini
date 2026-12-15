@@ -684,10 +684,10 @@ def test_a_tui_reply_closes_the_nini_card_and_clears_the_pending_ask(monkeypatch
     assert session == "ses_1"
     assert data["request_id"] == "perm_1"
     assert data["decision"] == "allow"
-    # `DecidedBy` (contract §21) is cli|web|mobile|system|policy — there is no
-    # `tui`/`external` member; `system` is the protocol-legal "not a Nini
-    # client" value and renders as 系统允许/系统拒绝, never as a client click.
-    assert data["by"] == "system"
+    # T1242: the reply came from a non-Nini client (opencode's TUI/desktop), so
+    # `by` is the protocol's dedicated `external` member — not `system` (which
+    # means timeout / lost client / policy).
+    assert data["by"] == "external"
     assert data["scope"] == "once"
     assert data["tool"] == "bash"
     assert "perm_1" not in stub.adapter._permission_sessions
@@ -701,7 +701,7 @@ def test_a_tui_reject_closes_the_card_as_deny(monkeypatch: Any) -> None:
     resolved = stub.events[-1][2]
     assert resolved["request_id"] == "perm_1"
     assert resolved["decision"] == "deny"
-    assert resolved["by"] == "system"
+    assert resolved["by"] == "external"
     assert stub.calls == []
 
 
@@ -729,7 +729,7 @@ def test_nini_resolving_after_a_tui_reply_does_not_post_a_stale_reply(monkeypatc
     assert result["resolved"] is True and result["noop"] is True
     assert result["request_id"] == "perm_1"
     assert result["decision"] == "deny"  # the TUI's verdict wins, not the late click
-    assert result["by"] == "system"
+    assert result["by"] == "external"
     assert len(stub.events) == events_before  # and no second permission.resolved
 
 

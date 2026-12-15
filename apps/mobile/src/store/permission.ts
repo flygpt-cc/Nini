@@ -37,6 +37,9 @@ export function systemPermissionText(reason?: string): string {
       return t('mobile.permission.system.policy');
     case 'no_approval_channel':
       return t('mobile.permission.system.noChannel');
+    case 'restart':
+      // T950: a boot sweep closed a pending approval; say why it vanished.
+      return t('mobile.permission.system.restart');
     default:
       return t('mobile.permission.system.default');
   }
@@ -45,6 +48,18 @@ export function systemPermissionText(reason?: string): string {
 /** True when the decision came from the system rather than a client. */
 export function isSystemDecision(by?: string): boolean {
   return by === 'system';
+}
+
+/** T1242: true when a person replied in an external TUI/desktop, not a Nini client. */
+export function isExternalDecision(by?: string): boolean {
+  return by === 'external';
+}
+
+/** T1242: wording for an external-TUI reply (allow/deny), distinct from system. */
+export function externalPermissionText(decision?: string): string {
+  return decision === 'allow'
+    ? t('mobile.permission.external.allow')
+    : t('mobile.permission.external.deny');
 }
 
 /**

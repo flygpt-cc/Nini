@@ -15,6 +15,8 @@ Design rules
 from __future__ import annotations
 
 import asyncio
+import os
+import tempfile
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
@@ -29,6 +31,38 @@ DEFAULT_BASH_TIMEOUT = 30.0
 #: above any honest call: its job is to keep one wedged tool from holding the
 #: turn open forever, not to police slow-but-working operations.
 DEFAULT_TOOL_DEADLINE = 300.0
+
+
+#: The temporary-file prefix the daemon's file watcher already ignores
+#: (`.nini-write-*.tmp`, T882). Same-directory mkstemp + fsync + os.replace means
+#: a crash leaves either the old file or the new one, never half a chapter.
+ATOMIC_WRITE_PREFIX = ".nini-write-"
+
+
+def atomic_write_bytes(path: Path, data: bytes) -> None:
+    """Replace *path* atomically with *data*, preserving an existing file's mode."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        mode: int | None = path.stat().st_mode & 0o7777
+    except OSError:
+        mode = None
+    fd, temp_name = tempfile.mkstemp(
+        dir=str(path.parent), prefix=ATOMIC_WRITE_PREFIX, suffix=".tmp"
+    )
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        if mode is not None:
+            os.chmod(temp_name, mode)
+        os.replace(temp_name, path)
+    except BaseException:
+        try:
+            os.unlink(temp_name)
+        except OSError:
+            pass
+        raise
 
 
 class ToolError(Exception):

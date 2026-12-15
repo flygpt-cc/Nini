@@ -4,7 +4,16 @@ from __future__ import annotations
 
 from typing import Any
 
-from .base import Tool, ToolContext, ToolError, ToolResult, relative, require_str, resolve_path
+from .base import (
+    Tool,
+    ToolContext,
+    ToolError,
+    ToolResult,
+    atomic_write_bytes,
+    relative,
+    require_str,
+    resolve_path,
+)
 
 
 class WriteTool(Tool):
@@ -28,9 +37,9 @@ class WriteTool(Tool):
         if path.is_dir():
             raise ToolError(f"is a directory: {raw_path}", code="is_directory")
         existed = path.exists()
-        path.parent.mkdir(parents=True, exist_ok=True)
         payload = content.encode("utf-8")
-        path.write_bytes(payload)
+        # T1275/T1292: whole-file replace via same-dir temp + fsync + os.replace.
+        atomic_write_bytes(path, payload)
         rel = relative(ctx.workspace, path)
         return ToolResult(
             ok=True,

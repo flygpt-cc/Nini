@@ -147,9 +147,11 @@ async def test_http_error_carries_status_and_code(respx_mock):
 
 async def test_events_reconnect_with_last_seq():
     paths: list[str] = []
+    auth_headers: list[str | None] = []
 
     async def handler(ws):
         paths.append(ws.request.path)
+        auth_headers.append(ws.request.headers.get("authorization"))
         if len(paths) == 1:
             await ws.send(json.dumps({"v": 1, "seq": 1, "type": "a", "data": {}}))
             await ws.send(json.dumps({"v": 1, "seq": 2, "type": "b", "data": {}}))
@@ -170,8 +172,11 @@ async def test_events_reconnect_with_last_seq():
     assert [event["seq"] for event in received] == [1, 2, 3]
     assert len(paths) >= 2
     assert "since=0" in paths[0]
-    assert "token=tok" in paths[0]
     assert "since=2" in paths[1]
+    # T1244: the bearer is in the header, never in the URL query.
+    assert "token=" not in paths[0]
+    assert "token=" not in paths[1]
+    assert auth_headers[0] == "Bearer tok"
 
 
 async def test_list_sessions_page_carries_cursor_and_has_more(respx_mock):

@@ -35,9 +35,10 @@ Env overrides: `NINI_RELAY_HOST`, `NINI_RELAY_PORT`, `NINI_RELAY_LOG_LEVEL`,
 
 `NINI_RELAY_PAIRING_TTL` keeps the typed pairing code short-lived (300 s). The
 **reconnect token** minted after a successful pairing uses
-`NINI_RELAY_CLIENT_TOKEN_TTL`, whose default is `0` = never expires: a phone or
-laptop pairs once and stays paired until the machine key rotates or the machine
-is dropped. Set a positive number of seconds to cap it.
+`NINI_RELAY_CLIENT_TOKEN_TTL`, whose default is `604800` (7 days, contract §22):
+a stolen token must not stay usable forever. Set `0` (or any `<= 0`) to opt out
+to "never expires" — a phone or laptop then stays paired until the machine key
+rotates or the machine is dropped.
 
 Registry backend (contract §20):
 

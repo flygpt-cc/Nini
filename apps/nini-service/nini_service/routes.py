@@ -15,6 +15,7 @@ from fastapi import APIRouter, Depends, Query, Request, Response
 from fastapi.responses import StreamingResponse
 from nini_adapter.signature import can_pass, note_drop, will_handle
 from nini_adapter.signature import params as signature_params
+from nini_core import settle_conditionally
 from nini_core.authors import author_matches
 from nini_core.errors import QuestionNotFound
 from nini_core.roots import real_path
@@ -3997,15 +3998,21 @@ async def _close_without_channel(runtime: Any, request_id: str, by: str) -> dict
     if row.get("status") != "pending":
         return dict(row)  # idempotent: first answer wins, never rewritten
     answers = [[] for _ in (row.get("questions") or [])]
-    changed = await store.resolve_question(
-        request_id,
-        answers=answers,
-        by=by,
-        reason="no_channel",
-        status="expired",
-        resolved_at=now().isoformat(),
+    # T930: the shared conditional-write + announce/wake gate (core public seam).
+    settled = await settle_conditionally(
+        lambda: store.resolve_question(
+            request_id,
+            answers=answers,
+            by=by,
+            reason="no_channel",
+            status="expired",
+            resolved_at=now().isoformat(),
+        ),
+        read_back=store.get_question,
+        row_id=request_id,
+        what=f"question {request_id}",
     )
-    if changed:
+    if settled.may_announce:
         if callable(getattr(bus, "publish", None)):
             await bus.publish(
                 "question.resolved",

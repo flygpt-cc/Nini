@@ -4125,6 +4125,10 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '系统',
     en: 'System',
   },
+  'permission.by.external': {
+    zh: '外部 TUI',
+    en: 'External TUI',
+  },
   'permission.system.allow': {
     zh: '系统允许',
     en: 'Allowed by the system',

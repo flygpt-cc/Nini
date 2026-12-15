@@ -25,6 +25,9 @@ export function decidedByLabel(by: string | undefined): string {
       return 'mobile';
     case 'cli':
       return 'cli';
+    case 'external':
+      // T1242: a reply made in an external TUI/desktop — a person, not the system.
+      return t('permission.by.external');
     case 'system':
       return t('permission.by.system');
     default:
