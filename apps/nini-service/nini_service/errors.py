@@ -76,6 +76,31 @@ def unprocessable(message: str) -> ApiError:
     return ApiError(422, "unprocessable", message)
 
 
+def store_busy(
+    *,
+    waited_ms: int,
+    retry_after_ms: int = 1000,
+    budget: str = "request",
+) -> ApiError:
+    """Contract §52 `503 store_busy` for service-owned SQLite writers (T1128).
+
+    The core store raises `NiniError(code="store_busy")`; the guest policy /
+    pairing connection writes directly with `guest_db.txn`, so a busy refusal
+    there used to become a bare 500. Same body shape, same retry hint.
+    """
+    return ApiError(
+        503,
+        "store_busy",
+        "the session store is busy; nothing was written — retry the request",
+        headers={"Retry-After": str(max(1, -(-retry_after_ms // 1000)))},
+        extra={
+            "waited_ms": max(0, int(waited_ms)),
+            "retry_after_ms": retry_after_ms,
+            "budget": budget,
+        },
+    )
+
+
 def _running_ms(request: Request, exc: Exception) -> int:
     """How long the busy turn has been running, from the runtime (0 if unknown)."""
     value = getattr(exc, "running_ms", None)

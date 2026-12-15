@@ -2,6 +2,14 @@
 
 from __future__ import annotations
 
+import atexit
+import faulthandler
+import fcntl
+import json
+import os
+import signal
+import sys
+import threading
 import time
 from collections.abc import Iterator
 from pathlib import Path
@@ -13,6 +21,145 @@ from live_server import LiveServer
 from nini_service.app import create_app
 from nini_service.config import Settings
 from nini_service.runtime_stub import MemoryRuntime
+
+# --------------------------------------------------------------- suite guards
+#: T1186: two full `apps/nini-service` pytest sessions on one machine can hang
+#: each other (T895: 52 min at 0% CPU, no output, no failure). The lock is
+#: non-blocking on purpose — the second suite must fail immediately with the
+#: holder's pid instead of waiting (silent queueing would just hide the hang).
+SERVICE_PYTEST_LOCK = Path(
+    os.environ.get("NINI_SERVICE_PYTEST_LOCK", "~/.local/share/nini/service-pytest.lock")
+).expanduser()
+_lock_handle: Any = None
+
+
+def _lock_owner(path: Path) -> str:
+    try:
+        raw = path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return "unknown holder"
+    return raw or "unknown holder"
+
+
+def _release_service_pytest_lock() -> None:
+    global _lock_handle
+    handle, _lock_handle = _lock_handle, None
+    if handle is None:
+        return
+    try:
+        handle.seek(0)
+        handle.truncate()
+        handle.flush()
+        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+    except OSError:
+        pass
+    finally:
+        handle.close()
+
+
+def _acquire_service_pytest_lock() -> None:
+    """Grab the machine-wide service-suite lock once, or exit immediately."""
+    global _lock_handle
+    if _lock_handle is not None:
+        return
+    path = SERVICE_PYTEST_LOCK
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle = path.open("a+", encoding="utf-8")
+    try:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        owner = _lock_owner(path)
+        handle.close()
+        pytest.exit(
+            "another nini-service pytest is already running on this machine "
+            f"(T1186 lock {path}): {owner}. Not waiting — two service suites "
+            "concurrently can hang silently (T895).",
+            returncode=3,
+        )
+    payload = {
+        "pid": os.getpid(),
+        "started_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "command": " ".join([sys.executable, *sys.argv]),
+    }
+    handle.seek(0)
+    handle.truncate()
+    handle.write(json.dumps(payload, ensure_ascii=False) + "\n")
+    handle.flush()
+    _lock_handle = handle
+    atexit.register(_release_service_pytest_lock)
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    _acquire_service_pytest_lock()
+
+
+def pytest_unconfigure(config: pytest.Config) -> None:
+    _release_service_pytest_lock()
+
+
+#: T895: a hung test must fail with its name + stacks, never sit silently. The
+#: alarm interrupts Python-level waits in the main thread (what the 66–68%
+#: hangs were); the hard-kill watchdog is the backstop for a non-interruptible
+#: C call. Per-test budget is 120 s unless overridden for a targeted run.
+DEFAULT_TEST_TIMEOUT_S = 120.0
+_current_nodeid: str | None = None
+_hard_kill_timer: threading.Timer | None = None
+
+
+class _TestHangTimeout(TimeoutError):
+    pass
+
+
+def _test_timeout_s() -> float:
+    try:
+        return float(os.environ.get("NINI_PYTEST_TEST_TIMEOUT", DEFAULT_TEST_TIMEOUT_S))
+    except ValueError:
+        return DEFAULT_TEST_TIMEOUT_S
+
+
+def _hang_signal_handler(signum: int, frame: Any) -> None:
+    nodeid = _current_nodeid or "unknown test"
+    raise _TestHangTimeout(
+        f"test {nodeid} exceeded {_test_timeout_s():g}s — hang guardrail (T895); "
+        "raise NINI_PYTEST_TEST_TIMEOUT only if the test is legitimately that slow"
+    )
+
+
+def _hard_kill(nodeid: str, timeout: float) -> None:
+    sys.stderr.write(
+        f"\nT895 hang guardrail: {nodeid} still blocked after {timeout * 2:g}s; "
+        "dumping all thread stacks and exiting\n"
+    )
+    sys.stderr.flush()
+    faulthandler.dump_traceback(file=sys.stderr, all_threads=True)
+    sys.stderr.flush()
+    os._exit(4)
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_protocol(item: pytest.Item, nextitem: pytest.Item | None):
+    global _current_nodeid, _hard_kill_timer
+    timeout = _test_timeout_s()
+    if timeout <= 0:
+        yield
+        return
+    _current_nodeid = item.nodeid
+    previous = signal.signal(signal.SIGALRM, _hang_signal_handler)
+    signal.setitimer(signal.ITIMER_REAL, timeout)
+    _hard_kill_timer = threading.Timer(
+        timeout + max(10.0, timeout), _hard_kill, args=(item.nodeid, timeout)
+    )
+    _hard_kill_timer.daemon = True
+    _hard_kill_timer.start()
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+        if _hard_kill_timer is not None:
+            _hard_kill_timer.cancel()
+            _hard_kill_timer = None
+        _current_nodeid = None
 
 
 def make_app(workspace: Path, home: Path, **overrides: Any) -> Any:

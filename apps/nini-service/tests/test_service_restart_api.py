@@ -52,11 +52,15 @@ def test_restart_without_token_is_401(app) -> None:
     assert not _state(app.state.settings.home).exists()
 
 
-def test_restart_returns_202_and_spawns_a_detached_helper(client, app, spawn) -> None:
+def test_restart_returns_202_and_spawns_a_detached_helper(client, app, spawn, monkeypatch) -> None:
     fake, stopped = spawn
-    started = time.monotonic()
+    # T952: never assert "the request took < 1.0 s" — under a loaded box a
+    # correct handler takes 1.1 s and the gate goes red for the machine, not
+    # the code. The property is ordering: the 202 is answered *before* the
+    # process stop runs. Keep the stop 3600 s away so its absence after the
+    # response is deterministic, not a race with the 0.4 s timer.
+    monkeypatch.setattr(restart_api, "SELF_STOP_DELAY_S", 3600.0)
     response = client.post("/api/service/restart", json={"wait": False})
-    elapsed = time.monotonic() - started
 
     assert response.status_code == 202
     body = response.json()
@@ -66,8 +70,9 @@ def test_restart_returns_202_and_spawns_a_detached_helper(client, app, spawn) ->
         "version": __version__,
         "wait": False,
     }
-    # The answer never waits for the restart (the connection would die).
-    assert elapsed < 1.0
+    # The answer never waits for the restart (the connection would die):
+    # helper spawned, 202 returned, stop only scheduled for later.
+    assert stopped == []
     assert len(fake.calls) == 1
     argv, kwargs = fake.calls[0]
     assert argv[:4] == [
