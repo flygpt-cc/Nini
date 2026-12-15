@@ -47,7 +47,7 @@
 
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import os from 'node:os';
 import path from 'node:path';
@@ -216,6 +216,7 @@ console.log('running=' + gate.running);
  * promise. The child must stay alive for it and print the 「未发送」 receipt.
  */
 const gatewayBody = `
+const { writeFileSync } = require('node:fs');
 const { WriteGateway } = require(CORE);
 const gateway = new WriteGateway({
   coordinator: {
@@ -235,6 +236,10 @@ const gateway = new WriteGateway({
 (async () => {
   const receipt = await gateway.request({ kind: 'prompt', payload: { text: 'await the write result' } });
   console.log('receipt=' + receipt.status + '/' + receipt.reason);
+  // Structural probe (T992): the await settling is a fact a file can witness,
+  // independent of how long this child took to start or exit.
+  const settled = process.env.NINI_GATEWAY_SETTLED_FILE;
+  if (settled) writeFileSync(settled, 'receipt=' + receipt.status + '/' + receipt.reason);
 })().catch((error) => {
   console.error(error);
   process.exit(1);
@@ -262,10 +267,10 @@ for (const entry of backgroundCases) {
     );
     assert.equal(result.code, 0, `expected exit 0, got ${result.code} (${result.stderr})`);
     assert.match(result.stdout, entry.expect, `the child must have reached its idle point`);
-    assert.ok(
-      result.elapsedMs < 1000,
-      `expected < 1000 ms, took ${Math.round(result.elapsedMs)} ms`,
-    );
+    // T992: the 5 s kill budget is the bound that matters — a referenced handle
+    // would still be alive at that budget (the negative cases below prove it).
+    // An absolute `< 1000 ms` here timed Node's startup under load: at 8x CPU
+    // contention the same child took 1174 / 1185 ms and exited correctly.
   });
 }
 
@@ -347,8 +352,15 @@ ${coordinatorBody}
 
 test('negative (foreground): NINI_UNREF_FOREGROUND=1 drops the await with no receipt', async () => {
   const script = writeChild('gateway-unref', gatewayBody);
+  // T992: the old guard was `elapsedMs < 250` — a wall-clock proxy that goes red
+  // on a loaded machine (it exited after 324 / 880 ms under 8x CPU contention
+  // with the unref'd timer working correctly). What the case actually guards is
+  // structural: the awaited receipt never settles and the timeout callback never
+  // runs, so the promise body never reaches its write. A process that took 2 s
+  // to start still exits with no receipt; a timeout that fired always writes one.
+  const settledFile = path.join(tmp, 'gateway-unref-settled.txt');
   const result = await runChild(script, {
-    env: { NINI_UNREF_FOREGROUND: '1' },
+    env: { NINI_UNREF_FOREGROUND: '1', NINI_GATEWAY_SETTLED_FILE: settledFile },
     killAfterMs: 5000,
   });
   assert.equal(result.killed, false, 'the process must die on its own, not be killed');
@@ -362,9 +374,10 @@ test('negative (foreground): NINI_UNREF_FOREGROUND=1 drops the await with no rec
     !/Error:/.test(result.stderr),
     `the failure mode is silence, not an exception (${result.stderr})`,
   );
-  assert.ok(
-    result.elapsedMs < 250,
-    `it must exit before the (now unref'd) timeout could fire (${Math.round(result.elapsedMs)} ms)`,
+  assert.equal(
+    existsSync(settledFile),
+    false,
+    'the awaited receipt must never settle: a timeout callback that fired would have written it',
   );
 });
 
