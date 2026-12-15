@@ -421,18 +421,21 @@ export function ConnectScreen({
     const memoToken = usableMemo(probeMemoRef.current?.memo, relay, typed)?.clientToken ?? '';
     const plan = planConnect({ relayUrl: relay, code: typed, clientToken: memoToken });
     try {
-      await connect(plan.dial, pairingTarget ? { pairingId: pairingTarget.id } : undefined);
-      // T953 — who writes the address book, and with what, is a decision of its
-      // own (`planAddressBookWrite`): a *token* dial mints nothing, so the
-      // store's `syncPairing` only `touch`es and this machine would never get a
-      // row — for a `single_use` code that row is the only way back, since the
-      // code is already spent. A *code* dial is the opposite case: the route
-      // mints a fresh token into the store's own path, so writing here too
-      // would race it with a second, different credential.
+      const connected = await connect(plan.dial, pairingTarget ? { pairingId: pairingTarget.id } : undefined);
+      // T953 + T963 — who writes the address book, and with what, is a decision
+      // of its own (`planAddressBookWrite`), now fed by the fact `connect()`
+      // observed on this dial (`issuedToken`): a *token* dial mints nothing, so
+      // the store's `syncPairing` only `touch`es and this machine would never
+      // get a row — for a `single_use` code that row is the only way back,
+      // since the code is already spent. A *code* dial that did mint a token
+      // is recorded by the store's own path; a code dial that minted **none**
+      // is the explicit `none` branch (no row, code not spent) instead of a
+      // silent `store` that wrote nothing.
       const write = planAddressBookWrite({
         dial: plan.dial,
         machineId: pendingPeer.machineId,
         pairingId: pairingTarget ? pairingTarget.id : null,
+        issuedToken: connected.issuedToken,
       });
       if (write.kind === 'remember') {
         const remembered = rememberPairing({

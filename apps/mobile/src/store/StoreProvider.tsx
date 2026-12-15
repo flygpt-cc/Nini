@@ -410,6 +410,21 @@ export interface ConnectOptions {
 }
 
 /**
+ * T963 — what `connect()` observed on this dial.
+ *
+ * `issuedToken` is the relay's `client_token` when this connection's route
+ * frame minted one, and `null` when it did not (a `?ct=` token dial mints
+ * nothing by design; a §22-less relay mints nothing on a code route either;
+ * direct / demo never mint). Callers decide "write a row / leave it to the
+ * store / do nothing" from this fact instead of assuming a code route always
+ * mints a token.
+ */
+export interface ConnectResult {
+  ok: true;
+  issuedToken: string | null;
+}
+
+/**
  * What the device's local data layer reports about itself (read-only).
  *
  * `status: 'off'` is the state before `server.hello` (the database name comes
@@ -643,7 +658,7 @@ export interface StoreValue {
   selectSessionAgentFilter(agentId: string | null): Promise<boolean>;
   loadAgents(): Promise<boolean>;
   selectAgent(id: string): void;
-  connect(config: ConnectionConfig, options?: ConnectOptions): Promise<void>;
+  connect(config: ConnectionConfig, options?: ConnectOptions): Promise<ConnectResult>;
   disconnect(): Promise<void>;
   /** `fresh` bypasses the SDK's 3 s GET cache (foreground resume). */
   refreshSessions(options?: { fresh?: boolean }): Promise<boolean>;
@@ -978,6 +993,12 @@ export function StoreProvider({ children }: PropsWithChildren) {
   const reconcileQueueRef = useRef<(sessionId: string | null | undefined) => void>(() => {});
   /** Relay route → address-book resync, wired by `connect` and cleared on teardown. */
   const pairingSyncRef = useRef<(() => void) | null>(null);
+  /**
+   * T963 — hooks for the one dial `connect()` is waiting to observe: the route
+   * frame (with or without a minted token) or a failure before it. Cleared by
+   * `tearDown` and settled exactly once.
+   */
+  const connectFactRef = useRef<{ onRoute(): void; onFailure(): void } | null>(null);
   /** Conversation currently on screen (refreshed on foreground). */
   const openSessionRef = useRef<string | null>(null);
   /**
@@ -1619,6 +1640,11 @@ export function StoreProvider({ children }: PropsWithChildren) {
         onStatus: (status, detail) => {
           const next = mapPhase(status);
           handlePhase(next, detail ?? '');
+          // T963: a failure/reconnect before the route settles "no token on
+          // this dial" immediately, so `connect()` cannot hang on a dead relay.
+          if (next !== 'online' && next !== 'connecting' && next !== 'idle') {
+            connectFactRef.current?.onFailure();
+          }
           // T701: the link is back — the moment to send what was written while
           // it was down. A cold offline start never sees a *second* hello, so
           // the phase transition is the reliable trigger; the loop itself is
@@ -1651,8 +1677,13 @@ export function StoreProvider({ children }: PropsWithChildren) {
           void runLocalReplay();
         },
         onError: (error) => reportError('socket', error),
-        onMachine: () => pairingSyncRef.current?.(),
+        onMachine: () => {
+          pairingSyncRef.current?.();
+          // T963: the route frame landed — observe whether it minted a token.
+          connectFactRef.current?.onRoute();
+        },
         onFatal: (message) => {
+          connectFactRef.current?.onFailure();
           handlePhase('error', message);
           reportError('relay', new Error(message));
         },
@@ -1732,6 +1763,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
     apiRef.current?.close();
     apiRef.current = null;
     pairingSyncRef.current = null;
+    connectFactRef.current = null;
     setApi(null);
     setTransport(null);
     setModel(null);
@@ -2117,6 +2149,8 @@ export function StoreProvider({ children }: PropsWithChildren) {
       if (nextConfig.mode !== 'demo') await saveConnection(nextConfig);
 
       let client: NiniClient;
+      // T963: resolves with the token this dial's route minted, or null.
+      let issuedTokenFact: Promise<string | null> = Promise.resolve(null);
       if (nextConfig.mode === 'demo') {
         // Same `Transport` seam as direct/relay — screens cannot tell them apart.
         client = NiniClient.fromTransport(new DemoTransport(), 'mobile');
@@ -2141,6 +2175,20 @@ export function StoreProvider({ children }: PropsWithChildren) {
         // cannot ask the transport what it sent; it has to be tracked here.
         let dialledToken = (relayConfig.clientToken ?? '').trim();
         let dialledMachineId = '';
+
+        /**
+         * T963 — the observed fact for this dial: the relay's `client_token`
+         * from the route frame, or `null` when none was minted. Settled once.
+         */
+        let settleIssuedToken: ((token: string | null) => void) | null = null;
+        issuedTokenFact = new Promise<string | null>((resolve) => {
+          settleIssuedToken = resolve;
+        });
+        const settleTokenFact = (token: string | null): void => {
+          const done = settleIssuedToken;
+          settleIssuedToken = null;
+          if (done) done(token);
+        };
 
         /**
          * Address-book write, and only with a real machine identity.
@@ -2195,6 +2243,8 @@ export function StoreProvider({ children }: PropsWithChildren) {
           onClientToken: (token) => {
             issuedToken = token;
             dialledToken = token.trim();
+            // T963: a token minted on this route settles the dial's fact now.
+            settleTokenFact(token);
             void saveConnection({ ...relayConfig, clientToken: token });
           },
           onInvalidToken: () => {
@@ -2233,6 +2283,17 @@ export function StoreProvider({ children }: PropsWithChildren) {
         pairingSyncRef.current = () => {
           void syncPairing();
         };
+        connectFactRef.current = {
+          onRoute: () => {
+            // `onMachine` is invoked inside `onRoute` *before* the token is
+            // extracted and `onClientToken` runs — both synchronously in the
+            // same frame handler. A microtask reads the settled `issuedToken`
+            // (a route with a token has already settled via onClientToken; this
+            // settles "route without token" for relays that mint none).
+            queueMicrotask(() => settleTokenFact(issuedToken));
+          },
+          onFailure: () => settleTokenFact(null),
+        };
         // Also covers a token minted before the first `onMachine` callback was
         // wired; `info()` waits for the route + E2E handshake.
         void syncPairing();
@@ -2242,6 +2303,9 @@ export function StoreProvider({ children }: PropsWithChildren) {
       setTransport(client.kind);
       void loadModelInfo(client);
       startEvents(client);
+      const issued = await issuedTokenFact;
+      const result: ConnectResult = { ok: true, issuedToken: issued };
+      return result;
     },
     [loadModelInfo, startEvents, tearDown, handlePhase],
   );

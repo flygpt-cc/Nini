@@ -161,6 +161,10 @@ export function planConnect(input: {
  * without one), so an empty identity is reported instead of silently skipped:
  * the caller owes the user a line they can act on, because "connected now" and
  * "gone tomorrow" is the worst outcome this module knows about.
+ *
+ * T963: what the relay did on this dial is an **observed fact** now — the
+ * `issuedToken` returned by `connect()`. A code dial with no minted token is
+ * the explicit `none` branch ("no row, code not spent"), not a silent `store`.
  */
 export type AddressBookWrite =
   | {
@@ -174,10 +178,20 @@ export type AddressBookWrite =
       clientToken: string;
       reason: 'token-dial';
     }
-  /** The dial presented the code, so the store's own token mint records it. */
-  | { kind: 'store'; reason: 'code-dial' }
+  /**
+   * T963 — a code dial whose route **did** carry a freshly minted token (the
+   * observed `issuedToken` from `connect()`, not an assumption about the relay).
+   * The store's own `syncPairing` records the row with that token.
+   */
+  | { kind: 'store'; reason: 'code-dial'; issuedToken: string }
   /** Connected, but no row can be written: the user must be told. */
-  | { kind: 'unavailable'; reason: 'missing-machine-id' };
+  | { kind: 'unavailable'; reason: 'missing-machine-id' }
+  /**
+   * T963 — a code dial whose relay minted **no** token (§22-less relay). There
+   * is nothing to record (a row needs a token), and the code was not consumed
+   * as a one-use credential: re-typing it is the reconnect path.
+   */
+  | { kind: 'none'; reason: 'no-token-minted' };
 
 export function planAddressBookWrite(input: {
   dial: RelayDial;
@@ -185,11 +199,21 @@ export function planAddressBookWrite(input: {
   machineId: string;
   /** Rename-safe target when the user tapped "pair again with a new code". */
   pairingId?: string | null;
+  /**
+   * T963 — the fact `connect()` returned for **this** dial: the relay's
+   * `client_token` if its route minted one, else `null`. On a code dial the
+   * relay is the only place that knows; a client may not infer it.
+   */
+  issuedToken?: string | null;
 }): AddressBookWrite {
   const token = (input.dial.clientToken ?? '').trim();
-  // No token: the dial carries the code, and the route that accepts it mints a
-  // `client_token` of its own — `StoreProvider.syncPairing` owns that write.
-  if (!token) return { kind: 'store', reason: 'code-dial' };
+  // A token dial (`?ct=`): the relay mints nothing on this route, so the caller
+  // owes the row, with the token the dial carried.
+  if (!token) {
+    const minted = (input.issuedToken ?? '').trim();
+    if (!minted) return { kind: 'none', reason: 'no-token-minted' };
+    return { kind: 'store', reason: 'code-dial', issuedToken: minted };
+  }
   const machineId = (input.machineId ?? '').trim();
   if (!machineId) return { kind: 'unavailable', reason: 'missing-machine-id' };
   return {
