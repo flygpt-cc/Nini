@@ -170,9 +170,7 @@ def test_diff_inside_git_repo_is_read_only(tmp_path: Path) -> None:
     assert (repo / "app.py").read_text(encoding="utf-8") == "print('v2')\n"
 
 
-def test_t911_unreadable_entry_is_null_not_zero(
-    client: TestClient, workspace: Path
-) -> None:
+def test_t911_unreadable_entry_is_null_not_zero(client: TestClient, workspace: Path) -> None:
     """T911: a stat() failure is `size: null` + `error: unreadable`, not `size: 0`.
 
     A real empty file stays `size: 0` with no error; a broken symlink makes

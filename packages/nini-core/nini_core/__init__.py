@@ -9,8 +9,8 @@ Public entry points
 
 from __future__ import annotations
 
-from ._version import __version__
 from ._compat import RESERVED_NAMES, is_reserved_name
+from ._version import __version__
 from .api import PROTOCOL_VERSION, Runtime
 from .bus import EventBus, Subscription
 from .context import ContextBudget

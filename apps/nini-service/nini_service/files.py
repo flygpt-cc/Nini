@@ -479,9 +479,7 @@ class FileService:
         except ApiError:
             raise
         except OSError as exc:
-            raise ApiError(
-                500, "file_unreadable", f"{path!r} could not be read: {exc}"
-            ) from None
+            raise ApiError(500, "file_unreadable", f"{path!r} could not be read: {exc}") from None
         return RawFile(
             path=target,
             size=stat.st_size,

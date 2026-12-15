@@ -1019,9 +1019,7 @@ def test_t860_migration_names_unlabeled_codes_in_order(tmp_path: Path) -> None:
     store = PairingStore(home / "nini.db", "mac-test", clock=lambda: now)
     try:
         assert store.load() == 3
-        by_code = {
-            entry.code_sha256: user.name for user in store.users() for entry in user.codes
-        }
+        by_code = {entry.code_sha256: user.name for user in store.users() for entry in user.codes}
         assert by_code[code_sha256(CODE_A)] == "iPhone 15 Pro"
         assert by_code[code_sha256(CODE_B)] == "未命名-1"
         assert by_code[code_sha256(CODE_C)] == "未命名-2"

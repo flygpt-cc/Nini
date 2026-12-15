@@ -319,9 +319,7 @@ def test_capability_bit_is_advertised(client: TestClient) -> None:
     assert "files.raw" in capabilities
 
 
-def test_t827_unreadable_file_is_403_before_200(
-    client: TestClient, workspace: Path
-) -> None:
+def test_t827_unreadable_file_is_403_before_200(client: TestClient, workspace: Path) -> None:
     """T827: `chmod 000` must answer 403 forbidden_path, never 200 + empty body."""
     secret = workspace / "locked.png"
     secret.write_bytes(PNG)
