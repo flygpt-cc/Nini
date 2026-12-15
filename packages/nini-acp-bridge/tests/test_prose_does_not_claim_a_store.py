@@ -40,7 +40,13 @@ NEEDLE = "transcripts" + ".db"
 NOT_USED = re.compile(
     r"not read|not created|not written|not used|no longer|"
     r"never (?:read|created|written|creates|writes|uses)|"
-    r"left (?:as-is|in place|untouched)|untouched|assert not",
+    r"left (?:as-is|in place|untouched)|untouched|assert not|"
+    # T1083: state "not in use" in the words this team actually writes in
+    # Chinese, plus the two English adjectives that mean the same. Words that
+    # only imply age or a move (legacy / deprecated / stale / 已迁移) are still
+    # NOT enough: they do not tell a newcomer the file is not the source.
+    r"未读|不读|未使用|不再使用|已废弃|已停用|不再读|不读取|不创建|不写入|"
+    r"obsolete|unused",
     re.IGNORECASE,
 )
 
@@ -63,6 +69,7 @@ FIX_RECIPE = f"""\
 how to fix — keep the sentence, change its wording; any ONE of these is enough:
   * say the file is *not read* / *not created* / *not written* / *not used*
   * say it *no longer* exists, or that it is *left as-is* / *in place* / *untouched*
+  * 中文写「未读 / 不读 / 不再使用 / 已废弃 / 不再读」，或 `obsolete` / `unused`
   * put it inside the assertion that proves it: `assert not (state / "{NEEDLE}").exists()`
 
 The "not used" words must sit in the SAME sentence as the file name: ``.`` ``:``
@@ -155,6 +162,7 @@ FORMER_CLAIMS = [
     "the frames are already in ``transcripts.db`` (that is exactly why nothing loaded"
     " the id in the first place).",
     "it answers from ``transcripts.db`` and returns ``local`` as soon as rows exist.",
+    '``transcripts.db`` says "we have the messages" and this set says "the agent has the session".',
     "agent restart it only exists in transcripts.db, and ACP answers -32602 for it.",
 ]
 
@@ -170,3 +178,35 @@ def test_each_former_claim_is_still_flagged() -> None:
 def test_the_recipe_it_prints_is_true() -> None:
     assert _complaints(EXAMPLE_RED), "FIX_RECIPE's red example no longer goes red"
     assert not _complaints(EXAMPLE_GREEN), "FIX_RECIPE's green example does not go green"
+
+
+# T1083: four sentences a Chinese/English author naturally writes. Before the
+# relaxation all four were red (friction); now the ones that *say it is not
+# used* pass, while age/move-only words stay red.
+SYNONYMS_ACCEPTED = [
+    f"# {NEEDLE} 已废弃。",
+    f"# {NEEDLE} 已经不再使用，历史都在内存缓存里。",
+    f"# {NEEDLE} is obsolete and was never read by this process.",
+    f"# {NEEDLE} is unused here.",
+]
+SYNONYMS_STILL_RED = [
+    f"# {NEEDLE} 已迁移。",
+    f"# {NEEDLE} is stale.",
+    f"# {NEEDLE} is legacy.",
+    f"# {NEEDLE} is deprecated.",
+]
+
+
+def test_synonyms_that_say_not_in_use_are_accepted() -> None:
+    missed = [sentence for sentence in SYNONYMS_ACCEPTED if _complaints(sentence)]
+    assert not missed, (
+        "a sentence that clearly says the file is not used was rejected:\n" + "\n".join(missed)
+    )
+
+
+def test_synonyms_that_only_imply_age_or_a_move_stay_red() -> None:
+    slipped = [sentence for sentence in SYNONYMS_STILL_RED if not _complaints(sentence)]
+    assert not slipped, (
+        "these words do not say the file is not used, so they must not satisfy the guard:\n"
+        + "\n".join(slipped)
+    )

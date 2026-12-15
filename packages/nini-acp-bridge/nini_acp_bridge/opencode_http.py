@@ -190,6 +190,9 @@ class OpenCodeHttpAdapter(AdapterServer):
     """The Nini adapter for the opencode singleton service."""
 
     capabilities = CAPABILITIES
+    # T1231: ``list_messages`` honours ``before`` and reports the honest page
+    # cursor (1-based index in the ascending transcript).
+    message_cursor_trusted = True
 
     def __init__(
         self,
@@ -365,18 +368,31 @@ class OpenCodeHttpAdapter(AdapterServer):
 
     async def list_messages(
         self, session_id: str, *, limit: int | None = 200, before: Any = None
-    ) -> list[Message]:
+    ) -> dict[str, Any]:
         raw = await self._request("GET", f"/api/session/{session_id}/message")
         items = raw.get("data") if isinstance(raw, Mapping) else raw
         messages = [
             m for m in (message_of(item, session_id) for item in (items or [])) if m is not None
         ]
         messages.sort(key=lambda m: m.created_at)
-        if not messages:
-            return []
-        # The wire window is newest-first; a 200-message page is the common case.
+        endpoint = len(messages)
+        token = str(before).strip() if before is not None else ""
+        if token:
+            if token.isdigit():
+                endpoint = max(0, min(int(token) - 1, len(messages)))
+            else:
+                for index, message in enumerate(messages):
+                    if message.id == token:
+                        endpoint = index
+                        break
         window = max(1, int(limit or 200))
-        return messages[-window:]
+        start = max(0, endpoint - window)
+        page = messages[start:endpoint]
+        return {
+            "items": page,
+            "has_more": start > 0,
+            "oldest_seq": start + 1 if page else None,
+        }
 
     async def prompt(
         self,
@@ -743,7 +759,7 @@ class OpenCodeHttpAdapter(AdapterServer):
         if not isinstance(request_id, str) or not request_id:
             return
         self._permission_sessions[request_id] = session_id
-        tool, title, message_id, payload = _permission_details(data)
+        tool, title, message_id, payload = _permission_details(data, workspace=self.workspace)
         self._permission_tools[request_id] = tool
         if self.auto_approve:
             self._remember_local_reply(request_id)
@@ -897,7 +913,7 @@ def _permission_reply_value(decision: str, scope: str = "once") -> str:
 
 
 def _permission_details(
-    data: Mapping[str, Any],
+    data: Mapping[str, Any], *, workspace: str | None = None
 ) -> tuple[str, str, str | None, dict[str, Any]]:
     """Map one opencode ``permission.asked`` payload onto Nini's request shape.
 
@@ -913,6 +929,7 @@ def _permission_details(
     if isinstance(raw_tool, Mapping):
         raw_tool = raw_tool.get("name") or raw_tool.get("tool")
     tool = raw_tool.strip() if isinstance(raw_tool, str) and raw_tool.strip() else "tool"
+    tool = mapping.sanitize_text(tool, workspace) or "tool"
     raw_resources = data.get("resources")
     if raw_resources is None:
         raw_resources = data.get("patterns")
@@ -921,11 +938,14 @@ def _permission_details(
         if isinstance(raw_resources, list)
         else []
     )
+    # T1144: resources/patterns are path-like and become part of the title and
+    # payload a guest can see — keep them workspace-relative (never /Users/...).
+    resources = [mapping.sanitize_text(item, workspace) for item in resources]
     raw_title = data.get("title")
     if isinstance(raw_title, str) and raw_title.strip():
-        title = raw_title
+        title = mapping.sanitize_text(raw_title, workspace)
     elif isinstance(data.get("message"), str) and data["message"].strip():
-        title = data["message"].strip()
+        title = mapping.sanitize_text(data["message"].strip(), workspace)
     elif resources:
         title = f"Allow {tool}: {', '.join(resources)}?"
     else:
@@ -938,12 +958,13 @@ def _permission_details(
         or (source.get("messageID") if isinstance(source, Mapping) else None)
     )
     message_id = raw_message if isinstance(raw_message, str) and raw_message else None
+    # T1144: ``metadata`` is opencode's free-form tool input (raw args) — do
+    # not forward it to guests; every remaining string is path-sanitized.
     payload = {
-        key: data[key]
+        key: mapping.sanitize_public(data[key], workspace)
         for key in (
             "permission",
             "patterns",
-            "metadata",
             "tool",
             "always",
             "callID",
@@ -956,6 +977,8 @@ def _permission_details(
         )
         if key in data
     }
+    if "resources" in payload:
+        payload["resources"] = resources
     return tool, title, message_id, payload
 
 

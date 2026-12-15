@@ -68,6 +68,7 @@ class _SessionRows:
         "parts",
         "part_ids",
         "part_order",
+        "truncated",
     )
 
     def __init__(self) -> None:
@@ -84,6 +85,9 @@ class _SessionRows:
         self.part_ids: dict[str, list[str]] = {}
         #: Part ids in insertion order, oldest first (trimming order).
         self.part_order: OrderedDict[str, None] = OrderedDict()
+        #: True once ``max_messages`` dropped an older message (T1231): a page
+        #: that stops at the oldest kept row is not the start of the transcript.
+        self.truncated = False
 
 
 class TranscriptCache:
@@ -222,6 +226,11 @@ class TranscriptCache:
         has_more = bool(oldest is not None and oldest > 1)
         return items, has_more, oldest
 
+    def head_dropped(self, session_id: str) -> bool:
+        """True once the oldest cached message was trimmed away (T1231)."""
+        rows = self._rows.get(session_id)
+        return bool(rows is not None and rows.truncated)
+
     def latest(self, session_id: str, limit: int = DEFAULT_MESSAGE_PAGE) -> list[Message]:
         """The newest ``limit`` messages, oldest-first (``snapshot`` shape)."""
         limit = clamp_page(limit)
@@ -311,6 +320,8 @@ class TranscriptCache:
         rows.part_order.clear()
 
     def _trim_messages(self, rows: _SessionRows) -> None:
+        if len(rows.messages) > self.max_messages:
+            rows.truncated = True
         while len(rows.messages) > self.max_messages:
             # Seqs are inserted in ascending order, so the first key is the oldest.
             seq = next(iter(rows.messages))

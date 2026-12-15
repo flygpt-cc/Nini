@@ -114,8 +114,9 @@ def test_adapter_reads_the_http_api(tmp_path: Any) -> None:
     async def scenario() -> None:
         sessions = await adapter.list_sessions(5)
         assert [s.id for s in sessions] == ["ses_1"]
-        messages = await adapter.list_messages("ses_1", limit=10)
-        assert [m.id for m in messages] == ["msg_u", "msg_a"]  # idle dropped, ascending
+        page = await adapter.list_messages("ses_1", limit=10)
+        assert [m.id for m in page["items"]] == ["msg_u", "msg_a"]  # idle dropped, ascending
+        assert page["oldest_seq"] == 1 and page["has_more"] is False
         await adapter._client.aclose() if adapter._client else None
 
     asyncio.run(scenario())

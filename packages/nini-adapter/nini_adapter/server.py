@@ -70,7 +70,7 @@ from .protocol import (
     session_to_wire,
 )
 from .seq import SeqStore
-from .signature import declares, note_drop, params, takes
+from .signature import can_pass, note_drop, params, will_handle
 
 log = logging.getLogger("nini_adapter.server")
 
@@ -505,13 +505,13 @@ class AdapterServer(ABC):
         cwd = (raw_cwd or "").strip() or None
         remote = type(self).remote_sessions
         options: dict[str, Any] = {"before": before}
-        if takes(remote, "cwd"):
+        if can_pass(remote, "cwd"):
             options["cwd"] = cwd
-        if takes(remote, "scope"):
+        if can_pass(remote, "scope"):
             options["scope"] = scope
-        if raw_subagents is not None and takes(remote, "include_subagents"):
+        if raw_subagents is not None and can_pass(remote, "include_subagents"):
             options["include_subagents"] = raw_subagents
-        if not takes(remote, "cwd"):
+        if not can_pass(remote, "cwd"):
             log.debug("remote_sessions does not accept cwd; filtering the page here")
         result = await self.remote_sessions(limit, **options)
         payload = dict(result) if isinstance(result, Mapping) else {}
@@ -578,11 +578,16 @@ class AdapterServer(ABC):
         raw = await self.list_messages(session_id, limit=limit, before=before)
         if isinstance(raw, Mapping):
             items = raw.get("items") or []
-            return {
+            reply: dict[str, Any] = {
                 "items": messages_to_wire(items),
                 "has_more": bool(raw.get("has_more", False)),
                 "oldest_seq": raw.get("oldest_seq"),
             }
+            # T1231: a cache that dropped its oldest rows says so; never turn
+            # that into a silent "this is the whole history".
+            if raw.get("truncated"):
+                reply["truncated"] = True
+            return reply
         messages = list(raw)
         has_more = len(messages) > limit
         window = messages[-limit:] if has_more else messages
@@ -613,15 +618,51 @@ class AdapterServer(ABC):
         # `_accepts_delivery` already refused the call before it reached here.
         prompt_hook = self.prompt
         extra: dict[str, Any] = {}
+        # T1026: §36 delivery / §28 queue+priority / T847 author are commitments,
+        # not just safe-passing: a `**kwargs` sink accepts the value and may
+        # ignore it (a "fake steer" / fake queue / dropped identity). Only a hook
+        # that *names* the keyword gets it; anything else is said out loud.
+        _delivery_messages = {
+            "delivery": (
+                "prompt carries a §36 'delivery' but this adapter's prompt does not "
+                "declare it: dropping delivery for session %s (it is not steerable)"
+            ),
+            "queue": (
+                "prompt carries 'queue' but this adapter's prompt does not declare it: "
+                "dropping queue for session %s (it will not be queued)"
+            ),
+            "priority": (
+                "prompt carries 'priority' but this adapter's prompt does not declare it: "
+                "dropping priority for session %s"
+            ),
+            "author": (
+                "prompt carries an 'author' but this adapter's prompt does not declare it: "
+                "dropping the speaker identity for session %s (its messages will read "
+                "back {'kind': 'unknown'})"
+            ),
+        }
         for name in ("delivery", "queue", "priority"):
-            if name in params and takes(prompt_hook, name):
+            if name not in params:
+                continue
+            # T1026: commitment
+            if will_handle(prompt_hook, name):
                 extra[name] = params[name]
+            else:
+                note_drop(
+                    log,
+                    self,
+                    "server.prompt",
+                    name,
+                    _delivery_messages[name],
+                    session_id,
+                )
         # T847: the speaker identity (T816) travels the same way. The daemon only
-        # sends it to an adapter that declared ``prompt.author``; forwarding it
-        # here is still signature-gated, so an adapter that grew the hook keeps
-        # working and one that never did is told the drop out loud.
+        # sends it to an adapter that declared ``prompt.author``; using the
+        # commitment predicate here too keeps a **kwargs wrapper from swallowing
+        # the identity silently.
         if "author" in params:
-            if takes(prompt_hook, "author"):
+            # T1026: commitment
+            if will_handle(prompt_hook, "author"):
                 extra["author"] = params["author"]
             else:
                 note_drop(
@@ -629,9 +670,7 @@ class AdapterServer(ABC):
                     self,
                     "server.prompt",
                     "author",
-                    "prompt carries an 'author' but this adapter's prompt does not take it: "
-                    "dropping the speaker identity for session %s (its messages will read "
-                    "back {'kind': 'unknown'})",
+                    _delivery_messages["author"],
                     session_id,
                 )
         raw = await self.prompt(
@@ -698,8 +737,11 @@ class AdapterServer(ABC):
             caps.setdefault("sessions.adopt", True)
         # T847: "this adapter can persist who spoke", answered from the hook's own
         # signature — the same rule `_rpc_prompt` uses before forwarding `author`.
-        if declares(self.prompt, "author"):
+        # T1026: commitment
+        if will_handle(self.prompt, "author"):
             caps.setdefault("prompt.author", True)
+        if getattr(cls, "message_cursor_trusted", False):
+            caps.setdefault("messages.paging", True)
         return caps
 
     async def _list_sessions_for(

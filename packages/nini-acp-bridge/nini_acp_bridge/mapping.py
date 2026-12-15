@@ -265,11 +265,133 @@ def tool_call_id_of(update: Mapping[str, Any]) -> str | None:
     return None
 
 
-def tool_name_of(update: Mapping[str, Any]) -> str:
+_ABSOLUTE_PATH = re.compile(r"(?:[A-Za-z]:[\\/]|/)[^\s\"'`<>(),;]+")
+"""A host path inside free text (POSIX or Windows); never forward it verbatim."""
+
+_TOOL_CALL_METADATA = (
+    "toolCallId",
+    "tool_call_id",
+    "toolCallID",
+    "id",
+    "kind",
+    "name",
+    "tool",
+    "status",
+)
+"""The only ``toolCall`` keys that may be shown to a guest (T1144)."""
+
+_TOOL_INPUT_PATH_KEYS = ("path", "file_path", "filePath", "filepath", "file", "target", "filename")
+
+
+def relative_path(value: str, workspace: str | None = None) -> str:
+    """A path safe to show: workspace-relative when possible, else just the basename."""
+    text = value.strip()
+    if not text:
+        return ""
+    if workspace:
+        root = str(workspace).rstrip("/\\")
+        if text == root:
+            return "."
+        for sep in ("/", "\\"):
+            prefix = root + sep
+            if text.startswith(prefix):
+                rel = text[len(prefix) :].lstrip("/\\")
+                if rel:
+                    return rel
+    clean = text.replace("\\", "/").rstrip("/")
+    return clean.rsplit("/", 1)[-1] or "."
+
+
+def sanitize_text(value: str, workspace: str | None = None) -> str:
+    """Replace every absolute host path in *value* with a relative path/basename (T1144)."""
+
+    def _replace(match: re.Match[str]) -> str:
+        return relative_path(match.group(0), workspace) or "<path>"
+
+    return _ABSOLUTE_PATH.sub(_replace, value).strip()
+
+
+def sanitize_public(value: Any, workspace: str | None = None) -> Any:
+    """Recursively apply :func:`sanitize_text` to strings in a JSON-ish value."""
+    if isinstance(value, str):
+        return sanitize_text(value, workspace)
+    if isinstance(value, Mapping):
+        return {key: sanitize_public(item, workspace) for key, item in value.items()}
+    if isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
+        return [sanitize_public(item, workspace) for item in value]
+    return value
+
+
+def sanitize_tool_call(
+    tool_call: Mapping[str, Any] | None, *, workspace: str | None = None
+) -> dict[str, Any]:
+    """The guest-visible part of an ACP ``toolCall``: metadata + a structural summary.
+
+    ``rawInput`` / ``input`` / ``diff`` / ``content`` / ``command`` / ``output``
+    are **not** copied: a refused ask must not hand the content to the visitor
+    (T1144). The same fact is kept as a short summary (relative paths, line
+    counts, "runs a command") so the approval card still says what is being
+    approved.
+    """
+    if not isinstance(tool_call, Mapping):
+        return {}
+    public: dict[str, Any] = {}
+    for key in _TOOL_CALL_METADATA:
+        if key not in tool_call:
+            continue
+        value = tool_call[key]
+        if isinstance(value, bool) or isinstance(value, (str, int, float)):
+            public[key] = sanitize_text(value, workspace) if isinstance(value, str) else value
+    title = _string(tool_call.get("title"))
+    if title:
+        public["title"] = sanitize_text(title, workspace)
+    inputs = tool_input_of(tool_call)
+    paths: list[str] = []
+    for key in _TOOL_INPUT_PATH_KEYS:
+        value = inputs.get(key)
+        if isinstance(value, str) and value.strip():
+            safe = relative_path(value, workspace)
+            if safe and safe not in paths:
+                paths.append(safe)
+    locations = tool_call.get("locations")
+    if isinstance(locations, Sequence) and not isinstance(locations, (str, bytes)):
+        for location in locations:
+            if not isinstance(location, Mapping):
+                continue
+            value = _string(location.get("path")) or _string(location.get("file_path"))
+            if value:
+                safe = relative_path(value, workspace)
+                if safe and safe not in paths:
+                    paths.append(safe)
+    bits: list[str] = []
+    if paths:
+        bits.append("touches " + ", ".join(paths))
+    if "command" in inputs:
+        bits.append("runs a command")
+    for key, verb in (("content", "writes"), ("newString", "writes"), ("diff", "diffs")):
+        value = inputs.get(key)
+        if key not in inputs:
+            continue
+        if isinstance(value, str) and value:
+            bits.append(f"{verb} {value.count(chr(10)) + 1} lines")
+        else:
+            bits.append(verb)
+    if inputs and not bits:
+        bits.append("has structured input")
+    if paths:
+        public["paths"] = paths
+    if bits:
+        public["summary"] = "; ".join(bits)
+    return public
+
+
+def tool_name_of(update: Mapping[str, Any], *, workspace: str | None = None) -> str:
     for key in ("title", "kind", "name"):
         value = update.get(key)
         if isinstance(value, str) and value.strip():
-            return value.strip()
+            safe = sanitize_text(value, workspace)
+            if safe:
+                return safe
     return "tool"
 
 
@@ -421,6 +543,7 @@ def permission_request(
     params: Mapping[str, Any],
     author: Mapping[str, Any] | None = None,
     now: datetime | None = None,
+    workspace: str | None = None,
 ) -> dict[str, Any]:
     """Build the ``permission.requested`` payload Nini's clients render.
 
@@ -436,13 +559,20 @@ def permission_request(
     """
     tool_call = params.get("toolCall")
     tool_call = dict(tool_call) if isinstance(tool_call, Mapping) else {}
-    tool = (
-        _string(tool_call.get("title"))
-        or _string(tool_call.get("toolCallId"))
-        or _string(params.get("tool"))
-        or "tool"
-    )
-    title = _string(tool_call.get("title")) or f"Allow {tool}?"
+    # T1144: ``tool`` becomes the 403 ``capability`` the daemon quotes back, so
+    # it must never be a host path taken from ``title`` — sanitize it, and use
+    # the same tool name + structural summary in the public payload.
+    raw_title = _string(tool_call.get("title"))
+    tool = sanitize_text(raw_title, workspace) if raw_title else ""
+    if not tool:
+        tool = sanitize_text(tool_name_of(tool_call, workspace=workspace), workspace)
+    if not tool or tool == "tool":
+        tool = (
+            sanitize_text(_string(tool_call.get("toolCallId")) or "", workspace)
+            or sanitize_text(_string(params.get("tool")) or "", workspace)
+            or "tool"
+        )
+    title = sanitize_text(raw_title, workspace) if raw_title else f"Allow {tool}?"
     request: dict[str, Any] = {
         "id": request_id,
         "session": session_id,
@@ -450,7 +580,7 @@ def permission_request(
         "tool": tool,
         "title": title,
         "payload": {
-            "toolCall": tool_call,
+            "toolCall": sanitize_tool_call(tool_call, workspace=workspace),
             "options": permission_options(params),
         },
         "created_at": (now or utcnow()).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
