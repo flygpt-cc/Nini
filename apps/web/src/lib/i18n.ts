@@ -6255,6 +6255,12 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '确认清空界面缓存？',
     en: 'Clear the UI cache?',
   },
+  // T841 — appended to the two-step confirm line: a server-owned favourites
+  // list stays on the daemon even when its local offline copy is cleared.
+  'settings.danger.cacheConfirmKeepFavorites': {
+    zh: '服务端持有的收藏不会被删除。',
+    en: 'Favourites stored on the server will not be deleted.',
+  },
   'settings.danger.cacheDone': {
     zh: '已清空界面缓存（{count} 项）',
     en: 'UI cache cleared ({count} entries)',

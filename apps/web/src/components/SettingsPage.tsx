@@ -83,7 +83,7 @@ import {
 import { sectionFrom, SETTINGS_SECTIONS, type SettingsSection } from '../lib/settingsSections';
 import { hasSearchQuery, searchSettings, type SettingsSearchResult } from '../lib/settingsSearch';
 import { useLang } from '../lib/useLang';
-import { browserCaches, clearWebCaches } from '../lib/webCache';
+import { browserCaches, clearWebCaches, probeFavoritesServerOwned } from '../lib/webCache';
 import { useStore } from '../store/useStore';
 import { LangToggle } from './LangToggle';
 import { GuestPolicyAdmin } from './GuestPolicyAdmin';
@@ -111,6 +111,9 @@ interface ImportStatus {
   processed_sessions?: number;
   processed_messages?: number;
 }
+
+/** T841: a hung `/api/info` probe must not keep the clear click spinning forever. */
+const FAVORITES_PROBE_TIMEOUT_MS = 3_000;
 
 /** 本窗口清单的一行（渲染层形状；秘密永不进入这里，§8.4）。 */
 interface HostRow {
@@ -240,12 +243,6 @@ export function SettingsPage({ onOpenPairing }: { onOpenPairing?: () => void }) 
   const [guestNow, setGuestNow] = useState(() => Date.now());
   const guestTimeoutInvalid =
     Boolean(guestDraft?.approval) && parseTimeoutSeconds(guestTimeoutText) === null;
-  /**
-   * §38 — does the daemon own the favourites list? Only then is the local
-   * `nini.web.favorites` list a *copy* (a cache). On a daemon without the
-   * capability it is the user's list, and clearing it would delete data.
-   */
-  const favoritesRemote = useStore((state) => state.favoritesRemote);
   const [hostRows, setHostRows] = useState<HostRow[] | null>(null);
   const [hostNotice, setHostNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const [hostBusy, setHostBusy] = useState(false);
@@ -275,16 +272,28 @@ export function SettingsPage({ onOpenPairing }: { onOpenPairing?: () => void }) 
    * The in-process snapshot tier is dropped in the same click: the storage
    * sweep can enumerate `sessionStorage`, the module's `Map` cannot.
    */
-  const clearWebCache = useCallback(() => {
+  const clearWebCache = useCallback(async () => {
+    // T841 — re-probe the capability at click time: the cached marker can be
+    // stale during a daemon downgrade, and clearing a local favourites list
+    // would delete the user's data. Fail-closed: no answer ⇒ keep favourites.
+    const wire = transport?.transport;
+    const favoritesServerOwned = wire
+      ? await probeFavoritesServerOwned(() =>
+          wire.request<unknown>('GET', '/api/info', undefined, {
+            cache: false,
+            signal: AbortSignal.timeout(FAVORITES_PROBE_TIMEOUT_MS),
+          }),
+        )
+      : false;
     const { session, local } = browserCaches();
     const result = clearWebCaches({
       session,
       local,
-      favoritesServerOwned: favoritesRemote,
+      favoritesServerOwned,
       forgetSnapshot: () => clearSessionSnapshot(),
     });
     setNotice({ ok: true, text: t('settings.danger.cacheDone', { count: result.cleared }) });
-  }, [favoritesRemote]);
+  }, [transport]);
 
   const request = useCallback(
     async (method: string, path: string, body?: unknown): Promise<unknown> => {
@@ -1730,7 +1739,7 @@ export function SettingsPage({ onOpenPairing }: { onOpenPairing?: () => void }) 
                     actionLabel={t('settings.danger.cache')}
                     confirmLabel={t('settings.danger.confirm')}
                     cancelLabel={t('settings.danger.cancel')}
-                    confirmQuestion={t('settings.danger.cacheConfirm')}
+                    confirmQuestion={`${t('settings.danger.cacheConfirm')} ${t('settings.danger.cacheConfirmKeepFavorites')}`}
                     onConfirm={clearWebCache}
                   />
                   <div className="settings-row settings-danger-row" data-testid="settings-restart">
