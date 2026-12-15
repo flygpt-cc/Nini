@@ -25,19 +25,12 @@ const build = await compileForNode(
   [path.join(webDir, 'src/lib/sessionGroups.ts'), path.join(webDir, 'src/lib/i18n.ts')],
   'nini-session-groups-',
 );
-const {
-  dayLabel,
-  filterSessions,
-  groupSessions,
-  isPinnedSession,
-  localDayKey,
-  projectNameOf,
-} = await build.load('sessionGroups.js');
+const { dayLabel, filterSessions, groupSessions, isPinnedSession, localDayKey, projectNameOf } =
+  await build.load('sessionGroups.js');
 
 const NOW = new Date(2026, 11, 3, 12, 0, 0); // local 2026-12-03 12:00
 
-const at = (day, hours, minutes = 0) =>
-  new Date(2026, 11, day, hours, minutes, 0).toISOString();
+const at = (day, hours, minutes = 0) => new Date(2026, 11, day, hours, minutes, 0).toISOString();
 
 const row = (id, updated_at, extra = {}) => ({
   id,
@@ -61,11 +54,7 @@ test('今天 / 昨天 / date, and a day with no rows is simply absent', () => {
   assert.equal(dayLabel('2026-11-28', NOW), '2026-11-28');
 
   const groups = groupSessions(
-    [
-      row('a', at(3, 10, 32)),
-      row('b', at(2, 18, 40)),
-      row('c', at(1, 16, 11)),
-    ],
+    [row('a', at(3, 10, 32)), row('b', at(2, 18, 40)), row('c', at(1, 16, 11))],
     { now: NOW },
   );
   assert.deepEqual(
@@ -79,10 +68,9 @@ test('今天 / 昨天 / date, and a day with no rows is simply absent', () => {
 });
 
 test('rows keep the caller order inside a group (newest first)', () => {
-  const groups = groupSessions(
-    [row('late', at(3, 11, 0)), row('early', at(3, 8, 0))],
-    { now: NOW },
-  );
+  const groups = groupSessions([row('late', at(3, 11, 0)), row('early', at(3, 8, 0))], {
+    now: NOW,
+  });
   assert.equal(groups.length, 1);
   assert.deepEqual(
     groups[0].items.map((item) => item.id),

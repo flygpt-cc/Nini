@@ -158,7 +158,10 @@ function frames() {
       ts: NOW,
       type: 'part.updated',
       session: SESSION,
-      data: { message_id: 'msg_1', part: { id: 'prt_1', type: 'text', ordinal: 0, text: '离线也能看到' } },
+      data: {
+        message_id: 'msg_1',
+        part: { id: 'prt_1', type: 'text', ordinal: 0, text: '离线也能看到' },
+      },
     },
     {
       v: 1,
@@ -174,7 +177,10 @@ function frames() {
       ts: NOW,
       type: 'part.updated',
       session: SESSION,
-      data: { message_id: 'msg_2', part: { id: 'prt_2', type: 'text', ordinal: 0, text: '这是本地库里的回答' } },
+      data: {
+        message_id: 'msg_2',
+        part: { id: 'prt_2', type: 'text', ordinal: 0, text: '这是本地库里的回答' },
+      },
     },
     {
       v: 1,
@@ -184,7 +190,13 @@ function frames() {
       session: SESSION,
       data: {
         message_id: 'msg_2',
-        part: { id: 'prt_3', type: 'tool', ordinal: 1, tool: { call_id: 'call_1', name: 'bash' }, state: { status: 'ok' } },
+        part: {
+          id: 'prt_3',
+          type: 'tool',
+          ordinal: 1,
+          tool: { call_id: 'call_1', name: 'bash' },
+          state: { status: 'ok' },
+        },
       },
     },
   ];
@@ -256,10 +268,7 @@ test('A. 断网可读：本地库里的 messages/parts 在 fetch/WS 全挂时逐
     beforeOffline.messages.map((message) => message.id),
     ['msg_1', 'msg_2'],
   );
-  assert.deepEqual(
-    beforeOffline.parts.map((part) => part.id).sort(),
-    ['prt_1', 'prt_2', 'prt_3'],
-  );
+  assert.deepEqual(beforeOffline.parts.map((part) => part.id).sort(), ['prt_1', 'prt_2', 'prt_3']);
   const expected = transcriptOf(beforeOffline);
 
   /* 2. 断网：新句柄重开同一个库（冷启动），整段 fetch / WebSocket 都是抛错桩。 */
@@ -271,7 +280,11 @@ test('A. 断网可读：本地库里的 messages/parts 在 fetch/WS 全挂时逐
     return bundle;
   });
 
-  assert.deepEqual(calls, [], `the local read must not touch the network (touched: ${JSON.stringify(calls)})`);
+  assert.deepEqual(
+    calls,
+    [],
+    `the local read must not touch the network (touched: ${JSON.stringify(calls)})`,
+  );
   assert.ok(afterOffline, 'the offline read must still produce a bundle');
   assert.deepEqual(
     transcriptOf(afterOffline),
@@ -279,7 +292,11 @@ test('A. 断网可读：本地库里的 messages/parts 在 fetch/WS 全挂时逐
     'offline transcript must match the online one row for row',
   );
   // Strictest form: the whole bundle, not just the visible text.
-  assert.deepEqual(afterOffline, beforeOffline, 'offline bundle must equal the online one field for field');
+  assert.deepEqual(
+    afterOffline,
+    beforeOffline,
+    'offline bundle must equal the online one field for field',
+  );
   assert.equal(afterOffline.session?.title, '断网也能读');
   console.log(
     `[断网] loadSession(${SESSION}) 断网前 = 断网后：` +
@@ -305,13 +322,19 @@ test('A-red. 本地库里没有该会话时，同样的读是 undefined（需同
   await layer.stop();
 
   assert.deepEqual(calls, [], 'still no network');
-  assert.equal(missing, undefined, 'a session the local DB never saw must read as undefined (需同步)');
+  assert.equal(
+    missing,
+    undefined,
+    'a session the local DB never saw must read as undefined (需同步)',
+  );
   assert.notDeepEqual(
     missing,
     { messages: [], parts: [] },
     'an empty bundle would be "fake success" — the caller could not tell it from a real empty session',
   );
-  console.log('[断网] 本地无数据 → loadSession 返回 undefined（需同步），不是 { messages: [], parts: [] }');
+  console.log(
+    '[断网] 本地无数据 → loadSession 返回 undefined（需同步），不是 { messages: [], parts: [] }',
+  );
 });
 
 /* ==================================================================== B. store */
@@ -394,7 +417,11 @@ test('B. 断网 + 有缓存：selectSession 不重新读、消息不变、没有
   assert.equal(state.history[SESSION].loading, false, 'no spinner: loading must be false');
 
   const historyReads = log.filter((entry) => /\/snapshot|\/messages/.test(entry));
-  assert.deepEqual(historyReads, [], `a loaded session must not re-read history offline (got ${JSON.stringify(log)})`);
+  assert.deepEqual(
+    historyReads,
+    [],
+    `a loaded session must not re-read history offline (got ${JSON.stringify(log)})`,
+  );
   console.log(
     `[断网-store] 有缓存：messages=${state.messages[SESSION].length} · historyLoaded=${state.historyLoaded[SESSION]} · ` +
       `loading=${state.history[SESSION].loading} · history 读请求 ${historyReads.length} 次`,
@@ -408,9 +435,21 @@ test('B-red. 断网 + 无缓存：selectSession 留下「需同步」，不假�
   await useStore.getState().selectSession(SESSION);
 
   const state = useStore.getState();
-  assert.equal(state.messages[SESSION], undefined, 'there is nothing to show and the store must say so');
-  assert.equal(state.historyLoaded[SESSION], undefined, 'not loaded ⇒ the next online open must read it');
-  assert.equal(state.history[SESSION], undefined, 'no fake empty page (no "loading: false, hasMore: false" stub)');
+  assert.equal(
+    state.messages[SESSION],
+    undefined,
+    'there is nothing to show and the store must say so',
+  );
+  assert.equal(
+    state.historyLoaded[SESSION],
+    undefined,
+    'not loaded ⇒ the next online open must read it',
+  );
+  assert.equal(
+    state.history[SESSION],
+    undefined,
+    'no fake empty page (no "loading: false, hasMore: false" stub)',
+  );
   assert.deepEqual(state.parts, {}, 'no parts invented either');
 
   const failed = state.toasts.filter((toast) => /加载会话失败/.test(toast.text));

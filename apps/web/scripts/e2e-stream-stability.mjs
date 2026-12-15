@@ -110,39 +110,53 @@ class FakeStreamService {
       res.end(JSON.stringify(payload));
     };
 
-    if (pathname === '/health') return json(200, { ok: true, name: 'nini-stream-e2e', version: '0.1.0' }), true;
-    if (auth !== `Bearer ${TOKEN}`) return json(401, { code: 'unauthorized', message: 'bad token' }), true;
+    if (pathname === '/health')
+      return (json(200, { ok: true, name: 'nini-stream-e2e', version: '0.1.0' }), true);
+    if (auth !== `Bearer ${TOKEN}`)
+      return (json(401, { code: 'unauthorized', message: 'bad token' }), true);
 
     if (req.method === 'GET' && pathname === '/api/info')
-      return json(200, {
-        server_id: 'srv_stream_e2e',
-        name: 'nini-stream-e2e',
-        version: '0.1.0',
-        protocol: 1,
-        workspace: '/tmp/nini-stream',
-      }), true;
-    if (req.method === 'GET' && pathname === '/api/sessions') return json(200, { items: [SESSION] }), true;
+      return (
+        json(200, {
+          server_id: 'srv_stream_e2e',
+          name: 'nini-stream-e2e',
+          version: '0.1.0',
+          protocol: 1,
+          workspace: '/tmp/nini-stream',
+        }),
+        true
+      );
+    if (req.method === 'GET' && pathname === '/api/sessions')
+      return (json(200, { items: [SESSION] }), true);
     if (req.method === 'GET' && pathname === `/api/sessions/${SESSION_ID}/snapshot`) {
       this.snapshotFetches += 1;
       // T822 ③：`snapshotReadable=false` 模拟「重建期间答不出快照」（会话在断线
       // 期间消失 / 快照读不到）。客户端这时**不能**把游标回落到 0。
-      if (!this.snapshotReadable) return json(200, {}), true;
-      return json(200, {
-        session: SESSION,
-        messages: this.messageOrder.map((id) => this.messages.get(id)),
-        parts: [...this.parts.values()],
-        last_seq: this.seq,
-      }), true;
+      if (!this.snapshotReadable) return (json(200, {}), true);
+      return (
+        json(200, {
+          session: SESSION,
+          messages: this.messageOrder.map((id) => this.messages.get(id)),
+          parts: [...this.parts.values()],
+          last_seq: this.seq,
+        }),
+        true
+      );
     }
     if (req.method === 'GET' && pathname === `/api/sessions/${SESSION_ID}/messages`)
-      return json(200, { items: this.messageOrder.map((id) => this.messages.get(id)) }), true;
+      return (json(200, { items: this.messageOrder.map((id) => this.messages.get(id)) }), true);
     if (req.method === 'GET' && pathname === '/api/files/tree') {
       this.treeFetches += 1;
       // A workspace root of $HOME produces hundreds of nodes; the point is that
       // a `file.changed` storm must not re-walk it once per event.
       const children = [];
       for (let i = 0; i < 200; i += 1) {
-        children.push({ path: `src/mod-${i}.ts`, name: `mod-${i}.ts`, type: 'file', size: 100 + i });
+        children.push({
+          path: `src/mod-${i}.ts`,
+          name: `mod-${i}.ts`,
+          type: 'file',
+          size: 100 + i,
+        });
       }
       for (let i = 0; i < 20; i += 1) {
         children.push({
@@ -156,13 +170,18 @@ class FakeStreamService {
           })),
         });
       }
-      return json(200, { path: '.', depth: 2, children }), true;
+      return (json(200, { path: '.', depth: 2, children }), true);
     }
     if (req.method === 'GET' && pathname === '/api/files/content')
-      return json(200, { path: 'README.md', content: '# x\n', hash: 'h' }), true;
-    if (req.method === 'GET' && pathname === '/api/files/diff') return json(200, { path: 'README.md', diff: '' }), true;
-    if (req.method === 'POST' && pathname === '/api/pty') return json(200, { pty_id: 'pty_stream_e2e' }), true;
-    return json(404, { code: 'not_found', message: `no route for ${req.method} ${pathname}` }), true;
+      return (json(200, { path: 'README.md', content: '# x\n', hash: 'h' }), true);
+    if (req.method === 'GET' && pathname === '/api/files/diff')
+      return (json(200, { path: 'README.md', diff: '' }), true);
+    if (req.method === 'POST' && pathname === '/api/pty')
+      return (json(200, { pty_id: 'pty_stream_e2e' }), true);
+    return (
+      json(404, { code: 'not_found', message: `no route for ${req.method} ${pathname}` }),
+      true
+    );
   }
 
   attachWebSocket(server) {
@@ -186,7 +205,12 @@ class FakeStreamService {
         seq: 0,
         ts: new Date().toISOString(),
         type: 'server.hello',
-        data: { server_id: 'srv_stream_e2e', name: 'nini-stream-e2e', version: '0.1.0', protocol: 1 },
+        data: {
+          server_id: 'srv_stream_e2e',
+          name: 'nini-stream-e2e',
+          version: '0.1.0',
+          protocol: 1,
+        },
       });
       if (this.seq - since > REPLAY_LIMIT) {
         this.resyncRequired += 1;
@@ -275,7 +299,13 @@ class FakeStreamService {
   }
 
   heartbeat() {
-    const event = { v: 1, seq: this.seq, ts: new Date().toISOString(), type: 'server.heartbeat', data: { uptime_s: 1 } };
+    const event = {
+      v: 1,
+      seq: this.seq,
+      ts: new Date().toISOString(),
+      type: 'server.heartbeat',
+      data: { uptime_s: 1 },
+    };
     for (const socket of this.sockets) this.send(socket, event);
   }
 
@@ -321,9 +351,7 @@ async function main() {
   const exceptions = [];
   const cdp = await connectCdp(chrome.wsUrl, (message) => {
     if (message.method === 'Runtime.consoleAPICalled') {
-      const text = message.params.args
-        .map((arg) => arg.value ?? arg.description ?? '')
-        .join(' ');
+      const text = message.params.args.map((arg) => arg.value ?? arg.description ?? '').join(' ');
       if (message.params.type === 'error') consoleErrors.push(text);
     }
     if (message.method === 'Runtime.exceptionThrown') {
@@ -372,11 +400,20 @@ async function main() {
 
   try {
     // --- connect -----------------------------------------------------------
-    await must('控制台连接成功', `document.querySelector('.pill-label')?.textContent === '已连接'`, 20000);
-    await must('会话标题渲染', `document.querySelector('.chat-title h2')?.textContent === ${JSON.stringify(SESSION.title)}`);
+    await must(
+      '控制台连接成功',
+      `document.querySelector('.pill-label')?.textContent === '已连接'`,
+      20000,
+    );
+    await must(
+      '会话标题渲染',
+      `document.querySelector('.chat-title h2')?.textContent === ${JSON.stringify(SESSION.title)}`,
+    );
 
     const textLength = () =>
-      evaluate(`(document.querySelector('.msg-assistant .msg-body')?.textContent ?? '').replace(/\\s+/g, ' ').trim().length`);
+      evaluate(
+        `(document.querySelector('.msg-assistant .msg-body')?.textContent ?? '').replace(/\\s+/g, ' ').trim().length`,
+      );
     const seqNow = async () => {
       const label = await evaluate(`document.querySelector('.pill-seq')?.textContent ?? ''`);
       return Number(String(label).replace(/[^0-9]/g, ''));
@@ -448,8 +485,15 @@ async function main() {
     await must('流式消息出现', `!!document.querySelector('.msg-assistant')`, 10000);
     await service.burst(0, BURST_DELTAS);
     const burstExpected = expectedText(BURST_DELTAS);
-    let ok = await waitFor(`(document.querySelector('.msg-assistant .msg-body')?.textContent ?? '').replace(/\\s+/g, ' ').trim() === ${JSON.stringify(burstExpected)}`, 20000);
-    runner.check('500 条 part.delta 全部按顺序应用一次（无丢失/重复）', Boolean(ok), ok ? undefined : `实际长度 ${await textLength()}，期望 ${burstExpected.length}`);
+    let ok = await waitFor(
+      `(document.querySelector('.msg-assistant .msg-body')?.textContent ?? '').replace(/\\s+/g, ' ').trim() === ${JSON.stringify(burstExpected)}`,
+      20000,
+    );
+    runner.check(
+      '500 条 part.delta 全部按顺序应用一次（无丢失/重复）',
+      Boolean(ok),
+      ok ? undefined : `实际长度 ${await textLength()}，期望 ${burstExpected.length}`,
+    );
     {
       const rows = await rowState();
       runner.check(
@@ -467,33 +511,75 @@ async function main() {
     const beforeDrop = service.seq;
     service.dropSockets();
     await sleep(500); // let the client notice and start its backoff
-    for (let index = 0; index < BACKLOG_DELTAS; index += 1) service.delta(tokenText(BURST_DELTAS + index));
-    runner.check('构造出超出补发上限的缺口', service.seq - beforeDrop > REPLAY_LIMIT, `gap ${service.seq - beforeDrop}`);
-    await must('重连后恢复连接状态', `document.querySelector('.pill-label')?.textContent === '已连接'`, 30000);
+    for (let index = 0; index < BACKLOG_DELTAS; index += 1)
+      service.delta(tokenText(BURST_DELTAS + index));
+    runner.check(
+      '构造出超出补发上限的缺口',
+      service.seq - beforeDrop > REPLAY_LIMIT,
+      `gap ${service.seq - beforeDrop}`,
+    );
+    await must(
+      '重连后恢复连接状态',
+      `document.querySelector('.pill-label')?.textContent === '已连接'`,
+      30000,
+    );
     await waitFor(`document.querySelector('.pill-label')?.textContent === '已连接'`, 20000);
     const rebuildExpected = expectedText(BURST_DELTAS + BACKLOG_DELTAS);
-    ok = await waitFor(`(document.querySelector('.msg-assistant .msg-body')?.textContent ?? '').replace(/\\s+/g, ' ').trim() === ${JSON.stringify(rebuildExpected)}`, 30000);
-    runner.check('重建后文本完整且不重复（快照 + 重放不叠字）', Boolean(ok), ok ? undefined : `实际长度 ${await textLength()}，期望 ${rebuildExpected.length}`);
-    runner.check('服务端确实要求过 resync', service.resyncRequired > 0, `resyncRequired=${service.resyncRequired}`);
+    ok = await waitFor(
+      `(document.querySelector('.msg-assistant .msg-body')?.textContent ?? '').replace(/\\s+/g, ' ').trim() === ${JSON.stringify(rebuildExpected)}`,
+      30000,
+    );
+    runner.check(
+      '重建后文本完整且不重复（快照 + 重放不叠字）',
+      Boolean(ok),
+      ok ? undefined : `实际长度 ${await textLength()}，期望 ${rebuildExpected.length}`,
+    );
+    runner.check(
+      '服务端确实要求过 resync',
+      service.resyncRequired > 0,
+      `resyncRequired=${service.resyncRequired}`,
+    );
     {
       // Convergence, not a snapshot of a moving picture: wait until the DOM is
       // self-consistent (one row per id, exactly one assistant row) and then
       // assert it. A transient duplicate that resolves is fine; one that stays
       // is the bug this check exists for.
+      //
+      // T1180 — two fixes to the predicate, both required:
+      //   1. `rows.length > 0`: the old `rows.length === new Set(ids).size` is
+      //      true on an empty list (`0 === 0`), so "nothing rendered yet" was
+      //      indistinguishable from "no duplicates". Empty is "not ready", not
+      //      "converged".
+      //   2. no 5 s wall clock: a `resync()` clears the transcript while the
+      //      snapshot is in flight, and on a slow CI runner that gap exceeded
+      //      5 s. The rebuild's own completion signal is the pill seq reaching
+      //      the server's latest — wait for that (bounded like the 30 s text
+      //      wait above) together with the positive row count.
+      const targetSeq = service.seq;
+      // Return the sampled row state from the same evaluate that decides
+      // convergence: sampling it again in a second round-trip is what let a
+      // resync clear the DOM in between (the old `rows:0` detail).
       const converged = await waitFor(
         `(() => {
           const rows = [...document.querySelectorAll('.msg')];
           const ids = rows.map((el) => el.getAttribute('data-message-id'));
-          return rows.length === new Set(ids).size &&
-            document.querySelectorAll('.msg-assistant').length === 1;
+          const assistant = document.querySelectorAll('.msg-assistant').length;
+          const seq = Number((document.querySelector('.pill-seq')?.textContent ?? '').replace(/[^0-9]/g, ''));
+          if (rows.length > 0 &&
+              rows.length === new Set(ids).size &&
+              assistant === 1 &&
+              seq >= ${targetSeq}) {
+            return JSON.stringify({ rows: rows.length, unique: new Set(ids).size, assistant, seq });
+          }
+          return '';
         })()`,
-        5000,
+        30000,
       );
-      const rows = await rowState();
+      const rows = converged ? JSON.parse(String(converged)) : await rowState();
       runner.check(
         '重建后消息仍只有 1 条（且没有重复 id 的行）',
-        Boolean(converged) && rows.assistant === 1 && rows.rows === rows.unique,
-        JSON.stringify(rows),
+        Boolean(converged) && rows.rows > 0 && rows.assistant === 1 && rows.rows === rows.unique,
+        `${JSON.stringify(rows)}${converged ? '' : `（未在 30s 内等到 rows>0 且 seq ≥ ${targetSeq}）`}`,
       );
     }
     {
@@ -525,11 +611,18 @@ async function main() {
     );
     ok = await waitFor(`document.querySelector('.pill-label')?.textContent === '已连接'`, 5000);
     runner.check('风暴后仍保持连接', Boolean(ok));
-    await waitFor(`Number((document.querySelector('.pill-seq')?.textContent ?? '').replace(/[^0-9]/g, '')) >= ${service.seq}`, 15000);
+    await waitFor(
+      `Number((document.querySelector('.pill-seq')?.textContent ?? '').replace(/[^0-9]/g, '')) >= ${service.seq}`,
+      15000,
+    );
     {
       const ui = await seqNow();
       const server = service.seq;
-      runner.check('风暴后 seq 继续推进（事件泵没停）', ui >= server, `UI ${ui} vs 服务端 ${server}`);
+      runner.check(
+        '风暴后 seq 继续推进（事件泵没停）',
+        ui >= server,
+        `UI ${ui} vs 服务端 ${server}`,
+      );
     }
 
     // --- E. T822 ③：没有快照的重建不得变成 resync 自循环 ---------------------
@@ -609,7 +702,9 @@ async function main() {
       service.messageOrder.map((id) => {
         const partIds = service.partOrder.get(id) ?? [];
         return partIds
-          .map((partId) => (service.parts.get(partId)?.text ?? '').replace(/\s+/g, ' ').trim().length)
+          .map(
+            (partId) => (service.parts.get(partId)?.text ?? '').replace(/\s+/g, ' ').trim().length,
+          )
           .reduce((total, length) => total + length, 0);
       });
     const rowsMatchExpected = (rows, expected) =>
@@ -653,10 +748,15 @@ async function main() {
 
     const resyncBefore = service.resyncRequired;
     service.dropSockets();
-    for (let index = 0; index < REPLAY_LIMIT + 40; index += 1) service.delta(tokenText(9200 + index));
+    for (let index = 0; index < REPLAY_LIMIT + 40; index += 1)
+      service.delta(tokenText(9200 + index));
     await waitFor(`document.querySelector('.pill-label')?.textContent === '已连接'`, 30000);
     await sleep(1200);
-    runner.check('快照 + since 重叠重放确实走了 resync', service.resyncRequired > resyncBefore, `resyncRequired ${resyncBefore} → ${service.resyncRequired}`);
+    runner.check(
+      '快照 + since 重叠重放确实走了 resync',
+      service.resyncRequired > resyncBefore,
+      `resyncRequired ${resyncBefore} → ${service.resyncRequired}`,
+    );
     let rows = await readRows();
     runner.check(
       'snapshot 含全部消息 + 重放旧 seq：条数/文本不变（无重复 part、无重复文本）',
@@ -671,7 +771,10 @@ async function main() {
       // Wait until the client noticed the drop, then until it resumed, so a
       // "still connected" sample cannot be counted as a successful reconnect.
       await waitFor(`document.querySelector('.pill-label')?.textContent !== '已连接'`, 4000);
-      const ok = await waitFor(`document.querySelector('.pill-label')?.textContent === '已连接'`, 15000);
+      const ok = await waitFor(
+        `document.querySelector('.pill-label')?.textContent === '已连接'`,
+        15000,
+      );
       if (!ok) break;
       reconnects += 1;
       await sleep(150);
@@ -697,13 +800,23 @@ async function main() {
 
     // Duplicate `file.changed` frames must not re-walk the whole tree per event.
     service.treeFetches = 0;
-    for (let index = 0; index < 40; index += 1) service.emit('file.changed', { path: 'src/dup.ts', kind: 'modified' });
+    for (let index = 0; index < 40; index += 1)
+      service.emit('file.changed', { path: 'src/dup.ts', kind: 'modified' });
     await sleep(900);
-    runner.check('同路径 40 条 file.changed 只触发 1 次文件树拉取', service.treeFetches === 1, `实际 ${service.treeFetches} 次`);
+    runner.check(
+      '同路径 40 条 file.changed 只触发 1 次文件树拉取',
+      service.treeFetches === 1,
+      `实际 ${service.treeFetches} 次`,
+    );
     service.treeFetches = 0;
-    for (let index = 0; index < 40; index += 1) service.emit('file.changed', { path: `src/p${index}.ts`, kind: 'modified' });
+    for (let index = 0; index < 40; index += 1)
+      service.emit('file.changed', { path: `src/p${index}.ts`, kind: 'modified' });
     await sleep(900);
-    runner.check('40 个不同路径在合并窗口内只触发 1 次文件树拉取', service.treeFetches <= 1, `实际 ${service.treeFetches} 次`);
+    runner.check(
+      '40 个不同路径在合并窗口内只触发 1 次文件树拉取',
+      service.treeFetches <= 1,
+      `实际 ${service.treeFetches} 次`,
+    );
 
     // --- E. soak ----------------------------------------------------------
     log(`· soak ${Math.round(SOAK_MS / 1000)}s（持续 ~10 delta/s + 心跳 + 文件事件，每 30s 采样）`);
@@ -720,7 +833,10 @@ async function main() {
       soakDelta += 1;
       deltasInMessage += 1;
     }, 100);
-    const soakFiles = setInterval(() => service.emit('file.changed', { path: 'src/soak.ts', kind: 'modified' }), 700);
+    const soakFiles = setInterval(
+      () => service.emit('file.changed', { path: 'src/soak.ts', kind: 'modified' }),
+      700,
+    );
     const soakBeat = setInterval(() => service.heartbeat(), 30000);
     try {
       while (Date.now() - soakStarted < SOAK_MS) {
@@ -736,7 +852,9 @@ async function main() {
         );
         const heap = await page.send('Runtime.getHeapUsage').catch(() => null);
         samples.push({ ...probe, heapMb: heap ? Math.round(heap.usedSize / 1024 / 1024) : null });
-        log(`  · t+${Math.round((Date.now() - soakStarted) / 1000)}s ${JSON.stringify(samples.at(-1))} serverSeq=${service.seq}`);
+        log(
+          `  · t+${Math.round((Date.now() - soakStarted) / 1000)}s ${JSON.stringify(samples.at(-1))} serverSeq=${service.seq}`,
+        );
         if (samples.length >= 2) {
           const first = samples[0];
           const last = samples.at(-1);
@@ -744,7 +862,10 @@ async function main() {
             `soak: 打开的 WebSocket 不增长（${first.sockets} → ${last.sockets}）`,
             last.sockets <= Math.max(first.sockets, 3),
           );
-          runner.check(`soak: interval 不泄漏（${first.intervals} → ${last.intervals}）`, last.intervals <= first.intervals + 1);
+          runner.check(
+            `soak: interval 不泄漏（${first.intervals} → ${last.intervals}）`,
+            last.intervals <= first.intervals + 1,
+          );
           if (first.heapMb !== null && last.heapMb !== null) {
             runner.check(
               `soak: 堆没有线性增长（${first.heapMb}MB → ${last.heapMb}MB）`,
@@ -752,7 +873,10 @@ async function main() {
             );
           }
         }
-        runner.check('soak: 仍保持连接', (await evaluate(`document.querySelector('.pill-label')?.textContent`)) === '已连接');
+        runner.check(
+          'soak: 仍保持连接',
+          (await evaluate(`document.querySelector('.pill-label')?.textContent`)) === '已连接',
+        );
       }
     } finally {
       clearInterval(soakEmitter);
@@ -761,7 +885,11 @@ async function main() {
     }
     if (samples.length > 0) {
       const last = samples.at(-1);
-      runner.check('soak: seq 追平服务端（事件泵没落后）', last.seq >= service.seq - 5, `UI ${last.seq} vs 服务端 ${service.seq}`);
+      runner.check(
+        'soak: seq 追平服务端（事件泵没落后）',
+        last.seq >= service.seq - 5,
+        `UI ${last.seq} vs 服务端 ${service.seq}`,
+      );
       runner.check(
         'soak: 消息行数与服务端一致（流式轮转没有复制/丢行）',
         last.rows === service.messageOrder.length,
@@ -770,16 +898,32 @@ async function main() {
     }
 
     // --- error gates -------------------------------------------------------
-    const depthErrors = [...consoleErrors, ...exceptions].filter((text) => /185|Maximum update depth|getSnapshot should be cached/i.test(String(text)));
-    runner.check('没有 React #185 / getSnapshot 告警', depthErrors.length === 0, depthErrors.slice(0, 2).join(' | ').slice(0, 400));
-    runner.check('没有未捕获异常', exceptions.length === 0, exceptions.slice(0, 2).join(' | ').slice(0, 400));
-    const toastTexts = await evaluate(`[...document.querySelectorAll('.toast-text')].map((el) => el.textContent).join(' | ')`);
+    const depthErrors = [...consoleErrors, ...exceptions].filter((text) =>
+      /185|Maximum update depth|getSnapshot should be cached/i.test(String(text)),
+    );
+    runner.check(
+      '没有 React #185 / getSnapshot 告警',
+      depthErrors.length === 0,
+      depthErrors.slice(0, 2).join(' | ').slice(0, 400),
+    );
+    runner.check(
+      '没有未捕获异常',
+      exceptions.length === 0,
+      exceptions.slice(0, 2).join(' | ').slice(0, 400),
+    );
+    const toastTexts = await evaluate(
+      `[...document.querySelectorAll('.toast-text')].map((el) => el.textContent).join(' | ')`,
+    );
     runner.check(
       '没有「事件流中断」/ React #185 toast',
       !/185|Maximum update depth|事件流中断/.test(String(toastTexts)),
       String(toastTexts).slice(0, 400),
     );
-    runner.check('没有其它 console.error', consoleErrors.length === 0, consoleErrors.slice(0, 2).join(' | ').slice(0, 400));
+    runner.check(
+      '没有其它 console.error',
+      consoleErrors.length === 0,
+      consoleErrors.slice(0, 2).join(' | ').slice(0, 400),
+    );
   } catch (error) {
     runner.check('场景执行完成', false, error instanceof Error ? error.message : String(error));
     await captureFailure(cdp, page.sessionId);

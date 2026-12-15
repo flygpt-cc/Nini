@@ -524,7 +524,11 @@ test('有快照：首帧就是真行（0 骨架），且第一页落地后不丢
 
 test('无快照：首帧骨架（loading），不是空态、也不是 spinner', async () => {
   resetConsole({ items: [sessionRow(0)], hold: true });
-  assert.equal(loadSessionSnapshot(sessionSnapshotScope(scope, null, null)), null, 'a clean session has no snapshot');
+  assert.equal(
+    loadSessionSnapshot(sessionSnapshotScope(scope, null, null)),
+    null,
+    'a clean session has no snapshot',
+  );
   const pending = connect();
   const frame = firstFrame();
   assert.deepEqual(frame, { rowCount: 0, hydrated: false, placeholder: 'loading' });
@@ -573,7 +577,6 @@ test('离线未同步：不给骨架/空屏，给明确文案（列表 + 会话�
   assert.match(chat, /t\('chat\.offline\.unsynced'\)/, 'the chat renders the offline copy');
   console.log(`[四态] 离线未同步 → ${JSON.stringify(frame)} · transcript=offline`);
 });
-
 
 /* --------------------------------------- T822 ④ — the snapshot key = scope */
 

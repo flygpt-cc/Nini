@@ -160,15 +160,24 @@ const main = async () => {
       };
     })()`);
     check('窄屏仍是同一张卡片', narrow.card && narrow.width === NARROW.width, `${narrow.width}px`);
-    check('卡片完整在可视区内、没被面板盖住', narrow.inView && narrow.unobstructed && !narrow.panelOpen);
-    check('窄屏选项行 ≥ 44px 触控高度', narrow.optionHeight >= 44, `${Math.round(narrow.optionHeight)}px`);
+    check(
+      '卡片完整在可视区内、没被面板盖住',
+      narrow.inView && narrow.unobstructed && !narrow.panelOpen,
+    );
+    check(
+      '窄屏选项行 ≥ 44px 触控高度',
+      narrow.optionHeight >= 44,
+      `${Math.round(narrow.optionHeight)}px`,
+    );
 
     const narrowFile = await shoot(page, 't787-question-card-narrow.png');
 
     /* ------------------------------------------------ 交互：点击即提交（窄屏）
        截图只证明「长成这样」，下面几步证明它**真的能答**：点第 2 个选项 →
        `POST /api/questions/{id}` → `question.resolved` → 卡片变只读、重开入口消失。 */
-    await page.evaluate(clickExpression('.question-card .question-options li:nth-child(2) .question-option'));
+    await page.evaluate(
+      clickExpression('.question-card .question-options li:nth-child(2) .question-option'),
+    );
     const answered = await page.waitFor(
       `document.querySelector('.question-card.is-resolved') && !document.querySelector('.question-reopen')`,
       15000,
@@ -189,9 +198,7 @@ const main = async () => {
     check('答完后重开入口消失', answered, '没有待答就不该再提示');
 
     /* ------------------------------------------------- 交互：Esc 收起 = 不提交 */
-    await page.evaluate(
-      setterExpression('.composer textarea', '再帮我选一次，这次试试键盘'),
-    );
+    await page.evaluate(setterExpression('.composer textarea', '再帮我选一次，这次试试键盘'));
     await page.evaluate(clickExpression('.composer-actions .btn.primary'));
     const shownAgain = await page.waitFor(
       `!!document.querySelector('.question-card[data-question-state="pending"]')`,
@@ -200,7 +207,9 @@ const main = async () => {
     if (!shownAgain) throw new Error('第二张决策卡没出现');
     // 焦点还在 composer 里：窗口监听**故意**不抢别人的输入框（Esc 在 composer
     // 是「中断」），所以先把焦点挪开，再模拟用户在页面上按 Esc。
-    await page.evaluate(`document.activeElement instanceof HTMLElement && document.activeElement.blur()`);
+    await page.evaluate(
+      `document.activeElement instanceof HTMLElement && document.activeElement.blur()`,
+    );
     for (const type of ['keyDown', 'keyUp']) {
       await page.send('Input.dispatchKeyEvent', {
         type,
@@ -210,7 +219,10 @@ const main = async () => {
         nativeVirtualKeyCode: 27,
       });
     }
-    const collapsed = await page.waitFor(`!!document.querySelector('[data-question-collapsed="1"]')`, 5000);
+    const collapsed = await page.waitFor(
+      `!!document.querySelector('[data-question-collapsed="1"]')`,
+      5000,
+    );
     const afterEsc = await page.evaluate(`(() => {
       const reopen = document.querySelector('.question-reopen');
       return {
@@ -230,11 +242,18 @@ const main = async () => {
         afterEsc.resolved === 1,
       `collapsed=${afterEsc.collapsed} pending=${afterEsc.pending} resolved=${afterEsc.resolved}`,
     );
-    check('收起后重开入口仍在、计数 1', afterEsc.reopen && afterEsc.text.includes('1 个问题待回答'), afterEsc.text);
+    check(
+      '收起后重开入口仍在、计数 1',
+      afterEsc.reopen && afterEsc.text.includes('1 个问题待回答'),
+      afterEsc.text,
+    );
 
     // 点重开入口 → 卡片展开回来（Esc 不是「丢掉」）。
     await page.evaluate(clickExpression('.question-reopen'));
-    const reopened = await page.waitFor(`!document.querySelector('[data-question-collapsed="1"]')`, 5000);
+    const reopened = await page.waitFor(
+      `!document.querySelector('[data-question-collapsed="1"]')`,
+      5000,
+    );
     check('重开入口把卡片展开回来', Boolean(reopened));
 
     const failed = checks.filter((item) => !item.pass);

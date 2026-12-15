@@ -57,7 +57,11 @@ if (entries.length === 0) {
 }
 
 const hostsKeys = Object.keys(manifest).filter((key) => /(^|[/\\])hosts(\.[^/\\]+)?$/.test(key));
-check('manifest 里 hosts 是独立 chunk（动态 import 才会这样）', hostsKeys.length > 0, hostsKeys.join(', '));
+check(
+  'manifest 里 hosts 是独立 chunk（动态 import 才会这样）',
+  hostsKeys.length > 0,
+  hostsKeys.join(', '),
+);
 
 for (const [key, entry] of entries) {
   const imports = Array.isArray(entry.imports) ? entry.imports : [];
@@ -69,8 +73,16 @@ for (const [key, entry] of entries) {
   log(`    imports(${imports.length}): ${JSON.stringify(imports)}`);
   log(`    dynamicImports(${dynamic.length}): ${JSON.stringify(dynamic)}`);
 
-  check(`#7a 入口 ${key} 的 imports 不含 hosts`, staticHosts.length === 0, JSON.stringify(staticHosts));
-  check(`#7b 入口 ${key} 的 dynamicImports 含 hosts`, dynamicHosts.length > 0, JSON.stringify(dynamicHosts));
+  check(
+    `#7a 入口 ${key} 的 imports 不含 hosts`,
+    staticHosts.length === 0,
+    JSON.stringify(staticHosts),
+  );
+  check(
+    `#7b 入口 ${key} 的 dynamicImports 含 hosts`,
+    dynamicHosts.length > 0,
+    JSON.stringify(dynamicHosts),
+  );
 
   const file = path.join(DIST, entry.file);
   if (existsSync(file)) {

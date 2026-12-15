@@ -87,8 +87,7 @@ symlinkSync(path.join(repoRoot, 'node_modules'), path.join(storeBuild, 'node_mod
 // compiled sources of the same program (`@nini/sdk-ts`, `@nini/client-data`).
 rewriteWorkspaceSpecifiers(path.join(storeBuild, 'apps'), storeBuild);
 
-const importBuilt = (relative) =>
-  import(pathToFileURL(path.join(storeBuild, relative)).href);
+const importBuilt = (relative) => import(pathToFileURL(path.join(storeBuild, relative)).href);
 
 const { useStore } = await importBuilt('apps/web/src/store/useStore.js');
 const tap = await importBuilt('apps/web/src/lib/localTap.js');
@@ -484,7 +483,10 @@ test('D3. i18n：settings.localCache.* 中英成对，占位符一致', () => {
   }
   // 占位符：{min} 与 {mib} 两种语言都在，且运行时插值成立。
   assert.equal(i18n.t('settings.localCache.belowMin', { min: 256 }), '本地容量不能小于 256 MiB');
-  assert.equal(i18n.t('settings.localCache.invalidFallback', { mib: 1024 }), '存储的容量设置无效，已按 1024 MiB 处理');
+  assert.equal(
+    i18n.t('settings.localCache.invalidFallback', { mib: 1024 }),
+    '存储的容量设置无效，已按 1024 MiB 处理',
+  );
   i18n.setLang('en');
   assert.equal(
     i18n.t('settings.localCache.belowMin', { min: 256 }),

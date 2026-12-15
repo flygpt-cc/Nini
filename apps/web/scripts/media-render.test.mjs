@@ -146,8 +146,7 @@ const render = (element) => renderToStaticMarkup(element);
 const artifact = (value, extra = {}) =>
   render(h(MediaArtifact, { artifact: value, caps: CAPS, origin: ORIGIN, ...extra }));
 
-const idle = (count) =>
-  Array.from({ length: count }, () => ({ phase: 'idle', attempts: 0 }));
+const idle = (count) => Array.from({ length: count }, () => ({ phase: 'idle', attempts: 0 }));
 
 /* ------------------------------------------------------------- 1. images */
 
@@ -244,9 +243,16 @@ test('without Range the thumb is disabled and the copy says why', () => {
 test('a video plays metadata-only, inline, with a poster and no autoplay', () => {
   const html = artifact(video);
   assert.match(html, /<video[^>]*controls/);
-  assert.match(html, /<video[^>]*playsinline/i, 'iOS Safari must play inline, not jump to fullscreen');
+  assert.match(
+    html,
+    /<video[^>]*playsinline/i,
+    'iOS Safari must play inline, not jump to fullscreen',
+  );
   assert.match(html, /<video[^>]*preload="metadata"/);
-  assert.match(html, /<video[^>]*poster="http:\/\/box\.local\/api\/files\/raw\?path=assets%2Fposter\.png/);
+  assert.match(
+    html,
+    /<video[^>]*poster="http:\/\/box\.local\/api\/files\/raw\?path=assets%2Fposter\.png/,
+  );
   assert.doesNotMatch(html, /autoplay/i, 'a video with sound never starts by itself');
   assert.doesNotMatch(html, /<video[^>]*muted/, 'and it is not muted to sneak past that rule');
   assert.match(html, /data-fullscreen="1"[^>]*>全屏</);
@@ -347,9 +353,7 @@ test('without files.raw nothing mounts: name + size + the reason', () => {
 });
 
 test('files.raw without a byte route (relay) degrades the same way', () => {
-  const html = render(
-    h(MediaArtifact, { artifact: image, caps: CAPS, origin: null }),
-  );
+  const html = render(h(MediaArtifact, { artifact: image, caps: CAPS, origin: null }));
   assert.doesNotMatch(html, /<img/);
   assert.match(html, /data-media-blocked="no_route"/);
 });
@@ -383,16 +387,17 @@ test('a refused token degrades to 「此文件需要重新授权」 with one ret
 
 test('without media.generate the row says so and renders no button', () => {
   const html = render(
-    h(MediaGenerateRow, { caps: { canPreview: true, canGenerate: false }, onGenerate: async () => ({ ok: true }) }),
+    h(MediaGenerateRow, {
+      caps: { canPreview: true, canGenerate: false },
+      onGenerate: async () => ({ ok: true }),
+    }),
   );
   assert.doesNotMatch(html, /<button/);
   assert.match(html, /未配置生成器/);
 });
 
 test('with media.generate there is exactly one button', () => {
-  const html = render(
-    h(MediaGenerateRow, { caps: CAPS, onGenerate: async () => ({ ok: true }) }),
-  );
+  const html = render(h(MediaGenerateRow, { caps: CAPS, onGenerate: async () => ({ ok: true }) }));
   assert.equal((html.match(/<button/g) ?? []).length, 1);
   assert.match(html, /data-media-generate="1"/);
   assert.match(html, /生成/);

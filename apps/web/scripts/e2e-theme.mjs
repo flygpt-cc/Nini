@@ -336,11 +336,7 @@ const main = async () => {
             : state.labelDisplay === 'none' && state.height >= 43.5),
         JSON.stringify(state),
       );
-      runner.check(
-        `${width} 宽：设置页不横向溢出`,
-        state.overflow === true,
-        JSON.stringify(state),
-      );
+      runner.check(`${width} 宽：设置页不横向溢出`, state.overflow === true, JSON.stringify(state));
     }
 
     await page.send('Emulation.setDeviceMetricsOverride', {

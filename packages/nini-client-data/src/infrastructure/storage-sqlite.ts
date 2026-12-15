@@ -1836,7 +1836,7 @@ export class SqliteStorage implements StoragePort {
    */
   async searchBudgetStats(): Promise<SearchBudgetStats> {
     this.#assertOpen();
-    let bytes = 0;
+    let bytes: number;
     try {
       bytes = this.#indexFootprint ? await this.#indexFootprint() : await this.#fileBytes();
     } catch {

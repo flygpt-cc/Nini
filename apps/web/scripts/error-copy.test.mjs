@@ -228,7 +228,12 @@ test('agent_tools_denied → the specific sentence plus the agents.tools guidanc
 
 test('any 403 with a capability renders 「缺少权限：<capability>」 (B is generic)', () => {
   setLang('zh');
-  for (const capability of ['sessions.prompt', 'sessions.create', 'files.write', 'a.brand_new_bit']) {
+  for (const capability of [
+    'sessions.prompt',
+    'sessions.create',
+    'files.write',
+    'a.brand_new_bit',
+  ]) {
     const copy = capabilityDeniedCopy({
       code: 'guest_forbidden',
       status: 403,
@@ -255,10 +260,7 @@ test('a 403 without a capability, and a non-403 capability, are not misclassifie
     capabilityDeniedCopy({ code: 'guest_forbidden', status: 403, body: { reason: 'deny' } }),
     null,
   );
-  assert.equal(
-    capabilityDeniedCopy({ code: 'ok', status: 200, capability: 'agents.tools' }),
-    null,
-  );
+  assert.equal(capabilityDeniedCopy({ code: 'ok', status: 200, capability: 'agents.tools' }), null);
   assert.equal(capabilityDeniedCopy({ code: 'session_busy', status: 409 }), null);
 });
 
@@ -303,7 +305,6 @@ test('the capability copy switches language too (no hardcoded Chinese)', () => {
   setLang('zh');
 });
 
-
 // ---------------------------------------------------------------------------
 // T1226 — server error codes the console names directly (never 未知错误 / HTTP)
 // ---------------------------------------------------------------------------
@@ -329,7 +330,11 @@ test('T1226 knows the named server codes in zh, never a bare HTTP status', () =>
   }
   const busy = serviceErrorCopy({ code: 'store_busy', status: 503 });
   assert.ok(busy);
-  assert.doesNotMatch(`${busy.title} ${busy.body}`, /中继|relay/i, 'store_busy is not relay_offline');
+  assert.doesNotMatch(
+    `${busy.title} ${busy.body}`,
+    /中继|relay/i,
+    'store_busy is not relay_offline',
+  );
   setLang('zh');
 });
 
@@ -350,7 +355,10 @@ test('T1226 copy switches to English with no Chinese left over', () => {
     assert.doesNotMatch(`${copy.title} ${copy.body}`, /[\u4e00-\u9fff]/, code);
     assert.doesNotMatch(`${copy.title} ${copy.body}`, /Unknown error|Service error/, code);
   }
-  assert.equal(serviceErrorCopy('host_only_approval').title, 'Only the host can approve this action');
+  assert.equal(
+    serviceErrorCopy('host_only_approval').title,
+    'Only the host can approve this action',
+  );
   setLang('zh');
 });
 

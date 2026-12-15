@@ -57,7 +57,9 @@ execFileSync(
   { stdio: ['ignore', 'ignore', 'inherit'] },
 );
 
-const { applyEvents } = await import(pathToFileURL(path.join(outDir, 'apps/web/src/store/events.js')).href);
+const { applyEvents } = await import(
+  pathToFileURL(path.join(outDir, 'apps/web/src/store/events.js')).href
+);
 const {
   QUEUE_MAX,
   applyQueueOrder,
@@ -111,11 +113,14 @@ const queued = (state, session = SESSION) => state.queues?.[session] ?? [];
 /* ------------------------------------------------------------- lib/queue.ts */
 
 test('parsePromptResponse distinguishes a queued (202) from a started (200) prompt', () => {
-  assert.deepEqual(parsePromptResponse({ queued: true, queue_id: 'q1', position: 2, message_id: null }), {
-    queued: true,
-    queue_id: 'q1',
-    position: 2,
-  });
+  assert.deepEqual(
+    parsePromptResponse({ queued: true, queue_id: 'q1', position: 2, message_id: null }),
+    {
+      queued: true,
+      queue_id: 'q1',
+      position: 2,
+    },
+  );
   assert.deepEqual(parsePromptResponse({ session: SESSION, message_id: 'msg_1' }), {
     queued: false,
     message_id: 'msg_1',
@@ -146,7 +151,12 @@ test('parseQueueItems sorts by position and renumbers 1..n', () => {
     items: [
       { queue_id: 'q3', position: 3, text: 'third' },
       { queue_id: 'q1', position: 1, text: 'first' },
-      { queue_id: 'q2', position: 2, text: 'second', attachments: [{ name: 'a.png', mime: 'image/png', size: 3 }] },
+      {
+        queue_id: 'q2',
+        position: 2,
+        text: 'second',
+        attachments: [{ name: 'a.png', mime: 'image/png', size: 3 }],
+      },
     ],
   });
   assert.deepEqual(
@@ -186,7 +196,9 @@ test('prompt.dequeued removes the row and renumbers the rest', () => {
     envelope(2, 'prompt.queued', { queue_id: 'q2', position: 2, text: 'b' }),
     envelope(3, 'prompt.queued', { queue_id: 'q3', position: 3, text: 'c' }),
   ]);
-  state = apply(state, [envelope(4, 'prompt.dequeued', { queue_id: 'q1', position: 1, message_id: 'm1' })]);
+  state = apply(state, [
+    envelope(4, 'prompt.dequeued', { queue_id: 'q1', position: 1, message_id: 'm1' }),
+  ]);
   assert.deepEqual(
     queued(state).map((item) => item.queue_id),
     ['q2', 'q3'],

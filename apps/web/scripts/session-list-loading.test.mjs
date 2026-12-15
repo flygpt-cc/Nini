@@ -340,7 +340,10 @@ test('first paint is a skeleton row (no spinner) and 「加载更多」 is a foo
   const footer = list.indexOf('className="session-footer"');
   assert.ok(wrap > 0 && scroll > wrap, 'the scroller must live inside .session-scroll-wrap');
   assert.ok(tail > scroll, 'the scroller keeps its tail child');
-  assert.ok(indicator > tail, 'the sync indicator comes after the scroller (no scrollHeight change)');
+  assert.ok(
+    indicator > tail,
+    'the sync indicator comes after the scroller (no scrollHeight change)',
+  );
   assert.ok(indicator > footer, 'the sync indicator sits in the footer');
   assert.match(list, /session-sync-indicator/, 'it is the fixed-slot footer dot');
   assert.match(
@@ -348,18 +351,10 @@ test('first paint is a skeleton row (no spinner) and 「加载更多」 is a foo
     /data-busy=\{loadingMore \? 'true' : 'false'\}/,
     'the slot exists in both states (no layout shift)',
   );
-  assert.equal(
-    /session-loading-overlay/.test(list),
-    false,
-    'the blocking overlay is gone',
-  );
+  assert.equal(/session-loading-overlay/.test(list), false, 'the blocking overlay is gone');
 
   const css = readFileSync(path.join(webDir, 'src/index.css'), 'utf8');
-  assert.equal(
-    /\.session-loading-overlay \{/.test(css),
-    false,
-    'the overlay rule is gone too',
-  );
+  assert.equal(/\.session-loading-overlay \{/.test(css), false, 'the overlay rule is gone too');
   const slot = /\.session-sync-indicator \{[\s\S]*?\}/.exec(css)?.[0] ?? '';
   assert.match(slot, /width:\s*10px/, 'a fixed width — true→false cannot shift the footer');
   assert.match(slot, /height:\s*10px/, 'a fixed height — same reason');

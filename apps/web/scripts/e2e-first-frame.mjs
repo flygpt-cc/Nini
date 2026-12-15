@@ -80,14 +80,22 @@ class FakeService {
         session: sessionId,
         role: i % 2 === 0 ? 'user' : 'assistant',
         created_at: new Date(Date.UTC(2026, 0, 2) + i * 1000).toISOString(),
-        parts: [{ id: `${id}_p`, message_id: id, type: 'text', text: `会话 ${index + 1} 的第 ${i + 1} 行` }],
+        parts: [
+          {
+            id: `${id}_p`,
+            message_id: id,
+            type: 'text',
+            text: `会话 ${index + 1} 的第 ${i + 1} 行`,
+          },
+        ],
       };
     });
   }
 
   countSnapshots(sessionId) {
     return this.requests.filter(
-      (entry) => entry.method === 'GET' && /\/snapshot$/.test(entry.path) && entry.sessionId === sessionId,
+      (entry) =>
+        entry.method === 'GET' && /\/snapshot$/.test(entry.path) && entry.sessionId === sessionId,
     ).length;
   }
 
@@ -171,7 +179,8 @@ class FakeService {
       socket.on('message', (data) => {
         try {
           if (JSON.parse(data.toString()).type === 'ping') {
-            if (socket.readyState === WS.OPEN) socket.send(JSON.stringify({ type: 'pong', seq: this.seq }));
+            if (socket.readyState === WS.OPEN)
+              socket.send(JSON.stringify({ type: 'pong', seq: this.seq }));
           }
         } catch {
           /* ignore */
@@ -185,7 +194,12 @@ class FakeService {
             ts: new Date().toISOString(),
             type: 'server.hello',
             session: null,
-            data: { server_id: 'srv_first_frame_e2e', name: 'nini-first-frame-e2e', version: '0.1.0', protocol: 1 },
+            data: {
+              server_id: 'srv_first_frame_e2e',
+              name: 'nini-first-frame-e2e',
+              version: '0.1.0',
+              protocol: 1,
+            },
           }),
         );
       }
@@ -194,13 +208,17 @@ class FakeService {
 
   json(res, status, payload) {
     const body = JSON.stringify(payload);
-    res.writeHead(status, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) });
+    res.writeHead(status, {
+      'content-type': 'application/json',
+      'content-length': Buffer.byteLength(body),
+    });
     res.end(body);
   }
 }
 
 const SESSION_ROW_SELECTOR = (id) => `.session-row[data-session-id="${id}"] .session-item`;
-const TITLE_OF = (index) => `document.querySelector('.chat-title h2')?.textContent === ${JSON.stringify(`会话 #${index + 1}`)}`;
+const TITLE_OF = (index) =>
+  `document.querySelector('.chat-title h2')?.textContent === ${JSON.stringify(`会话 #${index + 1}`)}`;
 
 /** Set the console's stored direct connection on this origin. */
 const CONNECT_SCRIPT = (token) =>
@@ -246,7 +264,10 @@ async function openConsole({ cdp, base, width, height, theme, dataLayer }) {
   await page.waitFor(`document.readyState === 'complete'`, 20000);
   await page.evaluate(CONNECT_SCRIPT(TOKEN));
   await page.evaluate(`window.localStorage.setItem('nini.theme', ${JSON.stringify(theme)})`);
-  if (dataLayer) await page.evaluate(`window.localStorage.setItem('nini.dataLayer', ${JSON.stringify(dataLayer)})`);
+  if (dataLayer)
+    await page.evaluate(
+      `window.localStorage.setItem('nini.dataLayer', ${JSON.stringify(dataLayer)})`,
+    );
   else await page.evaluate(`window.localStorage.removeItem('nini.dataLayer')`);
   await page.evaluate(`window.location.assign(${JSON.stringify(`${base}/`)})`);
   return page;
@@ -282,13 +303,18 @@ async function main() {
     const cdp = await connectCdp(chrome.wsUrl, (message) => {
       if (message.method === 'Runtime.consoleAPICalled') {
         const method = message.params.type;
-        const text = (message.params.args ?? []).map((arg) => arg.value ?? arg.description ?? '').join(' ');
+        const text = (message.params.args ?? [])
+          .map((arg) => arg.value ?? arg.description ?? '')
+          .join(' ');
         if (method === 'warning' || method === 'error' || /nini|local|sqlite|wasm/i.test(text)) {
           consoleLogs.push(`[${method}] ${text.slice(0, 300)}`);
         }
       }
       if (message.method === 'Runtime.exceptionThrown') {
-        const text = message.params.exceptionDetails?.exception?.description ?? message.params.exceptionDetails?.text ?? '';
+        const text =
+          message.params.exceptionDetails?.exception?.description ??
+          message.params.exceptionDetails?.text ??
+          '';
         consoleLogs.push(`EXCEPTION ${String(text).slice(0, 300)}`);
       }
     });
@@ -323,7 +349,10 @@ async function main() {
             `(() => { const row = document.querySelector('.session-item'); row?.click(); return true; })()`,
           );
         }
-        const seen = await page.waitFor(`!!document.querySelector('[data-testid="chat-skeleton"]')`, 20000);
+        const seen = await page.waitFor(
+          `!!document.querySelector('[data-testid="chat-skeleton"]')`,
+          20000,
+        );
         if (!seen) {
           check(`${shot.name}：骨架出现`, false, 'chat-skeleton not rendered within 20s');
           continue;
@@ -351,7 +380,14 @@ async function main() {
     // in the report; B1 still exercises the identical 「body present → content」 path).
 
     service.snapshotDelayMs = 0;
-    const page = await openConsole({ cdp, base, width: 1360, height: 900, theme: 'dark', dataLayer: null });
+    const page = await openConsole({
+      cdp,
+      base,
+      width: 1360,
+      height: 900,
+      theme: 'dark',
+      dataLayer: null,
+    });
     try {
       await page.waitFor(`document.querySelectorAll('.session-item').length >= 4`, 20000);
       await page.waitFor(`!!document.querySelector('.msg-user')`, 20000);
@@ -370,7 +406,11 @@ async function main() {
       await page.waitFor(`!!document.querySelector('.msg-user')`, 20000);
 
       const snapshotsBefore = service.countSnapshots('ses_0001');
-      check('A①：ses_0001 首次来自网络（1 次 snapshot）', snapshotsBefore === 1, `snapshots=${snapshotsBefore}`);
+      check(
+        'A①：ses_0001 首次来自网络（1 次 snapshot）',
+        snapshotsBefore === 1,
+        `snapshots=${snapshotsBefore}`,
+      );
 
       // ② Observe, then re-open the already-loaded conversation.
       await page.evaluate(OBSERVER_SCRIPT);
@@ -384,13 +424,20 @@ async function main() {
       const insertions = await page.evaluate('window.__skeletonInsertions');
       const snapshotsAfter = service.countSnapshots('ses_0001');
       check('A②：标题真的切到 ses_0001（不是没切所以没骨架）', Boolean(switched));
-      check('A②：正文已在 → 骨架插入 0 次（0 骨架帧门禁）', insertions === 0, `insertions=${insertions}`);
+      check(
+        'A②：正文已在 → 骨架插入 0 次（0 骨架帧门禁）',
+        insertions === 0,
+        `insertions=${insertions}`,
+      );
       check(
         'A②：正文已在 → /snapshot 0 次',
         snapshotsAfter === snapshotsBefore,
         `before=${snapshotsBefore} after=${snapshotsAfter}`,
       );
-      check('A②：正文可见（.msg-user 存在）', Boolean(await page.evaluate(`!!document.querySelector('.msg-user')`)));
+      check(
+        'A②：正文可见（.msg-user 存在）',
+        Boolean(await page.evaluate(`!!document.querySelector('.msg-user')`)),
+      );
 
       await shoot(page, 'first-frame-local-hit-1360-dark.png');
     } finally {

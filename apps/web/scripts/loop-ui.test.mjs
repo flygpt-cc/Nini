@@ -52,7 +52,16 @@ function state(extra = {}) {
     status: 'running',
     budgets: { rounds: 30, tokens: 3_000_000, wall_s: 14_400 },
     spent: { rounds: 3, no_progress: 0, elapsed_ms: 62_000 },
-    rounds: [{ round: 3, phase: 'explore', message: 'm_round3', checks_passed: 4, checks_total: 7, wall_s: 12 }],
+    rounds: [
+      {
+        round: 3,
+        phase: 'explore',
+        message: 'm_round3',
+        checks_passed: 4,
+        checks_total: 7,
+        wall_s: 12,
+      },
+    ],
     checks: [
       { id: 'c1', state: 'pass' },
       { id: 'c2', state: 'active' },
@@ -120,7 +129,10 @@ test('starting without ticking the risk box sends no request', async () => {
 test('chip text follows round / max_rounds and folds on narrow screens', () => {
   assert.equal(loopChipText(state(), { narrow: false }), '⏳ 3/30 · 0→1');
   assert.equal(loopChipText(state({ round: 7 }), { narrow: false }), '⏳ 7/30 · 0→1');
-  assert.equal(loopChipText(state({ budgets: { rounds: 12 } }), { narrow: false }), '⏳ 3/12 · 0→1');
+  assert.equal(
+    loopChipText(state({ budgets: { rounds: 12 } }), { narrow: false }),
+    '⏳ 3/12 · 0→1',
+  );
   assert.equal(loopChipText(state({ phase: 'converge' }), { narrow: false }), '⏳ 3/30 · 1→100');
   assert.equal(loopChipText(state(), { narrow: true }), '⏳ 3/30');
   // A broken payload clamps instead of rendering `3/0`.

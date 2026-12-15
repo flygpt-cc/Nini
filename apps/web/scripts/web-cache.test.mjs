@@ -144,7 +144,12 @@ test('A. clear removes cache keys only: preferences and user data survive', () =
   assert.deepEqual(session.keys(), ['nini.web.hostSecrets'], 'session secret table is not cache');
   assert.deepEqual(
     local.keys(),
-    [...PREF, 'nini.web.entertainment.index.1', 'nini.web.entertainment.save.1.riddle', 'unrelated.extension'].sort(),
+    [
+      ...PREF,
+      'nini.web.entertainment.index.1',
+      'nini.web.entertainment.save.1.riddle',
+      'unrelated.extension',
+    ].sort(),
     'preferences + user data + unknown keys must be byte-identical',
   );
 
@@ -232,7 +237,10 @@ test('D. snapshot carries no active id, and the clear drops both tiers', () => {
   try {
     const scope = 'direct:http://box\u0001p1\u0000core';
     snapshot.saveSessionSnapshot(scope, {
-      sessions: [{ id: 's1', title: 'one' }, { id: 's2', title: 'two' }],
+      sessions: [
+        { id: 's1', title: 'one' },
+        { id: 's2', title: 'two' },
+      ],
       pinnedIds: ['s2'],
       order: ['s2', 's1'],
     });

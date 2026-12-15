@@ -23,14 +23,7 @@
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import {
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -87,9 +80,13 @@ writeFileSync(
   }),
 );
 
-execFileSync(path.join(repoRoot, 'node_modules', '.bin', 'tsc'), ['-p', path.join(outDir, 'tsconfig.json')], {
-  stdio: 'inherit',
-});
+execFileSync(
+  path.join(repoRoot, 'node_modules', '.bin', 'tsc'),
+  ['-p', path.join(outDir, 'tsconfig.json')],
+  {
+    stdio: 'inherit',
+  },
+);
 
 const nodeModules = path.join(outDir, 'node_modules');
 mkdirSync(nodeModules, { recursive: true });
@@ -164,7 +161,10 @@ test('2. real user projects (including one named echo) keep their label', () => 
   );
   // A legacy row without a project_id in a normal project directory stays visible.
   assert.equal(hide.isEchoBucketSession({ engine: 'nini', cwd: '/w/ProjectAlpha' }), false);
-  assert.equal(projects.sessionProjectLabel({ engine: 'nini', cwd: '/w/ProjectAlpha' }, CAPS), 'ProjectAlpha');
+  assert.equal(
+    projects.sessionProjectLabel({ engine: 'nini', cwd: '/w/ProjectAlpha' }, CAPS),
+    'ProjectAlpha',
+  );
   // A PATCH/session.updated payload omits project_id when it is None (`exclude_if`):
   // the echo bucket cwd basename is still enough to hide it.
   const omittedKey = { engine: 'nini', cwd: ECHO_CWD };
@@ -210,13 +210,20 @@ test('4. file panel / PTY never surface the echo bucket cwd', () => {
   // A real project literally named echo stays normal.
   const real = sessionPath.fileRootFor(
     { cwd: '/w/echo', engine: 'nini', project_id: 'prj_echo' },
-    { workspace: '/w/nini', projects: [{ path: '/w/echo' }], capabilities: ['files', 'files.roots'] },
+    {
+      workspace: '/w/nini',
+      projects: [{ path: '/w/echo' }],
+      capabilities: ['files', 'files.roots'],
+    },
   );
   assert.equal(real.root, '/w/echo');
   assert.equal(real.outside, false);
 
   assert.equal(sessionPath.ptyCwdOf(rebound), null);
-  assert.equal(sessionPath.ptyCwdOf({ cwd: '/w/echo', engine: 'nini', project_id: 'prj_echo' }), '/w/echo');
+  assert.equal(
+    sessionPath.ptyCwdOf({ cwd: '/w/echo', engine: 'nini', project_id: 'prj_echo' }),
+    '/w/echo',
+  );
 });
 
 /* ----------------------------------------- 2. Web visitor echo notice copy */
@@ -313,7 +320,10 @@ test('8. ChatView wires the notice inside the composer dock and gates on guest r
   const dock = chat.slice(dockAt);
   const noticeAt = dock.indexOf('<EchoNotice');
   const composerAt = dock.indexOf('<Composer />');
-  assert.ok(noticeAt > 0 && composerAt > noticeAt, 'echo notice sits in the dock above the composer');
+  assert.ok(
+    noticeAt > 0 && composerAt > noticeAt,
+    'echo notice sits in the dock above the composer',
+  );
 });
 
 /* ------------------------------------------------- 3. host UI hint (T1141) */

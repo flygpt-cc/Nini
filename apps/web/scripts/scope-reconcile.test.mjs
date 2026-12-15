@@ -334,7 +334,12 @@ test('置位：翻到最后一页才算完整，seen 跨页累积（第二页不
   const net = fakeTransport((requestPath) =>
     requestPath.includes('before=')
       ? pageBody({ items: [wireRow('ses_p2', AGENT)], hasMore: false, pinned: [] })
-      : pageBody({ items: [wireRow('ses_p1', AGENT)], hasMore: true, pinned: [], nextBefore: 'cur:1' }),
+      : pageBody({
+          items: [wireRow('ses_p1', AGENT)],
+          hasMore: true,
+          pinned: [],
+          nextBefore: 'cur:1',
+        }),
   );
   useStore.setState({ transport: net.transport });
 
@@ -426,7 +431,10 @@ test('不置位（对照组）：无可信 pager 但不满一页（20）→ 正�
 
   await useStore.getState().refreshSessions({ cache: false });
   assert.equal(local.calls.markReplicas.length, 1, '不满一页 ⇒ 不可能被切 ⇒ 可判完整');
-  assert.deepEqual(local.calls.markReplicas[0].map((entry) => entry.id), ['ses_gone']);
+  assert.deepEqual(
+    local.calls.markReplicas[0].map((entry) => entry.id),
+    ['ses_gone'],
+  );
   resetLocal();
 });
 
@@ -447,10 +455,7 @@ test('不完整 ③：pinned 键缺省（pin 查询失败）→ 0 次置位', as
 
 test('不完整 ④：agent 非 running（睡着应答空页）→ 0 次置位', async () => {
   resetLocal();
-  const sleeping = catalogue([
-    agentInfo(AGENT, { running: false }),
-    agentInfo(OTHER_AGENT),
-  ]);
+  const sleeping = catalogue([agentInfo(AGENT, { running: false }), agentInfo(OTHER_AGENT)]);
   resetStore({ capabilities: MULTI, agents: sleeping, agentFilter: AGENT });
   const local = fakeLocal(threeRowFixture());
   tap.setLocalReadProvider(local.provider);
@@ -485,7 +490,9 @@ test('scope 飞行中复核：响应到达前过滤器已切换 → 旧响应不
   // agent's row too, so the assertion is not vacuous.
   const local = fakeLocal(threeRowFixture());
   tap.setLocalReadProvider(local.provider);
-  const net = fakeTransport(pageBody({ items: [wireRow('ses_seen', AGENT)], hasMore: false, pinned: [] }));
+  const net = fakeTransport(
+    pageBody({ items: [wireRow('ses_seen', AGENT)], hasMore: false, pinned: [] }),
+  );
   net.gateNow();
   useStore.setState({ transport: net.transport });
 
@@ -498,7 +505,11 @@ test('scope 飞行中复核：响应到达前过滤器已切换 → 旧响应不
     await new Promise((resolve) => setImmediate(resolve));
   }
   assert.equal(net.calls.length, 1, 'the list read must have left the client');
-  assert.match(net.calls[0], /agent=opencode/, 'and it must carry the scope captured before the await');
+  assert.match(
+    net.calls[0],
+    /agent=opencode/,
+    'and it must carry the scope captured before the await',
+  );
   useStore.setState({ agentFilter: OTHER_AGENT });
   net.release();
   await refresh;
@@ -549,10 +560,7 @@ test('source-grep：写入路径没有「按 agent 拒写」的分支', () => {
   }
 
   const eventApply = read(path.join(clientDataSrc, 'application/event-apply.ts'));
-  const sessionBranch = functionBody(
-    eventApply,
-    "case 'session.created':",
-  );
+  const sessionBranch = functionBody(eventApply, "case 'session.created':");
   assert.ok(
     !/agent\s*[!=]==?/.test(sessionBranch),
     'session.created/updated 投影不按 agent 决定写不写',
@@ -560,10 +568,7 @@ test('source-grep：写入路径没有「按 agent 拒写」的分支', () => {
 });
 
 test("source-grep：全仓没有把 'core' 当 agent id 比较的字面量", () => {
-  const roots = [
-    path.join(repoRoot, 'packages/nini-client-data/src'),
-    path.join(webDir, 'src'),
-  ];
+  const roots = [path.join(repoRoot, 'packages/nini-client-data/src'), path.join(webDir, 'src')];
   const offenders = [];
   const walk = (dir) => {
     for (const entry of readdirSync(dir)) {
@@ -589,12 +594,20 @@ test("source-grep：全仓没有把 'core' 当 agent id 比较的字面量", () 
     }
   };
   roots.forEach(walk);
-  assert.deepEqual(offenders, [], `agent-id comparisons against the transport literal:\n${offenders.join('\n')}`);
+  assert.deepEqual(
+    offenders,
+    [],
+    `agent-id comparisons against the transport literal:\n${offenders.join('\n')}`,
+  );
 });
 
 test("source-grep：CORE_TRANSPORT 是 'core' 字面量的唯一来源", () => {
   const source = read(path.join(webDir, 'src/lib/sessionAgentFilter.ts'));
-  assert.match(source, /export const CORE_TRANSPORT = 'core';/, 'the one definition stays in sessionAgentFilter');
+  assert.match(
+    source,
+    /export const CORE_TRANSPORT = 'core';/,
+    'the one definition stays in sessionAgentFilter',
+  );
   const store = read(path.join(webDir, 'src/store/useStore.ts'));
   assert.equal(
     store.includes("=== 'core'") || store.includes("!== 'core'"),

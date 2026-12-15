@@ -208,7 +208,11 @@ class FakeService {
         this.json(res, 500, { code: 'internal', message: 'stub failure' });
         return true;
       }
-      this.json(res, 200, this.pageOf(url.searchParams.get('limit'), url.searchParams.get('before')));
+      this.json(
+        res,
+        200,
+        this.pageOf(url.searchParams.get('limit'), url.searchParams.get('before')),
+      );
       return true;
     }
     if (req.method === 'DELETE' && /^\/api\/sessions\/[^/]+$/.test(pathname)) {
@@ -592,7 +596,11 @@ async function phoneScenario({ runner, page, base, service }) {
       bar.conn?.inBar === true,
     JSON.stringify({ more: bar?.more, settings: bar?.settings }),
   );
-  runner.check('390 顶栏里没有主题 / 语言 / 模型（已收进设置页）', bar?.forbidden === 0, JSON.stringify(bar));
+  runner.check(
+    '390 顶栏里没有主题 / 语言 / 模型（已收进设置页）',
+    bar?.forbidden === 0,
+    JSON.stringify(bar),
+  );
 
   // --- no overflow, page or list
   const overflow = await evaluate(`(() => ({
@@ -685,17 +693,22 @@ async function phoneScenario({ runner, page, base, service }) {
       return true;
     })()`,
   );
-  const search1 = await page.waitFor(`(() => {
+  const search1 = await page.waitFor(
+    `(() => {
     const rows = document.querySelectorAll('.session-item .session-title').length;
     const hint = document.querySelector('[data-testid="session-search-hint"]');
     return rows === 5 && Boolean(hint) ? true : false;
-  })()`, 5000);
+  })()`,
+    5000,
+  );
   runner.check(
     '390 搜索只过滤已加载（30 条中 5 条 Web）且提示继续加载',
     Boolean(search1),
     JSON.stringify({
       rows: await evaluate(`document.querySelectorAll('.session-item').length`),
-      hint: await evaluate(`document.querySelector('[data-testid="session-search-hint"]')?.textContent ?? ''`),
+      hint: await evaluate(
+        `document.querySelector('[data-testid="session-search-hint"]')?.textContent ?? ''`,
+      ),
     }),
   );
   const afterSearch = service.requests.filter((item) => item.path.startsWith('/api/')).length;
@@ -780,7 +793,11 @@ async function phoneScenario({ runner, page, base, service }) {
   await shoot(page, 'drawer-390-loadmore.png');
 
   await evaluate(scrollBottom);
-  await must('390 滚到底加载第 3 页（75 条）', `document.querySelectorAll('.session-item').length === 75`, 10000);
+  await must(
+    '390 滚到底加载第 3 页（75 条）',
+    `document.querySelectorAll('.session-item').length === 75`,
+    10000,
+  );
   runner.check(
     '390 三个组头：今天 / 昨天 / 2026-12-01',
     JSON.stringify(await groupsOf()) === JSON.stringify([`今天`, `昨天`, TWO_DAYS_AGO]),
@@ -826,7 +843,9 @@ async function phoneScenario({ runner, page, base, service }) {
     return true;
   })()`);
   await sleep(150);
-  const scrolledBefore = await evaluate(`Math.round(document.querySelector('.session-scroll').scrollTop)`);
+  const scrolledBefore = await evaluate(
+    `Math.round(document.querySelector('.session-scroll').scrollTop)`,
+  );
 
   await evaluate(clickExpression('.session-item'));
   const inChat = await page.waitFor(
@@ -847,13 +866,17 @@ async function phoneScenario({ runner, page, base, service }) {
 
   await evaluate(clickExpression('[data-testid="chat-back"]'));
   const backToList = await page.waitFor(`(${screenOf}) === 'list'`, 3000);
-  const scrolledAfter = await evaluate(`Math.round(document.querySelector('.session-scroll').scrollTop)`);
+  const scrolledAfter = await evaluate(
+    `Math.round(document.querySelector('.session-scroll').scrollTop)`,
+  );
   runner.check(
     '390 「‹ 会话」回列表屏，scrollTop 原样保留（不重挂载）',
     Boolean(backToList) && scrolledAfter === scrolledBefore,
     JSON.stringify({ scrolledBefore, scrolledAfter }),
   );
-  await evaluate(`(() => { document.querySelector('.session-scroll').scrollTop = 0; return true; })()`);
+  await evaluate(
+    `(() => { document.querySelector('.session-scroll').scrollTop = 0; return true; })()`,
+  );
   await sleep(150);
 
   // --- search after everything is loaded: no hint, 11 rows
@@ -872,7 +895,11 @@ async function phoneScenario({ runner, page, base, service }) {
     5000,
   );
   await evaluate(clickExpression('[data-testid="session-search-clear"]'));
-  await must('390 清空按钮恢复 75 条', `document.querySelectorAll('.session-item').length === 75`, 5000);
+  await must(
+    '390 清空按钮恢复 75 条',
+    `document.querySelectorAll('.session-item').length === 75`,
+    5000,
+  );
   // The hero shot shows the top of the timeline (今天), not wherever paging left us.
   await evaluate(
     `(() => { document.querySelector('.session-scroll').scrollTop = 0; return true; })()`,
@@ -937,7 +964,9 @@ async function phoneScenario({ runner, page, base, service }) {
     touch.dotsOpacity > 0 && touch.iconButtons === 1 && touch.items === 0,
     JSON.stringify(touch),
   );
-  await evaluate(`document.querySelectorAll('.session-row')[2].querySelector('.session-dots').click()`);
+  await evaluate(
+    `document.querySelectorAll('.session-row')[2].querySelector('.session-dots').click()`,
+  );
   await must(
     '390 点 ⋯ 弹出菜单（置顶 / 重命名 / 删除）',
     `(() => {
@@ -990,7 +1019,10 @@ async function pointerScenario({ runner, page, base }) {
     // pass) rather than weaken the assertions — and note that since T1118 this
     // path should be dead on Linux too (`MOUSE_CAPABLE_FLAGS` gives the launcher
     // a mouse), so a skip here is a regression in the harness, not the platform.
-    runner.skip('390（鼠标）命中 hover:hover 媒体查询', `${NO_MOUSE_REASON} ${JSON.stringify(modality)}`);
+    runner.skip(
+      '390（鼠标）命中 hover:hover 媒体查询',
+      `${NO_MOUSE_REASON} ${JSON.stringify(modality)}`,
+    );
     runner.skip('390（鼠标）未 hover：列表没有任何 ⋯', NO_MOUSE_REASON);
     runner.skip('390（鼠标）hover 一行：只有该行出现 ⋯', NO_MOUSE_REASON);
     runner.skip('390（鼠标）键盘 focus 也显示该行 ⋯', NO_MOUSE_REASON);
@@ -1095,8 +1127,11 @@ async function desktopScenario({ runner, page, base, service }) {
   );
   runner.check(
     '1024 侧栏也有搜索框与组头',
-    Boolean(await evaluate(`!!document.querySelector('.sessions [data-testid="session-search"]')`)) &&
-      (await evaluate(`document.querySelector('.session-group-head')?.textContent.trim()`)) === '今天',
+    Boolean(
+      await evaluate(`!!document.querySelector('.sessions [data-testid="session-search"]')`),
+    ) &&
+      (await evaluate(`document.querySelector('.session-group-head')?.textContent.trim()`)) ===
+        '今天',
   );
 
   // --- hover reveals `⋯`; the menu holds `⌫`; cancel sends no DELETE
@@ -1157,9 +1192,17 @@ async function desktopScenario({ runner, page, base, service }) {
   await evaluate(
     `document.querySelectorAll('.session-row')[3].querySelector('[data-testid^="session-delete-"]').click()`,
   );
-  await must('1024 点菜单里的「删除」打开确认对话框', `!!document.querySelector('[data-testid="session-delete-dialog"]')`, 3000);
+  await must(
+    '1024 点菜单里的「删除」打开确认对话框',
+    `!!document.querySelector('[data-testid="session-delete-dialog"]')`,
+    3000,
+  );
   await evaluate(clickExpression('[data-testid="session-delete-cancel"]'));
-  await must('1024 取消关闭对话框', `!document.querySelector('[data-testid="session-delete-dialog"]')`, 3000);
+  await must(
+    '1024 取消关闭对话框',
+    `!document.querySelector('[data-testid="session-delete-dialog"]')`,
+    3000,
+  );
   await sleep(400);
   const deletesAfter = service.requests.filter((item) => item.method === 'DELETE').length;
   runner.check(
@@ -1175,9 +1218,7 @@ async function desktopScenario({ runner, page, base, service }) {
   runner.check(
     '1024 取消后那行还在（条数不变）',
     rowsAfter === rowsBefore &&
-      (await evaluate(
-        `!!document.querySelector('[data-session-id="${targetRow}"]')`,
-      )) === true,
+      (await evaluate(`!!document.querySelector('[data-session-id="${targetRow}"]')`)) === true,
     JSON.stringify({ rowsBefore, rowsAfter, targetRow }),
   );
 

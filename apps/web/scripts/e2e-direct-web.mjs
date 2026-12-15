@@ -137,7 +137,14 @@ class FakeDirectService {
         // that declares `sessions.model`; the project chip needs both
         // `projects.list` (the label) and `projects.select` (the chip). Without
         // these the console renders exactly as before but hides both controls.
-        capabilities: ['files', 'pty', 'providers', 'sessions.model', 'projects.list', 'projects.select'],
+        capabilities: [
+          'files',
+          'pty',
+          'providers',
+          'sessions.model',
+          'projects.list',
+          'projects.select',
+        ],
         model: modelId,
         model_source: 'file',
         provider_id: providerId,

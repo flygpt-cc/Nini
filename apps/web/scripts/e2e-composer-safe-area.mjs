@@ -139,16 +139,8 @@ const main = async () => {
     await deskMust('桌面输入区渲染', `!!document.querySelector('.composer')`, 25000);
     await sleep(300);
     const desktop = await desk.evaluate(MEASURE);
-    runner.check(
-      '桌面输入区离底边 ≥14px',
-      desktop && desktop.gap >= 14,
-      JSON.stringify(desktop),
-    );
-    runner.check(
-      '桌面圆角卡片完整（radius 生效）',
-      desktop?.radius === '22px',
-      desktop?.radius,
-    );
+    runner.check('桌面输入区离底边 ≥14px', desktop && desktop.gap >= 14, JSON.stringify(desktop));
+    runner.check('桌面圆角卡片完整（radius 生效）', desktop?.radius === '22px', desktop?.radius);
     runner.check(
       '--composer-h = 高度 + 外边距',
       Math.abs(desktop.published - (desktop.height + desktop.margin)) <= 1,
@@ -248,7 +240,10 @@ const main = async () => {
       }
       // Drawer: opens over the console; its last row must clear the inset.
       await phone.evaluate(`document.querySelector('.topbar-menu')?.click()`);
-      await phone.waitFor(`document.querySelector('.sessions')?.classList.contains('is-open')`, 4000);
+      await phone.waitFor(
+        `document.querySelector('.sessions')?.classList.contains('is-open')`,
+        4000,
+      );
       const drawer = await phone.evaluate(`(() => {
         const el = document.querySelector('.sessions');
         const style = getComputedStyle(el);

@@ -156,18 +156,21 @@ async function handleRequest(req, res, url) {
   const method = req.method ?? 'GET';
 
   if (pathname === '/api/info') {
-    return json(res, {
-      server_id: 'srv_t711',
-      name: 'nini-t711',
-      version: '0.0.0-t711',
-      protocol: 1,
-      workspace: WORKSPACE,
-      capabilities: ['favorites'],
-    }), true;
+    return (
+      json(res, {
+        server_id: 'srv_t711',
+        name: 'nini-t711',
+        version: '0.0.0-t711',
+        protocol: 1,
+        workspace: WORKSPACE,
+        capabilities: ['favorites'],
+      }),
+      true
+    );
   }
 
   if (pathname === '/api/sessions' && method === 'GET') {
-    return json(res, { items: sessions, pinned: [], has_more: false, next_before: null }), true;
+    return (json(res, { items: sessions, pinned: [], has_more: false, next_before: null }), true);
   }
 
   const snapshot = /^\/api\/sessions\/([^/]+)\/snapshot$/.exec(pathname);
@@ -187,7 +190,7 @@ async function handleRequest(req, res, url) {
   }
 
   if (pathname === '/api/favorites' && method === 'GET') {
-    return json(res, { items: sortedRows(), total: state.rows.size }), true;
+    return (json(res, { items: sortedRows(), total: state.rows.size }), true);
   }
 
   if (pathname === '/api/favorites' && method === 'POST') {
@@ -197,10 +200,14 @@ async function handleRequest(req, res, url) {
     try {
       body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
     } catch {
-      return json(res, { code: 'validation_error', message: 'bad json' }, 422), true;
+      return (json(res, { code: 'validation_error', message: 'bad json' }, 422), true);
     }
     const existing = state.rows.get(body.id);
-    if (existing) return json(res, { ok: true, created: false, favorite: existing, total: state.rows.size }), true;
+    if (existing)
+      return (
+        json(res, { ok: true, created: false, favorite: existing, total: state.rows.size }),
+        true
+      );
     const row = {
       id: body.id,
       sessionId: body.sessionId ?? null,
@@ -216,14 +223,14 @@ async function handleRequest(req, res, url) {
       for (const old of sortedRows().slice(200)) state.rows.delete(old.id);
     }
     push('favorites.changed', { action: 'added', id: row.id, count: state.rows.size });
-    return json(res, { ok: true, created: true, favorite: row, total: state.rows.size }), true;
+    return (json(res, { ok: true, created: true, favorite: row, total: state.rows.size }), true);
   }
 
   if (pathname === '/api/favorites' && method === 'DELETE') {
     const removed = state.rows.size;
     state.rows.clear();
     if (removed > 0) push('favorites.changed', { action: 'cleared', id: null, count: 0 });
-    return json(res, { ok: true, removed }), true;
+    return (json(res, { ok: true, removed }), true);
   }
 
   const single = /^\/api\/favorites\/([^/]+)$/.exec(pathname);
@@ -231,7 +238,7 @@ async function handleRequest(req, res, url) {
     const id = decodeURIComponent(single[1]);
     const removed = state.rows.delete(id);
     if (removed) push('favorites.changed', { action: 'removed', id, count: state.rows.size });
-    return json(res, { ok: true, removed, total: state.rows.size }), true;
+    return (json(res, { ok: true, removed, total: state.rows.size }), true);
   }
 
   return false;
@@ -314,11 +321,21 @@ try {
   // Two rows lived on the daemon before this page opened.
   state.rows.set(
     'msg_t711_a2',
-    favoriteRow('msg_t711_a2', '整理周报的三个结论', '三条结论：1) 收藏改由守护进程持有……', '2026-12-12T09:31:02.418Z'),
+    favoriteRow(
+      'msg_t711_a2',
+      '整理周报的三个结论',
+      '三条结论：1) 收藏改由守护进程持有……',
+      '2026-12-12T09:31:02.418Z',
+    ),
   );
   state.rows.set(
     'msg_t711_b1',
-    favoriteRow('msg_t711_b1', '升级 auth 依赖', '把 auth 依赖升到最新再跑一遍测试。', '2026-12-11T18:00:00.000Z'),
+    favoriteRow(
+      'msg_t711_b1',
+      '升级 auth 依赖',
+      '把 auth 依赖升到最新再跑一遍测试。',
+      '2026-12-11T18:00:00.000Z',
+    ),
   );
 
   chrome = await startChrome();
@@ -340,12 +357,13 @@ try {
   });
   await page.send('Page.navigate', { url: `${base}/` });
 
-  const topbar = await page.waitFor(`!!document.querySelector('[data-testid="narrow-topbar"]')`, 15000);
+  const topbar = await page.waitFor(
+    `!!document.querySelector('[data-testid="narrow-topbar"]')`,
+    15000,
+  );
   if (!topbar) {
     // The narrow shell opens on the chat screen; the bar lives on the list one.
-    await page.evaluate(
-      `document.querySelector('[data-testid="chat-back"]')?.click() ?? null`,
-    );
+    await page.evaluate(`document.querySelector('[data-testid="chat-back"]')?.click() ?? null`);
     await page.waitFor(`!!document.querySelector('[data-testid="narrow-topbar"]')`, 8000);
   }
   const loaded = await page.waitFor(
@@ -358,13 +376,21 @@ try {
   const bar = await clipOf(page, '[data-testid="narrow-topbar"]', 4);
   runner.check('顶栏可裁剪', Boolean(bar));
   await shot(page, '01-narrow-topbar-favorites.png', bar);
-  runner.check('★ 在顶栏上直接可见（不是 ⋯ 菜单里）', await page.evaluate(
-    `!!document.querySelector('[data-testid="narrow-topbar"] [data-slot="favorites"]')`,
-  ));
+  runner.check(
+    '★ 在顶栏上直接可见（不是 ⋯ 菜单里）',
+    await page.evaluate(
+      `!!document.querySelector('[data-testid="narrow-topbar"] [data-slot="favorites"]')`,
+    ),
+  );
 
   // 2. the favorites window with both server rows.
-  await page.evaluate(`document.querySelector('[data-testid="narrow-favorites"]')?.click() ?? null`);
-  const opened = await page.waitFor(`!!document.querySelector('[data-testid="favorites-window"]')`, 8000);
+  await page.evaluate(
+    `document.querySelector('[data-testid="narrow-favorites"]')?.click() ?? null`,
+  );
+  const opened = await page.waitFor(
+    `!!document.querySelector('[data-testid="favorites-window"]')`,
+    8000,
+  );
   runner.check('收藏浮窗打开', Boolean(opened));
   const rowsBefore = await page.evaluate(
     `[...document.querySelectorAll('[data-testid="favorite-item"]')].map((el) => el.querySelector('.favorites-title')?.textContent ?? '')`,
@@ -432,7 +458,11 @@ try {
       return null;
     }
   })()`);
-  runner.check('本地只是缓存（remote 标记 + 缓存条数）', Boolean(cache?.remote), JSON.stringify(cache));
+  runner.check(
+    '本地只是缓存（remote 标记 + 缓存条数）',
+    Boolean(cache?.remote),
+    JSON.stringify(cache),
+  );
 } catch (error) {
   exitCode = 1;
   log(`FAILED: ${error?.stack ?? error}`);
@@ -446,10 +476,7 @@ try {
   }
   if (server) {
     server.closeAllConnections?.();
-    await Promise.race([
-      new Promise((resolve) => server.close(resolve)),
-      sleep(1500),
-    ]);
+    await Promise.race([new Promise((resolve) => server.close(resolve)), sleep(1500)]);
   }
   await stopChrome(chrome);
   await cdp?.close?.();

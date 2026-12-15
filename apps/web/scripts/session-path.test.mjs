@@ -85,9 +85,16 @@ test('1. opening the file panel roots the tree at the session cwd, not the works
     path: '.',
     children: [{ name: 'main.ts', path: 'main.ts', type: 'file' }],
   });
-  const nodes = await sessionPath.fetchFileTree(client, { root: location.root, path: '.', depth: 1 });
+  const nodes = await sessionPath.fetchFileTree(client, {
+    root: location.root,
+    path: '.',
+    depth: 1,
+  });
 
-  assert.deepEqual(nodes.map((node) => node.path), ['main.ts']);
+  assert.deepEqual(
+    nodes.map((node) => node.path),
+    ['main.ts'],
+  );
   assert.equal(client.calls.length, 1);
   assert.equal(client.calls[0].method, 'GET');
   assert.equal(
@@ -118,20 +125,20 @@ test('1b. a session cwd outside every root falls back to the daemon workspace', 
 
 test('2. switching sessions moves the root to the new session cwd (and resets navigation)', () => {
   const a = sessionPath.fileRootFor({ cwd: `${PROJECT}/src` }, fullContext());
-  const b = sessionPath.fileRootFor({ cwd: '/Users/jerry/work/other' }, {
-    workspace: WORKSPACE,
-    projects: [{ id: 'prj_other', path: '/Users/jerry/work/other' }],
-    capabilities: CAPS,
-  });
+  const b = sessionPath.fileRootFor(
+    { cwd: '/Users/jerry/work/other' },
+    {
+      workspace: WORKSPACE,
+      projects: [{ id: 'prj_other', path: '/Users/jerry/work/other' }],
+      capabilities: CAPS,
+    },
+  );
   assert.equal(a.root, `${PROJECT}/src`);
   assert.equal(b.root, '/Users/jerry/work/other');
   assert.notEqual(a.root, b.root);
   // The user had navigated up to the project root on session A: the switch must
   // not keep that directory, it re-opens at the new session's cwd.
-  assert.equal(
-    sessionPath.reconcileDirectory(PROJECT, a.root, b.root),
-    '/Users/jerry/work/other',
-  );
+  assert.equal(sessionPath.reconcileDirectory(PROJECT, a.root, b.root), '/Users/jerry/work/other');
   // A watcher refresh (same root) keeps the user where they are.
   assert.equal(sessionPath.reconcileDirectory(PROJECT, a.root, a.root), PROJECT);
 });
@@ -142,22 +149,31 @@ test('3. a PATCH cwd (move to another project) updates the panel root', async ()
   // The store replaces the session row with the PATCH acknowledgement, so the
   // panel recomputes from the *new* row: project_id / path / cwd from the daemon.
   const before = sessionPath.fileRootFor({ cwd: `${PROJECT}/src` }, fullContext());
-  const after = sessionPath.fileRootFor({ cwd: '/Users/jerry/work/archive' }, {
-    workspace: WORKSPACE,
-    projects: [
-      { id: 'prj_shop', path: PROJECT },
-      { id: 'prj_arch', path: '/Users/jerry/work/archive' },
-    ],
-    capabilities: CAPS,
-  });
+  const after = sessionPath.fileRootFor(
+    { cwd: '/Users/jerry/work/archive' },
+    {
+      workspace: WORKSPACE,
+      projects: [
+        { id: 'prj_shop', path: PROJECT },
+        { id: 'prj_arch', path: '/Users/jerry/work/archive' },
+      ],
+      capabilities: CAPS,
+    },
+  );
   assert.equal(before.root, `${PROJECT}/src`);
   assert.equal(after.root, '/Users/jerry/work/archive');
   assert.equal(after.ceiling, '/Users/jerry/work/archive', 'a project-root session cannot go up');
-  assert.equal(sessionPath.reconcileDirectory(`${PROJECT}/src`, before.root, after.root), after.root);
+  assert.equal(
+    sessionPath.reconcileDirectory(`${PROJECT}/src`, before.root, after.root),
+    after.root,
+  );
 
   const client = recordingClient({ path: '.', children: [] });
   await sessionPath.fetchFileTree(client, { root: after.root, path: '.', depth: 1 });
-  assert.equal(client.calls[0].url, `/api/files/tree?path=.&depth=1&root=${encodeURIComponent(after.root)}`);
+  assert.equal(
+    client.calls[0].url,
+    `/api/files/tree?path=.&depth=1&root=${encodeURIComponent(after.root)}`,
+  );
 });
 
 /* 4. 面包屑到项目根时「上一级」禁用，且不越出项目根 ------------------------- */
@@ -203,7 +219,10 @@ test('5. a new terminal starts in the session cwd', () => {
   // TerminalPanel builds the POST body through that helper (the SDK forwards
   // `cwd` verbatim to `POST /api/pty`; relay mode sends it on `pty.open`).
   const panel = read('components/TerminalPanel.tsx');
-  assert.match(panel, /const handle = await transport\.openPty\(ptyOptions\(startAt, cols, rows\)\)/);
+  assert.match(
+    panel,
+    /const handle = await transport\.openPty\(ptyOptions\(startAt, cols, rows\)\)/,
+  );
   assert.match(panel, /const startAt = cwdRef\.current;/);
   assert.match(panel, /cwdRef\.current = sessionCwd;/);
 });
@@ -252,11 +271,14 @@ test('7. no session falls back to the daemon workspace, byte-identical to before
 /* 8. 老 daemon（没有 files.roots）→ 不发 root，与改动前一致 ------------------ */
 
 test('8. a daemon without `files.roots` keeps the legacy (no root) request', () => {
-  const legacy = sessionPath.fileRootFor({ cwd: `${PROJECT}/src` }, {
-    workspace: WORKSPACE,
-    projects: [{ id: 'prj_shop', path: PROJECT }],
-    capabilities: ['files', 'pty'],
-  });
+  const legacy = sessionPath.fileRootFor(
+    { cwd: `${PROJECT}/src` },
+    {
+      workspace: WORKSPACE,
+      projects: [{ id: 'prj_shop', path: PROJECT }],
+      capabilities: ['files', 'pty'],
+    },
+  );
   assert.deepEqual(legacy, { root: null, ceiling: null, cwd: `${PROJECT}/src`, outside: false });
   assert.equal(
     sessionPath.fileTreeUrl({ root: legacy.root, path: '.', depth: 1 }),

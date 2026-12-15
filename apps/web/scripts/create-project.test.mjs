@@ -504,7 +504,11 @@ test('the filed create inserts the row first, then re-reads the scope in the bac
   assert.equal(postAt, 0, `POST first, got ${JSON.stringify(calls)}`);
   assert.equal(getAt, 1, `exactly one background read, got ${JSON.stringify(calls)}`);
   assert.equal(calls[getAt].search, '?limit=30&project=prj_nini');
-  assert.deepEqual(orderAtListRead, ['ses_new_1', 'ses_a', 'ses_b'], 'refresh sees the inserted row');
+  assert.deepEqual(
+    orderAtListRead,
+    ['ses_new_1', 'ses_a', 'ses_b'],
+    'refresh sees the inserted row',
+  );
 
   // 3. The calibration lands as a merge: same order, no duplicate, still open.
   for (const resume of hangResolvers) resume();

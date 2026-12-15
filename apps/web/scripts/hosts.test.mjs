@@ -186,8 +186,7 @@ function makeDeps({ alias = 'alpha', withUserId = true } = {}) {
       };
       if (withUserId) {
         // 直连 = alpha、中继 = beta：一台 relay 主机必须与已有直连主机是**另一台**。
-        info.user_id =
-          alias === 'beta' || config?.mode === 'relay' ? 'u_sut_beta' : 'u_sut_alpha';
+        info.user_id = alias === 'beta' || config?.mode === 'relay' ? 'u_sut_beta' : 'u_sut_alpha';
       }
       return info;
     },
@@ -199,8 +198,7 @@ function makeDeps({ alias = 'alpha', withUserId = true } = {}) {
 const direct = (url, token = 'tok') => ({ mode: 'direct', baseUrl: url, token });
 const HOST_MODE = 'host';
 
-const add = (deps, config, extra = {}) =>
-  addHost({ config, mode: HOST_MODE, ...extra }, deps);
+const add = (deps, config, extra = {}) => addHost({ config, mode: HOST_MODE, ...extra }, deps);
 
 /* ------------------------------------------------- 0. sha256 / 冻结向量 */
 
@@ -395,7 +393,10 @@ test('R2-4c 同 userId 不同 target ⇒ 不静默覆盖，先要确认（G-ADD 
   const stored = loadHosts(deps, HOST_MODE).entries;
   assert.equal(stored.length, 1);
   assert.equal(targetKey(stored[0].config), targetBefore, 'address unchanged until confirmed');
-  assert.equal(stored[0].config.mode === 'direct' && stored[0].config.baseUrl.endsWith('5101'), true);
+  assert.equal(
+    stored[0].config.mode === 'direct' && stored[0].config.baseUrl.endsWith('5101'),
+    true,
+  );
 
   // 用户确认后才替换地址（hostId / label 不变，换 target 不改身份）
   const confirmed = await add(deps, direct('http://127.0.0.1:5102'), { confirmTargetChange: true });
@@ -404,7 +405,10 @@ test('R2-4c 同 userId 不同 target ⇒ 不静默覆盖，先要确认（G-ADD 
   assert.equal(confirmed.entry.hostId, FROZEN[2][1]);
   const replaced = loadHosts(deps, HOST_MODE).entries;
   assert.equal(replaced.length, 1);
-  assert.equal(targetKey(replaced[0].config), targetKey({ mode: 'direct', baseUrl: 'http://127.0.0.1:5102' }));
+  assert.equal(
+    targetKey(replaced[0].config),
+    targetKey({ mode: 'direct', baseUrl: 'http://127.0.0.1:5102' }),
+  );
 });
 
 test('S5 序列化条目里没有 token / code / clientToken（任何 persist）', async () => {
@@ -516,7 +520,10 @@ test('R2-6 注册表从不写 nini.web.connection[.client]', async () => {
     false,
     `connection keys were touched: ${JSON.stringify(touched)}`,
   );
-  assert.equal(deps.storage.raw('nini.web.connection'), '{"mode":"direct","baseUrl":"http://x","token":"t"}');
+  assert.equal(
+    deps.storage.raw('nini.web.connection'),
+    '{"mode":"direct","baseUrl":"http://x","token":"t"}',
+  );
 });
 
 /* ------------------------------------------ R2-2 / R2-8d 真值表 */
@@ -545,27 +552,43 @@ test('R2-2 hostsForFederation 真值表（§4.4 七行）', () => {
 
   // 3) [B] + A ⇒ [A, B]，isFederated true（当前连接打头）
   const three = hostsForFederation({ registry: [B], current: A });
-  assert.deepEqual(three.map((spec) => spec.hostId), [A.hostId, B.hostId]);
+  assert.deepEqual(
+    three.map((spec) => spec.hostId),
+    [A.hostId, B.hostId],
+  );
   assert.equal(three[0].client, A.client, 'current 用活体 client');
   assert.equal(isFederated(three, A.hostId), true);
 
   // 4) [A] + A ⇒ [A]，false（把自己加进清单 ≠ 多机）
   const four = hostsForFederation({ registry: [entryOf('u_a')], current: A });
-  assert.deepEqual(four.map((spec) => spec.hostId), [A.hostId]);
+  assert.deepEqual(
+    four.map((spec) => spec.hostId),
+    [A.hostId],
+  );
   assert.equal(four[0].client, A.client, 'registry 不覆盖当前凭据（I9）');
   assert.equal(isFederated(four, A.hostId), false);
 
   // 5) [B] + 未连接 ⇒ [B]，false（/search 在未连接时不可达，§7.5）
   const five = hostsForFederation({ registry: [B], current: null });
-  assert.deepEqual(five.map((spec) => spec.hostId), [B.hostId]);
-  assert.equal(isFederated(five, null), true, 'P2-9：判据是「≥1 台非当前」，当前为空时它就是非当前');
+  assert.deepEqual(
+    five.map((spec) => spec.hostId),
+    [B.hostId],
+  );
+  assert.equal(
+    isFederated(five, null),
+    true,
+    'P2-9：判据是「≥1 台非当前」，当前为空时它就是非当前',
+  );
 
   // 6) [B, B'] 同 userId ⇒ 一条（S3）
   const six = hostsForFederation({ registry: [B, { ...B, label: 'dup' }], current: A });
   assert.equal(six.length, 2);
 
   // 7) session 秘密在会话内 ⇒ 正常参与
-  const seven = hostsForFederation({ registry: [entryOf('u_c', { persist: 'session' })], current: A });
+  const seven = hostsForFederation({
+    registry: [entryOf('u_c', { persist: 'session' })],
+    current: A,
+  });
   assert.equal(seven.length, 2);
   assert.equal(seven[1].hostId, hostIdFor('u_c'));
 });
@@ -573,7 +596,10 @@ test('R2-2 hostsForFederation 真值表（§4.4 七行）', () => {
 test('R2-8d 老 daemon（无 user_id）⇒ [B] 且 isFederated([B], null) 为真', () => {
   const B = entryOf('u_b');
   const specs = hostsForFederation({ registry: [B], current: null });
-  assert.deepEqual(specs.map((spec) => spec.hostId), [B.hostId]);
+  assert.deepEqual(
+    specs.map((spec) => spec.hostId),
+    [B.hostId],
+  );
   assert.equal(isFederated(specs, null), true, '当前连接无从表达时，一台其它主机也算联邦');
   assert.equal(isFederated(specs, B.hostId), false, '若那台其实就是当前连接，则不是联邦');
   assert.equal(isFederated([], null), false, 'I1 的根');
@@ -643,7 +669,10 @@ test('R2-9 relay 建出 NiniClient.kind === "relay"，同 hostId 两次调用同
   const rotated = clientFor(hostId, { ...relayConfig, code: 'KLMNPQRSTV' });
   assert.notEqual(rotated, first);
   assert.equal(closes, 1);
-  assert.equal(fingerprintOf(relayConfig) === fingerprintOf({ ...relayConfig, code: 'KLMNPQRSTV' }), false);
+  assert.equal(
+    fingerprintOf(relayConfig) === fingerprintOf({ ...relayConfig, code: 'KLMNPQRSTV' }),
+    false,
+  );
   closeRegistryClients();
 });
 
@@ -653,7 +682,9 @@ test('R2-14 删除一条 ⇒ 该条 client close 恰好一次（重复删除/卸
   const added = await add(deps, direct('http://mac-mini.local:4096'));
   assert.equal(added.ok, true);
   const loaded = loadHosts(deps, HOST_MODE);
-  const specs = withRegistryClients(hostsForFederation({ registry: loaded.entries, current: null }));
+  const specs = withRegistryClients(
+    hostsForFederation({ registry: loaded.entries, current: null }),
+  );
   const client = specs[0].client;
   assert.equal(typeof client.close, 'function');
   let closes = 0;
@@ -692,7 +723,10 @@ test('R2-11 session 条目删除：条目 + sessionStorage 秘密 + .bak 都不�
   const result = removeHost(sessionAdd.entry.hostId, deps, HOST_MODE);
   assert.equal(result.ok, true);
   assert.equal(loadHosts(deps, HOST_MODE).entries.length, 1);
-  assert.doesNotMatch(deps.session.raw(HOST_SECRETS_KEY) ?? '', new RegExp(sessionAdd.entry.hostId));
+  assert.doesNotMatch(
+    deps.session.raw(HOST_SECRETS_KEY) ?? '',
+    new RegExp(sessionAdd.entry.hostId),
+  );
   assert.doesNotMatch(
     deps.storage.raw(`${HOSTS_STORAGE_KEY}${HOSTS_BACKUP_SUFFIX}`) ?? '',
     new RegExp(sessionAdd.entry.hostId),

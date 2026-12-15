@@ -57,7 +57,11 @@ test('changes are grouped and branches carry their upstream divergence', () => {
   assert.match(panel, /GIT_GROUP_ORDER\.filter/, 'only non-empty groups render');
   assert.match(panel, /status\.aheadCommits/, 'ahead commits are shown');
   assert.match(panel, /status\.behindCommits/, 'behind commits are shown');
-  assert.match(lib, /export function gitBranchLabel/, 'the chip/header label comes from one helper');
+  assert.match(
+    lib,
+    /export function gitBranchLabel/,
+    'the chip/header label comes from one helper',
+  );
   assert.match(lib, /↑\$\{status\.ahead\}/, 'ahead is rendered as ↑n');
 });
 
@@ -75,15 +79,27 @@ test('the window drags and its header buttons still click', () => {
   assert.match(panel, /closest\('button'\)\) return;/, 'a press on × is not a drag');
   assert.match(panel, /window\.addEventListener\('pointermove'/, 'drag tracks on window');
   assert.match(panel, /const beginResize/, 'the corner resizes');
-  assert.match(store, /closeGitPanel: \(\) => set\(\{ gitPanelOpen: false \}\)/, 'close really closes');
+  assert.match(
+    store,
+    /closeGitPanel: \(\) => set\(\{ gitPanelOpen: false \}\)/,
+    'close really closes',
+  );
 });
 
 test('switching the conversation replaces both the ball and the window', () => {
   assert.match(store, /syncGitToSession: async \(sessionId\)/, 'one switch routine');
   assert.match(store, /gitStatus: null, gitError: null/, 'the old repo rows are dropped');
-  assert.match(store, /previous !== id\) void get\(\)\.syncGitToSession\(id\)/, 'selectSession syncs');
+  assert.match(
+    store,
+    /previous !== id\) void get\(\)\.syncGitToSession\(id\)/,
+    'selectSession syncs',
+  );
   assert.match(store, /syncGitToSession\(session\.id\)/, 'a new session syncs too');
-  assert.match(store, /else set\(\{ gitPanelOpen: false, gitLoading: false \}\)/, 'a non-repo closes the window');
+  assert.match(
+    store,
+    /else set\(\{ gitPanelOpen: false, gitLoading: false \}\)/,
+    'a non-repo closes the window',
+  );
 });
 
 test('rows open a floating action entry, not an inline expansion', () => {
@@ -94,7 +110,11 @@ test('rows open a floating action entry, not an inline expansion', () => {
   assert.doesNotMatch(panel, /git-row-actions/, 'no inline row action buttons');
   assert.doesNotMatch(panel, /git-diff"/, 'the diff is not rendered inside the panel');
   assert.match(menu, /position: fixed|className="git-menu"/, 'the menu floats');
-  assert.match(menu, /addEventListener\('pointerdown', onPointerDown, true\)/, 'outside click closes it');
+  assert.match(
+    menu,
+    /addEventListener\('pointerdown', onPointerDown, true\)/,
+    'outside click closes it',
+  );
   assert.match(diffWindow, /data-testid="git-diff-window"/, 'diff is its own window');
   assert.match(diffWindow, /beginDrag/, 'and can be dragged');
 
@@ -117,5 +137,9 @@ test('an older daemon simply has no panel (404 is not an error)', () => {
   // "we learned nothing", so they are never cached as "no git" (`git-probe.test`)
   assert.doesNotMatch(store, /gitProbeCache\.set\(target, null\)/, 'nothing is cached on failure');
   assert.match(store, /gitProbeCache\.set\(key, probe\)/, 'only a real answer is remembered');
-  assert.match(store, /gitProbe: null, gitStatus: null, gitPanelOpen: false/, 'state resets cleanly');
+  assert.match(
+    store,
+    /gitProbe: null, gitStatus: null, gitPanelOpen: false/,
+    'state resets cleanly',
+  );
 });

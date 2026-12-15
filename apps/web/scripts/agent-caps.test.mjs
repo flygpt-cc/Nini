@@ -119,11 +119,7 @@ const SIX = [
 /* 1 ------------------------------------------------------------------- nini */
 test('nini 会话：六个入口全可见', () => {
   for (const bit of SIX) {
-    assert.equal(
-      hasAgentCap(CATALOGUE, 'nini', bit),
-      true,
-      `nini should support ${bit}`,
-    );
+    assert.equal(hasAgentCap(CATALOGUE, 'nini', bit), true, `nini should support ${bit}`);
     assert.equal(hasSessionAgentCap(CATALOGUE, niniSession, bit), true);
   }
   assert.deepEqual(sessionDeliveryOptions(CATALOGUE, niniSession), ['auto', 'queue', 'steer']);
@@ -184,10 +180,7 @@ test('会话 agent 不在列表 → 全可见', () => {
 /* 5 ----------------------------------------------------- model chip gate */
 test('sessions.model 缺失时模型 chip 置灰且点击不发 PATCH（源码/行为断言）', () => {
   // Agent says no → the bar must not mount the picker (so no PATCH can fire).
-  assert.equal(
-    modelSwitchBlock(['sessions.model'], CATALOGUE, opencodeSession, true),
-    'agent',
-  );
+  assert.equal(modelSwitchBlock(['sessions.model'], CATALOGUE, opencodeSession, true), 'agent');
   // Daemon says no → same read-only chip (older service).
   assert.equal(modelSwitchBlock(['files'], CATALOGUE, niniSession, true), 'daemon');
   // New-session state is still the picker (`PUT /api/providers/default`).
@@ -200,10 +193,7 @@ test('sessions.model 缺失时模型 chip 置灰且点击不发 PATCH（源码/�
   assert.match(bar, /<ModelPicker \/>/);
   assert.match(bar, /modelSwitchBlock\(capabilities, agents, session/);
   assert.match(bar, /data-testid="context-model-readonly"/);
-  assert.match(
-    bar,
-    /modelBlock === 'agent'[\s\S]{0,40}t\('context\.model\.agentDisabled'\)/,
-  );
+  assert.match(bar, /modelBlock === 'agent'[\s\S]{0,40}t\('context\.model\.agentDisabled'\)/);
   // T818: an external agent's model is managed by the agent — the read-only
   // line says so instead of mounting a picker.
   assert.match(bar, /t\('engine\.model\.agentManaged'\)/);

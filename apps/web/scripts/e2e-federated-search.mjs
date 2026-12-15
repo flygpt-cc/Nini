@@ -59,7 +59,13 @@ const BASE = Date.UTC(2026, 11, 1, 0, 0, 0);
 const micro = (ms) => new Date(ms).toISOString().replace('Z', '000+00:00');
 
 const SHARED_AT = micro(BASE + 1000 * 1000);
-const SHARED = { sessionId: 'ses_1', messageId: 'msg_shared', snippet: 'deploy gateway on both hosts', score: 1, createdAt: SHARED_AT };
+const SHARED = {
+  sessionId: 'ses_1',
+  messageId: 'msg_shared',
+  snippet: 'deploy gateway on both hosts',
+  score: 1,
+  createdAt: SHARED_AT,
+};
 
 function rowsFor(prefix) {
   // 25 rows ⇒ limit 20 leaves hasMore true (so page 2 exists and mac-b can time out).
@@ -151,7 +157,14 @@ async function handleRequest(req, res, url) {
   // `{from: null, to: null}` shape — "that host is missing entirely".
   if (url.searchParams.get('q')?.startsWith('zzz')) {
     if (pathname === '/api/search/recent' || pathname === '/b/api/search/recent') {
-      json(res, 200, { order: 'recent', items: [], hasMore: false, next: null, degraded: false, partial: false });
+      json(res, 200, {
+        order: 'recent',
+        items: [],
+        hasMore: false,
+        next: null,
+        degraded: false,
+        partial: false,
+      });
       return true;
     }
   }
@@ -273,7 +286,10 @@ try {
   // ---- A. multi-host page 1 -------------------------------------------------
   await page.evaluate(setterExpression('[data-testid="federated-search-input"]', 'deploy'));
   await page.evaluate(clickExpression('[data-testid="federated-search-submit"]'));
-  await must('合并结果出现', `document.querySelectorAll('[data-testid="federated-item"]').length > 0`);
+  await must(
+    '合并结果出现',
+    `document.querySelectorAll('[data-testid="federated-item"]').length > 0`,
+  );
 
   const firstItem = await page.evaluate(`(() => {
     const el = document.querySelector('[data-testid="federated-item"]');
@@ -282,7 +298,10 @@ try {
   })()`);
   runner.check(
     '同一条消息只一行且标「2 台」',
-    firstItem && firstItem.hostCount === '2' && firstItem.badge === '2 台' && /deploy gateway on both hosts/.test(firstItem.text || ''),
+    firstItem &&
+      firstItem.hostCount === '2' &&
+      firstItem.badge === '2 台' &&
+      /deploy gateway on both hosts/.test(firstItem.text || ''),
     JSON.stringify(firstItem),
   );
 
@@ -297,7 +316,11 @@ try {
     }
     return { ok, count: stamps.length, first: stamps[0], last: stamps[stamps.length - 1] };
   })()`);
-  runner.check('合并顺序按时间倒序（不回头）', ordered && ordered.ok && ordered.count > 1, JSON.stringify(ordered));
+  runner.check(
+    '合并顺序按时间倒序（不回头）',
+    ordered && ordered.ok && ordered.count > 1,
+    JSON.stringify(ordered),
+  );
 
   const statuses1 = await nodesOf(
     page,
@@ -314,8 +337,9 @@ try {
   );
   runner.check(
     'mac-a 标降级（short_query），mac-b 先显示正常',
-    statuses1.some((s) => s.text.startsWith('mac-a') && s.status === 'ok' && /降级|degraded/.test(s.text)) &&
-      statuses1.some((s) => s.text.startsWith('mac-b') && s.status === 'ok'),
+    statuses1.some(
+      (s) => s.text.startsWith('mac-a') && s.status === 'ok' && /降级|degraded/.test(s.text),
+    ) && statuses1.some((s) => s.text.startsWith('mac-b') && s.status === 'ok'),
     JSON.stringify(statuses1),
   );
 
@@ -359,7 +383,9 @@ try {
     JSON.stringify(rangedGap),
   );
 
-  const partial = await page.evaluate(`!!document.querySelector('[data-testid="federated-partial"]')`);
+  const partial = await page.evaluate(
+    `!!document.querySelector('[data-testid="federated-partial"]')`,
+  );
   runner.check('出现「部分结果」提示', Boolean(partial));
   await screenshot(page, 't687-federated-timeout-1360.png');
 
@@ -438,7 +464,10 @@ try {
   await setViewport(page, 390, 844, true);
   await page.send('Page.navigate', { url: `${base}/search?mock=1&lang=zh` });
   await page.waitFor(`document.readyState === 'complete'`, 20000);
-  await must('390 打开合并搜索页', `!!document.querySelector('[data-testid="federated-search-page"]')`);
+  await must(
+    '390 打开合并搜索页',
+    `!!document.querySelector('[data-testid="federated-search-page"]')`,
+  );
   const narrow = await page.evaluate(`(() => ({
     top: !!document.querySelector('[data-testid="narrow-topbar"]'),
     bottom: !!document.querySelector('.bottom-tabs'),

@@ -81,7 +81,6 @@ test('a fresh snapshot wins on status even when the local row is newer', () => {
   );
 });
 
-
 /* ---------------------------------------------------------------- T822 ③ */
 
 test('the rebuild cursor: snapshot last_seq or the advertised latest, never 0', () => {
@@ -97,7 +96,10 @@ test('the rebuild cursor: snapshot last_seq or the advertised latest, never 0', 
   assert.match(store, /resync\(options\?: \{ since\?: number \| null \}\): Promise<void>/);
   // 快照优先；没有快照时用 latest；再没有就用已经应用到的 lastSeq；三者都没有
   // 就**不开流**（status 行说明原因），绝不回落 0。
-  assert.match(body, /if \(page\.snapshot\) \{\s*\n\s*const snapshot = page\.snapshot;\s*\n\s*since = snapshot\.last_seq;/);
+  assert.match(
+    body,
+    /if \(page\.snapshot\) \{\s*\n\s*const snapshot = page\.snapshot;\s*\n\s*since = snapshot\.last_seq;/,
+  );
   assert.match(body, /const anchor =/);
   assert.match(body, /get\(\)\.lastSeq > 0/);
   assert.match(body, /if \(anchor === null\)/);
@@ -119,7 +121,13 @@ test('the fold hands over the advertised latest instead of dropping it', () => {
 test('one rebuild notice per 10 minutes; refresh/background goes to the status line', () => {
   const { resyncNotice, RESYNC_NOTICE_WINDOW_MS, RESYNC_LIVE_GAP_MS } = notice;
   const now = 1_000_000_000;
-  const base = { nowMs: now, visible: true, lastEventAt: now - 500, resumedAt: null, lastToastAt: null };
+  const base = {
+    nowMs: now,
+    visible: true,
+    lastEventAt: now - 500,
+    resumedAt: null,
+    lastToastAt: null,
+  };
   assert.equal(RESYNC_NOTICE_WINDOW_MS, 10 * 60 * 1000);
   assert.equal(RESYNC_LIVE_GAP_MS, 5_000);
   // 用户在看着的实时缺口：弹一条。
@@ -130,10 +138,10 @@ test('one rebuild notice per 10 minutes; refresh/background goes to the status l
     reason: 'duplicate',
   });
   // 10 分钟之后：可以再弹一条。
-  assert.deepEqual(
-    resyncNotice({ ...base, lastToastAt: now - RESYNC_NOTICE_WINDOW_MS - 1 }),
-    { toast: true, reason: 'live-gap' },
-  );
+  assert.deepEqual(resyncNotice({ ...base, lastToastAt: now - RESYNC_NOTICE_WINDOW_MS - 1 }), {
+    toast: true,
+    reason: 'live-gap',
+  });
   // 页面在后台：状态行，不弹。
   assert.deepEqual(resyncNotice({ ...base, visible: false }), {
     toast: false,

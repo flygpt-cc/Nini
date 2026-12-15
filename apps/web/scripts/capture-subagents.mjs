@@ -78,7 +78,10 @@ async function openConsole(cdp, base, { theme, width, height, mobile }) {
   await page.send('Page.reload', {});
   await page.waitFor(`!!document.querySelector('.session-item')`, 25000);
   // The index is an async session-list read; the fold appears after it lands.
-  const folded = await page.waitFor(`!!document.querySelector(${JSON.stringify(toggleOf(FANOUT))})`, 20000);
+  const folded = await page.waitFor(
+    `!!document.querySelector(${JSON.stringify(toggleOf(FANOUT))})`,
+    20000,
+  );
   if (!folded) throw new Error(`折叠条没出现（${theme} ${width}px）`);
   await sleep(400);
   return page;
@@ -185,8 +188,16 @@ const main = async () => {
         inline.running === 1,
       JSON.stringify(inline),
     );
-    runner.check('内联行高 28–32px', inline.height >= 28 && inline.height <= 34, `h=${inline.height}`);
-    runner.check('缩进块左侧 1px 竖线', inline.line === '1px', `border=${inline.line} ${inline.rail}`);
+    runner.check(
+      '内联行高 28–32px',
+      inline.height >= 28 && inline.height <= 34,
+      `h=${inline.height}`,
+    );
+    runner.check(
+      '缩进块左侧 1px 竖线',
+      inline.line === '1px',
+      `border=${inline.line} ${inline.rail}`,
+    );
     await shoot(desk, 'subagents-expanded-1360.png');
 
     // Child transcript: inline row → sheet, breadcrumb, read-only, 返回.
@@ -208,7 +219,11 @@ const main = async () => {
       })()`,
       10000,
     );
-    runner.check('面包屑「父标题 › label」+ 只读标记 + 记录正文', Boolean(crumb), '面包屑/正文缺失');
+    runner.check(
+      '面包屑「父标题 › label」+ 只读标记 + 记录正文',
+      Boolean(crumb),
+      '面包屑/正文缺失',
+    );
 
     await desk.evaluate(clickExpression('[data-testid="subagent-back"]'));
     const listed = await desk.waitFor(
@@ -238,7 +253,10 @@ const main = async () => {
     await shoot(desk, 'subagents-sheet-1360.png');
 
     await desk.evaluate(clickExpression('[data-testid="subagent-close"]'));
-    const closed = await desk.waitFor(`!document.querySelector('[data-testid="subagent-sheet"]')`, 6000);
+    const closed = await desk.waitFor(
+      `!document.querySelector('[data-testid="subagent-sheet"]')`,
+      6000,
+    );
     runner.check('关闭抽屉', Boolean(closed), '抽屉没关掉');
 
     /* ---------------------------------------------------- C. light theme */
@@ -248,7 +266,10 @@ const main = async () => {
     await desk.waitFor(`!!document.querySelector(${JSON.stringify(toggleOf(FANOUT))})`, 20000);
     await sleep(400);
     await desk.evaluate(clickExpression(toggleOf(FANOUT)));
-    const light = await desk.waitFor(`document.querySelectorAll('.subagent-inline-item').length === 3`, 8000);
+    const light = await desk.waitFor(
+      `document.querySelectorAll('.subagent-inline-item').length === 3`,
+      8000,
+    );
     const theme = await desk.evaluate(`({
       theme: document.documentElement.getAttribute('data-theme'),
       rail: getComputedStyle(document.querySelector('.subagent-inline')).borderLeftColor,

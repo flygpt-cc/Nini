@@ -67,14 +67,19 @@ const TRANSPORTS = [undefined, 'direct', 'relay'];
 const EFFECTIVES = [
   undefined,
   null,
-  { capabilities: ['sessions.list', 'projects.list', 'sessions.create', 'projects.select'], source: 'code' },
+  {
+    capabilities: ['sessions.list', 'projects.list', 'sessions.create', 'projects.select'],
+    source: 'code',
+  },
   { capabilities: ['sessions.list', 'projects.list'], source: 'default' },
   { capabilities: ['sessions.list', 'projects.list'], source: 'user' },
   { capabilities: ['sessions.list', 'projects.list', 'sessions.create'], source: 'host' },
 ];
 
 test('T842 — with effective present, web and mobile agree on create/select for every input', () => {
-  for (const effective of EFFECTIVES.filter((value) => value && Array.isArray(value.capabilities))) {
+  for (const effective of EFFECTIVES.filter(
+    (value) => value && Array.isArray(value.capabilities),
+  )) {
     for (const [label, caps] of ASSERT_CASES) {
       for (const transport of TRANSPORTS) {
         const webC = webCreate.canCreateSession(caps, effective, transport);
@@ -105,12 +110,36 @@ test('T842 — effective decides even when capabilities/transport would say othe
   const deny = { capabilities: ['sessions.list', 'projects.list'], source: 'default' };
   for (const transport of ['direct', 'relay']) {
     for (const [label, caps] of ASSERT_CASES) {
-      assert.equal(webCreate.canCreateSession(caps, grant, transport), true, `web grant create ${label}`);
-      assert.equal(mobilePolicy.canCreateSession(caps, transport, grant), true, `mobile grant create ${label}`);
-      assert.equal(webCreate.canCreateSession(caps, deny, transport), false, `web deny create ${label}`);
-      assert.equal(mobilePolicy.canCreateSession(caps, transport, deny), false, `mobile deny create ${label}`);
-      assert.equal(webProjects.canSelectProject(caps, grant, transport), true, `web grant select ${label}`);
-      assert.equal(mobilePolicy.canSelectProject(caps, transport, grant), true, `mobile grant select ${label}`);
+      assert.equal(
+        webCreate.canCreateSession(caps, grant, transport),
+        true,
+        `web grant create ${label}`,
+      );
+      assert.equal(
+        mobilePolicy.canCreateSession(caps, transport, grant),
+        true,
+        `mobile grant create ${label}`,
+      );
+      assert.equal(
+        webCreate.canCreateSession(caps, deny, transport),
+        false,
+        `web deny create ${label}`,
+      );
+      assert.equal(
+        mobilePolicy.canCreateSession(caps, transport, deny),
+        false,
+        `mobile deny create ${label}`,
+      );
+      assert.equal(
+        webProjects.canSelectProject(caps, grant, transport),
+        true,
+        `web grant select ${label}`,
+      );
+      assert.equal(
+        mobilePolicy.canSelectProject(caps, transport, grant),
+        true,
+        `mobile grant select ${label}`,
+      );
     }
   }
 });
@@ -120,11 +149,7 @@ test('T842 — without effective, sessions.create matches today on both clients'
     for (const transport of TRANSPORTS) {
       const webC = webCreate.canCreateSession(caps, undefined, transport);
       const mobileC = mobilePolicy.canCreateSession(caps, transport, undefined);
-      assert.equal(
-        webC,
-        mobileC,
-        `legacy create mismatch: ${label} / ${transport}`,
-      );
+      assert.equal(webC, mobileC, `legacy create mismatch: ${label} / ${transport}`);
     }
   }
   // The legacy table itself, in one place.
@@ -165,7 +190,10 @@ test('T842 — without effective, projects.select matches today (one named legac
   }
   // Explicit bit wins on both.
   for (const transport of TRANSPORTS) {
-    assert.equal(webProjects.canSelectProject([...CAPS_LEGACY, 'projects.select'], undefined, transport), true);
+    assert.equal(
+      webProjects.canSelectProject([...CAPS_LEGACY, 'projects.select'], undefined, transport),
+      true,
+    );
     assert.equal(
       mobilePolicy.canSelectProject([...CAPS_LEGACY, 'projects.select'], transport, undefined),
       true,

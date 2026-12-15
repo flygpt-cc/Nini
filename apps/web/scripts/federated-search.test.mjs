@@ -17,7 +17,15 @@
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -114,7 +122,8 @@ const {
   switchTo,
   composerDraft,
 } = openLayer;
-const { countStoredHosts, hostsStorageKey, HOSTS_STORAGE_KEY, HOSTS_CLIENT_STORAGE_KEY } = storageLayer;
+const { countStoredHosts, hostsStorageKey, HOSTS_STORAGE_KEY, HOSTS_CLIENT_STORAGE_KEY } =
+  storageLayer;
 const { NiniApiError } = sdk;
 
 process.on('exit', () => {
@@ -196,7 +205,10 @@ test('buildFederatedHosts keeps the ids in order', () => {
     { hostId: 'mac-a', config: { mode: 'direct', baseUrl: 'http://127.0.0.1:1', token: 't' } },
     { hostId: 'mac-b', config: { mode: 'direct', baseUrl: 'http://127.0.0.1:2', token: 't' } },
   ]);
-  assert.deepEqual(hosts.map((h) => h.hostId), ['mac-a', 'mac-b']);
+  assert.deepEqual(
+    hosts.map((h) => h.hostId),
+    ['mac-a', 'mac-b'],
+  );
   assert.equal(typeof hosts[0].client.searchRecent, 'function');
 });
 
@@ -206,7 +218,11 @@ test('two real hosts: merged order, shared row once with hostCount 2, per-host s
   const sharedAt = micro(T(9));
   const a = new FakeHost(
     'mac-a',
-    [hit('ses_1', 'msg_shared', sharedAt), hit('ses_a', 'msg_a2', micro(T(7))), hit('ses_a', 'msg_a3', micro(T(5)))],
+    [
+      hit('ses_1', 'msg_shared', sharedAt),
+      hit('ses_a', 'msg_a2', micro(T(7))),
+      hit('ses_a', 'msg_a3', micro(T(5))),
+    ],
     { degraded: true, degradedReason: 'short_query' },
   );
   const b = new FakeHost(
@@ -234,12 +250,19 @@ test('two real hosts: merged order, shared row once with hostCount 2, per-host s
   assert.equal(view.partial, false);
 
   // Page 2: mac-b times out → status timeout, skipped window points at mac-b.
-  const page2 = await runFederatedPage(specs, 'deploy', { limit: 2, budgetMs: 5000, cursor: page1.cursor });
+  const page2 = await runFederatedPage(specs, 'deploy', {
+    limit: 2,
+    budgetMs: 5000,
+    cursor: page1.cursor,
+  });
   view = accumulateFederatedPage(view, page2, order);
 
   assert.equal(view.partial, true, 'a host that did not answer makes the answer partial');
   assert.equal(view.statuses['mac-b'].status, 'timeout', 'latest status per host');
-  assert.deepEqual(view.items.map((item) => item.messageId), ['msg_shared', 'msg_a2', 'msg_a3']);
+  assert.deepEqual(
+    view.items.map((item) => item.messageId),
+    ['msg_shared', 'msg_a2', 'msg_a3'],
+  );
   assert.equal(view.skipped.length >= 1, true, 'the gap is disclosed, not hidden');
   const skip = view.skipped.find((window) => window.host === 'mac-b');
   assert.ok(skip, 'skipped window names mac-b');
@@ -287,7 +310,10 @@ test('a terminal host that never answered: null/null is whole-range, null/cut is
   assert.match(skipWindowText(whole), /not "no results"/);
 
   // B) another host consumed a row → the gap has a real end: {null, cut}
-  const specsB = [specOf(new FakeHost('mac-a', [hit('ses_1', 'msg_1', micro(T(9)))])), { hostId: 'mac-c', client: oldDaemon }];
+  const specsB = [
+    specOf(new FakeHost('mac-a', [hit('ses_1', 'msg_1', micro(T(9)))])),
+    { hostId: 'mac-c', client: oldDaemon },
+  ];
   const orderB = specsB.map((spec) => spec.hostId);
   const pageB = await runFederatedPage(specsB, 'deploy', { limit: 5, budgetMs: 5000 });
   const viewB = accumulateFederatedPage(emptyFederatedView('deploy', orderB), pageB, orderB);
@@ -298,7 +324,11 @@ test('a terminal host that never answered: null/null is whole-range, null/cut is
 
   setLang('zh');
   const zhRanged = skipWindowText(ranged);
-  assert.match(zhRanged, /在 最新 到 2026-12-01T00:00:09\.000000\+00:00 之间/, 'one unknown end still reads as a range');
+  assert.match(
+    zhRanged,
+    /在 最新 到 2026-12-01T00:00:09\.000000\+00:00 之间/,
+    'one unknown end still reads as a range',
+  );
   assert.doesNotMatch(zhRanged, /整段结果都缺失/, 'only both-null claims the whole range');
   setLang('en');
   assert.match(skipWindowText(ranged), /between the newest and 2026-12-01T00:00:09/);
@@ -361,7 +391,11 @@ test('accumulate folds a repeated identity and unions hostIds', () => {
   // duplicates notice only when there is something to say, and it is words, not a bare number.
   const notice = duplicateNotice(view);
   assert.ok(notice && /2|重复|repeat/.test(notice));
-  assert.equal(duplicateNotice(emptyFederatedView('q', order)), null, 'nothing suppressed → no line');
+  assert.equal(
+    duplicateNotice(emptyFederatedView('q', order)),
+    null,
+    'nothing suppressed → no line',
+  );
 });
 
 /* ------------------------------------------------ 4. zh / en copy are paired */
@@ -374,7 +408,10 @@ test('status and skipped copy exist in both languages', () => {
   setLang('en');
   assert.equal(hostStatusText({ hostId: 'h', status: 'timeout' }), 'Timed out');
   assert.match(skipWindowText({ host: 'h', fromT: 'A', toT: 'B' }), /not "no results"/);
-  assert.match(hostStatusText({ hostId: 'h', status: 'ok', degraded: true, degradedReason: 'short_query' }), /short query/);
+  assert.match(
+    hostStatusText({ hostId: 'h', status: 'ok', degraded: true, degradedReason: 'short_query' }),
+    /short query/,
+  );
   setLang('zh');
 });
 
@@ -394,10 +431,26 @@ test('both ends null says the whole range is missing, not 「最新 到 最新�
   assert.match(allZh, /不是「没有结果」/, 'missing ≠ empty stays spelled out');
 
   // One end known: the existing semantics are untouched.
-  const toNewest = skipWindowText({ host: 'mac-a', fromT: null, toT: '2026-12-01T00:00:00.000000+00:00' });
-  assert.match(toNewest, /在 最新 到 2026-12-01T00:00:00\.000000\+00:00 之间/, 'from unknown → 「最新 → anchor」');
-  const fromNewest = skipWindowText({ host: 'mac-a', fromT: '2026-12-01T00:00:09.000000+00:00', toT: null });
-  assert.match(fromNewest, /在 2026-12-01T00:00:09\.000000\+00:00 到 最新 之间/, 'to unknown → 「anchor → 最新」');
+  const toNewest = skipWindowText({
+    host: 'mac-a',
+    fromT: null,
+    toT: '2026-12-01T00:00:00.000000+00:00',
+  });
+  assert.match(
+    toNewest,
+    /在 最新 到 2026-12-01T00:00:00\.000000\+00:00 之间/,
+    'from unknown → 「最新 → anchor」',
+  );
+  const fromNewest = skipWindowText({
+    host: 'mac-a',
+    fromT: '2026-12-01T00:00:09.000000+00:00',
+    toT: null,
+  });
+  assert.match(
+    fromNewest,
+    /在 2026-12-01T00:00:09\.000000\+00:00 到 最新 之间/,
+    'to unknown → 「anchor → 最新」',
+  );
 
   setLang('en');
   const allEn = skipWindowText({ host: 'mac-a', fromT: null, toT: null });
@@ -461,7 +514,11 @@ test('T686 ①: the boot-safe host count reads the envelope, never the secrets',
   assert.equal(countStoredHosts(null), 0);
   assert.equal(countStoredHosts(''), 0);
   assert.equal(countStoredHosts('not json'), 0);
-  assert.equal(countStoredHosts(JSON.stringify({ v: 2, hosts: [entry('a'), entry('b')] })), 0, 'unknown version → 0');
+  assert.equal(
+    countStoredHosts(JSON.stringify({ v: 2, hosts: [entry('a'), entry('b')] })),
+    0,
+    'unknown version → 0',
+  );
   assert.equal(countStoredHosts(JSON.stringify([entry('a')])), 0, 'array → 0');
   assert.equal(countStoredHosts(envelope([])), 0);
   assert.equal(countStoredHosts(envelope([entry('a')])), 1);
@@ -474,17 +531,26 @@ test('T686 ①: the boot-safe host count reads the envelope, never the secrets',
     'a config without a direct/relay mode is not a host',
   );
   // 数量与条目内容无关：不带秘密也算（入口先出现，/search 页再按缺秘密丢弃并提示）。
-  assert.equal(
-    countStoredHosts(envelope([{ ...entry('a'), persist: 'session' }, entry('b')])),
-    2,
-  );
+  assert.equal(countStoredHosts(envelope([{ ...entry('a'), persist: 'session' }, entry('b')])), 2);
 });
 
 test('T686 ②: a row picks its own host — current connection first, then display order', () => {
   // 当前连接在这一行里 ⇒ 就地（R3-3）。
-  assert.equal(hitHostId({ hostIds: ['mac-a', 'mac-b'] }, { currentHostId: 'mac-a', hostOrder: ['mac-a', 'mac-b'] }), 'mac-a');
+  assert.equal(
+    hitHostId(
+      { hostIds: ['mac-a', 'mac-b'] },
+      { currentHostId: 'mac-a', hostOrder: ['mac-a', 'mac-b'] },
+    ),
+    'mac-a',
+  );
   // 只有别的机器 ⇒ 按展示顺序取这一行里最靠前的那台。
-  assert.equal(hitHostId({ hostIds: ['mac-b', 'mac-c'] }, { currentHostId: 'mac-a', hostOrder: ['mac-a', 'mac-c', 'mac-b'] }), 'mac-c');
+  assert.equal(
+    hitHostId(
+      { hostIds: ['mac-b', 'mac-c'] },
+      { currentHostId: 'mac-a', hostOrder: ['mac-a', 'mac-c', 'mac-b'] },
+    ),
+    'mac-c',
+  );
   // 没有 hostOrder 时按 hostIds 自己的顺序（仍然只来自这一行）。
   assert.equal(hitHostId({ hostIds: ['mac-b', 'mac-c'] }, { currentHostId: 'mac-a' }), 'mac-b');
   // 当前连接不可表达（老 daemon）：不能假装命中当前连接。
@@ -493,7 +559,11 @@ test('T686 ②: a row picks its own host — current connection first, then disp
   assert.equal(hitHostId({}), null);
   assert.equal(hitHostId({ hostIds: [] }), null);
   assert.equal(hitHostId({ hostIds: ['', null, 3] }), null, 'non-string ids are dropped');
-  assert.deepEqual(hitHostIds({ hostIds: ['a', 'a', 'b'] }), ['a', 'b'], 'ids are de-duped, order kept');
+  assert.deepEqual(
+    hitHostIds({ hostIds: ['a', 'a', 'b'] }),
+    ['a', 'b'],
+    'ids are de-duped, order kept',
+  );
 });
 
 /** 一条假连接：记录每次换到了哪台、当下打开的是哪条会话。 */
@@ -548,7 +618,11 @@ class FakeConnection {
   }
 }
 
-const direct = (port) => ({ mode: 'direct', baseUrl: `http://127.0.0.1:${port}`, token: `t${port}` });
+const direct = (port) => ({
+  mode: 'direct',
+  baseUrl: `http://127.0.0.1:${port}`,
+  token: `t${port}`,
+});
 
 test('T731 ①: switching is a real connect to that row’s host, then that session is open', async () => {
   const conn = new FakeConnection('mac-current', 'ses_on_current');
@@ -613,7 +687,11 @@ test('T731 ②: a running turn / an unsent draft asks first — no answer means 
   assert.equal(confirmed.kind, 'switched');
 
   // 回合优先于草稿：两者都有时讲回合（断事件流比丢一行字更危险）。
-  const both = await switchTo({ ...base, pending: { running: true, draft: 'x' }, confirm: () => false });
+  const both = await switchTo({
+    ...base,
+    pending: { running: true, draft: 'x' },
+    confirm: () => false,
+  });
   assert.equal(both.risk, 'running');
 });
 
@@ -746,23 +824,36 @@ test('T731: 本地层先拆、再连新主机（顺序不可换）', async () =>
 test('T731: the draft probe reads the composer, and an absent composer means no draft', () => {
   // `/search` 上 composer 未挂载 ⇒ 空串（「没有草稿」的实话）。
   assert.equal(composerDraft(null), '');
+  assert.equal(composerDraft({ querySelector: () => null }), '');
   assert.equal(
-    composerDraft({ querySelector: () => null }),
-    '',
-  );
-  assert.equal(
-    composerDraft({ querySelector: (selector) => (selector === '.composer textarea' ? { value: ' 半个句子' } : null) }),
+    composerDraft({
+      querySelector: (selector) =>
+        selector === '.composer textarea' ? { value: ' 半个句子' } : null,
+    }),
     ' 半个句子',
   );
-  assert.equal(composerDraft({ querySelector: () => ({ value: 42 }) }), '', 'non-string value is no draft');
+  assert.equal(
+    composerDraft({ querySelector: () => ({ value: 42 }) }),
+    '',
+    'non-string value is no draft',
+  );
 });
 
 test('T731: same session id, two hosts — each row points at its own machine (no cross-talk)', () => {
   const hostOrder = ['mac-current', 'mac-a', 'mac-b'];
-  assert.equal(hitHostId({ hostIds: ['mac-a'] }, { currentHostId: 'mac-current', hostOrder }), 'mac-a');
-  assert.equal(hitHostId({ hostIds: ['mac-b'] }, { currentHostId: 'mac-current', hostOrder }), 'mac-b');
+  assert.equal(
+    hitHostId({ hostIds: ['mac-a'] }, { currentHostId: 'mac-current', hostOrder }),
+    'mac-a',
+  );
+  assert.equal(
+    hitHostId({ hostIds: ['mac-b'] }, { currentHostId: 'mac-current', hostOrder }),
+    'mac-b',
+  );
   // 一行同时命中两台且当前连接不在里面：按展示顺序取第一台，绝不取「最后一台」。
-  assert.equal(hitHostId({ hostIds: ['mac-b', 'mac-a'] }, { currentHostId: 'mac-current', hostOrder }), 'mac-a');
+  assert.equal(
+    hitHostId({ hostIds: ['mac-b', 'mac-a'] }, { currentHostId: 'mac-current', hostOrder }),
+    'mac-a',
+  );
 });
 
 test('T731 copy: switch confirmation and the switching boot label exist in both languages', () => {
@@ -775,7 +866,10 @@ test('T731 copy: switch confirmation and the switching boot label exist in both 
     i18n.t('search.federated.switch.failed', { host: 'stub-b', reason: 'boom' }),
     /stub-b.*boom.*回到原来的连接/,
   );
-  assert.match(i18n.t('search.federated.switch.failedDetached', { host: 'stub-b', reason: 'boom' }), /重新连接/);
+  assert.match(
+    i18n.t('search.federated.switch.failedDetached', { host: 'stub-b', reason: 'boom' }),
+    /重新连接/,
+  );
   assert.match(i18n.t('app.switching', { host: 'stub-b' }), /正在切换到 stub-b/);
 
   setLang('en');
@@ -786,4 +880,3 @@ test('T731 copy: switch confirmation and the switching boot label exist in both 
   assert.match(i18n.t('app.switching', { host: 'stub-b' }), /Switching to stub-b/);
   setLang('zh');
 });
-

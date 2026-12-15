@@ -286,7 +286,9 @@ const main = async () => {
     const backSettings = await settingsSnapshot();
     await must('点「中文」后侧栏回「会话」', textIs('.session-head-title', '会话'), 4000);
     const backZh = {
-      ...(await page.evaluate(`({ htmlLang: document.documentElement.lang, stored: localStorage.getItem('nini.web.lang') })`)),
+      ...(await page.evaluate(
+        `({ htmlLang: document.documentElement.lang, stored: localStorage.getItem('nini.web.lang') })`,
+      )),
       ...backSettings,
     };
     runner.check(
@@ -398,7 +400,6 @@ const main = async () => {
     await must('390 宽点中文切回', textIs('.session-head-title', '会话'), 4000);
     await sleep(250);
     await shoot(page, 'lang-web-zh-390.png');
-
 
     // ── 收尾：全程没有 i18n 缺键告警 ─────────────────────────────────────
     const warnings = await page.evaluate(`window.__i18nWarnings ?? []`);

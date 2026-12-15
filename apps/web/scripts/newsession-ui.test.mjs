@@ -68,9 +68,8 @@ const {
   selectedEngineChoice,
   sessionEngine,
 } = await pure.load('lib/engine.js');
-const { canCreateSession, hasPolicySnapshot, effectiveSourceNote } = await pure.load(
-  'lib/sessionCreate.js',
-);
+const { canCreateSession, hasPolicySnapshot, effectiveSourceNote } =
+  await pure.load('lib/sessionCreate.js');
 const { canSelectProject, sessionProjectLabel } = await pure.load('lib/projects.js');
 const { parseAgents } = await pure.load('lib/agents.js');
 const { setLang } = await pure.load('lib/i18n.js');
@@ -168,7 +167,11 @@ const agentRow = (id, overrides = {}) => ({
 });
 
 const CATALOGUE = {
-  items: [agentRow('nini'), agentRow('opencode', { name: 'OpenCode', model: 'anthropic/claude' }), agentRow('workbuddy', { name: 'WorkBuddy' })],
+  items: [
+    agentRow('nini'),
+    agentRow('opencode', { name: 'OpenCode', model: 'anthropic/claude' }),
+    agentRow('workbuddy', { name: 'WorkBuddy' }),
+  ],
   default: 'nini',
 };
 
@@ -289,14 +292,26 @@ test('2. 老 daemon 的 sessionEngine 推断与契约 §43.4.1 一致', () => {
 
 test('2b. 模型控件的三态由 engine 决定', () => {
   const caps = ['sessions.model'];
-  assert.equal(modelControlMode({ engine: 'nini', hasSession: false, capabilities: caps }), 'picker');
-  assert.equal(modelControlMode({ engine: 'nini', hasSession: true, capabilities: caps }), 'picker');
-  assert.equal(modelControlMode({ engine: 'nini', hasSession: true, capabilities: [] }), 'readonly');
+  assert.equal(
+    modelControlMode({ engine: 'nini', hasSession: false, capabilities: caps }),
+    'picker',
+  );
+  assert.equal(
+    modelControlMode({ engine: 'nini', hasSession: true, capabilities: caps }),
+    'picker',
+  );
+  assert.equal(
+    modelControlMode({ engine: 'nini', hasSession: true, capabilities: [] }),
+    'readonly',
+  );
   assert.equal(
     modelControlMode({ engine: 'opencode', hasSession: true, capabilities: caps }),
     'readonly',
   );
-  assert.equal(modelControlMode({ engine: 'echo', hasSession: true, capabilities: caps }), 'hidden');
+  assert.equal(
+    modelControlMode({ engine: 'echo', hasSession: true, capabilities: caps }),
+    'hidden',
+  );
   assert.equal(modelControlMode({ engine: null, hasSession: true, capabilities: caps }), 'hidden');
   assert.equal(agentManagedModelLabel('openai/gpt-4'), 'gpt-4 · 模型由该 agent 自己管理');
   assert.equal(agentManagedModelLabel(null), '模型由该 agent 自己管理');
@@ -430,7 +445,12 @@ test('6b. deny 时 newSession() 在 store 层也不发 POST', async () => {
         throw new Error('must not be called');
       },
     },
-    server: { server_id: 'srv', version: '0', protocol: 1, capabilities: ['info.read', 'sessions.list'] },
+    server: {
+      server_id: 'srv',
+      version: '0',
+      protocol: 1,
+      capabilities: ['info.read', 'sessions.list'],
+    },
     status: 'connected',
   });
   await useStore.getState().newSession('不该发出去');
@@ -464,13 +484,18 @@ test('7. 侧栏入口与项目行标记都接到唯一判定上', () => {
   assert.match(picker, /engineChoices\(catalogue, info\)/);
 });
 
-
 /* -------------------------------------------------------------------------- */
 /* 8. T842 — /api/info.effective 优先，旧 daemon 回落链不变                     */
 /* -------------------------------------------------------------------------- */
 
 const EFF_GRANT = {
-  capabilities: ['sessions.list', 'info.read', 'projects.list', 'projects.select', 'sessions.create'],
+  capabilities: [
+    'sessions.list',
+    'info.read',
+    'projects.list',
+    'projects.select',
+    'sessions.create',
+  ],
   source: 'code',
 };
 const EFF_DENY = {
@@ -485,14 +510,25 @@ test('8. effective 优先：有 create/select → 放行（即使 capabilities �
   assert.equal(canCreateSession(['files'], EFF_GRANT, 'relay'), true);
   assert.equal(canCreateSession(['files'], EFF_GRANT, 'direct'), true);
   assert.equal(canSelectProject(['projects.list'], EFF_GRANT, 'relay'), true);
-  assert.equal(sessionProjectLabel({ ...sessionRow(), cwd: '/w/ProjectAlpha' }, ['projects.list'], EFF_GRANT, 'relay'), 'ProjectAlpha');
+  assert.equal(
+    sessionProjectLabel(
+      { ...sessionRow(), cwd: '/w/ProjectAlpha' },
+      ['projects.list'],
+      EFF_GRANT,
+      'relay',
+    ),
+    'ProjectAlpha',
+  );
 });
 
 test('9. effective 优先：无该位 → deny（即使老逻辑会放行）', () => {
   assert.equal(canCreateSession(['files', 'pty', 'projects.list'], EFF_DENY), false);
   assert.equal(canCreateSession(['info.read', 'sessions.list'], EFF_DENY, 'relay'), false);
   assert.equal(canSelectProject(CAPS_FULL, EFF_DENY, 'direct'), false);
-  assert.equal(sessionProjectLabel({ ...sessionRow(), cwd: '/w/ProjectAlpha' }, CAPS_FULL, EFF_DENY, 'direct'), '');
+  assert.equal(
+    sessionProjectLabel({ ...sessionRow(), cwd: '/w/ProjectAlpha' }, CAPS_FULL, EFF_DENY, 'direct'),
+    '',
+  );
 });
 
 test('10. 无 effective 的旧 daemon：现有行为保持不变', () => {
@@ -508,7 +544,10 @@ test('10. 无 effective 的旧 daemon：现有行为保持不变', () => {
   assert.equal(canCreateSession(['files'], null), true, 'null effective = absent');
   assert.equal(canSelectProject(['projects.list']), false);
   assert.equal(canSelectProject(CAPS_FULL), true);
-  assert.equal(sessionProjectLabel({ ...sessionRow(), cwd: '/w/ProjectAlpha' }, CAPS_FULL), 'ProjectAlpha');
+  assert.equal(
+    sessionProjectLabel({ ...sessionRow(), cwd: '/w/ProjectAlpha' }, CAPS_FULL),
+    'ProjectAlpha',
+  );
   // The one convergence: a pre-T834 relay guest (`guest.policy`, no `effective`)
   // now gets §43.3 defaults — the same answer the phone has always given.
   const guestCaps = ['guest.policy', 'sessions.list', 'projects.list'];
@@ -563,7 +602,11 @@ test('11. effective 驱动真实组件：入口出现/消失、项目标记跟�
     effective: { capabilities: ['sessions.list'], source: 'default' },
     connectionMode: 'relay',
   });
-  assert.doesNotMatch(render(createElement(AgentLaunch)), /agent-launch/, 'effective 无 create → 入口不渲染');
+  assert.doesNotMatch(
+    render(createElement(AgentLaunch)),
+    /agent-launch/,
+    'effective 无 create → 入口不渲染',
+  );
   assert.doesNotMatch(render(createElement(SessionFilters)), /project-filter-trigger/);
   const detail = render(createElement(ContextBar));
   assert.doesNotMatch(detail, /context-project/);

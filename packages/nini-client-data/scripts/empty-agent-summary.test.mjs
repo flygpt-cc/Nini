@@ -52,7 +52,6 @@ const {
   HOST0,
   MemoryStorage,
   createLocalWebLayer,
-  planBodyEviction,
   planSummaryEviction,
   resolveSyncPolicy,
   summaryClockMs,
@@ -273,7 +272,7 @@ test('时间口径：last_seen_at 优先；缺失回退 updated_at；两者皆�
 /* -------------------------------------- 3. order with T728: bodies are T728's */
 
 test('顺序不变量：有正文但 7 个月没动的 replicas 行不被第二份清单删（T728 的豁免优先）', async () => {
-  const { layer, view } = await seededLayer({
+  const { layer } = await seededLayer({
     rows: [
       row('ses_copy', {
         local_state: 'replicas',

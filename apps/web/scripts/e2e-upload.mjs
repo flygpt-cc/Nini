@@ -111,6 +111,9 @@ const PNG_B64 = PNG.toString('base64');
 const PNG_WIDTH = 320;
 const PNG_HEIGHT = 240;
 
+/** Snapshot's oldest seq: leaves room for several distinct older-page URLs. */
+const SNAPSHOT_OLDEST_SEQ = 8;
+
 const SESSION = {
   id: SESSION_ID,
   title: 'Upload demo session',
@@ -174,6 +177,45 @@ const OLDER_MESSAGE = {
   ],
 };
 
+/**
+ * Every older page carries its own image. A transient scroll-to-0 while the
+ * transcript re-renders after send can fire the product's near-top auto-page
+ * before step E, so the lazy-page step cannot assume the first `messages` read
+ * is its own: the fake service serves the chain one page at a time, each with
+ * a fresh image, and keeps `has_more: true`. Whichever scroll (auto-page or
+ * step E) fetches the next page, the image count grows; page 1 (`up_old`) is
+ * always fetched first and its upload is recorded for the byte-route assertion.
+ */
+function olderPageMessage(n) {
+  if (n === 1) return OLDER_MESSAGE;
+  const seconds = String(30 - n).padStart(2, '0');
+  const id = `msg_old_${n}`;
+  return {
+    id,
+    session: SESSION_ID,
+    role: 'user',
+    created_at: `2026-12-03T00:00:${seconds}.000Z`,
+    status: 'completed',
+    parts: [
+      {
+        id: `prt_old_img_${n}`,
+        message_id: id,
+        type: 'file',
+        state: {
+          type: 'image',
+          id: `up_old_${n}`,
+          name: `older-${n}.png`,
+          mime: 'image/png',
+          size: PNG.length,
+          sha256: `oldhash${n}`,
+          width: PNG_WIDTH,
+          height: PNG_HEIGHT,
+        },
+      },
+    ],
+  };
+}
+
 class FakeUploadService {
   constructor() {
     this.seq = 10;
@@ -184,6 +226,15 @@ class FakeUploadService {
       ['up_seed', { buffer: PNG, mime: 'image/png', name: 'seed.png' }],
       ['up_old', { buffer: PNG, mime: 'image/png', name: 'older.png' }],
     ]);
+    // Every older-page image must have bytes, or ImageAttachment falls back to
+    // the filename chip and `[data-message-image]` never counts it.
+    for (let n = 2; n <= SNAPSHOT_OLDEST_SEQ; n += 1) {
+      this.uploads.set(`up_old_${n}`, {
+        buffer: PNG,
+        mime: 'image/png',
+        name: `older-${n}.png`,
+      });
+    }
     this.uploadCount = 0;
     this.uploadRequests = [];
     this.uploadGets = [];
@@ -289,13 +340,27 @@ class FakeUploadService {
         parts: [],
         last_seq: this.seq,
         has_more: true,
-        oldest_seq: 2,
+        oldest_seq: SNAPSHOT_OLDEST_SEQ,
       });
       return true;
     }
     if (req.method === 'GET' && pathname === `/api/sessions/${SESSION_ID}/messages`) {
-      // Only the page before the newest snapshot page exists.
-      this.json(res, 200, { items: [OLDER_MESSAGE], has_more: false, oldest_seq: 1 });
+      // A chain of distinct pages, keyed by `before` (the SDK request cache
+      // keys GETs by URL, so every page must have its own cursor). A transient
+      // auto-page (T1284 re-render timing) may consume the first page(s)
+      // before step E; the chain keeps `has_more: true` and still hands step E
+      // a fresh image page.
+      const before = Number(url.searchParams.get('before') ?? SNAPSHOT_OLDEST_SEQ);
+      if (!(before > 1)) {
+        this.json(res, 200, { items: [], has_more: false, oldest_seq: 1 });
+        return true;
+      }
+      const page = SNAPSHOT_OLDEST_SEQ - before + 1;
+      this.json(res, 200, {
+        items: [olderPageMessage(page)],
+        has_more: true,
+        oldest_seq: before - 1,
+      });
       return true;
     }
     if (req.method === 'POST' && pathname === `/api/sessions/${SESSION_ID}/prompt`) {
@@ -342,7 +407,12 @@ class FakeUploadService {
     });
     this.emit('part.updated', {
       message_id: userId,
-      part: { id: `prt_user_text_${index}`, message_id: userId, type: 'text', text: body.text || '' },
+      part: {
+        id: `prt_user_text_${index}`,
+        message_id: userId,
+        type: 'text',
+        text: body.text || '',
+      },
     });
     (Array.isArray(body.attachments) ? body.attachments : []).forEach((attachment, at) => {
       this.emit('part.updated', {
@@ -396,12 +466,20 @@ class FakeUploadService {
         }
         if (message.type === 'ping') this.send(socket, { type: 'pong', seq: this.seq });
       });
-      this.send(socket, this.envelope('server.hello', null, {
-        server_id: 'srv_upload_e2e',
-        version: '0.1.0-upload',
-        protocol: 1,
-        workspace: '/tmp/nini-upload',
-      }, 0));
+      this.send(
+        socket,
+        this.envelope(
+          'server.hello',
+          null,
+          {
+            server_id: 'srv_upload_e2e',
+            version: '0.1.0-upload',
+            protocol: 1,
+            workspace: '/tmp/nini-upload',
+          },
+          0,
+        ),
+      );
       for (const event of this.events) if (event.seq > since) this.send(socket, event);
     });
   }
@@ -427,7 +505,7 @@ class FakeUploadService {
   }
 
   json(res, status, payload) {
-    res.writeHead(status, { 'content-type': 'application/json' });
+    res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
     res.end(JSON.stringify(payload));
   }
 
@@ -516,21 +594,25 @@ async function main() {
 
   const service = new FakeUploadService();
   const port = await freePort();
-  const server = await startStaticServer({
-    port,
-    distDir: DIST,
-    handleRequest: (req, res, url) => service.handle(req, res, url),
-  });
-  service.attachWebSocket(server);
-  const base = `http://127.0.0.1:${port}`;
-
-  const chrome = await startChrome();
-  const cdp = await connectCdp(chrome.wsUrl);
-  const page = await openPage(cdp, `${base}/connect`);
-  const must = makeMust(runner, page.waitFor);
-  const { evaluate } = page;
-
+  let server;
+  let chrome;
+  let cdp;
+  let page;
   try {
+    server = await startStaticServer({
+      port,
+      distDir: DIST,
+      handleRequest: (req, res, url) => service.handle(req, res, url),
+    });
+    service.attachWebSocket(server);
+    const base = `http://127.0.0.1:${port}`;
+
+    chrome = await startChrome();
+    cdp = await connectCdp(chrome.wsUrl);
+    page = await openPage(cdp, `${base}/connect`);
+    const must = makeMust(runner, page.waitFor);
+    const { evaluate } = page;
+
     await must('连接页渲染', `!!document.querySelector('.mode-switch')`);
     await evaluate(setterExpression('input[name="baseUrl"]', ''));
     await evaluate(setterExpression('input[name="token"]', TOKEN));
@@ -580,10 +662,13 @@ async function main() {
     await must('Esc 关闭灯箱', `!document.querySelector('[data-lightbox]')`);
 
     // B. attach button → pick 2 images → 2 chips.
-    await must('附件按钮存在且可用', `(() => {
+    await must(
+      '附件按钮存在且可用',
+      `(() => {
       const b = document.querySelector('[data-composer-attach]');
       return !!b && !b.disabled && !!b.getAttribute('aria-label');
-    })()`);
+    })()`,
+    );
     await evaluate(
       pickFilesExpression([
         { name: 'shot-a.png', type: 'image/png', pngBase64: PNG_B64 },
@@ -602,7 +687,10 @@ async function main() {
     await capture(page, 'upload-composer.png');
 
     // C. send → prompt body carries ids, never base64; chips are cleared.
-    await must('发送按钮可用（有附件）', `!document.querySelector('.composer-actions .btn.primary')?.disabled`);
+    await must(
+      '发送按钮可用（有附件）',
+      `!document.querySelector('.composer-actions .btn.primary')?.disabled`,
+    );
     await evaluate(clickExpression('.composer-actions .btn.primary'));
     await must('发送后 chip 清空', `${CHIP_COUNT} === 0`, 10000);
     // Wait for the recorded prompt through the service object (polled below).
@@ -649,10 +737,7 @@ async function main() {
     // The <img> is in the DOM before its network read finishes; wait for the
     // route hit instead of racing the request.
     const lazyDeadline = Date.now() + 10000;
-    while (
-      !service.uploadGets.some((item) => item.id === 'up_old') &&
-      Date.now() < lazyDeadline
-    ) {
+    while (!service.uploadGets.some((item) => item.id === 'up_old') && Date.now() < lazyDeadline) {
       await sleep(100);
     }
     runner.check(
@@ -664,7 +749,11 @@ async function main() {
     // F. limits: 5 images → 4 kept + one readable error.
     await evaluate(
       pickFilesExpression(
-        [1, 2, 3, 4, 5].map((n) => ({ name: `five-${n}.png`, type: 'image/png', pngBase64: PNG_B64 })),
+        [1, 2, 3, 4, 5].map((n) => ({
+          name: `five-${n}.png`,
+          type: 'image/png',
+          pngBase64: PNG_B64,
+        })),
       ),
     );
     await must('5 张只保留 4 个 chip', `${CHIP_COUNT} === 4`, 15000);
@@ -684,9 +773,7 @@ async function main() {
     runner.check('11 MiB 没有产生 chip', (await evaluate(CHIP_COUNT)) === 0);
 
     // SVG → rejected.
-    await evaluate(
-      pickFilesExpression([{ name: 'icon.svg', type: 'image/svg+xml', size: 128 }]),
-    );
+    await evaluate(pickFilesExpression([{ name: 'icon.svg', type: 'image/svg+xml', size: 128 }]));
     await must('SVG 被拒并提示支持的类型', `${TOAST_TEXT}.includes('PNG')`, 10000);
     runner.check('SVG 没有产生 chip', (await evaluate(CHIP_COUNT)) === 0);
 
@@ -763,13 +850,16 @@ async function main() {
     if (failed > 0) process.exitCode = 1;
   } catch (error) {
     runner.check('scenario', false, error instanceof Error ? error.message : String(error));
-    await captureFailure(cdp, page.sessionId);
+    if (cdp && page) await captureFailure(cdp, page.sessionId);
     runner.summary('e2e-upload');
     process.exitCode = 1;
   } finally {
-    cdp.close();
-    chrome.proc.kill('SIGTERM');
-    await new Promise((resolve) => server.close(resolve));
+    // T1102：try/finally 前移到 listen() 之前 —— 起 Chrome / 连 CDP 失败也要
+    // 收掉监听中的 server 与 Chrome 子进程，否则 main().catch() 只设了
+    // exitCode，事件循环被 server 永远占着（本机实测挂满 per-script 180s）。
+    if (cdp) cdp.close();
+    if (chrome) chrome.proc.kill('SIGTERM');
+    if (server) await new Promise((resolve) => server.close(resolve));
   }
 }
 

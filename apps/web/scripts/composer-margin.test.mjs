@@ -136,10 +136,7 @@ test('desktop: 16px inline gutter, 940px cap, bottom max(16px, safe-area + 8px)'
   // auto inline margins ⇒ centred; the gutter is the hard 16px floor.
   assert.match(norm(body), /margin: 0 auto max\(16px, env\(safe-area-inset-bottom, 0px\) \+ 8px\)/);
   // Card padding is part of the frozen box — now tokenised (14 / 14 / 10).
-  assert.match(
-    norm(body),
-    /padding: var\(--dock-pad\) var\(--dock-pad\) var\(--dock-pad-bottom\)/,
-  );
+  assert.match(norm(body), /padding: var\(--dock-pad\) var\(--dock-pad\) var\(--dock-pad-bottom\)/);
 });
 
 test('narrow (<768px): 12px inline gutter and 12px bottom floor', () => {

@@ -27,7 +27,10 @@ import test from 'node:test';
 
 import { compileForNode, webDir } from './lib/compile-ts.mjs';
 
-const build = await compileForNode([path.join(webDir, 'src/lib/agentClasses.ts')], 'nini-web-agent-classes-');
+const build = await compileForNode(
+  [path.join(webDir, 'src/lib/agentClasses.ts')],
+  'nini-web-agent-classes-',
+);
 test.after(() => build.cleanup());
 const { toAgentClasses } = await build.load('lib/agentClasses.js');
 

@@ -95,7 +95,10 @@ async function selectSession(page) {
 async function openWindow(page) {
   await page.evaluate(setterExpression('.composer textarea', '/consolelog'));
   await page.evaluate(clickExpression('.composer-actions .btn.primary'));
-  const open = await page.waitFor(`!!document.querySelector('[data-testid="console-log-window"]')`, 15000);
+  const open = await page.waitFor(
+    `!!document.querySelector('[data-testid="console-log-window"]')`,
+    15000,
+  );
   runner.check('/consolelog opens the window without sending', Boolean(open));
   if (!open) throw new Error('window did not open');
   // History seeded from sqlite (the real daemon kept the earlier calls).
@@ -143,7 +146,11 @@ async function main() {
     const badges = await page.evaluate(
       `[...document.querySelectorAll('[data-testid="console-log-rate"]')].map((el) => el.textContent)`,
     );
-    runner.check('hit-rate badges rendered', Array.isArray(badges) && badges.length > 0, String(badges));
+    runner.check(
+      'hit-rate badges rendered',
+      Array.isArray(badges) && badges.length > 0,
+      String(badges),
+    );
     await sleep(400);
     await shot(cdp, page.sessionId, 'console-log-final.png');
 
@@ -171,7 +178,11 @@ async function main() {
       const rect = win.getBoundingClientRect();
       return Math.round(rect.x - ${before.x}) + ',' + Math.round(rect.y - ${before.y});
     })()`);
-    runner.check('header drag moves the window', typeof moved === 'string' && moved !== '0,0', moved);
+    runner.check(
+      'header drag moves the window',
+      typeof moved === 'string' && moved !== '0,0',
+      moved,
+    );
     await sleep(300);
     await shot(cdp, page.sessionId, 'console-log-dragged.png');
   } finally {

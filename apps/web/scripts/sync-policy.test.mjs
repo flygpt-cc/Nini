@@ -151,7 +151,8 @@ function snapshotBody(id, { hasMore = false } = {}) {
 function countingTransport({ pages = null, snapshotHasMore = false } = {}) {
   const calls = [];
   const pageFor = (before) => {
-    if (!pages) return { rows: [sessionRow(A), sessionRow(B, '2026-12-10T00:00:00.000Z')], next: null };
+    if (!pages)
+      return { rows: [sessionRow(A), sessionRow(B, '2026-12-10T00:00:00.000Z')], next: null };
     const index = before ? Number(String(before).replace('cursor-', '')) : 0;
     const rows = pages[index] ?? [];
     const next = index + 1 < pages.length ? `cursor-${index + 1}` : null;
@@ -312,11 +313,7 @@ test('B1. 列表刷新只写摘要：0 次正文请求，本地拿到摘要、0 
   assert.equal(net.listCalls().length, 1, '列表只读一页');
   assert.equal(net.bodyCalls().length, 0, '列表刷新不许拉任何正文（snapshot/messages）');
   const localRows = await local.layer.readSessions();
-  assert.deepEqual(
-    localRows.map((row) => row.id).sort(),
-    [A, B],
-    '当前页摘要已写入本地库',
-  );
+  assert.deepEqual(localRows.map((row) => row.id).sort(), [A, B], '当前页摘要已写入本地库');
   const stats = await local.layer.syncStats();
   assert.equal(stats.sessions, 0, '摘要不是正文：已同步会话数仍是 0');
   await useStore.getState().refreshLocalSync();
@@ -339,10 +336,10 @@ test('B2. 打开 A 只请求 A；再开 B 不重拉 A（A 命中 0 请求）', a
     [`GET /api/sessions/${A}/snapshot?limit=100`],
     '只请求 A 的正文',
   );
-  assert.deepEqual(
-    [...(useStore.getState().messages[A] ?? [])].sort(),
-    [`msg_${A}_1`, `msg_${A}_2`],
-  );
+  assert.deepEqual([...(useStore.getState().messages[A] ?? [])].sort(), [
+    `msg_${A}_1`,
+    `msg_${A}_2`,
+  ]);
 
   await useStore.getState().selectSession(B);
   await flush();
@@ -371,7 +368,9 @@ test('B3. 翻页只取相邻一页：滚到第 2 页不会顺手拉第 3 页', a
   tap.setLocalReadProvider(local.provider);
   // 3 页 × 30 行，用游标串起来。
   const pages = [0, 1, 2].map((page) =>
-    Array.from({ length: 30 }, (_, i) => sessionRow(`ses_${page}_${i}`, `2026-12-1${page}T00:00:00.000Z`)),
+    Array.from({ length: 30 }, (_, i) =>
+      sessionRow(`ses_${page}_${i}`, `2026-12-1${page}T00:00:00.000Z`),
+    ),
   );
   const net = countingTransport({ pages });
   resetStore({ transport: net.transport });
@@ -499,11 +498,7 @@ test('B6. 离线：列表来自已同步子集，计数正确，文案不把「�
   notice = localSync.localSyncNotice({ synced: 2, connected: false });
   assert.equal(notice.count, '2 sessions synced locally');
   assert.equal(notice.offline, 'Offline: reconnect to search more');
-  assert.equal(
-    localSync.localSyncNotice({ synced: 0, connected: false }),
-    null,
-    '空缓存不编造 0',
-  );
+  assert.equal(localSync.localSyncNotice({ synced: 0, connected: false }), null, '空缓存不编造 0');
   i18n.setLang('zh');
   await local.close();
   resetTap();

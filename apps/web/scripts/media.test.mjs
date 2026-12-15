@@ -309,7 +309,11 @@ test('a storyboard cell only ever moves forward through its own phases', () => {
 
 test('the load plan is the visible window ±1, and skips loaded / errored cells', () => {
   const state = media.initialPanels(6);
-  assert.deepEqual(media.panelLoadPlan(state, [0]), [0, 1], 'the first cell preloads one neighbour');
+  assert.deepEqual(
+    media.panelLoadPlan(state, [0]),
+    [0, 1],
+    'the first cell preloads one neighbour',
+  );
   assert.deepEqual(media.panelLoadPlan(state, [2, 3]), [1, 2, 3, 4]);
   assert.deepEqual(media.panelLoadPlan(state, []), [], 'nothing visible = nothing to fetch');
   assert.deepEqual(media.panelLoadPlan(state, [99]), []);

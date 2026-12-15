@@ -327,7 +327,11 @@ async function main() {
 
     // ---- 1/2. `/` opens the command menu -----------------------------------
     await page.evaluate(typeExpression('[data-composer-input]', '/'));
-    await must('输入 / 出现命令面板', `!!document.querySelector('.composer-menu[data-kind="slash"]')`, 5000);
+    await must(
+      '输入 / 出现命令面板',
+      `!!document.querySelector('.composer-menu[data-kind="slash"]')`,
+      5000,
+    );
     const commands = await page.evaluate(menuRows('slash'));
     runner.check(
       '面板列出全部命令',
@@ -351,7 +355,11 @@ async function main() {
     );
 
     await page.evaluate(typeExpression('[data-composer-input]', '/mo'));
-    await must('输入 /mo 过滤', `!!document.querySelector('.composer-menu[data-kind="slash"]')`, 3000);
+    await must(
+      '输入 /mo 过滤',
+      `!!document.querySelector('.composer-menu[data-kind="slash"]')`,
+      3000,
+    );
     const filtered = await page.evaluate(menuRows('slash'));
     runner.check(
       '/mo 把 /model 排第一',
@@ -417,11 +425,7 @@ async function main() {
       fake.createdTitles.length === 1 && activeTitle.includes(fake.createdTitles[0]),
       `title=${JSON.stringify(activeTitle)} created=${JSON.stringify(fake.createdTitles)}`,
     );
-    await must(
-      '新会话出现在列表',
-      `document.querySelectorAll('.session-item').length >= 2`,
-      5000,
-    );
+    await must('新会话出现在列表', `document.querySelectorAll('.session-item').length >= 2`, 5000);
 
     // ---- 4. /files and /model open the same panels as the top bar ----------
     await page.evaluate(typeExpression('[data-composer-input]', '/files'));
@@ -461,7 +465,11 @@ async function main() {
 
     // ---- 6. `@` file completion -------------------------------------------
     await page.evaluate(typeExpression('[data-composer-input]', '@co'));
-    await must('输入 @ 出现文件候选', `!!document.querySelector('.composer-menu[data-kind="at"]')`, 5000);
+    await must(
+      '输入 @ 出现文件候选',
+      `!!document.querySelector('.composer-menu[data-kind="at"]')`,
+      5000,
+    );
     await must(
       '候选项来自 /api/files/search',
       `(${menuRows('at')}).some((row) => row.includes('composer'))`,
@@ -482,9 +490,7 @@ async function main() {
 
     await page.evaluate(pressExpression('Enter', `{ shiftKey: false }`));
     await sleep(250);
-    const inserted = await page.evaluate(
-      `document.querySelector('[data-composer-input]').value`,
-    );
+    const inserted = await page.evaluate(`document.querySelector('[data-composer-input]').value`);
     runner.check(
       'Enter 插入 @path',
       /^@src\/composer(-menu)?\.tsx?/.test(inserted),
@@ -524,9 +530,7 @@ async function main() {
     }
     await page.evaluate(pressExpression('Enter', `{ shiftKey: false }`));
     await sleep(400);
-    const drilled = await page.evaluate(
-      `document.querySelector('[data-composer-input]').value`,
-    );
+    const drilled = await page.evaluate(`document.querySelector('[data-composer-input]').value`);
     runner.check('目录插入 @src/', drilled === '@src/', `draft=${JSON.stringify(drilled)}`);
     const drilledMenu = await page.evaluate(
       `document.querySelector('.composer-menu[data-kind="at"]')?.textContent ?? ''`,
@@ -546,9 +550,7 @@ async function main() {
     );
     await page.evaluate(pressExpression('Enter', `{ shiftKey: false }`));
     await sleep(300);
-    const multi = await page.evaluate(
-      `document.querySelector('[data-composer-input]').value`,
-    );
+    const multi = await page.evaluate(`document.querySelector('[data-composer-input]').value`);
     runner.check(
       '多个 @ 只替换光标所在的那个',
       multi.startsWith('see @README.md and @') &&
@@ -563,9 +565,7 @@ async function main() {
     await page.evaluate(pressExpression('Escape'));
     await sleep(200);
     const closed = await page.evaluate(`!document.querySelector('.composer-menu')`);
-    const draftKept = await page.evaluate(
-      `document.querySelector('[data-composer-input]').value`,
-    );
+    const draftKept = await page.evaluate(`document.querySelector('[data-composer-input]').value`);
     runner.check('Esc 关闭菜单', closed);
     runner.check('Esc 不改动草稿', draftKept === 'draft @RE', `draft=${JSON.stringify(draftKept)}`);
 

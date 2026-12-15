@@ -431,7 +431,11 @@ async function scenario({ runner, page, service, webBase }) {
     8000,
   );
   await evaluate(clickExpression('[data-testid="session-insights-link"]'));
-  await must('洞察入口 → 洞察页', `!!document.querySelector('[data-testid="insights-back"]')`, 8000);
+  await must(
+    '洞察入口 → 洞察页',
+    `!!document.querySelector('[data-testid="insights-back"]')`,
+    8000,
+  );
   await sleep(400);
   const insightsFabs = await evaluate(fabCountExpr);
   runner.check(
@@ -444,11 +448,7 @@ async function scenario({ runner, page, service, webBase }) {
     (await evaluate('location.pathname')) === '/insights',
   );
   await evaluate(clickExpression('[data-testid="insights-back"]'));
-  await must(
-    '洞察页返回 → 对话',
-    `!document.querySelector('[data-testid="insights-back"]')`,
-    8000,
-  );
+  await must('洞察页返回 → 对话', `!document.querySelector('[data-testid="insights-back"]')`, 8000);
 
   // ------------------------------------------------ 1024：桌面不变
   await viewport(page, { width: 1024, height: 900, mobile: false });
@@ -477,7 +477,10 @@ async function scenario({ runner, page, service, webBase }) {
   await viewport(page, { width: 390, height: 844, mobile: true });
   await sleep(400);
   if (!(await onList())) await evaluate(clickExpression('[data-testid="chat-back"]'));
-  await must('回到窄屏列表页', `getComputedStyle(document.querySelector('.sessions')).visibility === 'visible'`);
+  await must(
+    '回到窄屏列表页',
+    `getComputedStyle(document.querySelector('.sessions')).visibility === 'visible'`,
+  );
   await evaluate(clickExpression('.session-item'));
   await must('再进详情页：球在', `!!document.querySelector('${FAB}')`, 8000);
   const before = await evaluate(fabExpr);

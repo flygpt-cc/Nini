@@ -478,6 +478,24 @@ worktree, a fresh `git worktree add`, and a feature worktree: all report
   dangling object; reachability from a ref (`git branch -a --contains`, or
   `git merge-base --is-ancestor <hash> HEAD`) is the real test.
 
+## Real-device coverage (T1152)
+
+The browser E2E suite runs a **headless desktop Chromium**, driven over CDP.
+It does not run a real phone, and **CDP touch is not real touch**:
+
+| what CDP emulation gives | what it does **not** give (real-device coverage = 0) |
+| --- | --- |
+| `Emulation.setTouchEmulationEnabled{enabled:true}` flips `(hover: none)` / `(pointer: coarse)` so `@media (hover: none)` branches and the 44px hit-test geometry can be asserted (`e2e-touch-targets`, `e2e-drawer`) | A real finger: touch slop, `pointercancel`, palm rejection, multitouch/scroll chaining, gesture latency |
+| `Emulation.setDeviceMetricsOverride{width:390,mobile:true}` gives a 390×844 viewport for the overflow checks (`e2e-settings-page`, `e2e-responsive`, `e2e-upload`) | The actual safe-area insets (T832's 34px notch is simulated), the soft keyboard / `visualViewport` resize, dynamic viewport units on a real browser UI |
+| The mouse-hover legs use the `MOUSE_CAPABLE_FLAGS` launch pin (`(hover: hover)`) | Haptics, native long-press / context menu, iOS/Android WebView quirks, a real device's font/renderer stack |
+
+So the suite covers **CSS modality queries and DOM geometry**; it does **not**
+cover touch behaviour on a device. The `manual` tier in
+`apps/web/scripts/lib/e2e-suite.mjs` is therefore **empty on purpose** — the
+honest count is **0 real-device touch scripts**, and nothing in this repo runs
+a real-device touch pass today. A future `manual` entry must name how often it
+runs, who runs it and where the result is recorded (T1092's rule).
+
 ## Escape hatches
 
 | how | logged where | who sees it |

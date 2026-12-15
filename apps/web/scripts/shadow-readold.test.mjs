@@ -330,7 +330,9 @@ test('parts map render order, text raw, and matching digests', () => {
   assert.ok(order, 'one order unit per message');
   assert.equal(
     order.left,
-    clientData.sha256Hex(JSON.stringify({ canonical: ['prt_a', 'prt_b'], observed: ['prt_a', 'prt_b'] })),
+    clientData.sha256Hex(
+      JSON.stringify({ canonical: ['prt_a', 'prt_b'], observed: ['prt_a', 'prt_b'] }),
+    ),
   );
   assert.equal(candidate(snapshot, 'part:prt_a', 'text_sha256').left, clientData.sha256Hex('hi'));
   assert.deepEqual(candidate(snapshot, 'parts:*', 'id_set').left, ['prt_a', 'prt_b']);

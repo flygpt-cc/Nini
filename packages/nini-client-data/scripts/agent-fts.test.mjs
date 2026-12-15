@@ -308,7 +308,7 @@ test('truncated 行：已存的部分可搜，没取回的历史不会被声称�
 
   // ③b — the never-fetched history is neither stored nor indexed, and the page
   // does not dress that up as a partial answer.
-  const miss = await layer.search({ text: '旧部署脚本名' });
+  const miss = await layer.search({ text: MISSING });
   assert.equal(miss.status, 'ok');
   assert.deepEqual(miss.items, [], 'the missing history returns no hit');
   assert.equal(miss.shortfall, undefined, 'a complete (if short) local answer claims no shortfall');

@@ -35,7 +35,16 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { connectCdp, createRunner, freePort, log, openPage, sleep, startChrome, stopChrome } from './lib/e2e-harness.mjs';
+import {
+  connectCdp,
+  createRunner,
+  freePort,
+  log,
+  openPage,
+  sleep,
+  startChrome,
+  stopChrome,
+} from './lib/e2e-harness.mjs';
 import { screenshots } from './screenshot-out.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -261,8 +270,13 @@ const main = async () => {
     await page.evaluate(`window.location.assign(${JSON.stringify(`${base}/connect`)}); true`);
     await page.waitFor(`location.origin === ${JSON.stringify(base)}`, 15000);
     await page.evaluate(`window.localStorage.setItem('nini.theme', 'dark'); true`);
-    await page.evaluate(`window.location.assign(${JSON.stringify(`${base}/?mock=1&lang=zh`)}); true`);
-    const connected = await page.waitFor(`document.querySelector('.pill-connected') !== null`, 20000);
+    await page.evaluate(
+      `window.location.assign(${JSON.stringify(`${base}/?mock=1&lang=zh`)}); true`,
+    );
+    const connected = await page.waitFor(
+      `document.querySelector('.pill-connected') !== null`,
+      20000,
+    );
     runner.check('mock 控制台连上', connected === true);
     const seam = await page.waitFor(`window.__nini?.localTap !== undefined`, 8000);
     runner.check('DEV 构建暴露 window.__nini.{store,localTap}', seam === true);
@@ -287,10 +301,11 @@ const main = async () => {
     })()`);
     runner.check('D0. 把该会话的 snapshot/messages 换答 409 session_missing', patched === true);
 
-    await page.evaluate(
-      `window.__nini.store.getState().selectSession(${JSON.stringify(DROPPED)})`,
+    await page.evaluate(`window.__nini.store.getState().selectSession(${JSON.stringify(DROPPED)})`);
+    const failed = await page.waitFor(
+      `!!document.querySelector('[data-testid="chat-first-frame-failed"]')`,
+      15000,
     );
-    const failed = await page.waitFor(`!!document.querySelector('[data-testid="chat-first-frame-failed"]')`, 15000);
     const failedCopy = failed ? await page.evaluate(READ_FAILED) : null;
     runner.check(
       'D. 失效会话说人话：占位文案是「这个会话已经不在了」，页面上没有 HTTP 状态码',
@@ -391,7 +406,10 @@ const main = async () => {
     if (await page.evaluate(`!!document.querySelector('[data-testid="chat-back"]')`)) {
       await page.evaluate(`document.querySelector('[data-testid="chat-back"]').click(); true`);
     }
-    await page.waitFor(`getComputedStyle(document.querySelector('.sessions')).visibility === 'visible'`, 8000);
+    await page.waitFor(
+      `getComputedStyle(document.querySelector('.sessions')).visibility === 'visible'`,
+      8000,
+    );
     await sleep(300);
     const narrow = await page.evaluate(READ_ROWS);
     runner.check(

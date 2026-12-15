@@ -135,7 +135,11 @@ const main = async () => {
       })()`,
       20000,
     );
-    check('390 娱乐首页渲染 8 张卡（深链 ?tab=entertainment）', Boolean(home), `cards=${home?.cards}`);
+    check(
+      '390 娱乐首页渲染 8 张卡（深链 ?tab=entertainment）',
+      Boolean(home),
+      `cards=${home?.cards}`,
+    );
 
     const homeInfo = await page.evaluate(`(() => {
       const cards = [...document.querySelectorAll('[data-testid^="entertainment-card-"]')];
@@ -153,8 +157,8 @@ const main = async () => {
     check('八张卡的 id 就是 8 个内置包', homeInfo.ids.length === 8, homeInfo.ids.join(','));
     check(
       '卡面是包自己的标题（内容来自包数据，不是 Web 文案）',
-      ['成语接龙', '猜词', '谁在说谎', '一碗汤', '二十问', '密室', '雨夜列车', '谜题集'].every((title) =>
-        homeInfo.titles.includes(title),
+      ['成语接龙', '猜词', '谁在说谎', '一碗汤', '二十问', '密室', '雨夜列车', '谜题集'].every(
+        (title) => homeInfo.titles.includes(title),
       ),
       homeInfo.titles.join(' / '),
     );
@@ -257,7 +261,11 @@ const main = async () => {
     await page.waitFor(`!!document.querySelector('[data-testid="entertainment-home"]')`, 8000);
     await sleep(300);
     const backChrome = await chromeState(page);
-    check('返回键回娱乐首页，外壳随之回来', backChrome.topbar && backChrome.tabs, JSON.stringify(backChrome));
+    check(
+      '返回键回娱乐首页，外壳随之回来',
+      backChrome.topbar && backChrome.tabs,
+      JSON.stringify(backChrome),
+    );
 
     /* ------------------------------- 390 本地固定台词（模型不可用） */
     await page.evaluate(clickExpression('[data-testid="entertainment-card-soup-sea-turtle"]'));
@@ -305,7 +313,10 @@ const main = async () => {
         wideInfo.mainHidden === false,
       JSON.stringify(wideInfo),
     );
-    check('宽屏仍是原桌面控制台（顶栏在、三栏在）', wideInfo.topbarVisible === true && wideInfo.width === 1360);
+    check(
+      '宽屏仍是原桌面控制台（顶栏在、三栏在）',
+      wideInfo.topbarVisible === true && wideInfo.width === 1360,
+    );
     const wideDeepFile = await shoot(wide, 't772-entertainment-wide-deeplink.png');
 
     const wideHome = await openPage(cdp, `${base}/?mock=1&lang=zh`);
@@ -313,9 +324,12 @@ const main = async () => {
     await wideHome.waitFor(`!!document.querySelector('.topbar')`, 20000);
     await sleep(400);
     const wideHomeFile = await shoot(wideHome, 't772-entertainment-wide-home.png');
-    check('宽屏普通控制台没有娱乐 DOM（桌面 DOM 不变）', (await wideHome.evaluate(
-      `!document.querySelector('.ent-host') && !document.querySelector('[data-testid="entertainment-home"]')`,
-    )) === true);
+    check(
+      '宽屏普通控制台没有娱乐 DOM（桌面 DOM 不变）',
+      (await wideHome.evaluate(
+        `!document.querySelector('.ent-host') && !document.querySelector('[data-testid="entertainment-home"]')`,
+      )) === true,
+    );
 
     const failed = checks.filter((item) => !item.pass);
     log('');

@@ -240,8 +240,7 @@ function checkNarrow(theme, m) {
   );
   runner.check(
     `${label}：发送圆视觉仍是 32×32（::after 画的圆，App COMPOSER_SEND_SIZE）`,
-    near(Number.parseFloat(m.sendRing.width), 32) &&
-      near(Number.parseFloat(m.sendRing.height), 32),
+    near(Number.parseFloat(m.sendRing.width), 32) && near(Number.parseFloat(m.sendRing.height), 32),
     JSON.stringify(m.sendRing),
   );
   runner.check(
@@ -318,7 +317,9 @@ function checkWide(m) {
   );
   runner.check(
     '1280：`＋` 胶囊 44 命中区 / 32 高视觉（::after 画，文字仍是 `+ ▧ 图片`）',
-    near(m.attachHit.height, 44) && m.attachRing.height === '32px' && m.attachRing.content !== 'none',
+    near(m.attachHit.height, 44) &&
+      m.attachRing.height === '32px' &&
+      m.attachRing.content !== 'none',
     JSON.stringify({ hit: m.attachHit, ring: m.attachRing }),
   );
 }

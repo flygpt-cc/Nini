@@ -117,7 +117,9 @@ async function shoot(page, name) {
   const file = path.join(OUT, `${PREFIX}${name}`);
   await writeFile(file, buffer);
   const sha256 = createHash('sha256').update(buffer).digest('hex');
-  log(`· 截图：screenshots/${PREFIX}${name}（${buffer.byteLength} bytes, sha256 ${sha256.slice(0, 16)}…）`);
+  log(
+    `· 截图：screenshots/${PREFIX}${name}（${buffer.byteLength} bytes, sha256 ${sha256.slice(0, 16)}…）`,
+  );
   return { file, bytes: buffer.byteLength, sha256 };
 }
 
@@ -308,13 +310,16 @@ async function narrowScenario({ runner, cdp, base }) {
        && !document.querySelector('[data-testid="narrow-topbar"] [data-slot="lang"]')`,
     )) === true,
   );
-  runner.check('窄屏顶栏：状态点可见（文字只留在 title/aria 里）', await page.evaluate(
-    `(() => {
+  runner.check(
+    '窄屏顶栏：状态点可见（文字只留在 title/aria 里）',
+    await page.evaluate(
+      `(() => {
       const dot = document.querySelector('[data-testid="narrow-topbar"] .pill-dot');
       const label = document.querySelector('[data-testid="narrow-topbar"] .pill-label');
       return Boolean(dot) && Boolean(label) && getComputedStyle(label).display === 'none';
     })()`,
-  ));
+    ),
+  );
   const conn = await page.evaluate(`(() => {
     const el = document.querySelector('[data-testid="narrow-connection"]');
     if (!el) return null;
@@ -467,12 +472,15 @@ async function narrowScenario({ runner, cdp, base }) {
     await page.evaluate(visibleExpr('.context-bar')),
   );
   await page.evaluate(clickExpression('.chat-head .chat-panel-tab[data-panel-tab="files"]'));
-  await must('窄屏对话页：文件面板可打开（浮层）', `!!document.querySelector('.right-panel')`, 4000);
+  await must(
+    '窄屏对话页：文件面板可打开（浮层）',
+    `!!document.querySelector('.right-panel')`,
+    4000,
+  );
   runner.check(
     '窄屏对话页：面板是浮层，不挤压对话宽度',
     (await page.evaluate(`getComputedStyle(document.querySelector('.right-panel')).position`)) ===
-      'fixed' &&
-      close((await page.evaluate(rectExpr('.chat-col'))).w, 390),
+      'fixed' && close((await page.evaluate(rectExpr('.chat-col'))).w, 390),
   );
   runner.check(
     '窄屏对话页：面板自带关闭入口（×，≥44px）',
@@ -503,14 +511,16 @@ async function narrowScenario({ runner, cdp, base }) {
     menu.length === 2 && menu[0].includes('切换机器') && menu[1].includes('断开'),
     JSON.stringify(menu),
   );
-  await page.evaluate(
-    `window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))`,
-  );
+  await page.evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))`);
   await must('窄屏 ⋯ 菜单 Esc 关闭', `!document.querySelector('.screen-menu')`, 3000);
 
   // ⚙ → 设置页（整页详情：没有顶栏、没有底部 tab，返回在设置页自己的头部）
   await page.evaluate(clickExpression('[data-testid="settings-open"]'));
-  await must('窄屏 ⚙ 打开设置页', `!!document.querySelector('[data-testid="settings-page"]')`, 8000);
+  await must(
+    '窄屏 ⚙ 打开设置页',
+    `!!document.querySelector('[data-testid="settings-page"]')`,
+    8000,
+  );
   runner.check(
     '窄屏设置页：顶栏与底部 tab 都不渲染（详情页）',
     JSON.stringify(await page.evaluate(chrome)) ===
@@ -614,7 +624,11 @@ async function desktopScenario({ runner, cdp, base, fingerprints }) {
     // 右栏默认收起」（T661 之前就是这样，T659 的底栏只在 ≤900 出现）。
     const expected =
       width >= 1024
-        ? { sessions: width <= 1080 ? 210 : 258, right: 400, chat: width - (width <= 1080 ? 210 : 258) - 400 }
+        ? {
+            sessions: width <= 1080 ? 210 : 258,
+            right: 400,
+            chat: width - (width <= 1080 ? 210 : 258) - 400,
+          }
         : { sessions: 360, right: null, chat: width };
     runner.check(
       `${label}：布局盒与改动前一致（会话栏 ${expected.sessions} / 对话 ${expected.chat}${
@@ -686,7 +700,11 @@ for (const name of [
 ]) {
   try {
     const buffer = await readFile(path.join(OUT, `${PREFIX}${name}`));
-    shots.push({ name: `${PREFIX}${name}`, bytes: buffer.byteLength, sha256: createHash('sha256').update(buffer).digest('hex') });
+    shots.push({
+      name: `${PREFIX}${name}`,
+      bytes: buffer.byteLength,
+      sha256: createHash('sha256').update(buffer).digest('hex'),
+    });
   } catch {
     shots.push({ name: `${PREFIX}${name}`, bytes: 0, sha256: 'missing' });
   }

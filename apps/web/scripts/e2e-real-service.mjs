@@ -593,7 +593,8 @@ async function runRelayScenario({ runner, page, service, relayWorkspace }) {
   });
   runner.check(
     'service 的文件树（主机视角）仍只列主机工作区',
-    Array.isArray(files.body?.children) && !files.body.children.some((node) => node.name === WRITE_PATH),
+    Array.isArray(files.body?.children) &&
+      !files.body.children.some((node) => node.name === WRITE_PATH),
     files.body,
   );
 

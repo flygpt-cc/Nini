@@ -58,25 +58,29 @@ execFileSync('sh', [
   `git -C ${JSON.stringify(repoRoot)} archive HEAD packages/nini-client-data/src | tar -x -C ${JSON.stringify(tmp)}`,
 ]);
 
-execFileSync(tscBin, [
-  path.join(tmp, 'packages/nini-client-data/src/index.ts'),
-  path.join(tmp, 'packages/nini-client-data/src/entries/sqlite-node.ts'),
-  '--outDir',
-  outDir,
-  '--module',
-  'commonjs',
-  '--moduleResolution',
-  'node10',
-  '--target',
-  'es2022',
-  '--lib',
-  'es2022,dom',
-  '--skipLibCheck',
-  '--noCheck',
-  '--ignoreDeprecations',
-  '6.0',
-  '--ignoreConfig',
-], { stdio: ['ignore', 'ignore', 'inherit'] });
+execFileSync(
+  tscBin,
+  [
+    path.join(tmp, 'packages/nini-client-data/src/index.ts'),
+    path.join(tmp, 'packages/nini-client-data/src/entries/sqlite-node.ts'),
+    '--outDir',
+    outDir,
+    '--module',
+    'commonjs',
+    '--moduleResolution',
+    'node10',
+    '--target',
+    'es2022',
+    '--lib',
+    'es2022,dom',
+    '--skipLibCheck',
+    '--noCheck',
+    '--ignoreDeprecations',
+    '6.0',
+    '--ignoreConfig',
+  ],
+  { stdio: ['ignore', 'ignore', 'inherit'] },
+);
 
 const core = await import(pathToFileURL(path.join(outDir, 'index.js')).href);
 const sqlite = await import(pathToFileURL(path.join(outDir, 'entries/sqlite-node.js')).href);
@@ -159,7 +163,7 @@ const red = (name, fn) => {
   } catch (error) {
     console.log(`RED (expected): ${name}\n    ${String(error.message).split('\n')[0]}`);
   }
-}
+};
 
 /* 1. 离线命中：HEAD 连本地层/本地搜索面都没有（`createLocalWebLayer` 是 T647 起
  *    才有的；本地 search 是 T651）。没有它，离线搜索不可能有命中。 */

@@ -376,8 +376,17 @@ test('the chat header renders the badge with title/aria label and keeps it inert
     chatView.indexOf('className="msg-author"'),
     chatView.indexOf('className="msg-author"') + 900,
   );
-  assert.match(chatView.slice(chatView.lastIndexOf('<', chatView.indexOf('className="msg-author"')), chatView.indexOf('className="msg-author"') + 2), /<span/);
-  assert.doesNotMatch(badgeLine.slice(0, badgeLine.indexOf('>') + 1), /onClick|role="button"|tabIndex/);
+  assert.match(
+    chatView.slice(
+      chatView.lastIndexOf('<', chatView.indexOf('className="msg-author"')),
+      chatView.indexOf('className="msg-author"') + 2,
+    ),
+    /<span/,
+  );
+  assert.doesNotMatch(
+    badgeLine.slice(0, badgeLine.indexOf('>') + 1),
+    /onClick|role="button"|tabIndex/,
+  );
   assert.match(css, /\.msg-author\s*\{/);
   assert.match(css, /--author-hue/);
 });

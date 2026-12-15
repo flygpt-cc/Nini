@@ -23,6 +23,7 @@ import {
   MediaTokenSession,
   authPhaseFor,
   demoUrlFor,
+  dueRenewalScopes,
   mintMediaToken,
   tokenScopeFor,
   type MediaAuthPhase,
@@ -90,10 +91,21 @@ export function useMediaSrcs(origin: MediaOrigin | null, paths: readonly string[
       (scope) => !session.isRefused(scope) && session.needsMint(scope, now),
     );
 
+    // T1024：后台标签页被冻结时定时器不会跑，`renewAt` 到点也醒不过来；恢复可见
+    // 时立刻按同一把尺子量一次，到期就续签（不换正在播的 URL —— `usePinnedSrc`
+    // 钉住旧 URL，续签成功只让 `srcs` 有新的可用 URL）。没有这一步的话，播放器
+    // 要等到下一次 `error` 才去换 URL，用户会看到一帧级重载。
+    const onVisibility = () => {
+      if (typeof document === 'undefined' || document.visibilityState !== 'visible') return;
+      if (dueRenewalScopes(session, wanted, Date.now()).length > 0) bump();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+
     if (due.length === 0) {
       schedule();
       return () => {
         live = false;
+        document.removeEventListener('visibilitychange', onVisibility);
         if (timer) clearTimeout(timer);
       };
     }
@@ -118,6 +130,7 @@ export function useMediaSrcs(origin: MediaOrigin | null, paths: readonly string[
 
     return () => {
       live = false;
+      document.removeEventListener('visibilitychange', onVisibility);
       if (timer) clearTimeout(timer);
     };
   }, [origin, key, scopes, version, list]);

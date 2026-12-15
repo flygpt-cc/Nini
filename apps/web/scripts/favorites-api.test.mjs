@@ -159,7 +159,8 @@ async function fakeFetch(url, init) {
     }
     const body = JSON.parse(String(init?.body ?? '{}'));
     const existing = rows.get(body.id);
-    if (existing) return jsonResponse({ ok: true, created: false, favorite: existing, total: total() });
+    if (existing)
+      return jsonResponse({ ok: true, created: false, favorite: existing, total: total() });
     // `saved_at` is server-written; the client-sent value is ignored.
     const savedAt = `2026-12-12T09:${String(rows.size % 60).padStart(2, '0')}:00.000Z`;
     const row = {
@@ -452,8 +453,16 @@ test('a replayed frame (seq already applied) does not touch the list', async () 
   assert.deepEqual(useStore.getState().favorites, []);
 
   // Same frame again (a reconnect replay): `seq <= lastSeq` ⇒ ignored.
-  useStore.getState().handleEvent({ type: 'favorites.changed', seq, data: { action: 'added', id: 'msg_a', count: 1 } });
-  useStore.getState().handleEvent({ type: 'favorites.changed', seq: seq - 1, data: { action: 'cleared', id: null, count: 0 } });
+  useStore.getState().handleEvent({
+    type: 'favorites.changed',
+    seq,
+    data: { action: 'added', id: 'msg_a', count: 1 },
+  });
+  useStore.getState().handleEvent({
+    type: 'favorites.changed',
+    seq: seq - 1,
+    data: { action: 'cleared', id: null, count: 0 },
+  });
   await flush();
   assert.deepEqual(useStore.getState().favorites, [], 'the stale replay is dropped');
 });
@@ -542,7 +551,10 @@ test('writing while disconnected gives a readable error, never a silent loss', a
 
 test('at the cap, saving one more warns that the oldest row will go', async () => {
   const full = Array.from({ length: FAVORITES_LIMIT }, (_, index) =>
-    turn(`msg_${String(index).padStart(3, '0')}`, `2026-11-01T00:${String(index % 60).padStart(2, '0')}:00.000Z`),
+    turn(
+      `msg_${String(index).padStart(3, '0')}`,
+      `2026-11-01T00:${String(index % 60).padStart(2, '0')}:00.000Z`,
+    ),
   );
   reset({ serverRows: full });
   await connect();
@@ -590,7 +602,10 @@ test('the list parser accepts the envelope, a bare array and junk rows', () => {
 test('merge: the server row wins for a shared id, local-only rows survive', () => {
   const merged = api.mergeFavorites(
     [turn('msg_shared', '2026-12-05T00:00:00.000Z', { text: 'server text' })],
-    [turn('msg_shared', '2026-12-01T00:00:00.000Z', { text: 'local text' }), turn('msg_only_local')],
+    [
+      turn('msg_shared', '2026-12-01T00:00:00.000Z', { text: 'local text' }),
+      turn('msg_only_local'),
+    ],
   );
   assert.deepEqual(
     merged.map((item) => [item.id, item.text]),
@@ -645,8 +660,7 @@ test('write failures get copy the user can act on', () => {
 });
 
 test('the cap hint is due exactly at the limit', () => {
-  const make = (count) =>
-    Array.from({ length: count }, (_, index) => turn(`msg_${index}`));
+  const make = (count) => Array.from({ length: count }, (_, index) => turn(`msg_${index}`));
   assert.equal(api.favoriteLimitHintDue(make(FAVORITES_LIMIT - 1)), false);
   assert.equal(api.favoriteLimitHintDue(make(FAVORITES_LIMIT)), true);
   assert.equal(api.favoriteLimitHintDue(make(FAVORITES_LIMIT + 1)), true);
@@ -690,7 +704,10 @@ test('the narrow bar has a direct favorites entry and ⋯ no longer repeats it',
   assert.match(bar, /data-testid="narrow-favorites-count"/);
   assert.doesNotMatch(bar, /t\('favorites\.short'\)/, 'the menu row is gone');
   const shells = read('lib/narrow-shell.ts');
-  assert.match(shells, /NARROW_BAR_SLOTS = \['status', 'connection', 'favorites', 'more', 'settings'\]/);
+  assert.match(
+    shells,
+    /NARROW_BAR_SLOTS = \['status', 'connection', 'favorites', 'more', 'settings'\]/,
+  );
 });
 
 test('the window shows the cap hint', () => {

@@ -327,9 +327,12 @@ test('C. a shorter snapshot never truncates the same-id streamed text', () => {
   };
   const merged = {
     ...state,
-    ...mergeHistory(state, SESSION, [assistant(mid)], [
-      { id: 'prt_c', message_id: mid, type: 'text', text: 'streamed' },
-    ]),
+    ...mergeHistory(
+      state,
+      SESSION,
+      [assistant(mid)],
+      [{ id: 'prt_c', message_id: mid, type: 'text', text: 'streamed' }],
+    ),
   };
   assert.deepEqual(merged.parts[mid], ['prt_c']);
   assert.equal(merged.partById.prt_c.text, 'streamed answer', 'longer text wins');
@@ -347,9 +350,12 @@ test('D. an id that was merged away still appends to the keeper row', () => {
   ]);
   state = {
     ...state,
-    ...mergeHistory(state, SESSION, [], [
-      { id: `${mid}:text:0`, message_id: mid, type: 'text', text: 'hello ' },
-    ]),
+    ...mergeHistory(
+      state,
+      SESSION,
+      [],
+      [{ id: `${mid}:text:0`, message_id: mid, type: 'text', text: 'hello ' }],
+    ),
   };
   assert.deepEqual(state.parts[mid], ['live_a1'], 'the snapshot id folded into the live row');
   assert.deepEqual(state.partById.live_a1.alias_ids, [`${mid}:text:0`], 'the loser id is parked');
@@ -620,7 +626,6 @@ test('a WS guest_forbidden frame for any other capability names it too (B)', () 
   assert.doesNotMatch(toast?.text ?? '', /未知错误/);
 });
 
-
 /* -------------------------------------------------------------------------
  * T1226 — named server codes and the unknown-code fallback
  * ---------------------------------------------------------------------- */
@@ -634,7 +639,13 @@ test('T1226 a store_busy WS error frame is 存储正忙, not 中继离线 / 未�
 });
 
 test('T1226 host_only_approval and import_busy frames never fold to 未知错误', () => {
-  for (const code of ['host_only_approval', 'import_busy', 'import_failed', 'media_token_invalid', 'restart_helper_failed']) {
+  for (const code of [
+    'host_only_approval',
+    'import_busy',
+    'import_failed',
+    'media_token_invalid',
+    'restart_helper_failed',
+  ]) {
     const { state } = apply(emptyState(), [envelope(1, 'error', { code })]);
     const toast = state.toasts.at(-1);
     assert.equal(toast?.kind, 'error', code);

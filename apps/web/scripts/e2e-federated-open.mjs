@@ -166,7 +166,10 @@ class StubDaemon {
       json(res, 200, { items: [this.session] });
       return true;
     }
-    if (req.method === 'GET' && (pathname === '/api/search/recent' || pathname === '/api/search/recent/')) {
+    if (
+      req.method === 'GET' &&
+      (pathname === '/api/search/recent' || pathname === '/api/search/recent/')
+    ) {
       json(res, 200, {
         order: 'recent',
         items: [
@@ -224,7 +227,9 @@ class StubDaemon {
         session: SESSION_ID,
         role: 'user',
         created_at: micro(BASE + (this.tag === 'a' ? 2000 : 1000)),
-        parts: [{ id: `part_${this.tag}`, message_id: `msg_${this.tag}`, type: 'text', text: this.body }],
+        parts: [
+          { id: `part_${this.tag}`, message_id: `msg_${this.tag}`, type: 'text', text: this.body },
+        ],
       },
     ];
   }
@@ -238,7 +243,11 @@ class StubDaemon {
       socket.on('close', () => this.sockets.delete(socket));
       this.send(
         socket,
-        this.envelope('server.hello', { server_id: `srv_stub_${this.tag}`, name: 'nini-stub', protocol: 1 }, 0),
+        this.envelope(
+          'server.hello',
+          { server_id: `srv_stub_${this.tag}`, name: 'nini-stub', protocol: 1 },
+          0,
+        ),
       );
       for (const event of this.events) if (event.seq > since) this.send(socket, event);
     });
@@ -257,7 +266,9 @@ class StubDaemon {
     this.rev += 1;
     const now = new Date().toISOString();
     this.status = 'running';
-    this.emit('session.updated', { session: { ...this.session, status: 'running', updated_at: now } });
+    this.emit('session.updated', {
+      session: { ...this.session, status: 'running', updated_at: now },
+    });
     this.emit('message.created', {
       message: { id: `msg_u${n}`, session: SESSION_ID, role: 'user', created_at: now },
     });
@@ -278,7 +289,10 @@ class StubDaemon {
         text: `${this.tag.toUpperCase()} replied to turn ${n}.`,
       },
     });
-    this.emit('message.completed', { message_id: `msg_a${n}`, usage: { input_tokens: 6, output_tokens: 4 } });
+    this.emit('message.completed', {
+      message_id: `msg_a${n}`,
+      usage: { input_tokens: 6, output_tokens: 4 },
+    });
     this.status = 'idle';
     this.emit('session.updated', { session: { ...this.session, status: 'idle', updated_at: now } });
   }
@@ -363,7 +377,12 @@ try {
   servers.push(serverB);
   daemonB.attachWebSocket(serverB);
 
-  const daemonX = new StubDaemon({ user: USER_X, tag: 'x', snippet: 'chi shared row', body: 'chi-only body' });
+  const daemonX = new StubDaemon({
+    user: USER_X,
+    tag: 'x',
+    snippet: 'chi shared row',
+    body: 'chi-only body',
+  });
   const portX = await freePort();
   const serverX = await startStaticServer({
     port: portX,
@@ -417,7 +436,11 @@ try {
     );
     await evaluate(setterExpression('[data-testid="federated-search-input"]', 'shared'));
     await evaluate(clickExpression('[data-testid="federated-search-submit"]'));
-    await must('三台各一行', `document.querySelectorAll('[data-testid="federated-item"]').length >= 3`, 25000);
+    await must(
+      '三台各一行',
+      `document.querySelectorAll('[data-testid="federated-item"]').length >= 3`,
+      25000,
+    );
   };
 
   /* ========== 0. 清场 + 接缝 ========================================= */
@@ -433,7 +456,11 @@ try {
 
   await page.send('Page.navigate', { url: `${base}/?mock=1&lang=zh` });
   await page.waitFor(`document.readyState === 'complete'`, 20000);
-  await must('单机侧栏挂载（session-search 在）', `!!document.querySelector('[data-testid="session-search"]')`, 25000);
+  await must(
+    '单机侧栏挂载（session-search 在）',
+    `!!document.querySelector('[data-testid="session-search"]')`,
+    25000,
+  );
   await evaluate(`new Promise((resolve) => setTimeout(resolve, 400))`);
   const zero = await evaluate(ENTRY_COUNT);
   runner.check('T686 ① hosts=0：侧栏入口 0 个节点', zero === 0, `entry=${zero}`);
@@ -445,10 +472,18 @@ try {
   const addA = await addHost(portA, 'stub-a');
   await page.send('Page.navigate', { url: `${base}/?mock=1&lang=zh` });
   await page.waitFor(`document.readyState === 'complete'`, 20000);
-  await must('一台上限：侧栏挂载', `!!document.querySelector('[data-testid="session-search"]')`, 25000);
+  await must(
+    '一台上限：侧栏挂载',
+    `!!document.querySelector('[data-testid="session-search"]')`,
+    25000,
+  );
   await evaluate(`new Promise((resolve) => setTimeout(resolve, 400))`);
   const one = await evaluate(ENTRY_COUNT);
-  runner.check('T686 ① hosts=1：侧栏入口 0 个节点', one === 0, `entry=${one} (host=${addA?.entry?.hostId})`);
+  runner.check(
+    'T686 ① hosts=1：侧栏入口 0 个节点',
+    one === 0,
+    `entry=${one} (host=${addA?.entry?.hostId})`,
+  );
 
   /* ========== 2. hosts=2：入口 1 个 + 跳 /search ====================== */
 
@@ -466,7 +501,9 @@ try {
   await page.waitFor(`document.readyState === 'complete'`, 20000);
   await must('T686 ① hosts=2：侧栏入口出现', `${ENTRY_COUNT} === 1`, 25000);
   const entryText = await evaluate(`document.querySelector('${ENTRY}').textContent`);
-  const entryCount = await evaluate(`document.querySelector('${ENTRY}').getAttribute('data-host-count')`);
+  const entryCount = await evaluate(
+    `document.querySelector('${ENTRY}').getAttribute('data-host-count')`,
+  );
   runner.check(
     'T686 ① 入口文案写明台数',
     typeof entryText === 'string' && entryText.includes('2') && entryCount === '2',
@@ -476,16 +513,28 @@ try {
   await evaluate(clickExpression(ENTRY));
   await must('T686 ① 入口跳 /search', `location.pathname === '/search'`, 15000);
   const active = await evaluate(`document.querySelector('${ENTRY}')?.getAttribute('aria-current')`);
-  runner.check('T686 ① 在 /search 上入口是当前页（aria-current=page）', active === 'page', String(active));
+  runner.check(
+    'T686 ① 在 /search 上入口是当前页（aria-current=page）',
+    active === 'page',
+    String(active),
+  );
 
   /* ========== 3. 搜索结果：行带 hostId（mock 当前连接） =============== */
 
-  await must('搜索页可提交', `!!document.querySelector('[data-testid="federated-search-page"]') && !document.querySelector('[data-testid="federated-search-submit"]').disabled`);
+  await must(
+    '搜索页可提交',
+    `!!document.querySelector('[data-testid="federated-search-page"]') && !document.querySelector('[data-testid="federated-search-submit"]').disabled`,
+  );
   await evaluate(setterExpression('[data-testid="federated-search-input"]', 'shared'));
   await evaluate(clickExpression('[data-testid="federated-search-submit"]'));
-  await must('合并结果出现（两台各一行）', `document.querySelectorAll('[data-testid="federated-item"]').length >= 2`, 25000);
+  await must(
+    '合并结果出现（两台各一行）',
+    `document.querySelectorAll('[data-testid="federated-item"]').length >= 2`,
+    25000,
+  );
 
-  const rows = await evaluate(`Array.from(document.querySelectorAll('[data-testid="federated-item"]')).map((el) => ({
+  const rows =
+    await evaluate(`Array.from(document.querySelectorAll('[data-testid="federated-item"]')).map((el) => ({
     host: el.getAttribute('data-host-id'),
     hosts: el.getAttribute('data-hosts'),
     local: el.getAttribute('data-local'),
@@ -501,7 +550,11 @@ try {
   );
   runner.check(
     'T686 ② 行内的 host 标识与 data-host-id 一致（不是全局那台）',
-    rows.every((row) => row.badge && row.badge.includes(row.host === HOST_A ? 'stub-a' : row.host === HOST_B ? 'stub-b' : '?')),
+    rows.every(
+      (row) =>
+        row.badge &&
+        row.badge.includes(row.host === HOST_A ? 'stub-a' : row.host === HOST_B ? 'stub-b' : '?'),
+    ),
     JSON.stringify(rows.map((row) => ({ host: row.host, badge: row.badge }))),
   );
 
@@ -526,7 +579,11 @@ try {
   // 第三台：先入册（探测能过），再把 `/api/info` 打死 —— 用来验「切失败要回退」。
   const addX = await addHost(portX, 'stub-x');
   const hostX = addX?.entry?.hostId;
-  runner.check('第三台入册（失败回退场景）', typeof hostX === 'string' && hostX.startsWith('h_'), String(hostX));
+  runner.check(
+    '第三台入册（失败回退场景）',
+    typeof hostX === 'string' && hostX.startsWith('h_'),
+    String(hostX),
+  );
   daemonX.failInfo = 401;
 
   await openSearch('真连接');
@@ -534,10 +591,12 @@ try {
   const beforeStored = await evaluate(STORED_CONNECTION);
   runner.check(
     'T731 (a) 切换前：顶栏身份与持久化连接都是 A',
-    beforeChip.includes(`127.0.0.1:${portA}`) && beforeStored?.baseUrl === `http://127.0.0.1:${portA}`,
+    beforeChip.includes(`127.0.0.1:${portA}`) &&
+      beforeStored?.baseUrl === `http://127.0.0.1:${portA}`,
     JSON.stringify({ beforeChip, beforeStored }),
   );
-  const rowsReal = await evaluate(`Array.from(document.querySelectorAll('[data-testid="federated-item"]')).map((el) => ({
+  const rowsReal =
+    await evaluate(`Array.from(document.querySelectorAll('[data-testid="federated-item"]')).map((el) => ({
     host: el.getAttribute('data-host-id'),
     local: el.getAttribute('data-local'),
   }))`);
@@ -569,13 +628,19 @@ try {
   log(`· 确认条：${JSON.stringify(riskCopy)}`);
   runner.check(
     'T731 保护：确认条写明目标主机与「事件流会断」',
-    riskCopy.title.includes('stub-b') && /事件流/.test(riskCopy.risk) && /回合在运行/.test(riskCopy.risk),
+    riskCopy.title.includes('stub-b') &&
+      /事件流/.test(riskCopy.risk) &&
+      /回合在运行/.test(riskCopy.risk),
     JSON.stringify(riskCopy),
   );
   await screenshot(page, 't731-switch-blocked-running.png');
 
   await evaluate(clickExpression('[data-testid="federated-switch-cancel"]'));
-  await must('取消后确认条消失', `document.querySelector('[data-testid="federated-switch-confirm"]') === null`, 8000);
+  await must(
+    '取消后确认条消失',
+    `document.querySelector('[data-testid="federated-switch-confirm"]') === null`,
+    8000,
+  );
   const afterCancel = await evaluate(STORED_CONNECTION);
   runner.check(
     'T731 保护：点「取消」⇒ 连接、持久化、页面都没动',
@@ -598,11 +663,19 @@ try {
     `(() => { const el = document.querySelector('[data-testid="boot-label"]'); return !!el && el.textContent.includes('正在切换到 stub-b'); })()`,
     15000,
   );
-  runner.check('T731 切换中：「正在切换到 stub-b」摆出来', Boolean(sawSwitching), String(sawSwitching));
+  runner.check(
+    'T731 切换中：「正在切换到 stub-b」摆出来',
+    Boolean(sawSwitching),
+    String(sawSwitching),
+  );
   if (sawSwitching) await screenshot(page, 't731-switching-to-b.png');
 
   await must('T731 切换完成：落到会话页', `location.pathname === '/'`, 30000);
-  await must('T731 (b) 打开的是 B 的那条会话（正文是 B 的）', `document.body.textContent.includes('beta-only body')`, 25000);
+  await must(
+    'T731 (b) 打开的是 B 的那条会话（正文是 B 的）',
+    `document.body.textContent.includes('beta-only body')`,
+    25000,
+  );
 
   const after = await evaluate(`(() => ({
     chip: ${CHIP_LABEL},
@@ -612,7 +685,8 @@ try {
   }))()`);
   runner.check(
     'T731 (a) 连接真的切到 B：顶栏身份 + 持久化 `nini.web.connection` 都是 B',
-    after.chip.includes(`127.0.0.1:${portB}`) && after.stored?.baseUrl === `http://127.0.0.1:${portB}`,
+    after.chip.includes(`127.0.0.1:${portB}`) &&
+      after.stored?.baseUrl === `http://127.0.0.1:${portB}`,
     JSON.stringify({ chip: after.chip, stored: after.stored }),
   );
   runner.check(
@@ -627,9 +701,17 @@ try {
 
   const promptsBefore = { a: daemonA.prompts, b: daemonB.prompts };
   await evaluate(setterExpression('.composer textarea', 'T731 切过来继续聊'));
-  await must('发送按钮可用', `!document.querySelector('.composer-actions .btn.primary')?.disabled`, 15000);
+  await must(
+    '发送按钮可用',
+    `!document.querySelector('.composer-actions .btn.primary')?.disabled`,
+    15000,
+  );
   await evaluate(clickExpression('.composer-actions .btn.primary'));
-  await must('B 的回包出现在会话里', `document.body.textContent.includes('B replied to turn 1.')`, 25000);
+  await must(
+    'B 的回包出现在会话里',
+    `document.body.textContent.includes('B replied to turn 1.')`,
+    25000,
+  );
   await screenshot(page, 't731-switched-b-sent.png');
 
   runner.check(
@@ -646,7 +728,8 @@ try {
   /* ---- 4d. 同一 session id 的 A 行 ⇒ 切回 A（不串台） ---------------- */
 
   await openSearch('当前在 B');
-  const rowsOnB = await evaluate(`Array.from(document.querySelectorAll('[data-testid="federated-item"]')).map((el) => ({
+  const rowsOnB =
+    await evaluate(`Array.from(document.querySelectorAll('[data-testid="federated-item"]')).map((el) => ({
     host: el.getAttribute('data-host-id'),
     local: el.getAttribute('data-local'),
   }))`);
@@ -659,11 +742,18 @@ try {
 
   await clickRow(HOST_A);
   await must('T731 切回 A：落到会话页', `location.pathname === '/'`, 30000);
-  await must('T731 同一 session id 在 A 上是 A 的正文（不串台）', `document.body.textContent.includes('alpha-only body')`, 25000);
-  const backOnA = await evaluate(`(() => ({ chip: ${CHIP_LABEL}, stored: ${STORED_CONNECTION} }))()`);
+  await must(
+    'T731 同一 session id 在 A 上是 A 的正文（不串台）',
+    `document.body.textContent.includes('alpha-only body')`,
+    25000,
+  );
+  const backOnA = await evaluate(
+    `(() => ({ chip: ${CHIP_LABEL}, stored: ${STORED_CONNECTION} }))()`,
+  );
   runner.check(
     'T731 切回 A：连接与持久化都回到 A',
-    backOnA.chip.includes(`127.0.0.1:${portA}`) && backOnA.stored?.baseUrl === `http://127.0.0.1:${portA}`,
+    backOnA.chip.includes(`127.0.0.1:${portA}`) &&
+      backOnA.stored?.baseUrl === `http://127.0.0.1:${portA}`,
     JSON.stringify(backOnA),
   );
 
@@ -691,7 +781,8 @@ try {
   );
   runner.check(
     'T731 回退：连接与持久化仍是 A',
-    failure.chip.includes(`127.0.0.1:${portA}`) && failure.stored?.baseUrl === `http://127.0.0.1:${portA}`,
+    failure.chip.includes(`127.0.0.1:${portA}`) &&
+      failure.stored?.baseUrl === `http://127.0.0.1:${portA}`,
     JSON.stringify(failure),
   );
   runner.check(
@@ -709,7 +800,11 @@ try {
   await evaluate(`window.__niniHosts.remove(${JSON.stringify(HOST_B)})`);
   await page.send('Page.navigate', { url: `${base}/?mock=1&lang=zh` });
   await page.waitFor(`document.readyState === 'complete'`, 20000);
-  await must('摘掉一台后侧栏挂载', `!!document.querySelector('[data-testid="session-search"]')`, 25000);
+  await must(
+    '摘掉一台后侧栏挂载',
+    `!!document.querySelector('[data-testid="session-search"]')`,
+    25000,
+  );
   await evaluate(`new Promise((resolve) => setTimeout(resolve, 400))`);
   const stillTwo = await evaluate(ENTRY_COUNT);
   runner.check('T686 ① 清单还剩 2 台（A、X）：入口仍在 1 个', stillTwo === 1, `entry=${stillTwo}`);
@@ -742,7 +837,11 @@ try {
   await page.waitFor(`document.readyState === 'complete'`, 20000);
   await must('窄屏控制台挂载', `!!document.querySelector('[data-testid="session-search"]')`, 25000);
   await evaluate(`window.dispatchEvent(new CustomEvent('nini:open-sessions'))`);
-  await must('窄屏切到「列表那一屏」', `document.querySelector('.shell')?.getAttribute('data-narrow') === 'list'`, 10000);
+  await must(
+    '窄屏切到「列表那一屏」',
+    `document.querySelector('.shell')?.getAttribute('data-narrow') === 'list'`,
+    10000,
+  );
   const narrow = await evaluate(`(() => {
     const el = document.querySelector('${ENTRY}');
     if (!el) return null;
@@ -751,7 +850,11 @@ try {
   })()`);
   runner.check(
     'T686 ① 窄屏列表屏也渲染同一个入口（可见，非 0×0）',
-    narrow && narrow.count === 1 && narrow.width > 0 && narrow.height > 0 && narrow.text.includes('2'),
+    narrow &&
+      narrow.count === 1 &&
+      narrow.width > 0 &&
+      narrow.height > 0 &&
+      narrow.text.includes('2'),
     JSON.stringify(narrow),
   );
 

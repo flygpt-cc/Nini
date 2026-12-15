@@ -61,7 +61,12 @@ const classTokens = (selector) =>
   selector
     .split(/[\s>+~]+/)
     .filter((part) => part.includes('.'))
-    .flatMap((part) => part.split('.').filter(Boolean).map((token) => token.replace(/:[a-z-]+/g, '')));
+    .flatMap((part) =>
+      part
+        .split('.')
+        .filter(Boolean)
+        .map((token) => token.replace(/:[a-z-]+/g, '')),
+    );
 
 test('白名单形状：每项都有 reason + 一个存在的 proof', () => {
   const problems = validateAllowlist();
@@ -97,7 +102,7 @@ test('白名单 selector 只有一份真值：脚本里不许再手写一句 clo
   assert.doesNotMatch(
     e2e,
     /const\s+INTENTIONAL\s*=/,
-    'T1045 那句 「const INTENTIONAL = \'pre, code, …\'」不许回来：白名单只能来自数据 + 证明',
+    "T1045 那句 「const INTENTIONAL = 'pre, code, …'」不许回来：白名单只能来自数据 + 证明",
   );
   // `closest()` 里不许出现硬编码白名单串（否则绕过了 proof 门）。
   assert.doesNotMatch(e2e, /\.closest\(\s*['"]/, 'closest() 不接受手写选择器串');
@@ -159,7 +164,11 @@ test('反向清单：页面/布局容器不许借任何理由进白名单', () =
 test('证明 ③④：证明不存在的条目、以及没写理由的条目，一律红', () => {
   const noProof = validateAllowlist([
     ...ALLOWED_HORIZONTAL_SCROLLERS,
-    { selector: '.some-code-panel', reason: '看起来像代码块，横滚是设计（理由够长）', proof: 'nope-nope' },
+    {
+      selector: '.some-code-panel',
+      reason: '看起来像代码块，横滚是设计（理由够长）',
+      proof: 'nope-nope',
+    },
   ]);
   assert.ok(
     noProof.some((problem) => problem.includes('在 PROOFS 里找不到')),
@@ -175,7 +184,11 @@ test('证明 ③④：证明不存在的条目、以及没写理由的条目，�
   );
   const dup = validateAllowlist([
     ...ALLOWED_HORIZONTAL_SCROLLERS,
-    { selector: 'pre', reason: '重复条目用来说明重复检查（理由够长）', proof: 'preformatted-scroll' },
+    {
+      selector: 'pre',
+      reason: '重复条目用来说明重复检查（理由够长）',
+      proof: 'preformatted-scroll',
+    },
   ]);
   assert.ok(dup.some((problem) => problem.includes('selector 重复')));
 });
@@ -190,7 +203,11 @@ test('结构断言 ①：代码块不折行 + 容器横滚（pre / .code-block�
     '.md pre 不许改成折行（横滚证据的前提是「不折行」）',
   );
   // 代码块外层只放复制按钮：不许用 overflow 把内部 <pre> 的横滚裁掉。
-  assert.match(css, /\.code-block > pre \{[^}]*padding-right/, '.code-block > pre 仍在（复制按钮内缩）');
+  assert.match(
+    css,
+    /\.code-block > pre \{[^}]*padding-right/,
+    '.code-block > pre 仍在（复制按钮内缩）',
+  );
   assert.doesNotMatch(
     css,
     /\.code-block \{[^}]*overflow(-x)?: (hidden|clip);/,

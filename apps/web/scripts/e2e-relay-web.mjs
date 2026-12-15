@@ -773,9 +773,7 @@ async function runScenario({ runner, page, service }) {
     `document.querySelector('.pill-label')?.textContent === '重连中'`,
     20000,
   );
-  const pillTitle = await evaluate(
-    `document.querySelector('.pill')?.getAttribute('title') || ''`,
-  );
+  const pillTitle = await evaluate(`document.querySelector('.pill')?.getAttribute('title') || ''`);
   runner.check(
     '状态说明原因（机器离线 / 断开）',
     /机器离线|离线|断开/.test(pillTitle),

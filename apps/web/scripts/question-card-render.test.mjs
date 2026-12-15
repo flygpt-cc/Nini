@@ -67,7 +67,9 @@ execFileSync(
 );
 symlinkSync(path.join(repoRoot, 'node_modules'), path.join(outDir, 'node_modules'), 'dir');
 
-const { QuestionCard } = await import(pathToFileURL(path.join(outDir, 'components/QuestionCard.js')).href);
+const { QuestionCard } = await import(
+  pathToFileURL(path.join(outDir, 'components/QuestionCard.js')).href
+);
 const { QuestionReopenEntry } = await import(
   pathToFileURL(path.join(outDir, 'components/QuestionReopen.js')).href
 );

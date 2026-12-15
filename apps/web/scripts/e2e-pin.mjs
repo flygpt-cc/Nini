@@ -428,7 +428,9 @@ async function bootConsole(page, base, theme) {
  * 也没有遮罩。这个 helper 因此是幂等的：已经在列表屏就什么都不点。
  */
 async function showList(page) {
-  if (await page.evaluate(`document.querySelector('.shell')?.getAttribute('data-narrow') === 'list'`)) {
+  if (
+    await page.evaluate(`document.querySelector('.shell')?.getAttribute('data-narrow') === 'list'`)
+  ) {
     await sleep(150);
     return;
   }
@@ -480,7 +482,9 @@ async function togglePin(page, sessionId) {
   );
   if (!hasItem) throw new Error('menu did not open');
   await page.evaluate(
-    clickExpression(`[data-session-id=${JSON.stringify(sessionId)}] [data-testid="session-pin-${sessionId}"]`),
+    clickExpression(
+      `[data-session-id=${JSON.stringify(sessionId)}] [data-testid="session-pin-${sessionId}"]`,
+    ),
   );
 }
 
@@ -605,7 +609,9 @@ async function phoneScenario({ runner, page, base, service }) {
   // 写入是「本地优先」的：store 先落本地（`enqueueSessionLocal`），再发网络请求。
   // 所以断言要**等请求到站**，不能在乐观更新落地的那一刻就数（那是在测定时器）。
   const writesBefore = pinWrites(service).length;
-  await evaluate(clickExpression(`[data-session-id="${TARGET.id}"] [data-testid="session-pin-${TARGET.id}"]`));
+  await evaluate(
+    clickExpression(`[data-session-id="${TARGET.id}"] [data-testid="session-pin-${TARGET.id}"]`),
+  );
 
   const pinned = await page.waitFor(
     `document.querySelector('.session-group-head')?.textContent.trim() === '置顶'`,
@@ -657,7 +663,9 @@ async function phoneScenario({ runner, page, base, service }) {
     JSON.stringify(timelineTitles),
   );
 
-  await evaluate(`(() => { document.querySelector('.session-scroll').scrollTop = 0; return true; })()`);
+  await evaluate(
+    `(() => { document.querySelector('.session-scroll').scrollTop = 0; return true; })()`,
+  );
   await sleep(200);
   await shoot(page, 'pin-drawer-dark.png');
 
@@ -727,7 +735,10 @@ async function phoneScenario({ runner, page, base, service }) {
     `${requestsBefore} → ${requestsAfter}`,
   );
   await evaluate(clickExpression('[data-testid="session-search-clear"]'));
-  await page.waitFor(`document.querySelectorAll('.session-item').length === ${SESSIONS.length}`, 5000);
+  await page.waitFor(
+    `document.querySelectorAll('.session-item').length === ${SESSIONS.length}`,
+    5000,
+  );
 
   const unpinBefore = pinWrites(service).length;
   // --- unpin: the row goes back to its exact timeline position
@@ -766,9 +777,7 @@ async function phoneScenario({ runner, page, base, service }) {
     })()`,
     5000,
   );
-  const toast = await evaluate(
-    `document.querySelector('.toasts')?.textContent ?? ''`,
-  );
+  const toast = await evaluate(`document.querySelector('.toasts')?.textContent ?? ''`);
   runner.check(
     '390 置顶失败回滚并提示（无置顶组、8 条不变）',
     Boolean(rolledBack) && toast.includes('置顶失败'),
@@ -846,7 +855,9 @@ async function desktopScenario({ runner, page, base, service }) {
     JSON.stringify(title),
   );
 
-  await evaluate(clickExpression(`[data-session-id="${TARGET.id}"] [data-testid="session-pin-${TARGET.id}"]`));
+  await evaluate(
+    clickExpression(`[data-session-id="${TARGET.id}"] [data-testid="session-pin-${TARGET.id}"]`),
+  );
   const group = await page.waitFor(
     `document.querySelector('.session-group-head')?.textContent.trim() === '置顶'`,
     5000,
@@ -1048,11 +1059,7 @@ async function raceScenario({ runner, page, base, service }) {
   runner.check('390 在途窗口内置顶成功（置顶块当场出现）', Boolean(pinnedShown));
   // 本地优先：乐观块先出现，POST 随后才发。等它到站（800ms 的旧响应还压着），
   // 而不是在乐观更新那一帧就数请求。
-  const writeArrived = await waitUntil(
-    () => pinWrites(service).length === postsBefore + 1,
-    700,
-    5,
-  );
+  const writeArrived = await waitUntil(() => pinWrites(service).length === postsBefore + 1, 700, 5);
   const postsDuringFlight = pinWrites(service).length;
   runner.check(
     '390 置顶发生在旧响应落地之前（列表仍在途且 POST 已发出）',
@@ -1113,9 +1120,7 @@ async function raceScenario({ runner, page, base, service }) {
   );
   runner.check(
     '390 时间线没有重复行（8 行 / 8 个 id / 目标行只出现一次）',
-    after.total === SESSIONS.length &&
-      after.unique === SESSIONS.length &&
-      after.targetRows === 1,
+    after.total === SESSIONS.length && after.unique === SESSIONS.length && after.targetRows === 1,
     JSON.stringify({ total: after.total, unique: after.unique, targetRows: after.targetRows }),
   );
   runner.check(
@@ -1275,7 +1280,11 @@ async function reconcileScenario({ runner, page, base, service }) {
   runner.check(
     'T680 A 端重连后的列表页落地，且这次 `pinned` 缺失（§32 的「未知」形状）',
     resumedPage.ok && service.lastListSnapshot?.pinned === null,
-    JSON.stringify({ landed: resumedPage.ok, pages: service.listLog.length, snapshot: service.lastListSnapshot }),
+    JSON.stringify({
+      landed: resumedPage.ok,
+      pages: service.listLog.length,
+      snapshot: service.lastListSnapshot,
+    }),
   );
   if (!resumedPage.ok) throw new Error('T680 重连后的列表页没有落地');
 
@@ -1356,7 +1365,10 @@ async function reconcileScenario({ runner, page, base, service }) {
     JSON.stringify({ inflight: service.inflightLists, persisted }),
   );
   releaseList();
-  const landed = await waitUntil(() => service.inflightLists === 0 && service.listResponses > 0, 8000);
+  const landed = await waitUntil(
+    () => service.inflightLists === 0 && service.listResponses > 0,
+    8000,
+  );
   await page.waitFor(`!!document.querySelector('.sessions .session-item')`, 15000);
   await uiSettle(page);
   if (!(await evaluate(`document.querySelector('.sessions')?.classList.contains('is-open')`))) {

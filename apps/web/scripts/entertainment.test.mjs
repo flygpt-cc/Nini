@@ -259,7 +259,11 @@ test('the web renderer never calls startRun/step itself', () => {
     );
   }
   const paneSource = read('components/EntertainmentPane.tsx');
-  assert.match(paneSource, /createGameSession/, 'the pane builds runs through the shared controller');
+  assert.match(
+    paneSource,
+    /createGameSession/,
+    'the pane builds runs through the shared controller',
+  );
   // The packs are imported, never copied into the web bundle.
   const walk = (dir) =>
     readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
@@ -269,7 +273,11 @@ test('the web renderer never calls startRun/step itself', () => {
     });
   for (const file of walk(srcDir)) {
     const source = readFileSync(file, 'utf8');
-    assert.doesNotMatch(source, /id:\s*'(soup-sea-turtle|word-guess|idiom-chain|riddle-set)'/, `${file} looks like copied pack data`);
+    assert.doesNotMatch(
+      source,
+      /id:\s*'(soup-sea-turtle|word-guess|idiom-chain|riddle-set)'/,
+      `${file} looks like copied pack data`,
+    );
   }
 });
 
@@ -336,7 +344,12 @@ test('nothing is requested before the cost sheet is confirmed', async () => {
     throw new Error('offline');
   };
   const pack = packsModule.builtInPack('soup-sea-turtle');
-  const port = shared.createNiniAgentPort({ request, prefix: 'x', sleep: async () => {}, timeoutMs: 1 });
+  const port = shared.createNiniAgentPort({
+    request,
+    prefix: 'x',
+    sleep: async () => {},
+    timeoutMs: 1,
+  });
   const session = shared.createGameSession({ pack, port });
   assert.equal(requests, 0);
   assert.equal(session.snapshot.confirmed, false);
@@ -379,7 +392,11 @@ test('the web archive namespaces its keys and round-trips a real save', async ()
 
   const loaded = store.loadWebSave(saved, pack);
   assert.equal(loaded.ok, true, JSON.stringify(loaded));
-  const resumed = shared.createGameSession({ pack, port: shared.createLocalAgentPort(), resumeState: loaded.state });
+  const resumed = shared.createGameSession({
+    pack,
+    port: shared.createLocalAgentPort(),
+    resumeState: loaded.state,
+  });
   await resumed.confirm();
   assert.equal(resumed.snapshot.view.turn, saved.state ? JSON.parse(saved.state).turn : -1);
   await resumed.dispose();
@@ -460,7 +477,13 @@ test('a zero-model pack is not labelled degraded', async () => {
   await session.confirm();
   assert.equal(session.snapshot.degraded, false);
   const html = renderToStaticMarkup(
-    createElement(EntertainmentRun, { pack, session, resumed: false, active: true, onExit: () => {} }),
+    createElement(EntertainmentRun, {
+      pack,
+      session,
+      resumed: false,
+      active: true,
+      onExit: () => {},
+    }),
   );
   assert.doesNotMatch(html, /data-testid="entertainment-degraded"/);
   await session.dispose();

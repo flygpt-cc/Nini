@@ -422,18 +422,15 @@ function checkChat(theme, m) {
     m.tool.radius === '12px' && m.tool.headPadding === '8px 12px',
     JSON.stringify({ radius: m.tool.radius, head: m.tool.headPadding }),
   );
-  runner.check(
-    `${label}：工具名 13px（App tool）`,
-    m.tool.name === '13px',
-    m.tool.name,
-  );
+  runner.check(`${label}：工具名 13px（App tool）`, m.tool.name === '13px', m.tool.name);
   runner.check(
     `${label}：状态是纯文字（11px/600，无边框无底 —— App status 没有胶囊）`,
     m.tool.status &&
       m.tool.status.fontSize === '11px' &&
       m.tool.status.fontWeight === '600' &&
       m.tool.status.borderWidth === '0px' &&
-      (m.tool.status.background === 'rgba(0, 0, 0, 0)' || m.tool.status.background === 'transparent') &&
+      (m.tool.status.background === 'rgba(0, 0, 0, 0)' ||
+        m.tool.status.background === 'transparent') &&
       m.tool.status.padding === '0px',
     JSON.stringify(m.tool.status),
   );

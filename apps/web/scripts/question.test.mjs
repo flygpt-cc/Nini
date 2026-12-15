@@ -219,7 +219,12 @@ test('parseQuestionSubmit trusts the echoed id and never an empty body', () => {
     },
     'qst_a',
   );
-  assert.deepEqual(ok, { answers: [['模块自注册']], by: 'cli', status: 'resolved', reason: undefined });
+  assert.deepEqual(ok, {
+    answers: [['模块自注册']],
+    by: 'cli',
+    status: 'resolved',
+    reason: undefined,
+  });
 
   assert.equal(q.parseQuestionSubmit({}, 'qst_a'), null, 'empty body is not a resolution');
   assert.equal(q.parseQuestionSubmit({ ok: false }, 'qst_a'), null, 'ok:false is a refusal');
@@ -274,7 +279,7 @@ test('the queue is per session; another session never shows up in the dock count
 });
 
 test('resolving keeps one read-only row; unknown ids are a no-op', () => {
-  const list = [ { request: singleRequest() }, { request: multiQuestionRequest() } ];
+  const list = [{ request: singleRequest() }, { request: multiQuestionRequest() }];
   const resolved = q.resolveQuestion(list, 'qst_a', {
     answers: [['表驱动']],
     by: 'web',
@@ -294,7 +299,10 @@ test('resolving keeps one read-only row; unknown ids are a no-op', () => {
   assert.equal(twice, resolved);
   assert.deepEqual(twice[0].resolution.answers, [['表驱动']], 'first resolution wins');
 
-  assert.equal(q.resolveQuestion(list, 'qst_missing', { answers: [], by: 'cli', status: 'resolved' }), list);
+  assert.equal(
+    q.resolveQuestion(list, 'qst_missing', { answers: [], by: 'cli', status: 'resolved' }),
+    list,
+  );
 });
 
 test('only the last 20 answered cards are kept (pending ones are never dropped)', () => {
@@ -326,10 +334,7 @@ test('GET merge: server owns the pending set, known cards keep their identity', 
 });
 
 test('a question tool part claims its request by tool_call_id', () => {
-  const list = [
-    { request: singleRequest() },
-    { request: multiQuestionRequest() },
-  ];
+  const list = [{ request: singleRequest() }, { request: multiQuestionRequest() }];
   assert.equal(q.questionForPart(list, 'call_2', 'ses_1').request.id, 'qst_b');
   assert.equal(q.questionForPart(list, 'call_zzz', 'ses_1'), undefined);
 
@@ -340,15 +345,16 @@ test('a question tool part claims its request by tool_call_id', () => {
 });
 
 test('card mode: only the queue head is interactive, answered cards are read-only', () => {
-  const list = [
-    { request: singleRequest() },
-    { request: multiQuestionRequest() },
-  ];
+  const list = [{ request: singleRequest() }, { request: multiQuestionRequest() }];
   assert.equal(q.questionCardMode(list[0], list, 'ses_1'), 'interactive');
   assert.equal(q.questionCardMode(list[1], list, 'ses_1'), 'queued');
   assert.equal(q.questionCardMode(undefined, list, 'ses_1'), null);
 
-  const answered = q.resolveQuestion(list, 'qst_a', { answers: [[]], by: 'cli', status: 'resolved' });
+  const answered = q.resolveQuestion(list, 'qst_a', {
+    answers: [[]],
+    by: 'cli',
+    status: 'resolved',
+  });
   assert.equal(q.questionCardMode(answered[0], answered, 'ses_1'), 'readonly');
   assert.equal(q.questionCardMode(answered[1], answered, 'ses_1'), 'interactive');
 });
@@ -360,10 +366,7 @@ test('the capability bit gates every decision-card surface', () => {
   assert.equal(q.hasQuestionCapability(['permissions']), false);
   assert.equal(q.hasQuestionCapability(undefined), false);
 
-  const pending = [
-    { request: singleRequest() },
-    { request: multiQuestionRequest() },
-  ];
+  const pending = [{ request: singleRequest() }, { request: multiQuestionRequest() }];
   assert.equal(
     q.questionDockView({ capabilities: ['files'], sessionId: 'ses_1', pending }),
     null,

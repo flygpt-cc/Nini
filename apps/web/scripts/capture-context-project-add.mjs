@@ -463,9 +463,7 @@ const main = async () => {
       // Screenshot first: the point is the re-opened list with the new row in it.
       await sleep(250);
       await shoot(page, `context-project-add-${lang}-reopened.png`, runner, label);
-      await page.evaluate(
-        clickExpression('[data-testid="project-option-prj_nini-demo-project"]'),
-      );
+      await page.evaluate(clickExpression('[data-testid="project-option-prj_nini-demo-project"]'));
       const asked = await page.waitFor(
         `!!document.querySelector('[data-testid="context-move-dialog"]')`,
         5000,

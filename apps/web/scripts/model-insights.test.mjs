@@ -201,12 +201,7 @@ test('`n < 30` never yields a plottable value, even if a bad payload sends one',
 
 test('the axis rebuilds missing calendar days so gaps stay visible', () => {
   const data = parseModelFlow(RESPONSE);
-  assert.deepEqual(flowAxis(data.days), [
-    '2026-12-08',
-    '2026-12-09',
-    '2026-12-10',
-    '2026-12-11',
-  ]);
+  assert.deepEqual(flowAxis(data.days), ['2026-12-08', '2026-12-09', '2026-12-10', '2026-12-11']);
   assert.deepEqual(flowAxis([]), []);
 
   // 12-10 has no row → null; 12-08 has rows but n=2 → null as well.
@@ -218,7 +213,13 @@ test('the axis rebuilds missing calendar days so gaps stay visible', () => {
 
 test('geometry breaks the line at a gap and never bridges it', () => {
   const axis = ['2026-12-08', '2026-12-09', '2026-12-10', '2026-12-11'];
-  const geometry = flowGeometry(axis, [{ key: 'p50', values: [null, 183.3, null, 177.2] }], 720, 190, 10);
+  const geometry = flowGeometry(
+    axis,
+    [{ key: 'p50', values: [null, 183.3, null, 177.2] }],
+    720,
+    190,
+    10,
+  );
   const series = geometry.series[0];
   assert.equal(series.points.length, 2, 'only the two measured days have a point');
   assert.deepEqual(
@@ -234,7 +235,12 @@ test('geometry breaks the line at a gap and never bridges it', () => {
 
 test('a one-point band is not filled, a run of points is', () => {
   const chart = { width: 720, height: 190, padding: 10, domain: { min: 100, max: 220 } };
-  const dotted = flowBandPath(['a', 'b', 'c', 'd'], [90, null, 200, null], [80, null, 150, null], chart);
+  const dotted = flowBandPath(
+    ['a', 'b', 'c', 'd'],
+    [90, null, 200, null],
+    [80, null, 150, null],
+    chart,
+  );
   assert.equal(dotted, '', 'one point per side cannot form a band');
   const run = flowBandPath(['a', 'b', 'c'], [200, 205, 210], [150, 155, 160], chart);
   assert.equal((run.match(/M/g) ?? []).length, 1);
@@ -251,7 +257,10 @@ test('geometry is finite for no points, one point and a flat line', () => {
   assert.equal(single.series[0].points[0].x, 360, 'a single point sits centred');
 
   const flat = flowGeometry(['a', 'b'], [{ key: 'p50', values: [140, 140] }], 720, 190, 10);
-  assert.ok(flat.domain.max > flat.domain.min, 'a flat line gets a collar instead of a divide-by-zero');
+  assert.ok(
+    flat.domain.max > flat.domain.min,
+    'a flat line gets a collar instead of a divide-by-zero',
+  );
   assert.deepEqual(flowDomain([]), { min: 0, max: 1 });
   assert.equal(flowX(0, 1, 720, 10), 360);
 });
@@ -375,7 +384,9 @@ test('loading and error are their own states, and the error leaks no raw text', 
 });
 
 test('a ready-but-empty window says so instead of drawing zeros', () => {
-  const html = ready(parseModelFlow({ window_days: 20, days: [], coverage: { ...RESPONSE.coverage, from: null } }));
+  const html = ready(
+    parseModelFlow({ window_days: 20, days: [], coverage: { ...RESPONSE.coverage, from: null } }),
+  );
   assert.match(html, /data-testid="insights-flow-empty"/);
   assert.ok(!html.includes('<svg'));
 });
@@ -391,14 +402,18 @@ test('a day with n<30 prints 样本不足 and has no plotted point', () => {
       /data-testid="insights-flow-speed-chart-point" data-day="([\d-]+)" data-series="p50"/g,
     ),
   ].map((match) => match[1]);
-  assert.deepEqual(points, ['2026-12-09', '2026-12-11'], '12-08 (n=2) and 12-10 (no row) have none');
+  assert.deepEqual(
+    points,
+    ['2026-12-09', '2026-12-11'],
+    '12-08 (n=2) and 12-10 (no row) have none',
+  );
   assert.ok(
     !html.includes('data-testid="insights-flow-speed-chart-point" data-day="2026-12-08"'),
     'the thin day has no plotted point',
   );
 });
 
-test('the readout carries the active day\'s own sample count', () => {
+test("the readout carries the active day's own sample count", () => {
   const html = ready(parseModelFlow(RESPONSE));
   assert.match(
     html,
@@ -422,7 +437,11 @@ test('instrumented_from=null explains that history cannot be backfilled', () => 
   const html = ready(parseModelFlow(RESPONSE));
   assert.match(html, /data-testid="insights-flow-instrumented-null"/);
   assert.match(html, /历史不可回填/);
-  assert.match(html, /data-testid="insights-flow-gen-chart-empty"/, 'gen has no series to draw yet');
+  assert.match(
+    html,
+    /data-testid="insights-flow-gen-chart-empty"/,
+    'gen has no series to draw yet',
+  );
   assert.match(html, /data-testid="insights-flow-ttft-chart-empty"/, 'ttft either');
   assert.ok(!html.includes('data-testid="insights-flow-instrumented"'));
 
@@ -439,7 +458,10 @@ test('truncated_sessions > 0 is announced next to the panels', () => {
   assert.match(html, /数据自 2026-12-08 起/);
 
   const clean = ready(
-    parseModelFlow({ ...RESPONSE, coverage: { ...RESPONSE.coverage, truncated: false, truncated_sessions: 0 } }),
+    parseModelFlow({
+      ...RESPONSE,
+      coverage: { ...RESPONSE.coverage, truncated: false, truncated_sessions: 0 },
+    }),
   );
   assert.ok(!clean.includes('data-testid="insights-flow-truncated"'));
 });
@@ -539,7 +561,10 @@ test('the page gates the request on the capability and never re-computes percent
   assert.match(page, /hasModelFlowCapability\(capabilities\)/);
   assert.match(page, /if \(!flowSupported\) \{[\s\S]{0,80}return;/, 'no capability → no request');
   assert.match(page, /modelFlowPath\(flowRange, providerFilter\)/);
-  assert.ok(!/percentile|quantile|sort\(\(a, b\) => a - b\)/.test(page), 'percentiles stay server-side');
+  assert.ok(
+    !/percentile|quantile|sort\(\(a, b\) => a - b\)/.test(page),
+    'percentiles stay server-side',
+  );
   const flowSource = read('components/modelFlow.ts');
   assert.ok(
     !/function\s+percentile|quantile/.test(flowSource),

@@ -93,13 +93,13 @@ for (const entry of readdirSync(buildDir)) {
   writeFileSync(file, source.replace(/from '(\.[^']+)'/g, "from '$1.js'"));
 }
 
+const { createSqliteWasmExecutor, SqliteWasmClosedError, SqliteWasmUnsupportedError } =
+  await import(pathToFileURL(path.join(buildDir, 'executor.js')).href);
 const {
-  createSqliteWasmExecutor,
-  SqliteWasmClosedError,
-  SqliteWasmUnsupportedError,
-} = await import(pathToFileURL(path.join(buildDir, 'executor.js')).href);
-const { detectSqliteWasmEnvironment, describeUnsupportedEnvironment, describeEnvironmentDiagnostics } =
-  await import(pathToFileURL(path.join(buildDir, 'environment.js')).href);
+  detectSqliteWasmEnvironment,
+  describeUnsupportedEnvironment,
+  describeEnvironmentDiagnostics,
+} = await import(pathToFileURL(path.join(buildDir, 'environment.js')).href);
 
 after(() => rmSync(outDir, { recursive: true, force: true }));
 
@@ -516,10 +516,7 @@ test('E1 — only Worker/OPFS are hard; isolation is a diagnostic (T653)', () =>
   });
   assert.equal(relaxed.supported, true);
   assert.deepEqual(relaxed.reasons, []);
-  assert.deepEqual(relaxed.diagnostics, [
-    'no-shared-array-buffer',
-    'not-cross-origin-isolated',
-  ]);
+  assert.deepEqual(relaxed.diagnostics, ['no-shared-array-buffer', 'not-cross-origin-isolated']);
   assert.equal(relaxed.crossOriginIsolated, false);
   assert.equal(relaxed.sharedArrayBuffer, false);
 

@@ -226,7 +226,9 @@ function fakeClient(handlers = {}) {
       request: async (method, requestPath, body) => {
         if (requestPath.includes('/prompt')) {
           calls.prompt.push(body);
-          return handlers.prompt ? handlers.prompt(body) : { message_id: SERVER_MSG, session: SESSION };
+          return handlers.prompt
+            ? handlers.prompt(body)
+            : { message_id: SERVER_MSG, session: SESSION };
         }
         if (requestPath.endsWith('/pin')) {
           calls.pin.push({ method, path: requestPath });
@@ -307,10 +309,19 @@ test('A1. 本地先写 + outbox：临时行与 intent 都落库，ack 后只剩�
     client_request_id: 'req-a1',
     payload: { text: '本地先写' },
     rows: [
-      { store: 'messages', doc: { id: tempId, session_id: SESSION, role: 'user', created_at: NOW } },
+      {
+        store: 'messages',
+        doc: { id: tempId, session_id: SESSION, role: 'user', created_at: NOW },
+      },
       {
         store: 'parts',
-        doc: { id: `${tempId}:p0`, message_id: tempId, session_id: SESSION, type: 'text', text: '本地先写' },
+        doc: {
+          id: `${tempId}:p0`,
+          message_id: tempId,
+          session_id: SESSION,
+          type: 'text',
+          text: '本地先写',
+        },
       },
     ],
   });
@@ -319,8 +330,15 @@ test('A1. 本地先写 + outbox：临时行与 intent 都落库，ack 后只剩�
 
   // 本地行立刻可读（readSession 走 QueryEngine 的内存镜像）。
   let bundle = await layer.readSession(SESSION);
-  assert.deepEqual(bundle.messages.map((row) => row.id), [tempId], '临时行在发送前已经存在');
-  assert.deepEqual(bundle.parts.map((row) => row.id), [`${tempId}:p0`]);
+  assert.deepEqual(
+    bundle.messages.map((row) => row.id),
+    [tempId],
+    '临时行在发送前已经存在',
+  );
+  assert.deepEqual(
+    bundle.parts.map((row) => row.id),
+    [`${tempId}:p0`],
+  );
 
   // intent 在 outbox store（与行同一个库），且带 local_seq。
   const pending = await layer.pendingWrites();
@@ -333,11 +351,20 @@ test('A1. 本地先写 + outbox：临时行与 intent 都落库，ack 后只剩�
   // ack：临时行被服务端行替换，不是新增。
   const ack = await layer.ackWrite(tempId, {
     server_id: SERVER_MSG,
-    rows: [{ store: 'messages', doc: { id: SERVER_MSG, session_id: SESSION, role: 'user', created_at: NOW } }],
+    rows: [
+      {
+        store: 'messages',
+        doc: { id: SERVER_MSG, session_id: SESSION, role: 'user', created_at: NOW },
+      },
+    ],
   });
   assert.equal(ack.server_id, SERVER_MSG);
   bundle = await layer.readSession(SESSION);
-  assert.deepEqual(bundle.messages.map((row) => row.id), [SERVER_MSG], '只有服务端 id，一行');
+  assert.deepEqual(
+    bundle.messages.map((row) => row.id),
+    [SERVER_MSG],
+    '只有服务端 id，一行',
+  );
   assert.equal(bundle.parts.length, 0, '临时 part 一并撤掉（服务端 part 由事件写入）');
   assert.deepEqual(await layer.pendingWrites(), [], 'ack 后 outbox 已结清');
   assert.equal(
@@ -349,10 +376,18 @@ test('A1. 本地先写 + outbox：临时行与 intent 都落库，ack 后只剩�
   // 重复 ack（同一临时 id）是幂等 no-op，不写第二行。
   const again = await layer.ackWrite(tempId, {
     server_id: SERVER_MSG,
-    rows: [{ store: 'messages', doc: { id: SERVER_MSG, session_id: SESSION, role: 'user', created_at: NOW } }],
+    rows: [
+      {
+        store: 'messages',
+        doc: { id: SERVER_MSG, session_id: SESSION, role: 'user', created_at: NOW },
+      },
+    ],
   });
   assert.equal(again.deduped, true);
-  assert.deepEqual((await layer.readSession(SESSION)).messages.map((row) => row.id), [SERVER_MSG]);
+  assert.deepEqual(
+    (await layer.readSession(SESSION)).messages.map((row) => row.id),
+    [SERVER_MSG],
+  );
   await layer.close();
 });
 
@@ -403,7 +438,12 @@ test('A3. 失败回滚：消息行消失 / 重命名恢复旧值 / 删除墓碑�
     session_id: SESSION,
     client_request_id: 'req-a3',
     payload: { text: '撤回我' },
-    rows: [{ store: 'messages', doc: { id: tempId, session_id: SESSION, role: 'user', created_at: NOW } }],
+    rows: [
+      {
+        store: 'messages',
+        doc: { id: tempId, session_id: SESSION, role: 'user', created_at: NOW },
+      },
+    ],
   });
   await layer.rejectWrite(tempId, 'network down');
   assert.equal((await layer.readSession(SESSION)).messages.length, 0, '失败的临时消息行消失');
@@ -438,7 +478,10 @@ test('A3. 失败回滚：消息行消失 / 重命名恢复旧值 / 删除墓碑�
   const undone = await layer.rejectWrite(SESSION, 'delete refused');
   assert.equal(undone.restored, true);
   assert.ok(await layer.readSession(SESSION), '失败后会话恢复可见');
-  assert.deepEqual((await layer.readSessions()).map((row) => row.id), [SESSION]);
+  assert.deepEqual(
+    (await layer.readSessions()).map((row) => row.id),
+    [SESSION],
+  );
   await layer.close();
 });
 
@@ -465,7 +508,10 @@ test('A4. replayPending 按入队顺序重发；成功结清、4xx 回滚', asyn
   const report = await layer.replayPending(async (command) => {
     sent.push(command.payload.title);
     if (command.payload.title === '第一') {
-      return { server_id: SESSION, rows: [{ store: 'sessions', doc: { ...SESSION_ROW, title: '第一' } }] };
+      return {
+        server_id: SESSION,
+        rows: [{ store: 'sessions', doc: { ...SESSION_ROW, title: '第一' } }],
+      };
     }
     throw Object.assign(new Error('refused'), { status: 422 });
   });
@@ -515,7 +561,11 @@ test('B1. 发消息：请求未回包，本地行与 UI 行都已存在；ack �
     'local ack rename',
   );
   const afterAck = await layer.readSession(SESSION);
-  assert.deepEqual(afterAck.messages.map((row) => row.id), [SERVER_MSG], '本地只有服务端行');
+  assert.deepEqual(
+    afterAck.messages.map((row) => row.id),
+    [SERVER_MSG],
+    '本地只有服务端行',
+  );
   assert.equal(afterAck.messages.length, 1, '不产生第二行');
   await until(async () => (await layer.pendingWrites()).length === 0, 'outbox settled');
   assert.deepEqual(await layer.pendingWrites(), [], 'outbox 结清');
@@ -532,7 +582,10 @@ test('B2. 失败回滚：消息行消失、重命名恢复旧值、删除墓碑�
   assert.equal(await useStore.getState().sendPrompt('会失败'), 'failed');
   const failedId = useStore.getState().messages[SESSION][0];
   assert.equal(useStore.getState().outbound[failedId]?.status, 'failed');
-  await until(async () => (await layer.readSession(SESSION)).messages.length === 0, 'rollback message');
+  await until(
+    async () => (await layer.readSession(SESSION)).messages.length === 0,
+    'rollback message',
+  );
   const afterFail = await layer.readSession(SESSION);
   assert.deepEqual(afterFail.messages, [], '本地临时消息行已回滚');
 
@@ -579,7 +632,10 @@ test('B3. 重试幂等：同 key 两次只产生一条本地行 + 一个服务�
   assert.equal(await useStore.getState().sendPrompt('重试我'), 'failed');
   const failedId = useStore.getState().messages[SESSION][0];
   assert.match(failedId, /^local:/);
-  await until(async () => (await layer.readSession(SESSION)).messages.length === 0, 'retry rollback');
+  await until(
+    async () => (await layer.readSession(SESSION)).messages.length === 0,
+    'retry rollback',
+  );
   assert.equal((await layer.readSession(SESSION)).messages.length, 0, '第一次失败已回滚本地行');
 
   assert.equal(await useStore.getState().retryOutbound(failedId), 'sent');
@@ -596,7 +652,11 @@ test('B3. 重试幂等：同 key 两次只产生一条本地行 + 一个服务�
     '重试复用同一个 client_request_id',
   );
   const bundle = await layer.readSession(SESSION);
-  assert.deepEqual(bundle.messages.map((row) => row.id), [SERVER_MSG], '本地只有一条服务端行');
+  assert.deepEqual(
+    bundle.messages.map((row) => row.id),
+    [SERVER_MSG],
+    '本地只有一条服务端行',
+  );
   await until(async () => (await layer.pendingWrites()).length === 0, 'retry outbox settled');
   assert.deepEqual(await layer.pendingWrites(), [], 'outbox 结清');
   await layer.close();

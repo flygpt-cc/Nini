@@ -256,9 +256,11 @@ async function indexIdle(storage) {
   return waitFor('the indexer to drain', async () => {
     const stats = await storage.searchIndexStats();
     const building = Number(
-      (await storage.executor.get(
-        "SELECT count(*) AS n FROM search_sessions WHERE status = 'building'",
-      )).n,
+      (
+        await storage.executor.get(
+          "SELECT count(*) AS n FROM search_sessions WHERE status = 'building'",
+        )
+      ).n,
     );
     return stats.search_index_queued_sessions === 0 &&
       stats.search_index_lag_sessions === 0 &&
@@ -297,53 +299,59 @@ yes('local first: without any transport the local FTS still answers', async () =
 
 /* ==================================== 2. 本地子集提示 + 「联网搜索全部」不写索引 */
 
-yes('the result area prints the synced-subset count, and 联网搜索全部 is a service read', async () => {
-  const { layer, provider, storage } = await createLayer();
-  await layer.writeSession(conversation(SESSION, ['第一条本地消息', '第二条本地消息']));
-  await layer.writeSession(conversation(STRANGER, ['另一场会话的正文']));
-  await indexIdle(storage);
+yes(
+  'the result area prints the synced-subset count, and 联网搜索全部 is a service read',
+  async () => {
+    const { layer, provider, storage } = await createLayer();
+    await layer.writeSession(conversation(SESSION, ['第一条本地消息', '第二条本地消息']));
+    await layer.writeSession(conversation(STRANGER, ['另一场会话的正文']));
+    await indexIdle(storage);
 
-  const syncStats = await layer.syncStats();
-  assert.equal(syncStats.sessions, 2, 'two conversations have a body on disk');
+    const syncStats = await layer.syncStats();
+    assert.equal(syncStats.sessions, 2, 'two conversations have a body on disk');
 
-  const calls = [];
-  const transport = {
-    transport: {
-      request: async (method, requestPath) => {
-        calls.push(`${method} ${requestPath}`);
-        return {
-          items: [{ session_id: STRANGER, message_id: 'msg_remote', snippet: '服务端全量命中' }],
-        };
+    const calls = [];
+    const transport = {
+      transport: {
+        request: async (method, requestPath) => {
+          calls.push(`${method} ${requestPath}`);
+          return {
+            items: [{ session_id: STRANGER, message_id: 'msg_remote', snippet: '服务端全量命中' }],
+          };
+        },
       },
-    },
-  };
+    };
 
-  resetStore({ transport, localSync: { sessions: syncStats.sessions, bytes: syncStats.bytes } });
-  tap.setLocalReadProvider(provider);
-  await useStore.getState().searchLocal('本地消息');
-  // Online is not a different search path: the local index answers first, and
-  // the network is only used when the user presses 「联网搜索全部」.
-  assert.equal(useStore.getState().localSearch?.status, 'ok');
-  assert.ok((useStore.getState().localSearch?.hits.length ?? 0) >= 1, 'local still answers online');
+    resetStore({ transport, localSync: { sessions: syncStats.sessions, bytes: syncStats.bytes } });
+    tap.setLocalReadProvider(provider);
+    await useStore.getState().searchLocal('本地消息');
+    // Online is not a different search path: the local index answers first, and
+    // the network is only used when the user presses 「联网搜索全部」.
+    assert.equal(useStore.getState().localSearch?.status, 'ok');
+    assert.ok(
+      (useStore.getState().localSearch?.hits.length ?? 0) >= 1,
+      'local still answers online',
+    );
 
-  const subset = searchSubsetCopy({
-    synced: useStore.getState().localSync?.sessions ?? 0,
-    connected: true,
-  });
-  assert.match(subset.count, /2/);
+    const subset = searchSubsetCopy({
+      synced: useStore.getState().localSync?.sessions ?? 0,
+      connected: true,
+    });
+    assert.match(subset.count, /2/);
 
-  const before = Number((await storage.executor.get('SELECT count(*) AS n FROM search_docs')).n);
-  await useStore.getState().searchAllRemote('本地消息');
-  const after = Number((await storage.executor.get('SELECT count(*) AS n FROM search_docs')).n);
-  assert.equal(calls.length, 1, 'exactly one service request');
-  assert.match(calls[0], /^GET \/api\/search\?q=/);
-  assert.equal(after, before, '「联网搜索全部」 must not write the local index');
-  const remote = useStore.getState().localSearch?.remote;
-  assert.equal(remote?.status, 'ok');
-  assert.equal(remote?.items[0]?.sessionId, STRANGER);
-  console.log(`  [remote] ${calls[0]} · local search_docs unchanged=${before}`);
-  await storage.close();
-});
+    const before = Number((await storage.executor.get('SELECT count(*) AS n FROM search_docs')).n);
+    await useStore.getState().searchAllRemote('本地消息');
+    const after = Number((await storage.executor.get('SELECT count(*) AS n FROM search_docs')).n);
+    assert.equal(calls.length, 1, 'exactly one service request');
+    assert.match(calls[0], /^GET \/api\/search\?q=/);
+    assert.equal(after, before, '「联网搜索全部」 must not write the local index');
+    const remote = useStore.getState().localSearch?.remote;
+    assert.equal(remote?.status, 'ok');
+    assert.equal(remote?.items[0]?.sessionId, STRANGER);
+    console.log(`  [remote] ${calls[0]} · local search_docs unchanged=${before}`);
+    await storage.close();
+  },
+);
 
 yes('offline 联网搜索全部 is disabled with a reason, never a silent no-op', async () => {
   const { layer, provider, storage } = await createLayer();
@@ -365,55 +373,56 @@ yes('offline 联网搜索全部 is disabled with a reason, never a silent no-op'
 
 /* ============================ 3. 预算超限：停段边界 + 降级扫描仍能命中 */
 
-yes('budget: the index stops at a segment boundary and the session is scanned instead', async () => {
-  // The ceiling is crossed by the *second* segment: `footprint` answers under
-  // budget on the boundary before segment 1 and over it afterwards, so the build
-  // writes exactly one whole segment and never half of the second.
-  let checks = 0;
-  const budget = 64 * 1024; // 64 KB — the real ceiling's arithmetic, small number
-  const { layer, provider, storage } = await createLayer({
-    onDemandBudgetBytes: budget,
-    searchIndex: { segmentRows: 1, segmentBytes: 4096 },
-    indexFootprint: () => {
-      checks += 1;
-      return checks === 1 ? 0 : budget + 1;
-    },
-  });
-  await layer.writeSession(
-    conversation(SESSION, ['分段边界第一条', '分段边界第二条', '分段边界第三条']),
-  );
-  const status = await waitFor('the session to be stopped by the budget', async () => {
-    const row = await storage.executor.get(
-      "SELECT status, last_error FROM search_sessions WHERE session_id = ?",
-      [SESSION],
+yes(
+  'budget: the index stops at a segment boundary and the session is scanned instead',
+  async () => {
+    // The ceiling is crossed by the *second* segment: `footprint` answers under
+    // budget on the boundary before segment 1 and over it afterwards, so the build
+    // writes exactly one whole segment and never half of the second.
+    let checks = 0;
+    const budget = 64 * 1024; // 64 KB — the real ceiling's arithmetic, small number
+    const { layer, provider, storage } = await createLayer({
+      onDemandBudgetBytes: budget,
+      searchIndex: { segmentRows: 1, segmentBytes: 4096 },
+      indexFootprint: () => {
+        checks += 1;
+        return checks === 1 ? 0 : budget + 1;
+      },
+    });
+    await layer.writeSession(
+      conversation(SESSION, ['分段边界第一条', '分段边界第二条', '分段边界第三条']),
     );
-    return row?.status === 'over_budget' ? row : null;
-  });
-  assert.match(status.last_error, /^over-budget:/);
+    const status = await waitFor('the session to be stopped by the budget', async () => {
+      const row = await storage.executor.get(
+        'SELECT status, last_error FROM search_sessions WHERE session_id = ?',
+        [SESSION],
+      );
+      return row?.status === 'over_budget' ? row : null;
+    });
+    assert.match(status.last_error, /^over-budget:/);
 
-  const indexed = Number(
-    (await storage.executor.get('SELECT count(*) AS n FROM search_docs')).n,
-  );
-  assert.equal(indexed, 1, 'exactly one whole segment was committed, never a half row');
+    const indexed = Number((await storage.executor.get('SELECT count(*) AS n FROM search_docs')).n);
+    assert.equal(indexed, 1, 'exactly one whole segment was committed, never a half row');
 
-  resetStore({ transport: null });
-  tap.setLocalReadProvider(provider);
-  await useStore.getState().searchLocal('第三条');
-  const state = useStore.getState();
-  assert.equal(state.localSearch?.status, 'ok');
-  assert.equal(state.localSearch?.degradedScan, true, 'the page says a scan served part of it');
-  assert.equal(state.localSearch?.hits.length, 1, 'the part past the boundary is still found');
-  assert.equal(state.localSearch?.hits[0].sessionId, SESSION);
+    resetStore({ transport: null });
+    tap.setLocalReadProvider(provider);
+    await useStore.getState().searchLocal('第三条');
+    const state = useStore.getState();
+    assert.equal(state.localSearch?.status, 'ok');
+    assert.equal(state.localSearch?.degradedScan, true, 'the page says a scan served part of it');
+    assert.equal(state.localSearch?.hits.length, 1, 'the part past the boundary is still found');
+    assert.equal(state.localSearch?.hits[0].sessionId, SESSION);
 
-  const budgetStats = await layer.searchBudget();
-  assert.equal(budgetStats?.scope, 'onDemand');
-  assert.equal(budgetStats?.budget_bytes, budget);
-  assert.equal(budgetStats?.over_budget_sessions, 1);
-  console.log(
-    `  [budget] segments_committed=${indexed} rows · status=over_budget · scan hit="${state.localSearch?.hits[0].snippet}"`,
-  );
-  await storage.close();
-});
+    const budgetStats = await layer.searchBudget();
+    assert.equal(budgetStats?.scope, 'onDemand');
+    assert.equal(budgetStats?.budget_bytes, budget);
+    assert.equal(budgetStats?.over_budget_sessions, 1);
+    console.log(
+      `  [budget] segments_committed=${indexed} rows · status=over_budget · scan hit="${state.localSearch?.hits[0].snippet}"`,
+    );
+    await storage.close();
+  },
+);
 
 yes('budget: the Web constant is the package constant, and the 口径 is reported', async () => {
   assert.equal(SEARCH_INDEX_BUDGET_BYTES, 64 * 1024 * 1024);
@@ -518,10 +527,7 @@ yes('semantic is off by default: not one embedding call happens', async () => {
 /* ================================================= 7. 首屏/指示器不整屏 spinner */
 
 test('the local result block carries the disclosures and no blocking spinner', () => {
-  const source = readFileSync(
-    path.join(webDir, 'src/components/SessionLocalSearch.tsx'),
-    'utf8',
-  );
+  const source = readFileSync(path.join(webDir, 'src/components/SessionLocalSearch.tsx'), 'utf8');
   assert.match(source, /data-testid="session-local-search-count"/);
   assert.match(source, /data-testid="session-local-search-remote"/);
   assert.match(source, /data-testid="session-local-search-indexing"/);

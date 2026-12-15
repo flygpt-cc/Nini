@@ -381,7 +381,9 @@ async function bootConsole(page, base, theme) {
  * 抽屉，也没有遮罩。这个 helper 因此是幂等的：已经在列表屏就什么都不点。
  */
 async function showList(page) {
-  if (await page.evaluate(`document.querySelector('.shell')?.getAttribute('data-narrow') === 'list'`)) {
+  if (
+    await page.evaluate(`document.querySelector('.shell')?.getAttribute('data-narrow') === 'list'`)
+  ) {
     await sleep(150);
     return;
   }
