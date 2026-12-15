@@ -113,6 +113,21 @@ def new_entry_id() -> str:
     return uuid.uuid4().hex
 
 
+def is_entry_id(value: Any) -> bool:
+    """T866/T873: a `pairing_id` is `uuid4().hex` — 32 lowercase hex chars.
+
+    One predicate for the route shape check and the legacy migration: a
+    hand-edited legacy `id` outside this shape would be listable but 404 on
+    `PATCH` / `DELETE` (it is shape-rejected), so the migration mints a real
+    uuid instead of preserving an unmanageable one.
+    """
+    return (
+        isinstance(value, str)
+        and len(value) == 32
+        and all(ch in "0123456789abcdef" for ch in value)
+    )
+
+
 def new_user_id() -> str:
     """A stable user identity: a uuid4 hex (the `guest_users.id`)."""
     return uuid.uuid4().hex
@@ -1132,7 +1147,15 @@ def _parse_legacy_entry(key: Any, value: Any) -> PairingEntry | None:
         if expires_at is None:
             return None
     raw_id = value.get("id")
-    entry_id = raw_id.strip() if isinstance(raw_id, str) and raw_id.strip() else new_entry_id()
+    candidate = raw_id.strip() if isinstance(raw_id, str) and raw_id.strip() else None
+    if candidate is not None and not is_entry_id(candidate):
+        # T873: the rest of the API addresses a code by a 32-hex uuid (T866),
+        # so a hand-edited legacy id would list but 404 on PATCH/DELETE. Mint a
+        # real id; real installs have no such id (and message_authors has no
+        # rows pointing at one), so the author snapshot loses nothing.
+        log.warning("legacy pairing entry has a non-uuid id; minting a new entry id")
+        candidate = None
+    entry_id = candidate or new_entry_id()
     label = value.get("label")
     token_hash = value.get("client_token_hash")
     return PairingEntry(
@@ -1171,6 +1194,7 @@ __all__ = [
     "clean_tags",
     "code_sha256",
     "digest_bytes",
+    "is_entry_id",
     "iso_utc",
     "new_entry_id",
     "new_user_id",

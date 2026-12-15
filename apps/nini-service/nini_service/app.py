@@ -32,7 +32,12 @@ from nini_service.favorites_api import router as favorites_router
 from nini_service.files import FileService
 from nini_service.git_api import router as git_router
 from nini_service.guest_api import router as guest_router
-from nini_service.guest_policy import GuestAudit, GuestPolicy, check_admin_rule_coverage
+from nini_service.guest_policy import (
+    GuestAudit,
+    GuestPolicy,
+    check_admin_rule_coverage,
+    check_route_rule_coverage,
+)
 from nini_service.guest_policy_api import router as guest_policy_router
 from nini_service.identity_api import router as identity_router
 from nini_service.imports import ImportManager
@@ -272,6 +277,9 @@ def create_app(
     # `api_router` because no path here exists in it.
     app.include_router(media_router)
     app.include_router(ws_router)
+    # T1211: every guest allow rule must match a mounted route — a dead rule
+    # fails boot instead of waiting for a route to land under its path.
+    check_route_rule_coverage(app.routes)
 
     @app.get("/health")
     async def health() -> dict[str, object]:

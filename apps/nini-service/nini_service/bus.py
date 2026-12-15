@@ -10,6 +10,7 @@ dropped instead of slowing the publisher down.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -119,21 +120,31 @@ class EventBus:
             raise RuntimeError("event bus is not started")
         async with self._lock:
             if persist:
-                self._seq += 1
-                event = envelope(self._seq, type_, session=session, data=data, agent=agent)
-                await self._conn.execute(
-                    "INSERT INTO events (seq, ts, type, session, agent, data)"
-                    " VALUES (?, ?, ?, ?, ?, ?)",
-                    (
-                        event["seq"],
-                        event["ts"],
-                        event["type"],
-                        event["session"],
-                        event.get("agent"),
-                        json.dumps(event["data"], separators=(",", ":")),
-                    ),
-                )
-                await self._conn.commit()
+                # T935: assign `seq` but only advance `_seq` after the durable
+                # write succeeds — a failed INSERT must not leave a gap that a
+                # `?since=` client would wait for forever (same order as
+                # `nini_core.bus.EventBus.publish`).
+                seq = self._seq + 1
+                event = envelope(seq, type_, session=session, data=data, agent=agent)
+                try:
+                    await self._conn.execute(
+                        "INSERT INTO events (seq, ts, type, session, agent, data)"
+                        " VALUES (?, ?, ?, ?, ?, ?)",
+                        (
+                            event["seq"],
+                            event["ts"],
+                            event["type"],
+                            event["session"],
+                            event.get("agent"),
+                            json.dumps(event["data"], separators=(",", ":")),
+                        ),
+                    )
+                    await self._conn.commit()
+                except BaseException:
+                    with contextlib.suppress(Exception):
+                        await self._conn.rollback()
+                    raise
+                self._seq = seq
             else:
                 event = envelope(
                     self._seq, type_, session=session, data=data, ephemeral=True, agent=agent

@@ -91,6 +91,7 @@ PermissionRequest { id, session, message_id, tool, title, payload, created_at, e
 | POST | `/api/sessions/{id}/prompt` | `{text, attachments?[]}` → `{message_id}`；立即返回，流走 WS |
 | POST | `/api/sessions/{id}/abort` | 中断当前回合 |
 | POST | `/api/permissions/{id}` | `{decision:"allow"\|"deny"}`；幂等 |
+| GET | `/api/permissions/{id}` | 单条审批状态（host-only，T1129；`status`/`capability`/`created_at` 等，**不含 `payload`**） |
 | GET | `/api/files/tree?path=.&depth=2` | 目录树 |
 | GET | `/api/files/content?path=` | `{path, content, hash}` |
 | PUT | `/api/files/content` | `{path, content, expected_hash?}` → `{hash}`；hash 冲突返回 409 |
@@ -414,6 +415,13 @@ FileDiff { path, diff }
   已处理（resolved / deny / timeout）的账本行不再返回；访客只看到 `author` 命中自己的运行时行。
   客户端重连或收到 `resync.required` 后应**拉一次并用返回结果覆盖本地待办集合**（不叠加、不保留
   未出现的旧卡），避免 replay 的旧 `permission.requested` 重画已关闭的卡。
+- **T1129 单条审批只读（`GET /api/permissions/{id}`）**：host-only 端点——访客一律
+  `403 {"code":"guest_forbidden","reason":"host_only"}`（直连 HTTP 也在路由内再判一次）；
+  未知 id → `404`。先查 host-only 队列，再查运行时账本行（core `permissions` 表 / 适配器 /
+  stub），返回
+  `{id, session, message_id, tool, capability, title, status, decision, by, reason, resolved_by_source, host_only, created_at, expires_at, resolved_at, author?, requested_by?}`。
+  **永不含 `payload`**（其中可能含命令、文件内容、diff 正文等）。e2e 的「ask 仍为 pending」
+  应走本端点而不是只读 sqlite；`status` 在审批收口后变为 `resolved` 并带 `decision`/`by`。
 - **T1030 时间口径**：`resolved_at` 是**结算时刻**（惰性 sweep，无人读时可能晚于到期）；`expires_at`
   才是到期时刻。审计/UI 展示「到期时间」必须用 `expires_at`，不得把 `resolved_at` 当到期时间。
 - **T1212 HTTP 路径无人应答**：`auto_approve` 关闭且无人点击时，超时按本节收口为
@@ -1762,6 +1770,10 @@ FavoriteTurn {
 
 - `role` 缺省 `"assistant"`；`sessionId` / `sessionTitle` / `model` / `at` 传空串或纯空白时
   落库为 `null`（客户端显示"未知"而不是空标签）。
+- **T856 保留字掩码**：`model` 若是保留演示引擎名 `echo`（历史收藏行仍可能存着），出网时
+  `_wire()` 置为 `null`；**库列保持原值**（与 T854 同一口径，复用 `is_reserved_engine` 唯一判定）。
+  `/api/favorites` 列表与 POST/单条响应都走同一个 `_wire()`；本切片不存在
+  `/api/favorites/search` 路由。
 - `id`：`strip()` 后非空且 ≤ 256 字符。
 - `text`：`strip()` 后非空；**UTF-8 编码后 ≤ 65536 字节（64 KiB）**，超出拒绝（不截断）。
 
@@ -2625,11 +2637,10 @@ socket 无条件处理 ⇒ 一个配对进来的访客可在主机上开交互�
 | `GET /api/search`、`/api/search/recent` | `sessions.read` |
 | `GET/POST/DELETE /api/favorites*` | `sessions.read` |
 | `GET /api/agents`、`/api/agents/{id}`、`/api/agents/presets` | `agents.list` |
-| `POST/PATCH/DELETE /api/agents*` | `agents.manage` |
-| `POST /api/agents/{id}/sessions` | `sessions.create` |
+| `POST/PATCH/DELETE /api/agents*` | `agents.manage`（含 `/api/agents/{id}/sessions/adopt`、`/import`） |
 | `GET /api/projects`、`/api/workspaces` | `projects.list` |
-| `POST /api/projects`、`/api/workspaces` | `projects.add` |
-| `DELETE /api/projects/{id}`、`/api/workspaces?path=` | `projects.remove` |
+| `POST /api/workspaces` | `projects.add` |
+| `DELETE /api/workspaces` | `projects.remove` |
 | `GET/HEAD /api/files/{tree,content,raw,search}` | `files.read` |
 | `GET /api/files/diff` | `git.read`（与 `/api/git/diff` 同类，不单开能力位） |
 | `PUT/POST /api/files/*` | `files.write` |
@@ -2644,12 +2655,17 @@ socket 无条件处理 ⇒ 一个配对进来的访客可在主机上开交互�
 | `GET /api/models`、`GET /api/mcp/config` | `settings.read` |
 | `PUT/POST/PATCH /api/mcp/config` | `settings.write` |
 | `* /api/providers*` | `providers.manage` |
-| `* /api/mcp/*`、`/api/servers*` | `mcp.manage` |
+| `* /api/mcp/*` | `mcp.manage` |
 | `* /api/import/*` | `imports.run` |
 | `* /api/relay/*` | `pairing.manage` |
-| `* /api/restart*`、`/api/service*` | `restart` |
+| `* /api/service*` | `restart` |
 | `* /api/insights/*` | `insights.read` |
 | 其它 `/api/**`（含 `/api/settings`、`/api/logs`、`/api/skills`、`/api/identity`、`/api/browse`、`/api/local-workspaces` 等） | **deny** |
+
+> **T1211 死规则清理**：上表里从未存在路由的 5 条 allow 规则已删除——`POST /api/agents/{id}/sessions`、
+> `POST /api/projects`、`DELETE /api/projects/{id}`、`/api/servers*`、`/api/restart*`。
+> 启动时 `guest_policy.check_route_rule_coverage(app.routes)` 校验每条 `ROUTE_RULES` 至少匹配一条
+> 已挂载的真实路由（含 method），否则**启动失败**；新增死 allow 规则不再静默存在。
 
 #### 43.4.1 组合真值表（agent 与 project 两条独立轴）
 
@@ -2963,6 +2979,13 @@ CREATE TABLE guest_policy (
   对外一张码只有 `id`（稳定 uuid，§44.2）+ `label` + 时间戳。
 - `guest_policy` 只存**与该层本该继承到的值不同**的位：默认层与内置默认比，用户模板与默认
   层比，码覆盖与「用户模板 > 默认」比。这样发布默认值改动会被继承，而不是被冻结。
+- **T857 迁移规则（service `guest_db.ensure_schema` 的硬边界）**：v15 对 guest 表是**纯增量**
+  （只允许 `CREATE TABLE` / `CREATE INDEX`，不含 ALTER/DROP/UPDATE/DELETE）。stub runtime 没有
+  core store，`ensure_schema` 直接重放 v15 DDL，因此**它不是第二套迁移链**：以后任何迁移若
+  需要 ALTER `guest_users` / `guest_policy`，必须同时改 `ensure_schema`（委派 core store 或显式
+  raise），二者只能有一处实现。当前 `ensure_schema` 启动时校验：v15 只含 CREATE、且 v15+ 无
+  guest 表变更，违规直接 `RuntimeError`。注意「所有版本都无 ALTER」不成立——v16–v19 在
+  `permissions`/`questions`/`messages` 上有 ALTER，由 core 迁移链负责，不受此门影响。
 
 #### 43.9.2 解析顺序：`code 覆盖 > 用户模板 > default`
 
@@ -3110,6 +3133,10 @@ CREATE INDEX idx_message_authors_session ON message_authors(session);
 - `id`：uuid（**不是**摘要），创建时生成；重复 `add` 同一张码保留原 `id`（一张码多端
   共用），重启后从 `guest_users.codes`（v15，§43.9.1）读回；T816 之前写在
   `pairing.json` 里的记录在首次加载时迁入并补发一次 `id`，不会每次启动换一个身份。
+  **T873**：迁移只保留严格 32 位小写 hex 的 `id`（`pairing_store.is_entry_id`）；手工改过的
+  非 uuid `id`（列表可见但 `PATCH`/`DELETE` 会因形状不符 404）在迁移时重新生成 uuid4 hex，
+  该码可正常列表/改名/撤销。真实数据无此类行（旧文件无 `id` 字段，`message_authors` 无指向
+  非 uuid 的行），作者归属不受影响。
 - `label`：显示名，默认 `访客`，trim / 单行 / ≤64 字符；`PATCH /api/relay/pairings/{pairing_id}`
   改名（host 或 admin，寻址键是 uuid，见 §49.2）。
 - `as_json()` 是**对外投影**：`{id, label, expires_at}`，不含 `code_sha256`、`machine_id`、

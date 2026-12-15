@@ -1181,10 +1181,19 @@ class MemoryRuntime:
         request = self._permissions.get(request_id)
         if request is None:
             return None
+        decision = self._decisions.get(request_id)
         return {
             "id": request.id,
             "session": request.session,
+            "message_id": request.message_id,
             "tool": request.tool,
+            "title": request.title,
+            "status": "resolved" if decision is not None else "pending",
+            "decision": decision,
+            "by": self._deciders.get(request_id),
+            "resolved_by_source": self._sources.get(request_id),
+            "created_at": iso(request.created_at),
+            "expires_at": iso(request.expires_at) if request.expires_at else None,
             "author": None,
             "attributed": True,
         }

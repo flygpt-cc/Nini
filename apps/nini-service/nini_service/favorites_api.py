@@ -40,7 +40,7 @@ from fastapi import APIRouter, Request
 from pydantic import BaseModel
 
 from nini_service.errors import ApiError, unprocessable
-from nini_service.models import iso, now
+from nini_service.models import is_reserved_engine, iso, now
 from nini_service.scope import scope_of
 
 log = logging.getLogger(__name__)
@@ -77,14 +77,20 @@ _COLUMNS = "id, session_id, session_title, role, text, model, at, saved_at"
 
 
 def _wire(row: tuple[Any, ...]) -> dict[str, Any]:
-    """One stored row in the client shape (camelCase, like `FavoriteTurn`)."""
+    """One stored row in the client shape (camelCase, like `FavoriteTurn`).
+
+    T856: the model column is historical client data and can still hold the
+    reserved demo engine (`echo`) — the same word T854 masks on session rows.
+    One predicate (`models.is_reserved_engine`), wire-only: the DB column keeps
+    what was stored, exactly like T854.
+    """
     return {
         "id": row[0],
         "sessionId": row[1],
         "sessionTitle": row[2],
         "role": row[3],
         "text": row[4],
-        "model": row[5],
+        "model": None if is_reserved_engine(row[5]) else row[5],
         "at": row[6],
         "savedAt": row[7],
     }

@@ -880,13 +880,10 @@ ROUTE_CASES: list[tuple[str, str, tuple[str, ...]]] = [
     ("GET", "/api/agents/presets", ("agents.list",)),
     ("POST", "/api/agents", ("agents.manage",)),
     ("DELETE", "/api/agents/a1", ("agents.manage",)),
-    ("POST", "/api/agents/a1/sessions", ("sessions.create",)),
     # projects / workspaces
     ("GET", "/api/projects", ("projects.list",)),
     ("GET", "/api/workspaces", ("projects.list",)),
-    ("POST", "/api/projects", ("projects.add",)),
     ("POST", "/api/workspaces", ("projects.add",)),
-    ("DELETE", "/api/projects/p1", ("projects.remove",)),
     ("DELETE", "/api/workspaces", ("projects.remove",)),
     # files
     ("GET", "/api/files/tree", ("files.read",)),
