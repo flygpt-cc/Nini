@@ -86,12 +86,23 @@ class WatchStats:
     client sees the same number and can diff it. `burst_serial` / `burst_event`
     let `ws._heartbeat` send one extra beat as soon as a drop burst goes quiet
     instead of waiting for the periodic timer.
+
+    `noted_total` counts distinct path/window entries accepted by the coalescer
+    (`note` for a path not already pending; same-path merges inside a window are
+    not entries). Each entry is later either published as `file.changed` or
+    counted in `dropped_total`, so after shutdown
+    `published + dropped_total == noted_total` is exact — that is the
+    "no silent drop" invariant. It does *not* include changes the OS watcher
+    never delivered (macOS FSEvents may replace a slice of a burst with a
+    `MustScanSubDirs` rescan that watchfiles discards before Python sees it,
+    T1296).
     """
 
     dropped_total: int = 0
     burst_serial: int = 0
     burst_event: asyncio.Event = field(default_factory=asyncio.Event)
     last_drop: float | None = None
+    noted_total: int = 0
 
     def note_drop(self, now: float) -> None:
         self.dropped_total += 1
@@ -162,6 +173,8 @@ class Coalescer:
         current = self.pending.get(path)
         if current is None:
             self.pending[path] = _Pending(kind, now)
+            if self.stats is not None:
+                self.stats.noted_total += 1
         else:
             current.absorb(kind)
 
