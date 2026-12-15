@@ -152,6 +152,38 @@ test('a replay that overlaps the cursor (since too old) does not duplicate text'
   assert.equal(state.lastSeq, 4);
 });
 
+test('T1117: a replayed part.delta is applied once per (message_id, part_id, seq) even when the cursor regressed', () => {
+  let { state } = apply(emptyState(), [
+    envelope(1, 'part.updated', {
+      message_id: MESSAGE,
+      part: { id: PART, message_id: MESSAGE, type: 'text', text: '' },
+    }),
+    envelope(2, 'part.delta', { message_id: MESSAGE, part_id: PART, delta: 'hello ' }),
+  ]);
+  assert.equal(textOf(state), 'hello ');
+
+  // 重连/重建把游标重置（bootstrap 把 lastSeq 归 0 后本地行仍在，或快照重建
+  // 合并回已有正文），服务按 since 把同一帧重放一次：同一个
+  // (message_id, part_id, seq) 不能把正文再追加一遍。
+  const regressed = { ...state, lastSeq: 0 };
+  const replayed = apply(regressed, [
+    envelope(2, 'part.delta', { message_id: MESSAGE, part_id: PART, delta: 'hello ' }),
+    envelope(3, 'part.delta', { message_id: MESSAGE, part_id: PART, delta: 'world' }),
+  ]);
+  assert.equal(
+    textOf(replayed.state),
+    'hello world',
+    'replayed seq 2 must be dropped, seq 3 applied once',
+  );
+  assert.equal(replayed.state.lastSeq, 3);
+
+  // 同一 part 上不同 seq 仍正常累加；另一个 part 上的新 seq 不受水位表影响。
+  const other = apply(replayed.state, [
+    envelope(4, 'part.delta', { message_id: 'msg_other', part_id: 'prt_other', delta: 'other' }),
+  ]);
+  assert.equal(other.state.partById.prt_other?.text, 'other');
+});
+
 test('deltas accumulate per (message_id, part_id); a foreign message cannot steal a part id', () => {
   let { state } = apply(emptyState(), [
     envelope(1, 'part.updated', {

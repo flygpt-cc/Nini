@@ -34,14 +34,16 @@ const OPTIONS: ThemePref[] = ['system', 'light', 'dark'];
  *   shrinks to the 44px icon-only touch target used on tablet and phone.
  * - Clicking still cycles `system → light → dark → system` (unchanged priority
  *   in `lib/theme.ts`); the tooltip names both the current state and the next.
- * - `nini:open-appearance` (sent by the composer's `/theme` command) opens the
- *   three-way radio menu, so the control is reachable by text as well.
+ * - The caret button next to it opens the three-way radio menu, so the three
+ *   states have a discoverable UI entry, not only a cycle. `nini:open-appearance`
+ *   (composer `/theme`) also opens it while this control is already mounted.
  */
 export function ThemeToggle() {
   const pref = useSyncExternalStore(subscribeTheme, getThemeSnapshot, getThemeSnapshot);
   const [menuOpen, setMenuOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const toggleRef = useRef<HTMLButtonElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
 
   const label = t(LABEL_KEY[pref]);
@@ -77,7 +79,7 @@ export function ThemeToggle() {
       if (event.key === 'Escape') {
         event.preventDefault();
         setMenuOpen(false);
-        toggleRef.current?.focus();
+        (triggerRef.current ?? toggleRef.current)?.focus();
       }
     };
     const onPointer = (event: PointerEvent) => {
@@ -99,7 +101,6 @@ export function ThemeToggle() {
         className="theme-toggle"
         data-theme-pref={pref}
         aria-label={hint}
-        aria-expanded={menuOpen}
         title={hint}
         onClick={() => {
           setMenuOpen(false);
@@ -110,6 +111,22 @@ export function ThemeToggle() {
           {GLYPH[pref]}
         </span>
         <span className="theme-toggle-label">{label}</span>
+      </button>
+      {/* T1115 — the three-state menu used to be reachable only through the
+          `/theme` event, so a user could never discover it. A visible caret next
+          to the cycle button opens the menu (role=menu, three radio options). */}
+      <button
+        ref={triggerRef}
+        type="button"
+        className="theme-menu-trigger"
+        data-theme-menu-trigger="1"
+        aria-label={t('appearance.menu')}
+        aria-haspopup="menu"
+        aria-expanded={menuOpen}
+        title={t('appearance.menu')}
+        onClick={() => setMenuOpen((open) => !open)}
+      >
+        <span aria-hidden="true">▾</span>
       </button>
 
       {menuOpen && (

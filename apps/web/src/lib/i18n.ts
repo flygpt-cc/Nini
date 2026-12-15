@@ -3553,6 +3553,10 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '外观',
     en: 'Appearance',
   },
+  'appearance.menu': {
+    zh: '外观选项',
+    en: 'Appearance options',
+  },
   'theme.light': {
     zh: '浅色',
     en: 'Light',

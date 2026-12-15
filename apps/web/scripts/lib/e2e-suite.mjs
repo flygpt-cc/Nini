@@ -189,6 +189,9 @@ const PR = [
   'e2e-composer-safe-area.mjs', // gapAboveDock / dock==tabs / 34px inset; 4s
   'e2e-lang.mjs', // language switch lives in 设置 → 外观; 6s
   'e2e-direct-web.mjs', // direct + mock handshake, context-bar model switch; 4s
+  // T1277 (T1114 / T1115) — were `red`, fixed in the product:
+  'e2e-skills-menu.mjs', // @ panel incl. IME commit re-evaluates the trigger; 6s
+  'e2e-theme.mjs', // theme menu UI entry + 390 menu stays in the viewport; 6s
 ];
 
 /**
@@ -246,10 +249,6 @@ const RED = {
     'echo demo reports modelControlMode=hidden and ModelPicker is the only ProviderDialog entry → no reachable setup; card …-52ae75',
   'e2e-request-hygiene.mjs':
     'foreground resume does 4 reads (resume + onHello both refresh) where 2 are promised; card …-6e9e66',
-  'e2e-skills-menu.mjs':
-    'IME commit of `@` never re-opens the panel (finishComposition → text:null → early return); card …-32a404',
-  'e2e-theme.mjs':
-    '390 px 外观 menu hangs 124 px off the left edge; ThemeToggle menu has no UI entry; card …-f56591',
 };
 
 /**
