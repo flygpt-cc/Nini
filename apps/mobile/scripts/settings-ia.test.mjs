@@ -73,7 +73,8 @@ function sliceBetween(source, from, to) {
 
 const appearance = () => sliceBetween(settings, "{tab === 'appearance' ?", "{tab === 'storage' ?");
 const storage = () => sliceBetween(settings, "{tab === 'storage' ?", "{tab === 'connectors' ?");
-const identity = () => sliceBetween(settings, "{tab === 'identity' ?", "{tab === 'service' ?");
+const identity = () =>
+  sliceBetween(settings, "{tab === 'identity' && superAdminAllowed ?", "{tab === 'service' ?");
 const service = () => sliceBetween(settings, "{tab === 'service' ?", '</ScrollView>');
 
 function countTestId(source, id) {

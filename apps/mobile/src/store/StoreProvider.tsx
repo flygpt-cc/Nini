@@ -101,6 +101,7 @@ import {
 import { sessionGoneCopy } from '../lib/localStateUi';
 import { opensTurn, PENDING_TURN_TIMEOUT_MS } from './pendingTurn';
 import { planAfterInvalidToken, planBootConnection } from '../pairings/credentials';
+import { isSuperAdminRole } from '../pairings/admin';
 import {
   getPairingState,
   hydratePairings,
@@ -1186,6 +1187,10 @@ export function StoreProvider({ children }: PropsWithChildren) {
    */
   const capabilitiesRef = useRef<string[] | null>(null);
   capabilitiesRef.current = capabilities;
+  // T1301 — restart is super-admin only; the ref lets `startRestart` re-check
+  // the connect-time role snapshot at call time.
+  const actorRoleRef = useRef<string | null>(null);
+  actorRoleRef.current = actorRole;
   /** T842: `/api/info.effective`, mirrored for the same per-request reads. */
   const effectiveRef = useRef<EffectivePolicy | null>(null);
   effectiveRef.current = effective;
@@ -2158,6 +2163,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
     const client = apiRef.current;
     if (!client) return;
     if (!canStartRestart(capabilitiesRef.current, restartRef.current.phase)) return;
+    if (!isSuperAdminRole(actorRoleRef.current)) return;
     // A stale connection banner from before the tap is noise now; the drop we
     // are about to cause must not leave one behind either (see `reportError`).
     dispatch({ type: 'clear-error' });
@@ -4604,7 +4610,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
       canRename: hasRenameCapability(capabilities),
       canSwitchModel: hasModelCapability(capabilities),
       canSteer: steerCapable(capabilities),
-      canRestart: hasRestartCapability(capabilities),
+      canRestart: hasRestartCapability(capabilities) && isSuperAdminRole(actorRole),
       restart,
       startRestart,
       favorites,

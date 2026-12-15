@@ -30,11 +30,24 @@ export const RELAY_PAIRINGS_CAPABILITY = 'relay.pairings';
 /** The settings tab this module gates. */
 export const PAIRING_TAB_KEY = 'pairing';
 
+/** T1301: sections that need super-admin rights (host or admin guest). */
+export const SUPER_ADMIN_TAB_KEYS = ['import', 'identity'] as const;
+
 export type ActorRole = 'host' | 'admin' | 'member';
 
 /** A role string from `/api/info.actor_role`, or `null` when it is absent. */
 export function normalizeActorRole(value: unknown): ActorRole | null {
   return value === 'host' || value === 'admin' || value === 'member' ? value : null;
+}
+
+/**
+ * T1301 — super admin = the machine owner (`host`) or an `admin` guest. A
+ * missing `actor_role` (old daemon / not answered yet) fails closed, matching
+ * `canManagePairings`; the server answers `403 admin_required` for a member.
+ */
+export function isSuperAdminRole(actorRole: unknown): boolean {
+  const role = normalizeActorRole(actorRole);
+  return role === 'host' || role === 'admin';
 }
 
 /**
@@ -56,8 +69,16 @@ export function canManagePairings(
   return role === 'host' || role === 'admin';
 }
 
+export interface SettingsTabAccess {
+  canManagePairings: boolean;
+  superAdmin: boolean;
+}
+
 /**
- * The tab strip minus the pairing tab when the caller may not manage pairings.
+ * The tab strip minus tabs this caller may not see: `pairing` needs
+ * `relay.pairings` + host/admin (T801), and `import` / `identity` need
+ * super-admin rights (T1301). Hidden means the key disappears — never a
+ * disabled chip.
  *
  * Kept generic so the screen passes its own literal list (its labels stay
  * where the other settings tests look for them) and a test can prove with a
@@ -65,10 +86,15 @@ export function canManagePairings(
  */
 export function visibleSettingsTabs<T extends { key: string }>(
   tabs: readonly T[],
-  canManage: boolean,
+  access: SettingsTabAccess,
 ): readonly T[] {
-  if (canManage) return tabs;
-  return tabs.filter((tab) => tab.key !== PAIRING_TAB_KEY);
+  const hidden = new Set<string>();
+  if (!access.canManagePairings) hidden.add(PAIRING_TAB_KEY);
+  if (!access.superAdmin) {
+    for (const key of SUPER_ADMIN_TAB_KEYS) hidden.add(key);
+  }
+  if (hidden.size === 0) return tabs;
+  return tabs.filter((tab) => !hidden.has(tab.key));
 }
 
 /** `uuid4().hex` — the only shape `DELETE` / `PATCH` accept (§49.2). */

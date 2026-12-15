@@ -52,7 +52,7 @@ const DIST = path.join(WEB_DIR, 'dist');
 const OUT = screenshots(WEB_DIR);
 
 /** T1181: assertions this script prints on a clean pass; summary() fails on drift. */
-const EXPECTED_CHECKS = 42;
+const EXPECTED_CHECKS = 46;
 const runner = createRunner().expect(EXPECTED_CHECKS);
 
 const COUNT_BACKDROPS = `document.querySelectorAll('.modal-backdrop').length`;
@@ -802,6 +802,82 @@ try {
   await page.evaluate('history.forward(); true');
   const forwardAgain = await page.waitFor(`location.pathname === '/settings'`, 10000);
   runner.check('浏览器前进再回到设置页（路由真实存在）', forwardAgain === true);
+
+  /* ------------------------- T1301: member hides import/identity/restart */
+  await goto('&role=member&tab=import');
+  await page.waitFor(
+    `document.querySelector('[data-testid="settings-tab-appearance"]') !== null`,
+    5000,
+  );
+  await sleep(200);
+  const memberView = await page.evaluate(`({
+    importTab: document.querySelector('[data-testid="settings-tab-import"]') !== null,
+    identityTab: document.querySelector('[data-testid="settings-tab-identity"]') !== null,
+    appearance: ${SECTION('appearance')},
+    importSection: ${SECTION('import')},
+    identitySection: ${SECTION('identity')},
+    restartRow: document.querySelector('[data-testid="settings-restart"]') !== null,
+    restartJump: document.querySelector('[data-testid="settings-restart-jump"]') !== null,
+  })`);
+  runner.check(
+    'T1301 成员：看不到 import/identity tab；?tab=import 深链回退到外观',
+    memberView.importTab === false &&
+      memberView.identityTab === false &&
+      memberView.appearance === true &&
+      memberView.importSection === false &&
+      memberView.identitySection === false,
+    JSON.stringify(memberView),
+  );
+
+  await click(page, '[data-testid="settings-tab-service"]');
+  await page.waitFor(SECTION('service'), 5000);
+  const memberService = await page.evaluate(`({
+    restart: document.querySelector('[data-testid="settings-restart"]') !== null,
+    jump: document.querySelector('[data-testid="settings-restart-jump"]') !== null,
+    cache: document.querySelector('[data-testid="settings-cache-clear"]') !== null,
+  })`);
+  runner.check(
+    'T1301 成员：服务段隐藏重启入口，保留清缓存',
+    memberService.restart === false && memberService.jump === false && memberService.cache === true,
+    JSON.stringify(memberService),
+  );
+  await shot(page, 't1301-member-service.png', 1280, 900);
+
+  await typeSearch(page, '导入');
+  const memberImportSearch = await page.evaluate(`({
+    importHit: document.querySelector('[data-testid="settings-search-hit-import.sessions"]') !== null,
+    identityHit: document.querySelector('[data-testid="settings-search-hit-identity.files"]') !== null,
+  })`);
+  await typeSearch(page, '重启');
+  const memberRestartSearch = await page.evaluate(
+    `document.querySelector('[data-testid="settings-search-hit-service.restart"]') !== null`,
+  );
+  runner.check(
+    'T1301 成员：搜索不列出 import/identity/restart 入口',
+    memberImportSearch.importHit === false &&
+      memberImportSearch.identityHit === false &&
+      memberRestartSearch === false,
+    JSON.stringify({ memberImportSearch, memberRestartSearch }),
+  );
+  await typeSearch(page, '');
+
+  // Admin guest sees the same six sections and restart entry as the host.
+  await goto('&role=admin');
+  const adminReady = await page.waitFor(
+    `document.querySelector('[data-testid="settings-tab-import"]') !== null &&
+     document.querySelector('[data-testid="settings-tab-identity"]') !== null`,
+    5000,
+  );
+  await click(page, '[data-testid="settings-tab-service"]');
+  await page.waitFor(SECTION('service'), 5000);
+  const adminRestart = await page.evaluate(
+    `document.querySelector('[data-testid="settings-restart-jump"]') !== null`,
+  );
+  runner.check(
+    'T1301 管理员访客：import/identity tab 与重启入口正常可见',
+    adminReady === true && adminRestart === true,
+    JSON.stringify({ adminReady, adminRestart }),
+  );
 
   log('');
   log(`· 截图 1（外观 · 宽）：${desktopShot}`);

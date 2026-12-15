@@ -64,6 +64,7 @@ const {
   PAIRING_TAB_KEY,
   RELAY_PAIRINGS_CAPABILITY,
   canManagePairings,
+  isSuperAdminRole,
   liveCodeCount,
   normalizeActorRole,
   pairingFailure,
@@ -110,28 +111,54 @@ test('T801: an old daemon without the capability bit hides the entry (even for h
 test('T801: a member gets no tab key — the strip filters it out, not disables it', () => {
   const tabs = [
     { key: 'appearance' },
+    { key: 'import' },
     { key: 'identity' },
     { key: PAIRING_TAB_KEY },
     { key: 'service' },
   ];
   assert.deepEqual(
-    visibleSettingsTabs(tabs, false).map((tab) => tab.key),
-    ['appearance', 'identity', 'service'],
+    visibleSettingsTabs(tabs, { canManagePairings: false, superAdmin: true }).map((tab) => tab.key),
+    ['appearance', 'import', 'identity', 'service'],
   );
   assert.deepEqual(
-    visibleSettingsTabs(tabs, true).map((tab) => tab.key),
-    ['appearance', 'identity', 'pairing', 'service'],
+    visibleSettingsTabs(tabs, { canManagePairings: true, superAdmin: true }).map((tab) => tab.key),
+    ['appearance', 'import', 'identity', 'pairing', 'service'],
+  );
+  // T1301: non-super admin loses import + identity too (all three gated entries).
+  assert.deepEqual(
+    visibleSettingsTabs(tabs, { canManagePairings: false, superAdmin: false }).map((tab) => tab.key),
+    ['appearance', 'service'],
+  );
+  assert.deepEqual(
+    visibleSettingsTabs(tabs, { canManagePairings: true, superAdmin: false }).map((tab) => tab.key),
+    ['appearance', 'pairing', 'service'],
   );
   // Order is preserved and the input is not mutated for the allowed case.
-  assert.equal(visibleSettingsTabs(tabs, true), tabs);
-  assert.equal(tabs.length, 4);
+  const allowed = tabs;
+  assert.equal(
+    visibleSettingsTabs(allowed, { canManagePairings: true, superAdmin: true }),
+    allowed,
+  );
+  assert.equal(tabs.length, 5);
+});
+
+test('T1301: super-admin role helper is host/admin only; missing role fails closed', () => {
+  assert.equal(isSuperAdminRole('host'), true);
+  assert.equal(isSuperAdminRole('admin'), true);
+  assert.equal(isSuperAdminRole('member'), false);
+  assert.equal(isSuperAdminRole(null), false);
+  assert.equal(isSuperAdminRole(undefined), false);
+  assert.equal(isSuperAdminRole('owner'), false);
 });
 
 test('T801: the settings screen gates the real TABS list on capability + actor_role', () => {
   // The tab exists in the literal list…
   assert.match(settings, /\{ key: 'pairing', labelKey: 'settings\.tab\.pairing' \}/);
   // …the strip maps the filtered list (not `TABS`), so a filtered key has no node…
-  assert.match(settings, /const tabs = visibleSettingsTabs\(TABS, pairingAllowed\)/);
+  assert.match(
+    settings,
+    /const tabs = visibleSettingsTabs\(TABS, \{\s*canManagePairings: pairingAllowed,\s*superAdmin: superAdminAllowed,\s*\}\)/,
+  );
   assert.match(settings, /\{tabs\.map\(\(item\) => \{/);
   assert.doesNotMatch(settings, /\{TABS\.map\(/);
   // …and the input is the store's own role from `/api/info.actor_role`.
@@ -139,6 +166,11 @@ test('T801: the settings screen gates the real TABS list on capability + actor_r
   assert.match(settings, /\{[^}]*actorRole[^}]*\} = useStore\(\)/);
   // A demotion after the page opened falls back instead of painting a 403 tab.
   assert.match(settings, /if \(!pairingAllowed && tab === 'pairing'\) setTab\('appearance'\)/);
+  assert.match(settings, /const superAdminAllowed = isSuperAdminRole\(actorRole\)/);
+  assert.match(
+    settings,
+    /if \(!superAdminAllowed && \(tab === 'import' \|\| tab === 'identity'\)\) \{?\s*setTab\('appearance'\)/,
+  );
 });
 
 // ------------------------------------------------------- 2. roster addressing
@@ -450,7 +482,11 @@ test('T909: a 403 admin_required re-reads /api/info and the pairing tab disappea
   const tabs = [{ key: 'appearance' }, { key: 'pairing' }, { key: 'service' }];
   let role = 'admin';
   let infoReads = 0;
-  const visible = () => visibleSettingsTabs(tabs, canManagePairings(CAPS, role));
+  const visible = () =>
+    visibleSettingsTabs(tabs, {
+      canManagePairings: canManagePairings(CAPS, role),
+      superAdmin: isSuperAdminRole(role),
+    });
   assert.equal(
     visible().some((tab) => tab.key === 'pairing'),
     true,
@@ -536,4 +572,29 @@ test('T910: pairing tab reads one GET; disconnected relay re-polls at most 3 × 
   assert.match(settings, /pairingPollDelay\(roster, pairingPollRetries\)/);
   assert.match(settings, /setPairingPollRetries\(0\)/, 'manual refresh resets the budget');
   assert.match(settings, /PAIRING_RETRY_DELAY_MS/);
+});
+
+/* ---------------------------------------------------------------- T1301 */
+
+test('T1301: SettingsScreen hides import/identity tabs and the restart button for members', () => {
+  // Hidden tabs are filtered from the real strip, not disabled.
+  assert.match(settings, /const superAdminAllowed = isSuperAdminRole\(actorRole\)/);
+  assert.match(settings, /visibleSettingsTabs\(TABS, \{[\s\S]*?superAdmin: superAdminAllowed/);
+  assert.match(settings, /\{tabs\.map\(\(item\) => \{/);
+  assert.doesNotMatch(settings, /\{TABS\.map\(/);
+  // Hidden current tab (deep link / initial intent / demotion) falls back.
+  assert.match(
+    settings,
+    /if \(!superAdminAllowed && \(tab === 'import' \|\| tab === 'identity'\)\) \{?\s*setTab\('appearance'\)/,
+  );
+  // The two hidden sections are never rendered for a non-super admin.
+  assert.match(settings, /tab === 'import' && superAdminAllowed \?/);
+  assert.match(settings, /tab === 'identity' && superAdminAllowed \?/);
+  // The service tab's restart button sits behind the same role gate.
+  assert.match(settings, /\{superAdminAllowed \? \(\s*<Pressable[\s\S]*?testID="settings-service-restart"/);
+  // The role survives: import/identity loaders are never called when hidden.
+  assert.match(settings, /if \(!superAdminAllowed\) return;/);
+  // Store: member role also hides the DetailsSheet restart row and blocks start.
+  assert.match(storeSource, /canRestart: hasRestartCapability\(capabilities\) && isSuperAdminRole\(actorRole\)/);
+  assert.match(storeSource, /isSuperAdminRole\(actorRoleRef\.current\)/);
 });

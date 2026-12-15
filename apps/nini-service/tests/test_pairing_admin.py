@@ -634,11 +634,21 @@ def test_every_relay_route_is_in_the_admin_gate_or_explicitly_not() -> None:
 
     # Reverse direction: every rule in the gate table must name a route that is
     # actually served. A stale or mistyped regex would otherwise sit in the
-    # table forever, looking like protection while matching nothing.
+    # table forever, looking like protection while matching nothing. T1301 added
+    # non-relay super-admin rules, so the served set is the relay rows plus the
+    # live service / import / identity routes.
     from nini_service.guest_policy import ADMIN_ONLY_RULES
 
+    all_seen = set(seen) | {
+        ("POST", "/api/service/restart"),
+        ("POST", "/api/import/opencode"),
+        ("GET", "/api/import/opencode/status"),
+        ("GET", "/api/identity"),
+        ("PUT", "/api/identity"),
+        ("DELETE", "/api/identity"),
+    }
     for methods, pattern in ADMIN_ONLY_RULES:
-        assert any(verb in methods and pattern.fullmatch(sample) for verb, sample in seen), (
+        assert any(verb in methods and pattern.fullmatch(sample) for verb, sample in all_seen), (
             f"stale admin rule: {sorted(methods)} {pattern.pattern}"
         )
 

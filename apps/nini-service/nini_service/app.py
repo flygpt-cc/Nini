@@ -15,7 +15,7 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from nini_core.identity import load_identity
 from nini_protocol import PROTOCOL_VERSION
@@ -52,6 +52,7 @@ from nini_service.media_token import MediaTokenAudit, MediaTokenStore
 from nini_service.providers_api import router as providers_router
 from nini_service.relay import RelayClient
 from nini_service.restart_api import router as restart_router
+from nini_service.routes import _pairing_admin_gate
 from nini_service.routes import router as api_router
 from nini_service.runtime import DisabledPty, create_runtime, pty_manager_for
 from nini_service.search_api import router as search_router
@@ -245,8 +246,6 @@ def create_app(
         max_age=600,
     )
     app.include_router(api_router)
-    # T897: one admin table for RPC + REST; a relay route outside it fails boot.
-    check_admin_rule_coverage(api_router.routes)
     # `GET /api/search` (transcript full-text search). Its own module because it
     # needs a store-level index, not another CRUD route; the path is new, so it
     # collides with nothing in `api_router`.
@@ -259,7 +258,7 @@ def create_app(
     # T823: `GET /api/usage/stats` (contract §55) reads the same local
     # `console_calls` table as the insights boards; absent in adapter mode.
     app.include_router(usage_router)
-    app.include_router(restart_router)
+    app.include_router(restart_router, dependencies=[Depends(_pairing_admin_gate)])
     app.include_router(workspaces_router)
     # Contract §43: host-only guest-policy read/write + the denial audit.
     app.include_router(guest_policy_router)
@@ -270,7 +269,7 @@ def create_app(
     app.include_router(favorites_router)
     app.include_router(providers_router)
     app.include_router(mcp_router)
-    app.include_router(identity_router)
+    app.include_router(identity_router, dependencies=[Depends(_pairing_admin_gate)])
     app.include_router(logs_router)
     app.include_router(local_workspaces_router)
     app.include_router(browse_router)
@@ -281,6 +280,9 @@ def create_app(
     # `api_router` because no path here exists in it.
     app.include_router(media_router)
     app.include_router(ws_router)
+    # T897 / T1301: one admin table for RPC + REST; a relay / service / import /
+    # identity route outside it fails boot.
+    check_admin_rule_coverage([*api_router.routes, *restart_router.routes, *identity_router.routes])
     # T1211: every guest allow rule must match a mounted route — a dead rule
     # fails boot instead of waiting for a route to land under its path.
     check_route_rule_coverage(app.routes)

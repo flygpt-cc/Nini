@@ -34,10 +34,11 @@ export function RestartPanel() {
   useLang();
   const transport = useStore((state) => state.transport);
   const capabilities = useStore((state) => state.server?.capabilities);
+  const actorRole = useStore((state) => state.server?.actor_role);
   // Direct mode knows the URL it dialled; relay mode does not, so the recovery
   // command falls back to `nini serve`'s default port.
   const baseUrl = useStore((state) => state.uploadBaseUrl);
-  const supported = restartPanelVisible(capabilities);
+  const supported = restartPanelVisible(capabilities, actorRole);
   const [state, dispatch] = useReducer(restartReducer, INITIAL_RESTART_STATE);
   const [lastError, setLastError] = useState<string | null>(null);
   /** From 「确认重启」 to the end of the watch: the button may not fire again. */
