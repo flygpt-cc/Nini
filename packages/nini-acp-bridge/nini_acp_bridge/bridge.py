@@ -145,8 +145,12 @@ DEFAULT_REQUEST_TIMEOUT = 30.0
 # ``session/update`` frames all the way through. So a prompt is bounded by
 # **silence**, not by the wall clock: every frame about that session re-arms the
 # clock, and only that many seconds of no-progress fails the turn.
-DEFAULT_PERMISSION_TIMEOUT = 120.0
-"""With no answer from any client, deny after this (same budget as host approvals)."""
+DEFAULT_PERMISSION_TIMEOUT = 60.0
+"""With no answer from any client, deny after this (T1142).
+
+Strictly shorter than ``DEFAULT_PROMPT_IDLE_TIMEOUT`` (120s): the ask must be
+denied while the turn is still alive, so a visitor sees "approval timed out,
+turn finished" rather than the turn's own ``acp_error: made no progress``."""
 DEFAULT_ABORT_TIMEOUT = 10.0
 DEFAULT_AUTH_TIMEOUT = 1800.0
 """``authenticate`` may block while a human finishes a browser login (30 min)."""
@@ -388,6 +392,19 @@ class AcpBridge(AdapterServer):
         making progress is never cut off. ``request_timeout`` still applies to
         every other ACP method."""
         self.permission_timeout = float(permission_timeout)
+        # T1142: the two clocks must never race. `permission_timeout` has to
+        # fire strictly before the turn's idle budget, and a pending approval
+        # additionally holds that idle clock (see `_handle_permission`). A
+        # configuration that would guarantee the old collision is refused at
+        # startup instead of surfacing as `acp_error: made no progress` later.
+        if self.permission_timeout <= 0:
+            raise ValueError(f"permission_timeout must be > 0, got {self.permission_timeout:g}s")
+        if self.prompt_timeout > 0 and self.permission_timeout >= self.prompt_timeout:
+            raise ValueError(
+                f"permission_timeout ({self.permission_timeout:g}s) must be smaller than "
+                f"prompt_timeout ({self.prompt_timeout:g}s): an unanswered approval must "
+                "be denied before the turn's idle clock expires (T1142)"
+            )
         self.abort_timeout = float(abort_timeout)
         self.default_model = default_model
         self.allow_fs = bool(allow_fs)
@@ -2027,6 +2044,15 @@ class AcpBridge(AdapterServer):
         await self._ensure_acp_loaded(session_id)
 
         user = Message(id=self.new_id("msg"), session=session_id, role="user")
+        turn = _Turn(
+            session_id=session_id,
+            user_message_id=user.id,
+            started=time.monotonic(),
+            author=dict(author) if isinstance(author, Mapping) else None,
+        )
+        # T1154: the minted user message names the same speaker the ask will
+        # echo — both read `turn.author`, through the one conversion helper.
+        user.author = mapping.message_author(turn.author)
         user.parts = [Part(id=self.new_id("prt"), message_id=user.id, type="text", text=text)]
         for item in attachments or []:
             user.parts.append(
@@ -2060,12 +2086,6 @@ class AcpBridge(AdapterServer):
         )
         await self._event("turn.started", session_id, {"message_id": user.id})
 
-        turn = _Turn(
-            session_id=session_id,
-            user_message_id=user.id,
-            started=time.monotonic(),
-            author=dict(author) if isinstance(author, Mapping) else None,
-        )
         self._turns[session_id] = turn
         self._tasks[session_id] = asyncio.create_task(
             self._run_turn(state, turn, text), name=f"acp-turn-{session_id}"
@@ -2314,7 +2334,16 @@ class AcpBridge(AdapterServer):
             },
         )
         try:
-            resolved = await asyncio.wait_for(future, timeout=self.permission_timeout)
+            transport = self.supervisor.transport
+            hold = (
+                transport.hold_idle(session_id)
+                if transport is not None
+                else contextlib.nullcontext()
+            )
+            # T1142: a pending approval is a question to a human, not silence —
+            # keep the turn's idle clock open until the ask settles/timeouts.
+            with hold:
+                resolved = await asyncio.wait_for(future, timeout=self.permission_timeout)
         except TimeoutError:
             self._permissions.pop(request_id, None)
             stored = {

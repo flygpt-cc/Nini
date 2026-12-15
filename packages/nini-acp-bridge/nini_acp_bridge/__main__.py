@@ -102,7 +102,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--permission-timeout",
         type=float,
         default=DEFAULT_PERMISSION_TIMEOUT,
-        help="seconds before an unanswered approval is denied (default: 120)",
+        help=(
+            f"seconds before an unanswered approval is denied "
+            f"(default: {DEFAULT_PERMISSION_TIMEOUT:g}; must be less than --prompt-timeout)"
+        ),
     )
     parser.add_argument(
         "--abort-timeout",

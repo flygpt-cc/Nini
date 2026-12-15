@@ -490,6 +490,88 @@ async def test_an_unattributed_turn_announces_an_ask_without_an_author(
 
 
 # ---------------------------------------------------------------------------
+# T1154: the minted user message carries the same author as the ask
+# ---------------------------------------------------------------------------
+
+HOST = {"kind": "host"}
+
+
+def _user_created(events: list[dict]) -> dict:
+    return next(
+        event["data"]["message"]
+        for event in events
+        if event["type"] == "message.created" and event["data"]["message"]["role"] == "user"
+    )
+
+
+async def test_the_minted_user_message_carries_the_turn_author(tmp_path: Path, fake) -> None:
+    """T1154 — the transcript's user bubble names the visitor the ask names.
+
+    Before this the bridge's own `message.created` used the `Message` default
+    `{"kind": "unknown"}` while the same turn's `permission.requested` carried
+    the guest: one identity, two landing places, only one written.
+    """
+    command, _log = fake("permission")
+    async with running_bridge(tmp_path, command) as (_bridge, harness):
+        session = await _create(harness, tmp_path)
+        start = len(harness.sent)
+        params = {"session": session["id"], "text": "run ls", "author": GUEST}
+        await harness.result("prompt", params)
+        events = await harness.wait_type("permission.requested", start=start)
+
+        created = _user_created(events)
+        ask = [event for event in events if event["type"] == "permission.requested"][-1]
+        request = ask["data"]["request"]
+        assert created["author"] == GUEST
+        assert request["author"] == GUEST
+        # One source: the two events agree field for field.
+        assert created["author"] == request["author"]
+
+        snap = await harness.result("snapshot", {"session": session["id"]})
+        user = next(message for message in snap["messages"] if message["role"] == "user")
+        assert user["author"] == GUEST
+
+        await harness.result(
+            "permissions.resolve", {"request_id": request["id"], "decision": "deny", "by": "cli"}
+        )
+        await harness.wait_type("turn.finished", start=start)
+
+
+async def test_a_host_prompt_writes_kind_host_on_the_user_message(tmp_path: Path, fake) -> None:
+    command, _log = fake("permission")
+    async with running_bridge(tmp_path, command) as (_bridge, harness):
+        session = await _create(harness, tmp_path)
+        request, start = await _ask_with_author(harness, session["id"], HOST)
+        events = harness.events()
+        created = _user_created(events)
+        assert created["author"] == HOST
+        assert request["author"] == HOST
+        assert created["author"] == request["author"]
+        await harness.result(
+            "permissions.resolve", {"request_id": request["id"], "decision": "deny", "by": "cli"}
+        )
+        await harness.wait_type("turn.finished", start=start)
+
+
+async def test_a_prompt_without_an_author_leaves_the_user_message_unknown(
+    tmp_path: Path, fake
+) -> None:
+    """T1109's fail-closed rule, kept for the message too: no guessing."""
+    command, _log = fake("permission")
+    async with running_bridge(tmp_path, command) as (_bridge, harness):
+        session = await _create(harness, tmp_path)
+        request, start = await _ask_with_author(harness, session["id"], None)
+        events = harness.events()
+        created = _user_created(events)
+        assert created["author"] == {"kind": "unknown"}
+        assert "author" not in request
+        await harness.result(
+            "permissions.resolve", {"request_id": request["id"], "decision": "deny", "by": "cli"}
+        )
+        await harness.wait_type("turn.finished", start=start)
+
+
+# ---------------------------------------------------------------------------
 # Failure mapping
 # ---------------------------------------------------------------------------
 

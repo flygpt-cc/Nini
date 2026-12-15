@@ -18,7 +18,7 @@ from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
-from nini_protocol import Session, SessionStatus, TurnReason, utcnow
+from nini_protocol import MessageAuthor, Session, SessionStatus, TurnReason, utcnow
 
 DEFAULT_TITLE = "New session"
 TITLE_MAX = 200
@@ -388,6 +388,31 @@ def choose_option(options: Sequence[Mapping[str, Any]], decision: str, scope: st
     return option_id(options[-1] if decision == "deny" else options[0])
 
 
+def message_author(author: Mapping[str, Any] | None) -> MessageAuthor:
+    """The wire ``author`` a daemon put on ``prompt`` → a ``Message.author`` (T1154).
+
+    One conversion for every message the bridge mints, so a user message and
+    the ``permission.requested`` raised in the same turn are written from the
+    same source. ``None`` / an unknown shape is the model's default
+    ``{"kind": "unknown"}`` — the same fail-closed answer the approval chain
+    gives an old daemon that never sent an identity (never guessed as host).
+    """
+    if not isinstance(author, Mapping):
+        return MessageAuthor()
+    kind = author.get("kind")
+    if kind == "host":
+        return MessageAuthor(kind="host")
+    if kind == "guest":
+        pairing_id = author.get("id")
+        label = author.get("label")
+        return MessageAuthor(
+            kind="guest",
+            id=pairing_id if isinstance(pairing_id, str) and pairing_id else None,
+            label=label if isinstance(label, str) and label else None,
+        )
+    return MessageAuthor()
+
+
 def permission_request(
     *,
     request_id: str,
@@ -477,6 +502,7 @@ __all__ = [
     "normalize_message_id",
     "parse_time",
     "permission_options",
+    "message_author",
     "permission_request",
     "permission_response",
     "plan_text",

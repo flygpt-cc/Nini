@@ -32,7 +32,7 @@ import os
 import shlex
 import signal
 from collections import deque
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from typing import Any
 
 log = logging.getLogger("nini_acp_bridge.transport")
@@ -166,6 +166,8 @@ class AcpTransport:
         self._pending: dict[int | str, asyncio.Future[Any]] = {}
         self._progress: dict[str, set[asyncio.Event]] = {}
         """session id → idle clocks waiting for that session's next frame."""
+        self._holds: dict[str, int] = {}
+        """session id → active idle holds (a pending approval is not silence)."""
         self._write_lock = asyncio.Lock()
         self._next_id = 0
         self._reader_task: asyncio.Task[None] | None = None
@@ -342,7 +344,7 @@ class AcpTransport:
             )
             if progress is None or idle is None:
                 return await asyncio.wait_for(future, timeout=budget)
-            return await self._await_progress(future, progress, idle)
+            return await self._await_progress(future, progress, idle, key)
         except TimeoutError:
             if progress is not None and idle is not None and idle > 0:
                 # Say the budget that actually expired: reporting 30s here was
@@ -363,11 +365,17 @@ class AcpTransport:
                         self._progress.pop(key, None)
 
     async def _await_progress(
-        self, future: asyncio.Future[Any], progress: asyncio.Event, idle: float
+        self,
+        future: asyncio.Future[Any],
+        progress: asyncio.Event,
+        idle: float,
+        key: str | None = None,
     ) -> Any:
         """Await *future*, restarting the ``idle`` clock on every progress signal.
 
         ``idle <= 0`` means "no idle check" (an operator asked for no turn limit).
+        While ``hold_idle(session_id)`` is active the window expiring is *not*
+        silence: the agent is waiting on an approval card, so keep waiting.
         """
         window: float | None = idle if idle > 0 else None
         while True:
@@ -385,8 +393,32 @@ class AcpTransport:
             if future in done:
                 return future.result()
             if not done:
+                if key is not None and self._holds.get(key):
+                    # The agent is blocked on session/request_permission: the
+                    # turn is waiting on a human, not silent. Keep the clock open.
+                    progress.clear()
+                    continue
                 raise TimeoutError
             progress.clear()  # a frame arrived: a new idle window starts
+
+    @contextlib.contextmanager
+    def hold_idle(self, session_id: str) -> Iterator[None]:
+        """Keep *session_id*'s idle clocks from expiring for the ``with`` block.
+
+        Used while the bridge waits on a parent's approval: the agent asked us a
+        question, so the turn is alive even though no ACP frame is arriving.
+        Exiting re-arms a full idle window instead of resuming a stale one.
+        """
+        self._holds[session_id] = self._holds.get(session_id, 0) + 1
+        try:
+            yield
+        finally:
+            count = self._holds.get(session_id, 0)
+            if count <= 1:
+                self._holds.pop(session_id, None)
+            else:
+                self._holds[session_id] = count - 1
+            self._note_progress({"sessionId": session_id})
 
     def _note_progress(self, params: Mapping[str, Any] | None) -> None:
         """Re-arm the idle clock of every request waiting on this session."""

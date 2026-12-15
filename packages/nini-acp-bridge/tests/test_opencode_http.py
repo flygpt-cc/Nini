@@ -532,6 +532,47 @@ def test_a_prompt_without_an_author_leaves_the_ask_unattributed(monkeypatch: Any
     assert "author" not in _asks(stub)[0]
 
 
+def _created_user_message(stub: _Stub) -> dict[str, Any]:
+    created = [
+        data["message"]
+        for kind, _, data in stub.events
+        if kind == "message.created" and data["message"]["role"] == "user"
+    ]
+    return created[0]
+
+
+def test_the_prompt_message_created_carries_the_turn_author(monkeypatch: Any) -> None:
+    """T1154 — the user message the HTTP adapter mints names the same speaker."""
+    stub = _stub(monkeypatch)
+    asyncio.run(stub.adapter.prompt("ses_1", "写个文件", author=GUEST_A))
+    asyncio.run(stub.adapter._permission("ses_1", _ask("perm_1")))
+    created = _created_user_message(stub)
+    request = _asks(stub)[0]
+    assert created["author"] == GUEST_A
+    assert created["author"] == request["author"]
+
+
+def test_a_host_prompt_writes_kind_host_on_the_http_user_message(monkeypatch: Any) -> None:
+    stub = _stub(monkeypatch)
+    asyncio.run(stub.adapter.prompt("ses_1", "写个文件", author=HOST))
+    asyncio.run(stub.adapter._permission("ses_1", _ask("perm_1")))
+    created = _created_user_message(stub)
+    request = _asks(stub)[0]
+    assert created["author"] == HOST
+    assert created["author"] == request["author"]
+
+
+def test_an_unattributed_http_prompt_writes_unknown_on_the_user_message(
+    monkeypatch: Any,
+) -> None:
+    stub = _stub(monkeypatch)
+    asyncio.run(stub.adapter.prompt("ses_1", "写个文件"))
+    asyncio.run(stub.adapter._permission("ses_1", _ask("perm_1")))
+    created = _created_user_message(stub)
+    assert created["author"] == {"kind": "unknown"}
+    assert "author" not in _asks(stub)[0]
+
+
 def test_a_finished_guest_turn_does_not_lend_its_author_to_the_next_ask(
     monkeypatch: Any,
 ) -> None:

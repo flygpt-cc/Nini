@@ -50,7 +50,9 @@ def _failed(events: list[dict]) -> list[dict]:
 async def test_progress_keeps_a_turn_alive_past_the_request_timeout(tmp_path: Path, fake) -> None:
     """3x the request budget, but never silent → must finish normally."""
     command, _log = fake("slow", prompt_delay=1.5, progress_interval=0.1)
-    async with running_bridge(tmp_path, command, request_timeout=0.5, prompt_timeout=1.0) as (
+    async with running_bridge(
+        tmp_path, command, request_timeout=0.5, prompt_timeout=1.0, permission_timeout=0.5
+    ) as (
         _bridge,
         harness,
     ):
