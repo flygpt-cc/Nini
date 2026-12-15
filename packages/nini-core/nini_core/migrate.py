@@ -1071,6 +1071,8 @@ def ensure_v5(conn: sqlite3.Connection) -> int:
             columns = {
                 "sessions": set(_columns(conn, "sessions")),
                 "console_calls": set(_columns(conn, "console_calls")),
+                "permissions": set(_columns(conn, "permissions")),
+                "messages": set(_columns(conn, "messages")),
             }
             for statement in statements_for(version, columns):
                 conn.execute(statement)

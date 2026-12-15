@@ -2611,6 +2611,7 @@ class RuntimeBase:
                 skill_append,
                 skill_roots,
                 author=author,
+                key=key,
             )
         if mode == "queue":
             # `awaiting-subagent` (and an explicit `delivery:"queue"`) means "run
@@ -2664,6 +2665,7 @@ class RuntimeBase:
                 skill_append,
                 skill_roots,
                 author=author,
+                client_request_id=key,
             )
             # Contract §29: the turn event names the user message that opened it.
             self.agent.start(session_id, message_id=message_id)
@@ -2711,6 +2713,7 @@ class RuntimeBase:
                 message_id,
                 None,
                 author=author,
+                client_request_id=key,
             )
         except BaseException:
             if key is not None:
@@ -2749,6 +2752,7 @@ class RuntimeBase:
         extra_data: dict[str, Any] | None = None,
         apply_turn_scope: bool = True,
         author: dict[str, Any] | None = None,
+        client_request_id: str | None = None,
     ) -> dict[str, Any]:
         """Persist one user message + parts and publish ``message.created``.
 
@@ -2770,6 +2774,10 @@ class RuntimeBase:
             "data": {"attachments": normalized_attachments, **(extra_data or {})},
             "created_at": iso_now(),
         }
+        if client_request_id:
+            # T1233: persist the idempotency key on the row so the snapshot /
+            # history keep answering with it after `prompt_keys` expires.
+            message["client_request_id"] = client_request_id
         await self.store.insert_message(message)
         # T816: identity is written beside the row and attached to the event —
         # never into `message` itself, or it would reach the transcript.
@@ -3121,6 +3129,7 @@ class RuntimeBase:
                 item.get("skill_append"),
                 item.get("skill_roots") or (),
                 author=item.get("author"),
+                client_request_id=key,
             )
         except BaseException:
             if key is not None:
@@ -3212,6 +3221,7 @@ class RuntimeBase:
                     skill_append,
                     skill_roots,
                     author=author,
+                    client_request_id=key,
                 )
                 self.agent.start(session_id, message_id=message_id)
                 return {"message_id": message_id, "delivered": "turn", "turn_id": message_id}
@@ -3220,6 +3230,7 @@ class RuntimeBase:
                 text,
                 attachments=normalized_attachments,
                 message_id=message_id,
+                client_request_id=key,
                 author=author,
             )
         except BaseException:
@@ -3485,6 +3496,7 @@ class RuntimeBase:
         skill_roots: tuple[Path, ...] = (),
         *,
         author: dict[str, Any] | None = None,
+        key: str | None = None,
     ) -> dict[str, Any]:
         """Abort the live turn and let the queue take over (design §6.5.3).
 
@@ -3527,6 +3539,7 @@ class RuntimeBase:
             extra_data={"break_of": broken_turn_id} if broken_turn_id else None,
             apply_turn_scope=False,
             author=author,
+            client_request_id=key,
         )
         task = self.agent.current_turn_task(session_id)
         live = task is not None and not task.done()

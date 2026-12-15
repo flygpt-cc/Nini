@@ -95,9 +95,13 @@ BUSY_WRITE_TOTALS: dict[str, int] = {
 # answered). The CLI's `--yes` and unattended auto-deny used to be stored with
 # the same `by="cli"` as a human click; `NULL` is every non-client closure
 # (policy / timeout / restart), which never claimed a source on the wire.
+# v19 adds `messages.client_request_id` (T1233): the idempotency key that
+# produced the row is persisted beside it instead of being reverse-looked-up
+# from the 24 h `prompt_keys` ledger, so it survives expiry/restart. Backfilled
+# from the ledger on migration.
 # Migrations are additive only: an existing v1..v14 database opens, gains the
 # new tables and is stamped v15 without touching a single row (see `_migrate`).
-SCHEMA_VERSION = 18
+SCHEMA_VERSION = 19
 
 #: Provenance recorded in ``sessions``/``messages``/``parts``. Local rows keep
 #: ``source = NULL`` and are invisible to the partial unique index, so nothing
@@ -509,6 +513,21 @@ _DDL_V18: list[str] = [
     "ALTER TABLE permissions ADD COLUMN resolved_by_source TEXT",
 ]
 
+_DDL_V19: list[str] = [
+    # T1233 — the prompt's idempotency key is stored on the message row itself.
+    # The `prompt_keys` ledger expires after 24 h and is in-memory for the stub;
+    # reverse-looking-up from it made old messages lose `client_request_id`.
+    # Nullable: unkeyed/assistant/imported rows keep NULL, exactly absent on wire.
+    "ALTER TABLE messages ADD COLUMN client_request_id TEXT",
+    # Backfill existing rows from the ledger (at most one live key per message:
+    # an abandoned claim is released, so ORDER BY created_at LIMIT 1 is the one).
+    "UPDATE messages SET client_request_id ="
+    " (SELECT key FROM prompt_keys WHERE prompt_keys.message_id = messages.id"
+    "  ORDER BY created_at LIMIT 1)"
+    " WHERE client_request_id IS NULL"
+    " AND EXISTS (SELECT 1 FROM prompt_keys WHERE prompt_keys.message_id = messages.id)",
+]
+
 _DDL_V17: list[str] = [
     # T1124 — the same fact on the decision card. `questions` records what the
     # model asked a person; without an initiator a visitor sharing the session
@@ -540,6 +559,7 @@ MIGRATIONS: dict[int, list[str]] = {
     16: _DDL_V16,
     17: _DDL_V17,
     18: _DDL_V18,
+    19: _DDL_V19,
 }
 
 #: Indexes that must exist on any store this build opens, independent of the
@@ -3716,12 +3736,17 @@ class SqliteStore:
         """Column names of `permissions` (the v16 guard: `author`, same reason)."""
         return await self._table_columns("permissions")
 
+    async def _message_columns(self) -> set[str]:
+        """Column names of `messages` (the v19 guard: `client_request_id`)."""
+        return await self._table_columns("messages")
+
     async def _migration_columns(self) -> dict[str, set[str]]:
         """Every table a migration may `ALTER` → its current columns."""
         return {
             "sessions": await self._session_columns(),
             "console_calls": await self._console_columns(),
             "permissions": await self._permission_columns(),
+            "messages": await self._message_columns(),
         }
 
     @staticmethod
@@ -4306,8 +4331,9 @@ class SqliteStore:
     # -- messages ----------------------------------------------------------
     async def insert_message(self, row: dict[str, Any]) -> None:
         await self._write(
-            "INSERT INTO messages(id, session, role, content, data, created_at)"
-            " VALUES(?,?,?,?,?,?)",
+            "INSERT INTO messages(id, session, role, content, data, created_at,"
+            " client_request_id)"
+            " VALUES(?,?,?,?,?,?,?)",
             (
                 row["id"],
                 row.get("session") or row.get("session_id"),
@@ -4315,6 +4341,7 @@ class SqliteStore:
                 row.get("content") or "",
                 _dumps(row.get("data")),
                 row["created_at"],
+                row.get("client_request_id") or None,
             ),
             session=row.get("session") or row.get("session_id"),
         )
@@ -5145,15 +5172,16 @@ class SqliteStore:
     async def prompt_keys_for_messages(
         self, session: str, message_ids: Sequence[str]
     ) -> dict[str, str]:
-        """Read-only reverse lookup of the idempotency ledger (T1229).
+        """``message_id -> key`` for the read paths (T1229, T1233).
 
-        ``(session, key) -> message_id`` is the existing claim row; the read
-        paths (snapshot / messages / ``message.created``) need the other
-        direction to tag a ``Message`` with the key that produced it. This
-        writes nothing and leaves the claim/409 logic alone. Chunked like
+        T1233: the key lives on the message row (``messages.client_request_id``,
+        schema v19), so it survives the ledger's 24 h expiry and a restart. The
+        old reverse lookup from ``prompt_keys`` stays as a fallback for rows
+        written by a pre-v19 store that skipped the migration backfill (or a
+        store test that inserts only the ledger). Chunked like
         :meth:`message_authors` because a page can exceed SQLite's bound
-        parameter limit. A message with no claim row (unkeyed prompt, assistant
-        row, pruned key) is simply absent from the answer.
+        parameter limit. A message with no key anywhere (unkeyed prompt,
+        assistant row) is simply absent from the answer.
         """
         wanted = [str(item) for item in message_ids]
         if not wanted:
@@ -5163,13 +5191,26 @@ class SqliteStore:
             chunk = wanted[start : start + 500]
             placeholders = ",".join("?" for _ in chunk)
             cursor = await self.db.execute(
+                "SELECT id, client_request_id FROM messages"
+                f" WHERE session=? AND id IN ({placeholders})"
+                " AND client_request_id IS NOT NULL AND client_request_id <> ''",
+                (session, *chunk),
+            )
+            for row in await cursor.fetchall():
+                keys[str(row["id"])] = str(row["client_request_id"])
+            await cursor.close()
+        missing = [item for item in wanted if item not in keys]
+        for start in range(0, len(missing), 500):
+            chunk = missing[start : start + 500]
+            placeholders = ",".join("?" for _ in chunk)
+            cursor = await self.db.execute(
                 "SELECT message_id, key FROM prompt_keys"
                 f" WHERE session=? AND message_id IN ({placeholders})"
                 " ORDER BY created_at, key",
                 (session, *chunk),
             )
             for row in await cursor.fetchall():
-                keys[str(row["message_id"])] = str(row["key"])
+                keys.setdefault(str(row["message_id"]), str(row["key"]))
             await cursor.close()
         return keys
 
@@ -6420,11 +6461,16 @@ class MemoryStore:
         if not wanted:
             return {}
         keys: dict[str, str] = {}
+        for message_id in wanted:
+            row = self.messages.get(message_id)
+            key = row.get("client_request_id") if isinstance(row, dict) else None
+            if key:
+                keys[message_id] = str(key)
         for (slot_session, key), row in self.prompt_keys.items():
             if slot_session != session:
                 continue
             message_id = str(row.get("message_id") or "")
-            if message_id in wanted:
+            if message_id in wanted and message_id not in keys:
                 keys[message_id] = key
         return keys
 

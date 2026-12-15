@@ -4188,3 +4188,14 @@ identity_prompt.py` 的 `IDENTITY_FILES`）。「删除身份」是**真删除**
 `error: "unreadable"`**，不再写成 `size: 0`；真正 0 字节文件仍是 `size: 0` 且无 `error`。
 消费方据此区分「空文件」与「读不到」（读不到 → 跳过，不判为待写）。`FileNode` model 已
 同步（schema 重新导出）。
+
+
+### 53.3 `Message.client_request_id` 的持久化（T1233）
+
+`messages.client_request_id`（schema v19，nullable）保存产生该用户消息的幂等键；
+`prompt_keys` 仍是 24h 幂等的唯一权威。读路径（`snapshot` / `GET /messages` /
+`message.created`）优先读 `messages.client_request_id`，缺失时回退只读反查
+`prompt_keys`。因此：**24h TTL 过期、账本清理或 daemon 重启后，旧消息的
+`client_request_id` 仍在**（`GET /messages` 与 `snapshot` 都返回该字段）；无 key 的
+prompt、assistant 行仍**不带**该字段。v19 迁移把账本中已有的 key 反向回填到
+`messages`（`SELECT key ... ORDER BY created_at LIMIT 1`），不改动幂等/409 语义。

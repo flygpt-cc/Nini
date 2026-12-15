@@ -45,6 +45,14 @@
 
 ### Fixed
 
+- **`client_request_id` now survives the 24 h idempotency ledger (T1233).** The
+  key that produced a user message is persisted on the message row itself
+  (`messages.client_request_id`, schema v19; existing rows are backfilled from
+  `prompt_keys` on open). After the ledger expires or the daemon restarts, the
+  snapshot and message history still carry the original `client_request_id`, so
+  a client can still reconcile an optimistic row by key instead of falling back
+  to the text/time heuristic. Unkeyed and assistant rows still omit the field.
+
 - **a reply made in opencode's own TUI closes the Nini approval card**: the
   OpenCode HTTP adapter now consumes `permission.replied` from the shared
   `/api/event` feed (payload `{sessionID, requestID, reply}`, `reply` one of
