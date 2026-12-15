@@ -40,22 +40,25 @@ from nini_cli.tui.widgets import (
     HelpScreen,
     SessionList,
 )
-from test_tui_app import FakeClient, settle
-from test_tui_sidebar import (
+
+# --------------------------------------------------------------------- helpers
+from support import (
     OTHER,
     ROOT,
     PinnableFake,
     SidebarApp,
+    UngatedFakeClient,
+    fake_client,
     iso,
     row_ids,
     row_titles,
+    settle,
     wire,
 )
 from textual.widgets import Static
 
 
-# --------------------------------------------------------------------- helpers
-class DeletingFake(FakeClient):
+class DeletingFake(UngatedFakeClient):
     """Records deletes and can refuse them (404 / 403 / network all raise)."""
 
     def __init__(self, **kwargs: Any) -> None:
@@ -244,7 +247,7 @@ async def test_a_subagent_row_is_not_deletable_from_the_sidebar() -> None:
 # ------------------------------------------------------------- help panel copy
 @pytest.mark.asyncio
 async def test_help_names_the_row_keys_and_the_confirm_cancel_keys() -> None:
-    async with SidebarApp(FakeClient()) as (app, pilot):
+    async with SidebarApp(fake_client()) as (app, pilot):
         app.prompt.focus()
         await pilot.press("?")
         await pilot.pause()
@@ -397,7 +400,7 @@ async def test_a_rejected_pin_rolls_the_row_back() -> None:
 
 @pytest.mark.asyncio
 async def test_p_without_the_capability_only_toasts() -> None:
-    fake = FakeClient(sessions=[wire("a", title="A", cwd=OTHER, minutes_ago=1)])
+    fake = fake_client(sessions=[wire("a", title="A", cwd=OTHER, minutes_ago=1)])
     async with SidebarApp(fake, root="", open_first=False) as (app, pilot):
         before = len(app._notifications)
         focused_row(app, "a")
@@ -410,7 +413,7 @@ async def test_p_without_the_capability_only_toasts() -> None:
 @pytest.mark.asyncio
 async def test_a_pinned_row_inside_current_project_keeps_its_star() -> None:
     pinned_at = iso(datetime.now(UTC) - timedelta(minutes=1))
-    fake = FakeClient(
+    fake = fake_client(
         sessions=[
             wire("both", title="既是项目又置顶", cwd=ROOT, minutes_ago=1, pinned_at=pinned_at)
         ]

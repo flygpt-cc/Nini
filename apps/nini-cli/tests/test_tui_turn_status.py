@@ -15,7 +15,12 @@ import time
 from typing import Any
 
 import pytest
-from test_tui_app import FakeClient, settle, tui
+from support import (
+    FakeClient,
+    fake_client,
+    settle,
+    tui,
+)
 
 pytestmark = pytest.mark.asyncio
 
@@ -55,7 +60,7 @@ async def assistant_message(fake: FakeClient, mid: str = "m_answer") -> list[dic
 
 
 async def test_turn_started_shows_the_running_state_and_starts_the_tick() -> None:
-    fake = FakeClient(auto_reply=False)
+    fake = fake_client(auto_reply=False)
     async with tui(fake) as (app, pilot):
         assert app.turn_timer_active is False
         fake.push(turn_started(fake))
@@ -66,7 +71,7 @@ async def test_turn_started_shows_the_running_state_and_starts_the_tick() -> Non
 
 
 async def test_tool_running_ticks_seconds_on_the_card_not_a_step_on_the_status_line() -> None:
-    fake = FakeClient(auto_reply=False)
+    fake = fake_client(auto_reply=False)
     async with tui(fake) as (app, pilot):
         fake.push(*await assistant_message(fake))
         fake.push(turn_started(fake))
@@ -108,7 +113,7 @@ async def test_tool_running_ticks_seconds_on_the_card_not_a_step_on_the_status_l
 
 
 async def test_turn_finished_completed_line_and_timer_handover() -> None:
-    fake = FakeClient(auto_reply=False)
+    fake = fake_client(auto_reply=False)
     async with tui(fake) as (app, pilot):
         fake.push(turn_started(fake))
         await settle(pilot, 0.1)
@@ -135,7 +140,7 @@ async def test_turn_finished_completed_line_and_timer_handover() -> None:
 async def test_turn_finished_reasons_have_their_own_copy(
     reason: str, extra: dict[str, Any], needle: str
 ) -> None:
-    fake = FakeClient(auto_reply=False)
+    fake = fake_client(auto_reply=False)
     async with tui(fake) as (app, pilot):
         fake.push(turn_started(fake))
         await settle(pilot, 0.1)
@@ -146,7 +151,7 @@ async def test_turn_finished_reasons_have_their_own_copy(
 
 
 async def test_turn_finished_does_not_rewrite_the_transcript() -> None:
-    fake = FakeClient(auto_reply=False)
+    fake = fake_client(auto_reply=False)
     async with tui(fake) as (app, pilot):
         fake.push(*await assistant_message(fake))
         await settle(pilot, 0.15)
@@ -158,7 +163,7 @@ async def test_turn_finished_does_not_rewrite_the_transcript() -> None:
 
 
 async def test_fade_after_finish_keeps_one_dim_line_and_no_timer() -> None:
-    fake = FakeClient(auto_reply=False)
+    fake = fake_client(auto_reply=False)
     async with tui(fake) as (app, pilot):
         fake.push(turn_started(fake))
         fake.push(turn_finished(fake, "completed", duration_ms=2000, steps=1))
@@ -176,7 +181,7 @@ async def test_fade_after_finish_keeps_one_dim_line_and_no_timer() -> None:
 
 
 async def test_idle_app_has_no_timer_of_its_own() -> None:
-    fake = FakeClient()
+    fake = fake_client()
     async with tui(fake) as (app, pilot):
         await settle(pilot, 0.05)
         assert app.store.turn_state == "idle"
@@ -187,7 +192,7 @@ async def test_idle_app_has_no_timer_of_its_own() -> None:
 
 async def test_old_service_without_turn_events_infers_completion() -> None:
     # No `turn.*` events at all — only message.completed (pre-N95 service).
-    fake = FakeClient(auto_reply=True)
+    fake = fake_client(auto_reply=True)
     async with tui(fake) as (app, pilot):
         app.submit_text("hi")
         await settle(pilot, 0.35)
@@ -197,7 +202,7 @@ async def test_old_service_without_turn_events_infers_completion() -> None:
 
 
 async def test_completed_tool_card_shows_a_seconds_duration() -> None:
-    fake = FakeClient(auto_reply=False)
+    fake = fake_client(auto_reply=False)
     async with tui(fake) as (app, pilot):
         fake.push(*await assistant_message(fake))
         fake.push(
@@ -228,7 +233,7 @@ async def test_completed_tool_card_shows_a_seconds_duration() -> None:
 
 
 async def test_abort_marks_the_turn_stopped() -> None:
-    fake = FakeClient(auto_reply=False)
+    fake = fake_client(auto_reply=False)
     async with tui(fake) as (app, pilot):
         fake.push(turn_started(fake))
         await settle(pilot, 0.1)

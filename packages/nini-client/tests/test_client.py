@@ -374,3 +374,20 @@ async def test_files_routes_forward_root_only_when_given(respx_mock):
         await client.files_content("a.txt", root="/w/repo")
     assert "root" not in plain.calls[0].request.url.params
     assert scoped.calls[0].request.url.params["root"] == "/w/repo"
+
+
+async def test_resolve_permission_sends_source_only_when_given(respx_mock):
+    """T815: `source` is an optional additive body field (contract §21)."""
+    route = respx_mock.post(f"{BASE}/api/permissions/perm_1").mock(
+        return_value=httpx.Response(200, json={"ok": True})
+    )
+    async with NiniClient(BASE, token="tok") as client:
+        await client.resolve_permission("perm_1", "allow")
+        await client.resolve_permission("perm_1", "allow", source="yes")
+        await client.resolve_permission("perm_1", "deny", source="auto")
+    bodies = [json.loads(call.request.content) for call in route.calls]
+    assert bodies == [
+        {"decision": "allow", "scope": "once"},
+        {"decision": "allow", "scope": "once", "source": "yes"},
+        {"decision": "deny", "scope": "once", "source": "auto"},
+    ]

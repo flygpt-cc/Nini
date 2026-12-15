@@ -26,8 +26,11 @@ from nini_cli.i18n import t
 from nini_cli.tui.app import NiniTUIApp
 from nini_cli.tui.keymap import Keymap
 from nini_cli.tui.widgets import ProjectAddScreen, ProjectsScreen
-from test_tui_app import settle
-from test_tui_projects import PROJECTS, ProjectClient
+from support import (
+    PROJECTS,
+    ProjectClient,
+    settle,
+)
 from textual.widgets import Input, OptionList, Static
 
 pytestmark = pytest.mark.asyncio

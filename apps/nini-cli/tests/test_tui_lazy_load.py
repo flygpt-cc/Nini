@@ -32,212 +32,25 @@ from nini_cli.tui.client import NiniClientAdapter
 from nini_cli.tui.keymap import Keymap
 from nini_cli.tui.store import TuiStore
 from nini_client import NiniClient
+from support import (
+    PAGE,
+    FakeClient,
+    fake_client,
+    five_sessions,
+)
+from support import (
+    lazy_session as session,
+)
+from support import (
+    paged_history as history,
+)
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.respx(assert_all_called=False)]
-
-PAGE = 50
-"""Page size the app requests for snapshots and older pages."""
-
-
-def session(sid: str, *, minutes: int = 0, title: str | None = None) -> dict[str, Any]:
-    return {
-        "id": sid,
-        "title": title or f"session {sid}",
-        "status": "idle",
-        "model": "echo",
-        "cwd": "/tmp/nini-ws",
-        "created_at": "2026-12-02T09:00:00Z",
-        # Newer first in the sidebar: ``s1`` is the most recent, ``s5`` the oldest.
-        "updated_at": f"2026-12-02T10:{60 - minutes:02d}:00Z",
-    }
-
-
-def history(sid: str, count: int) -> list[dict[str, Any]]:
-    """``count`` messages with one text part each (distinct, greppable text)."""
-
-    out = []
-    for index in range(count):
-        mid = f"{sid}_m{index:03d}"
-        out.append(
-            {
-                "id": mid,
-                "session": sid,
-                "role": "user" if index % 2 == 0 else "assistant",
-                "created_at": "2026-12-02T10:00:00Z",
-                "parts": [
-                    {
-                        "id": f"{sid}_p{index:03d}",
-                        "message_id": mid,
-                        "type": "text",
-                        "text": f"{sid} line {index}",
-                    }
-                ],
-            }
-        )
-    return out
-
-
-class PagedClient:
-    """Protocol double that honours limit/before exactly like the service does."""
-
-    def __init__(
-        self,
-        sessions: list[dict[str, Any]],
-        messages: dict[str, list[dict[str, Any]]] | None = None,
-        *,
-        total: int | None = None,
-        legacy_snapshot: bool = False,
-    ) -> None:
-        self.legacy_snapshot = legacy_snapshot
-        self.sessions = [dict(item) for item in sessions]
-        self.messages = messages or {}
-        self.total = total
-        self.queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
-        self._seq = 100
-        # -- observability ---------------------------------------------------
-        self.info_calls = 0
-        self.list_calls: list[int] = []
-        self.snapshot_calls: list[tuple[str, int]] = []
-        self.legacy_snapshots: list[str] = []
-        self.page_calls: list[tuple[str, int, Any]] = []
-        self.prompts: list[tuple[str, str]] = []
-        self.page_failures = 0
-        self.page_delay = 0.0
-        self.snapshot_delay = 0.0
-
-    # -- helpers ---------------------------------------------------------
-    def make(self, type_: str, data: dict[str, Any], session_id: str = "s1") -> dict[str, Any]:
-        self._seq += 1
-        return {
-            "v": 1,
-            "seq": self._seq,
-            "ts": "2026-12-02T10:00:02.000Z",
-            "type": type_,
-            "session": session_id,
-            "data": data,
-        }
-
-    def push(self, *events: dict[str, Any]) -> None:
-        for event in events:
-            self.queue.put_nowait(event)
-
-    # -- protocol --------------------------------------------------------
-    async def info(self) -> dict[str, Any]:
-        self.info_calls += 1
-        return {"workspace": "/tmp/nini-ws", "protocol": 1, "version": "test"}
-
-    async def list_sessions(self, limit: int = 50) -> list[dict[str, Any]]:
-        self.list_calls.append(limit)
-        return [dict(item) for item in self.sessions[:limit]]
-
-    async def create_session(
-        self, title: str | None = None, *, model: str | None = None
-    ) -> dict[str, Any]:
-        created = session("s_new", minutes=59, title=title or "New session")
-        self.sessions.insert(0, created)
-        return dict(created)
-
-    async def delete_session(self, session_id: str) -> None:
-        self.sessions = [item for item in self.sessions if item["id"] != session_id]
-
-    async def snapshot(self, session_id: str) -> dict[str, Any]:
-        """Whole-transcript call: the lazy path must never take it."""
-
-        self.legacy_snapshots.append(session_id)
-        raise AssertionError("the TUI must page, not fetch a whole transcript")
-
-    async def snapshot_page(self, session_id: str, limit: int = PAGE) -> dict[str, Any]:
-        if self.snapshot_delay:
-            await asyncio.sleep(self.snapshot_delay)
-        self.snapshot_calls.append((session_id, limit))
-        current = next((item for item in self.sessions if item["id"] == session_id), None)
-        if current is None:
-            raise RuntimeError(f"unknown session {session_id}")
-        messages = self.messages.get(session_id, [])
-        page = messages if self.legacy_snapshot else messages[-limit:]
-        start = len(messages) - len(page)
-        payload: dict[str, Any] = {
-            "session": dict(current),
-            "messages": [dict(item) for item in page],
-            "last_seq": self._seq,
-        }
-        if not self.legacy_snapshot:
-            payload["has_more"] = start > 0
-            payload["oldest_seq"] = (start + 1) if page else None
-        if self.total is not None:
-            payload["total"] = self.total
-        return payload
-
-    async def messages_page(
-        self, session_id: str, limit: int = PAGE, before: Any = None
-    ) -> dict[str, Any]:
-        self.page_calls.append((session_id, limit, before))
-        if self.page_delay:
-            await asyncio.sleep(self.page_delay)
-        if self.page_failures > 0:
-            self.page_failures -= 1
-            raise RuntimeError("older page failed")
-        messages = self.messages.get(session_id, [])
-        end = len(messages) if before is None else max(0, int(before) - 1)
-        start = max(0, end - limit)
-        page = messages[start:end]
-        return {
-            "items": [dict(item) for item in page],
-            "has_more": start > 0,
-            "oldest_seq": (start + 1) if page else None,
-        }
-
-    async def prompt(self, session_id: str, text: str) -> str:
-        self.prompts.append((session_id, text))
-        return "m_user"
-
-    async def abort(self, session_id: str) -> None:
-        return None
-
-    async def resolve_permission(
-        self, request_id: str, decision: str, *, scope: str = "once"
-    ) -> None:
-        return None
-
-    async def relay_status(self) -> dict[str, Any]:
-        return {"paired_clients": 0}
-
-    async def files_tree(self, path: str = ".", depth: int = 1) -> Any:
-        return {"children": []}
-
-    async def files_search(self, query: str, limit: int = 10) -> list[dict[str, Any]]:
-        return []
-
-    async def aclose(self) -> None:
-        return None
-
-    def events(self, since: int = 0, *, reconnect: bool = True) -> AsyncIterator[dict[str, Any]]:
-        return self._events(since)
-
-    async def _events(self, since: int) -> AsyncIterator[dict[str, Any]]:
-        yield {
-            "v": 1,
-            "seq": 0,
-            "ts": "2026-12-02T10:00:00.000Z",
-            "type": "server.hello",
-            "session": None,
-            "data": {"workspace": "/tmp/nini-ws", "protocol": 1},
-        }
-        while True:
-            try:
-                event = await asyncio.wait_for(self.queue.get(), 0.02)
-            except TimeoutError:
-                continue
-            yield event
-
-
-def five_sessions() -> list[dict[str, Any]]:
-    return [session(f"s{index}", minutes=index) for index in range(1, 6)]
 
 
 @asynccontextmanager
 async def tui(
-    client: PagedClient,
+    client: FakeClient,
     *,
     size: tuple[int, int] = (110, 34),
     open_first: bool = False,
@@ -262,7 +75,7 @@ async def settle(pilot: Any, delay: float = 0.2) -> None:
     await pilot.pause()
 
 
-async def wait_pages(client: PagedClient, count: int, timeout: float = 15.0) -> None:
+async def wait_pages(client: FakeClient, count: int, timeout: float = 15.0) -> None:
     """Wait until ``count`` older-page requests have been recorded (auto trigger)."""
 
     deadline = time.monotonic() + timeout
@@ -285,7 +98,7 @@ def top_text(app: NiniTUIApp, lines: int = 4) -> str:
 
 # --------------------------------------------------------------------- startup
 async def test_startup_lists_sessions_and_fetches_no_transcript() -> None:
-    client = PagedClient(five_sessions(), {"s1": history("s1", 300)})
+    client = fake_client(five_sessions(), {"s1": history("s1", 300)})
     async with tui(client) as (app, _pilot):
         # Exactly the startup budget: info + one list call with the small limit.
         assert client.info_calls == 1
@@ -300,7 +113,7 @@ async def test_startup_lists_sessions_and_fetches_no_transcript() -> None:
 
 
 async def test_startup_shows_the_welcome_state_instead_of_a_transcript() -> None:
-    client = PagedClient(five_sessions(), {"s1": history("s1", 300)})
+    client = fake_client(five_sessions(), {"s1": history("s1", 300)})
     async with tui(client) as (app, _pilot):
         assert app.transcript.shows_welcome is True
         text = transcript_text(app).lower()
@@ -313,7 +126,7 @@ async def test_startup_shows_the_welcome_state_instead_of_a_transcript() -> None
 
 
 async def test_enter_on_an_empty_prompt_opens_the_most_recent_session() -> None:
-    client = PagedClient(five_sessions(), {"s1": history("s1", 300)})
+    client = fake_client(five_sessions(), {"s1": history("s1", 300)})
     async with tui(client) as (app, pilot):
         app.prompt.focus()
         await pilot.press("enter")
@@ -324,7 +137,7 @@ async def test_enter_on_an_empty_prompt_opens_the_most_recent_session() -> None:
 
 # -------------------------------------------------------------- entering a session
 async def test_opening_a_session_requests_one_page_and_lands_on_the_newest() -> None:
-    client = PagedClient(five_sessions(), {"s1": history("s1", 300)})
+    client = fake_client(five_sessions(), {"s1": history("s1", 300)})
     async with tui(client) as (app, _pilot):
         await app.open_session("s1")
         await app.wait_layout()
@@ -346,7 +159,7 @@ async def test_opening_a_session_requests_one_page_and_lands_on_the_newest() -> 
 
 
 async def test_opening_a_session_does_not_prefetch_any_other() -> None:
-    client = PagedClient(
+    client = fake_client(
         five_sessions(), {f"s{index}": history(f"s{index}", 90) for index in range(1, 6)}
     )
     async with tui(client) as (app, _pilot):
@@ -358,7 +171,7 @@ async def test_opening_a_session_does_not_prefetch_any_other() -> None:
 
 # ---------------------------------------------------------------- scrolling up
 async def test_scrolling_to_the_top_loads_one_older_page() -> None:
-    client = PagedClient(five_sessions(), {"s1": history("s1", 300)})
+    client = fake_client(five_sessions(), {"s1": history("s1", 300)})
     # Keep the page in flight long enough to assert the *pre-page* frame: a
     # page that lands inside the 20 ms wait has already restored the anchor.
     client.page_delay = 0.05
@@ -391,7 +204,7 @@ async def test_scrolling_to_the_top_loads_one_older_page() -> None:
 
 
 async def test_loading_earlier_keeps_the_reading_position() -> None:
-    client = PagedClient(five_sessions(), {"s1": history("s1", 300)})
+    client = fake_client(five_sessions(), {"s1": history("s1", 300)})
     async with tui(client) as (app, _pilot):
         await app.open_session("s1")
         await app.wait_layout()
@@ -407,7 +220,7 @@ async def test_loading_earlier_keeps_the_reading_position() -> None:
 
 
 async def test_a_failed_page_shows_a_retry_row_and_retry_succeeds() -> None:
-    client = PagedClient(five_sessions(), {"s1": history("s1", 300)})
+    client = fake_client(five_sessions(), {"s1": history("s1", 300)})
     client.page_failures = 1
     async with tui(client) as (app, _pilot):
         await app.open_session("s1")
@@ -433,7 +246,7 @@ async def test_a_failed_page_shows_a_retry_row_and_retry_succeeds() -> None:
 
 
 async def test_the_earlier_row_disappears_when_history_is_fully_loaded() -> None:
-    client = PagedClient(five_sessions(), {"s1": history("s1", 60)})
+    client = fake_client(five_sessions(), {"s1": history("s1", 60)})
     async with tui(client) as (app, _pilot):
         await app.open_session("s1")
         await app.wait_layout()
@@ -447,7 +260,7 @@ async def test_the_earlier_row_disappears_when_history_is_fully_loaded() -> None
 
 # ------------------------------------------------------------------ memory bound
 async def test_only_three_sessions_keep_a_transcript() -> None:
-    client = PagedClient(
+    client = fake_client(
         five_sessions(), {f"s{index}": history(f"s{index}", 80) for index in range(1, 6)}
     )
     async with tui(client) as (app, _pilot):
@@ -550,7 +363,7 @@ async def test_events_for_sessions_without_a_transcript_are_ignored() -> None:
 
 # ------------------------------------------------------------------- status line
 async def test_status_line_reports_loaded_and_known_total() -> None:
-    client = PagedClient(five_sessions(), {"s1": history("s1", 300)}, total=300)
+    client = fake_client(five_sessions(), {"s1": history("s1", 300)}, total=300)
     async with tui(client) as (app, _pilot):
         await app.open_session("s1")
         await app.wait_layout()
@@ -562,7 +375,7 @@ async def test_status_line_reports_loaded_and_known_total() -> None:
 async def test_status_line_uses_a_plus_when_the_total_is_unknown() -> None:
     # An older service ignores `limit`: the payload carries no cursor and no
     # total, so the footer cannot claim a grand total.
-    client = PagedClient(five_sessions(), {"s1": history("s1", 300)}, legacy_snapshot=True)
+    client = fake_client(five_sessions(), {"s1": history("s1", 300)}, legacy_snapshot=True)
     async with tui(client) as (app, _pilot):
         await app.open_session("s1")
         await app.wait_layout()
@@ -616,7 +429,7 @@ async def test_adapter_counts_requests_and_sends_limit_and_before(respx_mock: An
 async def test_at_the_cap_the_top_row_stops_asking_for_more() -> None:
     """The cap is enforced without a request per scroll: bounded and quiet."""
 
-    client = PagedClient(five_sessions(), {"s1": history("s1", 900)})
+    client = fake_client(five_sessions(), {"s1": history("s1", 900)})
     async with tui(client) as (app, _pilot):
         await app.open_session("s1")
         app.store.message_limit = 120  # small cap so the test is quick
@@ -639,7 +452,7 @@ async def test_at_the_cap_the_top_row_stops_asking_for_more() -> None:
 async def test_typing_before_opening_any_session_sends_to_the_newest() -> None:
     """`run_tui --screenshot --prompt ...` must still work with lazy startup."""
 
-    client = PagedClient(five_sessions(), {"s1": history("s1", 120)})
+    client = fake_client(five_sessions(), {"s1": history("s1", 120)})
     async with tui(client) as (app, pilot):
         app.submit_text("hello from a cold start")
         await settle(pilot, 0.3)

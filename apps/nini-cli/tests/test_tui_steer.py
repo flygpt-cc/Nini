@@ -25,7 +25,12 @@ import httpx
 import pytest
 from nini_cli.tui.client import NiniClientAdapter
 from nini_client import NiniClient
-from test_tui_app import FakeClient, settle, tui
+from support import (
+    FakeClient,
+    fake_client,
+    settle,
+    tui,
+)
 
 pytestmark = pytest.mark.asyncio
 
@@ -50,7 +55,7 @@ def transcript(app: Any) -> str:
 async def test_missing_capability_keeps_busy_enter_on_the_queue_route() -> None:
     """No ``prompt.steer``: busy Enter is today's ``queue:true``, no chip at all."""
 
-    fake = FakeClient(auto_reply=False)  # capabilities intentionally absent
+    fake = fake_client(auto_reply=False)  # capabilities intentionally absent
     async with tui(fake) as (app, pilot):
         assert app.steer_capable() is False
         await open_busy_turn(fake, app, pilot)
@@ -70,7 +75,7 @@ async def test_missing_capability_keeps_busy_enter_on_the_queue_route() -> None:
 
 # ------------------------------------------------------------ steer + chips
 async def test_busy_enter_steers_and_shows_the_pending_chip() -> None:
-    fake = FakeClient(auto_reply=False, capabilities=STEER)
+    fake = fake_client(auto_reply=False, capabilities=STEER)
     async with tui(fake) as (app, pilot):
         assert app.steer_capable() is True
         await open_busy_turn(fake, app, pilot)
@@ -86,7 +91,7 @@ async def test_busy_enter_steers_and_shows_the_pending_chip() -> None:
 
 
 async def test_turn_steered_marks_the_chip_consumed_without_a_step_ordinal() -> None:
-    fake = FakeClient(auto_reply=False, capabilities=STEER)
+    fake = fake_client(auto_reply=False, capabilities=STEER)
     async with tui(fake) as (app, pilot):
         await open_busy_turn(fake, app, pilot)
         app.submit_text("read this at the next boundary")
@@ -113,7 +118,7 @@ async def test_turn_steered_marks_the_chip_consumed_without_a_step_ordinal() -> 
 
 
 async def test_turn_steer_dropped_queued_keeps_the_position() -> None:
-    fake = FakeClient(auto_reply=False, capabilities=STEER)
+    fake = fake_client(auto_reply=False, capabilities=STEER)
     async with tui(fake) as (app, pilot):
         await open_busy_turn(fake, app, pilot)
         app.submit_text("do this after the turn ends")
@@ -140,7 +145,7 @@ async def test_turn_steer_dropped_queued_keeps_the_position() -> None:
 
 
 async def test_turn_steer_dropped_discarded_says_not_delivered() -> None:
-    fake = FakeClient(auto_reply=False, capabilities=STEER)
+    fake = fake_client(auto_reply=False, capabilities=STEER)
     async with tui(fake) as (app, pilot):
         await open_busy_turn(fake, app, pilot)
         app.submit_text("never mind")
@@ -166,7 +171,7 @@ async def test_turn_steer_dropped_discarded_says_not_delivered() -> None:
 
 # --------------------------------------------------------------- force queue
 async def test_ctrl_x_enter_forces_queue_and_draws_no_steer_chip() -> None:
-    fake = FakeClient(auto_reply=False, capabilities=STEER)
+    fake = fake_client(auto_reply=False, capabilities=STEER)
     async with tui(fake) as (app, pilot):
         await open_busy_turn(fake, app, pilot)
 
@@ -187,7 +192,7 @@ async def test_ctrl_x_enter_forces_queue_and_draws_no_steer_chip() -> None:
 # -------------------------------------------------------------------- break
 async def test_escape_breaks_200_and_202_with_distinct_copy() -> None:
     # -- exit A: 200, old turn retired, new turn starts immediately ----------
-    fake = FakeClient(auto_reply=False, capabilities=STEER)
+    fake = fake_client(auto_reply=False, capabilities=STEER)
     fake.break_receipt = {
         "aborted": True,
         "message_id": "m_break_200",
@@ -206,7 +211,7 @@ async def test_escape_breaks_200_and_202_with_distinct_copy() -> None:
         assert "已打断 · 回合退场后立即发送" not in transcript(app)
 
     # -- exit B: 202, the old turn has not retired yet ------------------------
-    fake = FakeClient(auto_reply=False, capabilities=STEER)
+    fake = fake_client(auto_reply=False, capabilities=STEER)
     fake.break_receipt = {
         "aborted": True,
         "message_id": "m_break_202",
@@ -230,7 +235,7 @@ async def test_escape_breaks_200_and_202_with_distinct_copy() -> None:
 
 # ------------------------------------------------------- eviction tail line
 async def test_turn_finished_reports_evicted_steers() -> None:
-    fake = FakeClient(auto_reply=False, capabilities=STEER)
+    fake = fake_client(auto_reply=False, capabilities=STEER)
     async with tui(fake) as (app, pilot):
         await open_busy_turn(fake, app, pilot)
         fake.push(
@@ -246,7 +251,7 @@ async def test_turn_finished_reports_evicted_steers() -> None:
 
 # ----------------------------------------------------------- take back (↑)
 async def test_up_takes_the_newest_pending_steer_back_into_the_input() -> None:
-    fake = FakeClient(auto_reply=False, capabilities=STEER)
+    fake = fake_client(auto_reply=False, capabilities=STEER)
     async with tui(fake) as (app, pilot):
         await open_busy_turn(fake, app, pilot)
         app.submit_text("edit me again")

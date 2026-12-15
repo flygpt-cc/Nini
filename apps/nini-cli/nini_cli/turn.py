@@ -361,13 +361,16 @@ async def _answer_permission(
             "scoped_tool": decision.tool,
         },
     )
+    # T815: `by` names the channel, not *how* it was allowed. Only the two
+    # unattended sources travel on the wire (`yes` = `--yes`, `auto` = no input
+    # channel); an interactive/always/timeout/interrupt decision omits the field
+    # so the body stays byte-identical to the pre-T815 request.
+    source = decision.source if decision.source in {"yes", "auto"} else None
+    kwargs: dict[str, Any] = {"scope": decision.scope, "tool": decision.tool}
+    if source is not None:
+        kwargs["source"] = source
     try:
-        await client.resolve_permission(
-            request_id,
-            decision.decision,
-            scope=decision.scope,
-            tool=decision.tool,
-        )
+        await client.resolve_permission(request_id, decision.decision, **kwargs)
     except (NiniClientError, OSError) as exc:
         raise PermissionDeliveryError(
             f"could not send the decision for permission {request_id}: {exc}"

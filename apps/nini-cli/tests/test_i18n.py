@@ -15,6 +15,11 @@ from nini_cli import ui
 from nini_cli.app import app
 from nini_cli.i18n import CATALOG, detect_language, keys, reset_warnings, t
 from rich.cells import cell_len
+from support import (
+    fake_client,
+    settle,
+    tui,
+)
 from typer.testing import CliRunner
 
 runner = CliRunner()
@@ -250,10 +255,9 @@ def test_cli_error_message_switches_language(
 # ------------------------------------------------------------ table widths
 @pytest.mark.asyncio
 async def test_tui_empty_transcript_shows_the_copy(monkeypatch: pytest.MonkeyPatch) -> None:
-    from test_tui_app import FakeClient, settle, tui
 
     monkeypatch.setenv("NINI_LANG", "zh")
-    fake = FakeClient(messages=[])
+    fake = fake_client(messages=[])
     async with tui(fake) as (app_, pilot):
         await settle(pilot)
         text = app_.transcript.visible_text(10)
@@ -279,10 +283,9 @@ def test_plain_table_stays_readable_at_eighty_columns(monkeypatch) -> None:
 async def test_tui_status_bar_and_approval_switch_to_english(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from test_tui_app import FakeClient, settle, tui
 
     monkeypatch.setenv("NINI_LANG", "en")
-    fake = FakeClient()
+    fake = fake_client()
     async with tui(fake) as (app_, pilot):
         await settle(pilot)
         assert t("status.connection.connected") in app_.status_bar.plain_text

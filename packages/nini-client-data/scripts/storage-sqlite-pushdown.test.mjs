@@ -512,3 +512,32 @@ test('pushdown: loadSession returns the same bundle as JS-only filtering', async
   assert.equal(merged[0].id, 'oc_merge');
   assert.deepEqual(merged[0].alias_ids, ['prt_merge']);
 });
+
+
+test('T989: loadSession sends one session-scoped parts/messages read each (indexed, no extra hop)', async () => {
+  const before = newReader.selects.length;
+  const bundle = await pushed.loadSession('ses_a');
+  const issued = newReader.selects.slice(before);
+  const partsStatements = issued.filter((statement) => /\bFROM parts\b/.test(statement.sql));
+  const messageStatements = issued.filter((statement) => /\bFROM messages\b/.test(statement.sql));
+  assert.equal(partsStatements.length, 1, 'exactly one parts read');
+  assert.equal(messageStatements.length, 1, 'exactly one messages read');
+  assert.ok(
+    partsStatements[0].sql.includes(
+      'FROM parts INDEXED BY parts_host_session WHERE host_id = ? AND session_id = ?',
+    ),
+    partsStatements[0].sql,
+  );
+  assert.ok(
+    messageStatements[0].sql.includes(' WHERE host_id = ? AND session_id = ?'),
+    messageStatements[0].sql,
+  );
+  assert.deepEqual(partsStatements[0].params, [HOST0, 'ses_a']);
+  assert.deepEqual(messageStatements[0].params, [HOST0, 'ses_a']);
+  assert.match(
+    planOf(partsStatements[0].sql, partsStatements[0].params),
+    /USING (COVERING )?INDEX parts_host_session/,
+  );
+  assert.equal(issued.length, 5, '5 read statements: session + messages + parts + runtime + history');
+  assert.ok(bundle);
+});

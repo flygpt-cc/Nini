@@ -22,9 +22,15 @@ from nini_cli.tui.agent_caps import (
     has_agent_cap,
 )
 from nini_cli.tui.widgets import ModelsScreen
-from test_tui_app import FakeClient, settle, transcript_text, tui
 
 # Real `/api/agents` nini row: the static core list + the three probed bits.
+from support import (
+    UngatedFakeClient,
+    settle,
+    transcript_text,
+    tui,
+)
+
 NINI_CAPS: dict[str, Any] = {
     "sessions": True,
     "prompt.queue": True,
@@ -106,7 +112,7 @@ def session_row(**extra: Any) -> dict[str, Any]:
     return row
 
 
-class RouterClient(FakeClient):
+class RouterClient(UngatedFakeClient):
     """/api/info carries the agent catalogue; pin write is recorded."""
 
     def __init__(

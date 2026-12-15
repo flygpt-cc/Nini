@@ -19,7 +19,17 @@ from nini_cli.config import Config, load_config
 from nini_cli.i18n import t
 from nini_cli.startup import apply_config_language
 from nini_cli.tui.widgets import ACTIONS, COMMANDS
-from test_tui_app import FakeClient, settle, tui
+from support import (
+    CLI_SESSION as SESSION,
+)
+from support import (
+    env_for,
+    fake_client,
+    mock_relay_status,
+    mock_status,
+    settle,
+    tui,
+)
 from typer.testing import CliRunner
 
 runner = CliRunner()
@@ -59,7 +69,7 @@ async def test_lang_switches_every_visible_surface_to_chinese(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.setenv("NINI_LANG", "en")
-    fake = FakeClient(messages=[])
+    fake = fake_client(messages=[])
     async with tui(fake) as (app_, pilot):
         assert "Connected" in app_.status_bar.plain_text
         assert app_.prompt.placeholder == t("tui.prompt.placeholder")
@@ -87,7 +97,7 @@ async def test_lang_switches_every_visible_surface_to_chinese(
 @pytest.mark.asyncio
 async def test_lang_switches_back_to_english(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("NINI_LANG", "zh")
-    fake = FakeClient(messages=[])
+    fake = fake_client(messages=[])
     async with tui(fake) as (app_, pilot):
         assert "已连接" in app_.status_bar.plain_text
 
@@ -107,7 +117,7 @@ async def test_lang_auto_returns_to_the_environment(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.setenv("NINI_LANG", "en")
-    fake = FakeClient(messages=[])
+    fake = fake_client(messages=[])
     async with tui(fake) as (app_, pilot):
         await _run_command(app_, pilot, "/lang zh")
         assert i18n.language() == "zh"
@@ -125,7 +135,7 @@ async def test_lang_auto_returns_to_the_environment(
 @pytest.mark.asyncio
 async def test_lang_without_argument_explains_itself(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("NINI_LANG", "en")
-    fake = FakeClient(messages=[])
+    fake = fake_client(messages=[])
     async with tui(fake) as (app_, pilot):
         await _run_command(app_, pilot, "/lang")
         text = app_.transcript.visible_text(30)
@@ -140,7 +150,7 @@ async def test_lang_rejects_an_unknown_value_without_touching_the_config(
 ) -> None:
     monkeypatch.setenv("NINI_LANG", "en")
     (tmp_path / "config.toml").write_text('[appearance]\nlanguage = "en"\n', encoding="utf-8")
-    fake = FakeClient(messages=[])
+    fake = fake_client(messages=[])
     async with tui(fake) as (app_, pilot):
         await _run_command(app_, pilot, "/lang fr")
 
@@ -164,7 +174,7 @@ async def test_command_menu_and_help_overlay_follow_the_language(
     from textual.widgets import Static
 
     monkeypatch.setenv("NINI_LANG", "en")
-    fake = FakeClient()
+    fake = fake_client()
     async with tui(fake) as (app_, pilot):
         english = {command.name: command.description for command in COMMANDS}
         assert english["lang"] == "Switch the interface language (zh / en / auto)"
@@ -343,7 +353,6 @@ def test_status_prints_language_and_cfg_source(
     respx_mock: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     import httpx
-    from test_cli import SESSION, env_for, mock_relay_status, mock_status
 
     monkeypatch.setenv("NINI_LANG", "zh")
     base = "https://svc.test"

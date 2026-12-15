@@ -65,6 +65,9 @@ function manualTimer() {
     clearTimeout(id) {
       timers.delete(id);
     },
+    pending() {
+      return timers.size;
+    },
     async advance(ms) {
       time += ms;
       for (;;) {
@@ -531,6 +534,104 @@ test('a read failure is skipped, not a false pass', async () => {
   await timer.advance(500);
   assert.equal(gate.windows[0].skipped, 'read-failed');
   assert.equal(gate.windows[0].passed, false);
+});
+
+/* ---------------------------------------- T981: skipped windows wait for a frame */
+
+test('flush-pending skip does not self-retry: it waits for the next frame and stays a fail', async () => {
+  let flushed = false;
+  let reads = 0;
+  const { gate, timer } = gateFor(
+    () => {
+      reads += 1;
+      return snapshot();
+    },
+    snapshot(),
+    { isFlushed: () => flushed, flush: () => undefined },
+  );
+  gate.start();
+  gate.noteEvent();
+  await timer.advance(500);
+  assert.equal(gate.windows[0].skipped, 'flush-pending');
+  assert.equal(gate.windows[0].passed, false);
+  assert.equal(gate.windows[0].uncomparable, 1);
+  assert.equal(gate.streak, 0);
+  assert.equal(reads, 0, 'no compare ran in a skipped window');
+  assert.equal(timer.pending(), 0, 'a skipped window must not re-arm itself');
+
+  flushed = true;
+  await timer.advance(5_000);
+  assert.equal(gate.windows.length, 1, 'no timer fires without a new frame — no silent retry');
+  assert.equal(reads, 0);
+
+  gate.noteEvent();
+  await timer.advance(500);
+  assert.equal(gate.windows.length, 2);
+  assert.equal(gate.windows[1].skipped, null);
+  assert.equal(gate.windows[1].passed, true);
+  assert.equal(gate.streak, 1, 'the next frame re-arms the count from 0 to 1');
+});
+
+test('read-failed skip does not self-retry: it waits for the next frame and stays a fail', async () => {
+  let fail = true;
+  const { gate, timer } = gateFor(
+    () => {
+      if (fail) throw new Error('read exploded');
+      return snapshot();
+    },
+    snapshot(),
+  );
+  gate.start();
+  gate.noteEvent();
+  await timer.advance(500);
+  assert.equal(gate.windows[0].skipped, 'read-failed');
+  assert.equal(gate.windows[0].passed, false);
+  assert.equal(gate.windows[0].uncomparable, 1);
+  assert.equal(gate.streak, 0);
+  assert.equal(timer.pending(), 0, 'a skipped window must not re-arm itself');
+
+  fail = false;
+  await timer.advance(5_000);
+  assert.equal(gate.windows.length, 1, 'no timer fires without a new frame — no silent retry');
+
+  gate.noteEvent();
+  await timer.advance(500);
+  assert.equal(gate.windows.length, 2);
+  assert.equal(gate.windows[1].skipped, null);
+  assert.equal(gate.windows[1].passed, true);
+  assert.equal(gate.streak, 1);
+});
+
+test('a foreground sample joins the timer-opened window already in flight (T983 boundary)', async () => {
+  let release;
+  let started = 0;
+  const gateOpen = new Promise((resolve) => {
+    release = resolve;
+  });
+  const timer = manualTimer();
+  const gate = new ShadowCompareGate({
+    readNew: async () => {
+      started += 1;
+      await gateOpen;
+      return snapshot();
+    },
+    readOld: () => snapshot(),
+    timer,
+    now: timer.now,
+    minCompared: 20,
+  });
+  gate.start();
+  gate.noteEvent();
+  await timer.advance(500); // timer fires and starts the window; readNew parks on gateOpen
+  assert.equal(started, 1);
+  assert.equal(timer.pending(), 0);
+  const foreground = gate.sampleWindow(); // sees #inflight and returns that same promise
+  release();
+  const window = await foreground;
+  assert.equal(started, 1, 'the foreground call joined #inflight; it did not start a second read');
+  assert.equal(gate.windows.length, 1, 'one window, not two');
+  assert.equal(window.skipped, null, 'the timer-opened window keeps its silence evidence');
+  assert.equal(window.passed, true);
 });
 
 /* --------------------------------------------------------------- promotion */

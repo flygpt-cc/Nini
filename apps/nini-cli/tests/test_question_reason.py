@@ -36,8 +36,15 @@ from nini_cli.questions import (
 )
 from nini_cli.turn import run_turn
 from nini_client import NiniClient
-from test_cli import env_for, event, mock_session_run
-from test_tui_app import FakeClient, settle, tui
+from support import (
+    FakeClient,
+    UngatedFakeClient,
+    env_for,
+    event,
+    mock_session_run,
+    settle,
+    tui,
+)
 from typer.testing import CliRunner
 
 runner = CliRunner()
@@ -66,6 +73,7 @@ NOBODY = "没人被问过"
 TIMEOUT = "等待超时"
 DECLINED = "已询问，未选择"
 UNKNOWN = "原因未知"
+LOCAL_TIMEOUT = "本地等待超时"
 
 
 # ------------------------------------------------------------------- mapping
@@ -163,6 +171,55 @@ async def test_a_reader_that_skips_says_asked_but_not_chosen(capsys) -> None:
     assert f"{PICKED}，原因：{DECLINED}" in err
     assert NOBODY not in err
     assert UNKNOWN not in err
+
+
+@pytest.mark.asyncio
+async def test_a_reader_timeout_says_local_timeout_not_declined(capsys) -> None:
+    """T893: the local wait cap expiring is 「本地等待超时」, not 「已询问，未选择」.
+
+    Both are unanswered, but one means "the human looked and picked nothing"
+    and the other means "we stopped waiting before any answer arrived".
+    """
+
+    async def reader(prompt: str) -> str | None:
+        return None
+
+    broker = QuestionBroker(interactive=True, reader=reader)
+
+    outcome = await broker.decide(REQUEST)
+
+    assert (outcome.answers, outcome.reason) == ([[]], "local_timeout")
+    assert outcome.delivers is False
+    local = reason_text("local_timeout")
+    assert LOCAL_TIMEOUT in local
+    assert NOBODY not in local and DECLINED not in local
+    err = capsys.readouterr().err
+    assert f"{PICKED}，原因：{LOCAL_TIMEOUT}" in err
+    assert DECLINED not in err
+
+
+@pytest.mark.asyncio
+async def test_cancelling_the_prompt_stays_declined_not_local_timeout(capsys) -> None:
+    """Ctrl-C is the human declining, so it keeps 「已询问，未选择」."""
+
+    import asyncio
+
+    async def reader(prompt: str) -> str | None:
+        task = asyncio.current_task()
+        assert task is not None
+        task.cancel()
+        await asyncio.sleep(0)
+        return "1"
+
+    broker = QuestionBroker(interactive=True, reader=reader)
+
+    outcome = await broker.decide(REQUEST)
+
+    assert outcome.reason == "aborted"
+    assert outcome.delivers is False
+    err = capsys.readouterr().err
+    assert f"{PICKED}，原因：{DECLINED}" in err
+    assert NOBODY not in err and LOCAL_TIMEOUT not in err
 
 
 @pytest.mark.asyncio
@@ -426,7 +483,7 @@ def test_run_json_keeps_stdout_parseable_and_carries_the_reason(
 
 
 # ------------------------------------------------------------------- TUI half
-class QuestionClient(FakeClient):
+class QuestionClient(UngatedFakeClient):
     def __init__(self, **kwargs: Any) -> None:
         kwargs.setdefault("capabilities", ["questions"])
         super().__init__(**kwargs)

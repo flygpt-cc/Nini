@@ -12,7 +12,11 @@ from typing import Any
 
 import pytest
 from nini_cli.tui.widgets import PromptArea
-from test_tui_app import FakeClient, settle, tui
+from support import (
+    UngatedFakeClient,
+    settle,
+    tui,
+)
 
 pytestmark = pytest.mark.asyncio
 
@@ -77,7 +81,7 @@ TWO_QUESTIONS: dict[str, Any] = {
 }
 
 
-class QuestionClient(FakeClient):
+class QuestionClient(UngatedFakeClient):
     """The protocol double plus the one route this card writes to."""
 
     def __init__(self, **kwargs: Any) -> None:

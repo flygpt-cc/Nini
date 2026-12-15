@@ -33,7 +33,13 @@ from nini_cli.tui.render import render_message
 from nini_cli.tui.widgets import CommandPaletteScreen, HelpScreen, SessionList
 from rich.color import Color
 from rich.console import Console
-from test_tui_app import sidebar_line
+from support import (
+    FakeClient,
+    fake_client,
+    settle,
+    sidebar_line,
+    tui,
+)
 
 pytestmark = pytest.mark.asyncio
 
@@ -100,10 +106,9 @@ class _App:
     ):
         from nini_cli.tui.app import NiniTUIApp
         from nini_cli.tui.keymap import Keymap
-        from test_tui_app import FakeClient
 
         self.app = NiniTUIApp(
-            client=FakeClient(
+            client=fake_client(
                 sessions=sessions,
                 messages=messages if messages is not None else _short_history(),
             ),
@@ -245,10 +250,9 @@ async def test_no_chrome_widget_declares_a_closed_box_except_the_prompt() -> Non
 # blank columns on each side, one blank row above the frame, and the queue rows
 # indented to the same two columns — at 80 columns and at 120.
 async def test_composer_keeps_two_columns_of_paper_on_each_side() -> None:
-    from test_tui_app import FakeClient, tui
 
     for size in ((80, 24), (120, 30)):
-        async with tui(FakeClient(), size=size) as (app, pilot):
+        async with tui(fake_client(), size=size) as (app, pilot):
             app.prompt.focus()
             await pilot.pause()
             chat = app.query_one("#chat")
@@ -277,9 +281,8 @@ async def test_composer_keeps_two_columns_of_paper_on_each_side() -> None:
 
 
 async def test_queue_rows_sit_inside_the_composer_indent() -> None:
-    from test_tui_app import FakeClient, settle, tui
 
-    fake = FakeClient(auto_reply=False)
+    fake = fake_client(auto_reply=False)
     async with tui(fake, size=(120, 30)) as (app, pilot):
         app.submit_text("start a slow turn")
         await settle(pilot, 0.12)
@@ -486,14 +489,13 @@ async def test_prompt_card_snapshot_dark_and_light(monkeypatch: Any) -> None:
 
     from nini_cli.tui.app import NiniTUIApp
     from nini_cli.tui.keymap import Keymap
-    from test_tui_app import FakeClient
 
     seen: dict[str, str] = {}
     for theme in ("dark", "light"):
         monkeypatch.setenv("NINI_THEME", theme)
         pal.activate(theme)
         app = NiniTUIApp(
-            client=FakeClient(messages=_short_history()),
+            client=fake_client(messages=_short_history()),
             config=_Config(theme=theme),
             keymap=Keymap.default(),
             reconnect_initial=0.05,
@@ -577,11 +579,10 @@ async def test_light_chrome_is_paper_with_readable_body(
 ) -> None:
     from nini_cli.tui.app import NiniTUIApp
     from nini_cli.tui.keymap import Keymap
-    from test_tui_app import FakeClient
 
     monkeypatch.setenv("NINI_THEME", "light")
     app = NiniTUIApp(
-        client=FakeClient(messages=_short_history()),
+        client=fake_client(messages=_short_history()),
         config=_Config(),
         keymap=Keymap.default(),
         reconnect_initial=0.05,
@@ -755,8 +756,6 @@ async def test_tool_card_hover_marks_the_card_clickable() -> None:
 
 async def test_approval_bar_is_a_pointer_target() -> None:
     async with _App(messages=_short_history()) as (app, pilot):
-        from test_tui_app import FakeClient
-
         request = {
             "id": "perm_1",
             "session": "ses_1",

@@ -29,7 +29,11 @@ from nini_cli.tui.session_timeline import (
 )
 from nini_cli.tui.store import TuiStore
 from nini_cli.tui.widgets import ConfirmScreen, SessionsScreen, TimelineOptionList
-from test_tui_app import FakeClient, settle, tui
+from support import (
+    UngatedFakeClient,
+    settle,
+    tui,
+)
 
 FIXED_NOW = datetime(2026, 12, 3, 12, 0, tzinfo=UTC)
 
@@ -111,7 +115,7 @@ def child_row(
     }
 
 
-class SubagentFake(FakeClient):
+class SubagentFake(UngatedFakeClient):
     """FakeClient + ``GET /api/sessions/{id}/children`` and failure injection."""
 
     def __init__(

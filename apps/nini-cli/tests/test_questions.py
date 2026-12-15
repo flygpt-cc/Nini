@@ -342,7 +342,8 @@ async def test_a_reader_that_gives_up_does_not_fabricate_an_answer() -> None:
 
     outcome = await broker.decide(REQUEST)
 
-    assert outcome.reason == "aborted" and outcome.delivers is False
+    # T893: a local reader timeout is not "the human declined".
+    assert outcome.reason == "local_timeout" and outcome.delivers is False
 
 
 async def test_an_empty_questions_array_is_never_sent_as_bad_answers() -> None:

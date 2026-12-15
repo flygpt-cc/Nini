@@ -27,8 +27,12 @@ from nini_cli.tui import palette as pal
 from nini_cli.tui.app import NiniTUIApp
 from nini_cli.tui.keymap import Keymap
 from nini_cli.tui.widgets import ProjectsScreen
-from test_tui_app import settle
-from test_tui_projects import PROJECTS, ProjectClient, option_labels
+from support import (
+    PROJECTS,
+    ProjectClient,
+    option_labels,
+    settle,
+)
 
 pytestmark = pytest.mark.asyncio
 

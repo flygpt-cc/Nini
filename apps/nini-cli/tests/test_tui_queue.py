@@ -29,7 +29,13 @@ from nini_cli.tui import palette as pal
 from nini_cli.tui.pointer import POINTER_SEQUENCE, TEXT_SEQUENCE
 from nini_cli.tui.widgets import PromptArea, QueueScreen, SessionList
 from rich.color import Color
-from test_tui_app import FakeClient, settle, sidebar_line, tui
+from support import (
+    FakeClient,
+    fake_client,
+    settle,
+    sidebar_line,
+    tui,
+)
 
 pytestmark = pytest.mark.asyncio
 
@@ -51,7 +57,7 @@ async def open_busy_turn(fake: FakeClient, app: Any, pilot: Any) -> None:
 
 # ------------------------------------------------------------------ queueing
 async def test_busy_enter_queues_instead_of_showing_409() -> None:
-    fake = FakeClient(auto_reply=False)
+    fake = fake_client(auto_reply=False)
     second = "second question that is long enough to be truncated in the queue row"
     async with tui(fake) as (app, pilot):
         await open_busy_turn(fake, app, pilot)
@@ -77,7 +83,7 @@ async def test_busy_enter_queues_instead_of_showing_409() -> None:
 
 
 async def test_queue_positions_render_in_order() -> None:
-    fake = FakeClient(auto_reply=False)
+    fake = fake_client(auto_reply=False)
     async with tui(fake) as (app, pilot):
         await open_busy_turn(fake, app, pilot)
         app.submit_text("one")
@@ -92,7 +98,7 @@ async def test_queue_positions_render_in_order() -> None:
 
 
 async def test_queue_full_keeps_the_draft_and_says_so() -> None:
-    fake = FakeClient(auto_reply=False)
+    fake = fake_client(auto_reply=False)
     fake.queue_refuse = "full"
     async with tui(fake) as (app, pilot):
         await open_busy_turn(fake, app, pilot)
@@ -107,7 +113,7 @@ async def test_queue_full_keeps_the_draft_and_says_so() -> None:
 
 
 async def test_prompt_dequeued_removes_the_row_and_cleared_empties_it() -> None:
-    fake = FakeClient(auto_reply=False)
+    fake = fake_client(auto_reply=False)
     async with tui(fake) as (app, pilot):
         await open_busy_turn(fake, app, pilot)
         app.submit_text("queued one")
@@ -133,7 +139,7 @@ async def test_prompt_dequeued_removes_the_row_and_cleared_empties_it() -> None:
 
 
 async def test_abort_clears_the_queue_and_restores_a_single_draft() -> None:
-    fake = FakeClient(auto_reply=False)
+    fake = fake_client(auto_reply=False)
     async with tui(fake) as (app, pilot):
         await open_busy_turn(fake, app, pilot)
         app.submit_text("the queued draft")
@@ -154,7 +160,7 @@ async def test_abort_clears_the_queue_and_restores_a_single_draft() -> None:
 
 
 async def test_reconnect_restores_the_queue_from_get() -> None:
-    fake = FakeClient(auto_reply=False)
+    fake = fake_client(auto_reply=False)
     fake.queue_items = [
         {
             "queue_id": "q9",
@@ -188,7 +194,7 @@ async def test_reconnect_restores_the_queue_from_get() -> None:
 
 
 async def test_legacy_409_still_shows_readable_busy_with_abort_hint() -> None:
-    fake = FakeClient(auto_reply=False)
+    fake = fake_client(auto_reply=False)
     fake.queue_refuse = "busy"  # service predates `queue: true`
     async with tui(fake) as (app, pilot):
         await open_busy_turn(fake, app, pilot)
@@ -206,7 +212,7 @@ async def test_legacy_409_still_shows_readable_busy_with_abort_hint() -> None:
 
 # ---------------------------------------------------- priority / panel
 async def test_alt_enter_sends_with_priority_and_lands_at_the_head() -> None:
-    fake = FakeClient(auto_reply=False)
+    fake = fake_client(auto_reply=False)
     fake.priority_busy = True
     async with tui(fake) as (app, pilot):
         await open_busy_turn(fake, app, pilot)
@@ -252,7 +258,7 @@ async def test_adapter_priority_body_carries_priority_true(respx_mock: Any) -> N
 
 
 async def test_alt_enter_when_idle_behaves_like_a_normal_send() -> None:
-    fake = FakeClient(auto_reply=False)  # priority_busy stays False → 200
+    fake = fake_client(auto_reply=False)  # priority_busy stays False → 200
     async with tui(fake) as (app, pilot):
         app.submit_text("hello", priority=True)
         await settle(pilot, 0.12)
@@ -271,7 +277,7 @@ def _queue_fixture() -> list[dict[str, Any]]:
 
 
 async def test_queue_panel_lists_promotes_and_removes() -> None:
-    fake = FakeClient()
+    fake = fake_client()
     fake.queue_items = _queue_fixture()
     async with tui(fake) as (app, pilot):
         app.dispatch("queue.open")
@@ -312,7 +318,7 @@ async def test_queue_panel_lists_promotes_and_removes() -> None:
 
 
 async def test_queue_reordered_event_refreshes_panel_and_status() -> None:
-    fake = FakeClient()
+    fake = fake_client()
     fake.queue_items = _queue_fixture()[:2]
     async with tui(fake) as (app, pilot):
         app.dispatch("queue.open")
@@ -344,7 +350,7 @@ async def test_queue_reordered_event_refreshes_panel_and_status() -> None:
 
 
 async def test_ctrl_x_q_and_slash_queue_open_the_panel() -> None:
-    fake = FakeClient()
+    fake = fake_client()
     async with tui(fake) as (app, pilot):
         await pilot.press("ctrl+x")
         await pilot.press("q")
@@ -364,7 +370,7 @@ async def test_ctrl_x_q_and_slash_queue_open_the_panel() -> None:
 
 
 async def test_empty_queue_and_404_do_not_crash() -> None:
-    fake = FakeClient()
+    fake = fake_client()
     fake.queue_list_404 = True  # GET /queue is gone (older service)
     fake.queue_remove_404 = True  # deleting a vanished row is still fine
     async with tui(fake) as (app, pilot):
@@ -392,7 +398,7 @@ async def test_empty_queue_and_404_do_not_crash() -> None:
 
 # ------------------------------------------------------- pointer + caret
 async def test_hovering_the_prompt_is_an_i_beam_written_once() -> None:
-    fake = FakeClient()
+    fake = fake_client()
     async with tui(fake) as (app, pilot):
         await pilot.hover(app.prompt, offset=(2, 0))
         assert app.pointer.writes[-1] == TEXT_SEQUENCE
@@ -411,7 +417,7 @@ async def test_hovering_the_prompt_is_an_i_beam_written_once() -> None:
 
 
 async def test_hovering_a_session_row_stays_a_hand() -> None:
-    fake = FakeClient()
+    fake = fake_client()
     async with tui(fake) as (app, pilot):
         view = app.query_one(SessionList)
         await pilot.hover(view, offset=(2, sidebar_line(view)))
@@ -420,7 +426,7 @@ async def test_hovering_a_session_row_stays_a_hand() -> None:
 
 
 async def test_prompt_caret_is_a_brand_block_while_focused() -> None:
-    fake = FakeClient()
+    fake = fake_client()
     async with tui(fake) as (app, pilot):
         prompt = app.prompt
         assert prompt.has_focus is True

@@ -15,7 +15,14 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-from test_tui_app import SESSION, FakeClient, settle, text_part, transcript_text, tui
+from support import (
+    SESSION,
+    fake_client,
+    settle,
+    text_part,
+    transcript_text,
+    tui,
+)
 
 pytestmark = pytest.mark.asyncio
 
@@ -78,7 +85,7 @@ def three_calls() -> list[dict[str, Any]]:
 async def test_a_tool_stretch_folds_into_one_header_row() -> None:
     """Three calls in two messages are **one** row — the whole point (§3.2)."""
 
-    fake = FakeClient(auto_reply=False, messages=three_calls())
+    fake = fake_client(auto_reply=False, messages=three_calls())
     async with tui(fake) as (app, pilot):
         await settle(pilot)
         text = transcript_text(app, 40)
@@ -93,7 +100,7 @@ async def test_a_tool_stretch_folds_into_one_header_row() -> None:
 
 
 async def test_expanding_the_row_shows_each_call_with_its_own_clock() -> None:
-    fake = FakeClient(auto_reply=False, messages=three_calls())
+    fake = fake_client(auto_reply=False, messages=three_calls())
     async with tui(fake) as (app, pilot):
         await settle(pilot)
         app.transcript.expand_all_runs()
@@ -107,7 +114,7 @@ async def test_expanding_the_row_shows_each_call_with_its_own_clock() -> None:
 
 
 async def test_a_failed_turn_is_one_error_row() -> None:
-    fake = FakeClient(
+    fake = fake_client(
         auto_reply=False,
         messages=[
             message(
@@ -128,7 +135,7 @@ async def test_a_failed_turn_is_one_error_row() -> None:
 
 
 async def test_an_empty_response_keeps_its_hint_inside_the_row() -> None:
-    fake = FakeClient(
+    fake = fake_client(
         auto_reply=False,
         messages=[
             message(
@@ -167,7 +174,9 @@ async def test_the_tails_close_the_transcript() -> None:
             ],
         },
     }
-    fake = FakeClient(auto_reply=False, sessions=[session], messages=three_calls(), capabilities=[])
+    fake = fake_client(
+        auto_reply=False, sessions=[session], messages=three_calls(), capabilities=[]
+    )
     async with tui(fake) as (app, pilot):
         await settle(pilot)
         app.store.shell_jobs.clear()
@@ -195,7 +204,7 @@ async def test_the_tails_close_the_transcript() -> None:
 async def test_a_checkpoint_inside_a_run_marks_the_folded_row() -> None:
     """§34 marker on a run member lands **once**, under the row that owns it."""
 
-    fake = FakeClient(auto_reply=False, messages=three_calls())
+    fake = fake_client(auto_reply=False, messages=three_calls())
     async with tui(fake) as (app, pilot):
         await settle(pilot)
         app.store.note_checkpoint("m_t2", 2)
@@ -208,7 +217,7 @@ async def test_a_checkpoint_inside_a_run_marks_the_folded_row() -> None:
 async def test_an_approved_tool_is_marked_before_its_name() -> None:
     """§4: `approved` is live-only — a `✓` on the row and `· N 次批准` on the fold."""
 
-    fake = FakeClient(auto_reply=False, messages=three_calls())
+    fake = fake_client(auto_reply=False, messages=three_calls())
     async with tui(fake) as (app, pilot):
         await settle(pilot)
         fake.push(

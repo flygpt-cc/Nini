@@ -48,12 +48,71 @@ const open = async (options = {}) => {
     commitEvents: (mutations, upToSeq) => view.commitEvents(mutations, upToSeq),
     getCursor: () => view.getCursor(),
     count: (store, query) => view.count(store, query),
+    loadSession: (sessionId) => view.loadSession(sessionId),
     quota: () => base.quota(),
     close: () => base.close(),
   };
 };
 
 runStorageContract('memory', () => new MemoryStorage({ now }), HOST0);
+
+test('memory loadSession: structure — two full-store passes, filtered to one session (T989)', async () => {
+  const storage = await open();
+  await storage.put('sessions', [
+    sessionDoc(1, { id: 'ses_1' }),
+    sessionDoc(2, { id: 'ses_2' }),
+  ]);
+  await storage.put('messages', [
+    messageDoc('m1', 1, NOW),
+    messageDoc('m2', 2, NOW, { session_id: 'ses_2' }),
+    messageDoc('m3', 3, NOW),
+  ]);
+  await storage.put('parts', [
+    partDoc('p1', 'm1', 'a', 1, 1),
+    partDoc('p2', 'm2', 'b', 1, 2, { session_id: 'ses_2' }),
+    partDoc('p3', 'm3', 'c', 1, 3),
+  ]);
+
+  // Memory has no secondary index: `#scan` walks `map.values()` of the whole
+  // store and `matchesQuery` drops other sessions in JS. The structural guard
+  // is therefore: exactly one traversal of messages + one of parts (each doc
+  // visited once — no per-row rescan / N+1), and the returned bundle keeps only
+  // `ses_1`. A dropped filter or an extra pass turns this red.
+  const originalValues = Map.prototype.values;
+  const traversals = [];
+  Map.prototype.values = function instrumentedValues(...args) {
+    const iterator = originalValues.apply(this, args);
+    const record = { visited: 0 };
+    traversals.push(record);
+    return {
+      next() {
+        const step = iterator.next();
+        if (!step.done) record.visited += 1;
+        return step;
+      },
+      [Symbol.iterator]() {
+        return this;
+      },
+    };
+  };
+  let bundle;
+  try {
+    bundle = await storage.loadSession('ses_1');
+  } finally {
+    Map.prototype.values = originalValues;
+  }
+
+  assert.equal(traversals.length, 2, 'one pass for messages and one for parts, no extra store walk');
+  assert.deepEqual(
+    traversals.map((entry) => entry.visited).sort((a, b) => a - b),
+    [3, 3],
+    'the current design visits every row of messages and parts once (linear, filtered in JS)',
+  );
+  assert.ok(bundle);
+  assert.deepEqual(bundle.messages.map((doc) => doc.id), ['m1', 'm3']);
+  assert.deepEqual(bundle.parts.map((doc) => doc.id), ['p1', 'p3']);
+  await storage.close();
+});
 
 test('schema version: memory stamps SCHEMA_VERSION as soon as the scope opens', async () => {
   const storage = await open();

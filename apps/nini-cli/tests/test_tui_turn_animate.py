@@ -32,10 +32,16 @@ from nini_cli.tui.status_line import (
 )
 from nini_cli.tui.store import env_max_iterations
 from rich.cells import cell_len
-from test_tui_app import FakeClient, settle, tui
-
 
 # ------------------------------------------------------------------ framerate
+from support import (
+    FakeClient,
+    fake_client,
+    settle,
+    tui,
+)
+
+
 def test_spinner_walks_the_braille_sequence_and_loops() -> None:
     assert [spinner_glyph(frame) for frame in range(10)] == list(SPINNER_FRAMES)
     assert spinner_glyph(10) == SPINNER_FRAMES[0]
@@ -252,7 +258,7 @@ async def running_with_tool(fake: FakeClient) -> None:
 
 @pytest.mark.asyncio
 async def test_the_animation_timer_is_ten_fps_and_only_exists_while_running() -> None:
-    fake = FakeClient(auto_reply=False)
+    fake = fake_client(auto_reply=False)
     async with tui(fake) as (app, pilot):
         assert app.turn_timer_active is False  # idle: zero recurring timers
 
@@ -275,7 +281,7 @@ async def test_the_animation_timer_is_ten_fps_and_only_exists_while_running() ->
 
 @pytest.mark.asyncio
 async def test_idle_never_repaints_the_row() -> None:
-    fake = FakeClient()
+    fake = fake_client()
     async with tui(fake) as (app, pilot):
         await settle(pilot, 0.25)
         assert app.turn_status.plain_text == ""
@@ -288,7 +294,7 @@ async def test_consecutive_frames_advance_the_spinner_on_a_fake_clock(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr("nini_cli.tui.motion.tty_enabled", lambda: True)
-    fake = FakeClient(auto_reply=False)
+    fake = fake_client(auto_reply=False)
     async with tui(fake) as (app, pilot):
         await running_with_tool(fake)
         await settle(pilot, 0.15)
@@ -309,7 +315,7 @@ async def test_consecutive_frames_advance_the_spinner_on_a_fake_clock(
 
 @pytest.mark.asyncio
 async def test_the_bar_is_determinate_when_the_daemon_advertises_a_budget() -> None:
-    fake = FakeClient(auto_reply=False)
+    fake = fake_client(auto_reply=False)
     async with tui(fake) as (app, pilot):
         app.store.max_iterations = 4
         await running_with_tool(fake)
@@ -331,7 +337,7 @@ def compose_budget_text(budget: int, steps: int) -> str:
 
 @pytest.mark.asyncio
 async def test_hints_change_when_something_is_queued() -> None:
-    fake = FakeClient(auto_reply=False)
+    fake = fake_client(auto_reply=False)
     async with tui(fake) as (app, pilot):
         await running_with_tool(fake)
         await settle(pilot, 0.15)
@@ -357,7 +363,7 @@ async def test_hints_change_when_something_is_queued() -> None:
 
 @pytest.mark.asyncio
 async def test_completed_holds_ok_for_two_seconds_then_fades_to_faint() -> None:
-    fake = FakeClient(auto_reply=False)
+    fake = fake_client(auto_reply=False)
     async with tui(fake) as (app, pilot):
         await running_with_tool(fake)
         await settle(pilot, 0.12)
@@ -384,7 +390,7 @@ async def test_completed_holds_ok_for_two_seconds_then_fades_to_faint() -> None:
 
 @pytest.mark.asyncio
 async def test_a_long_tool_run_refreshes_one_card_at_one_hertz_only() -> None:
-    fake = FakeClient(auto_reply=False)
+    fake = fake_client(auto_reply=False)
     async with tui(fake) as (app, pilot):
         await running_with_tool(fake)
         await settle(pilot, 0.15)
@@ -415,7 +421,7 @@ async def test_a_long_tool_run_refreshes_one_card_at_one_hertz_only() -> None:
 
 @pytest.mark.asyncio
 async def test_running_card_shows_a_spinner_and_the_last_output_line() -> None:
-    fake = FakeClient(auto_reply=False)
+    fake = fake_client(auto_reply=False)
     async with tui(fake) as (app, pilot):
         await running_with_tool(fake)
         await settle(pilot, 0.12)
@@ -436,7 +442,7 @@ async def test_running_card_shows_a_spinner_and_the_last_output_line() -> None:
 
 @pytest.mark.asyncio
 async def test_output_control_characters_are_cleaned_and_lines_are_clipped() -> None:
-    fake = FakeClient(auto_reply=False)
+    fake = fake_client(auto_reply=False)
     async with tui(fake) as (app, pilot):
         fake.push(
             fake.make(
@@ -490,7 +496,7 @@ async def test_output_control_characters_are_cleaned_and_lines_are_clipped() -> 
 
 @pytest.mark.asyncio
 async def test_a_command_is_capped_at_two_rows() -> None:
-    fake = FakeClient(auto_reply=False)
+    fake = fake_client(auto_reply=False)
     async with tui(fake) as (app, pilot):
         command = "cat <<'EOF' > notes.md\nfirst line\nsecond line\nthird line\nEOF"
         fake.push(
@@ -521,7 +527,7 @@ async def test_a_command_is_capped_at_two_rows() -> None:
 
 @pytest.mark.asyncio
 async def test_a_narrow_terminal_still_fits_the_status_row() -> None:
-    fake = FakeClient(auto_reply=False)
+    fake = fake_client(auto_reply=False)
     async with tui(fake, size=(64, 30)) as (app, pilot):
         app.store.sessions["ses_1"].model = "deepseek-mainland/deepseek-v4-pro"
         app.store.model_display = {"deepseek-mainland/deepseek-v4-pro": "DeepSeek V4.1 Flash"}
@@ -535,7 +541,7 @@ async def test_a_narrow_terminal_still_fits_the_status_row() -> None:
 
 @pytest.mark.asyncio
 async def test_failure_line_fades_after_the_longer_hold() -> None:
-    fake = FakeClient(auto_reply=False)
+    fake = fake_client(auto_reply=False)
     async with tui(fake) as (app, pilot):
         await running_with_tool(fake)
         await settle(pilot, 0.12)

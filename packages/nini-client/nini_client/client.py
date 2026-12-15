@@ -422,16 +422,22 @@ class NiniClient:
         *,
         scope: str = "once",
         tool: str | None = None,
+        source: str | None = None,
     ) -> dict[str, Any]:
         """Answer one permission request (contract §21 + §23).
 
         ``scope`` is ``once`` (default) / ``turn`` / ``session``; ``tool="*"`` with
-        ``scope="turn"`` allows every tool for the rest of the turn. Older services
-        ignore the extra fields, so sending them is backward compatible.
+        ``scope="turn"`` allows every tool for the rest of the turn.  ``source``
+        (T815) is ``user`` / ``auto`` / ``yes`` and is only sent when the caller
+        asks for it; an interactive approval omits the field (byte-identical to
+        the pre-T815 body).  Older services ignore the extra fields, so sending
+        them is backward compatible.
         """
         body: dict[str, Any] = {"decision": decision, "scope": scope}
         if tool is not None:
             body["tool"] = tool
+        if source is not None:
+            body["source"] = source
         data = await self._request("POST", f"/api/permissions/{_seg(request_id)}", json_body=body)
         return data or {}
 

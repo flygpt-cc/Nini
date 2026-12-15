@@ -174,16 +174,23 @@ class PromptIn(BaseModel):
 
 
 class PermissionIn(BaseModel):
-    """Body of ``POST /api/permissions/{id}`` (contract §23).
+    """Body of ``POST /api/permissions/{id}`` (contract §21 + §23).
 
     ``scope`` is optional (default ``once``); an unknown value is rejected with
     422 by pydantic before the runtime sees it.
+
+    ``source`` (T815) is typed ``str`` on purpose, like ``QuestionAnswerIn.reason``
+    (T806): only ``user`` / ``auto`` / ``yes`` is a caller's to send, and anything
+    else has to be the documented ``400 bad_source`` instead of a 422 naming a
+    pydantic type.  It is optional, so the pre-T815 body (``decision`` + ``by`` +
+    ``scope``/``tool``) stays valid and an old client defaults to ``user``.
     """
 
     decision: Literal["allow", "deny"]
     by: Literal["cli", "web", "mobile"] = "cli"
     scope: Literal["once", "turn", "session"] = "once"
     tool: str | None = Field(default=None, max_length=200)
+    source: str | None = None
 
 
 class QuestionAnswerIn(BaseModel):
@@ -631,6 +638,10 @@ async def _history_page(
     }
 
 
+#: Sources a caller may attach to a permission decision (contract §21, T815).
+PERMISSION_SOURCES = frozenset({"user", "auto", "yes"})
+
+
 async def _resolve_permission(
     runtime: Runtime,
     request_id: str,
@@ -638,6 +649,7 @@ async def _resolve_permission(
     by: str,
     scope: str = "once",
     tool: str | None = None,
+    source: str | None = None,
 ) -> Any:
     """Call `runtime.resolve_permission` with the kwargs it actually supports.
 
@@ -655,6 +667,8 @@ async def _resolve_permission(
         kwargs["scope"] = scope
     if "tool" in accepted:
         kwargs["tool"] = tool
+    if "source" in accepted:
+        kwargs["source"] = source
     try:
         return await runtime.resolve_permission(request_id, decision, **kwargs)  # type: ignore[call-arg]
     except TypeError:
@@ -3436,6 +3450,12 @@ async def list_permissions(
 async def resolve_permission(
     request: Request, request_id: str, body: PermissionIn
 ) -> dict[str, Any]:
+    if body.source is not None and body.source not in PERMISSION_SOURCES:
+        raise bad_request(
+            "source may only be 'user', 'auto', or 'yes'",
+            code="bad_source",
+        )
+    source = body.source or "user"
     approvals = getattr(request.app.state, "approvals", None)
     host_only = approvals.lookup(request_id) if approvals is not None else None
     if host_only is not None:
@@ -3449,7 +3469,7 @@ async def resolve_permission(
                 "only the host may resolve a host-only approval",
                 extra={"request_id": request_id, "capability": host_only.capability},
             )
-        row = await approvals.resolve(request_id, body.decision, body.by)
+        row = await approvals.resolve(request_id, body.decision, body.by, source=source)
         effective = row.view() if row is not None else host_only.view()
         return {
             "ok": True,
@@ -3459,6 +3479,7 @@ async def resolve_permission(
             "by": effective.get("by") or body.by,
             "scope": "once",
             "tool": None,
+            "source": effective.get("resolved_by_source") or source,
             "host_only": True,
             "requested_by": effective.get("requested_by"),
             "channel": (effective.get("requested_by") or {}).get("channel"),
@@ -3486,6 +3507,7 @@ async def resolve_permission(
             body.by,
             body.scope,
             body.tool,
+            source,
         )
     except (LookupError, KeyError):
         raise not_found(f"unknown permission request {request_id}") from None
@@ -3510,6 +3532,7 @@ async def resolve_permission(
         "by": effective.get("by") or body.by,
         "scope": scope,
         "tool": tool,
+        "source": effective.get("resolved_by_source") or source,
     }
 
 

@@ -793,6 +793,13 @@ async def test_prompt_editor_without_editor_warns(monkeypatch: pytest.MonkeyPatc
         await pilot.press("e")
         await settle(pilot, 0.15)
         assert len(app._notifications) == before + 1
+        message = str(list(app._notifications)[-1].message)
+        assert "EDITOR" in message
+        # T939: the hint must not print a variable name glued to a full-width
+        # paren — pasting that fragment into a shell expands to empty
+        # silently expands the variable to an empty string before the bracket.
+        glued = "$" + "EDITOR" + "（"
+        assert glued not in message
 
 
 async def test_ctrl_c_clears_a_draft_before_exiting() -> None:

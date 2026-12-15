@@ -17,7 +17,10 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-from test_tui_app import FakeClient, tui
+from support import (
+    fake_client,
+    tui,
+)
 
 pytestmark = pytest.mark.asyncio
 
@@ -80,7 +83,7 @@ def last_toast(app: Any) -> str:
 
 # ------------------------------------------------------------ the cursor block
 async def test_copy_key_copies_the_block_under_the_cursor() -> None:
-    async with tui(FakeClient()) as (app, pilot):
+    async with tui(fake_client()) as (app, pilot):
         # The last reply is the *assistant* row; pointing at the user row must
         # copy that row instead, or the block branch never runs.
         await point_at(pilot, app.transcript, "hello from before")
@@ -93,7 +96,7 @@ async def test_copy_key_copies_the_block_under_the_cursor() -> None:
 
 
 async def test_copy_skips_the_tool_card_inside_the_block() -> None:
-    async with tui(FakeClient(messages=card_history())) as (app, pilot):
+    async with tui(fake_client(messages=card_history())) as (app, pilot):
         transcript = app.transcript
         await point_at(pilot, transcript, "Here is the output:")
         app.dispatch("messages.copy")
@@ -114,7 +117,7 @@ async def test_copy_skips_the_tool_card_inside_the_block() -> None:
 
 # ------------------------------------------------------------------- fallback
 async def test_copy_key_falls_back_to_the_last_assistant_reply() -> None:
-    async with tui(FakeClient()) as (app, pilot):
+    async with tui(fake_client()) as (app, pilot):
         assert app.transcript._pointed is None  # the mouse never moved
         app.dispatch("messages.copy")
         await pilot.pause()
@@ -122,7 +125,7 @@ async def test_copy_key_falls_back_to_the_last_assistant_reply() -> None:
 
 
 async def test_copy_key_says_nothing_to_copy_instead_of_raising() -> None:
-    async with tui(FakeClient(messages=[])) as (app, pilot):
+    async with tui(fake_client(messages=[])) as (app, pilot):
         app.dispatch("messages.copy")  # must not raise
         await pilot.pause()
         assert "没有可复制的文本" in last_toast(app)
@@ -134,7 +137,7 @@ async def test_copy_key_reports_a_failed_clipboard_with_copy_failed(
 ) -> None:
     import nini_cli.tui.clipboard as clipboard
 
-    async with tui(FakeClient()) as (app, pilot):
+    async with tui(fake_client()) as (app, pilot):
         await point_at(pilot, app.transcript, "hello from before")
 
         def boom(text: str) -> None:
@@ -158,7 +161,7 @@ async def test_copy_key_counts_characters_not_bytes() -> None:
             "parts": [{"id": "p", "message_id": "m_user", "type": "text", "text": "你好，世界"}],
         }
     ]
-    async with tui(FakeClient(messages=messages)) as (app, pilot):
+    async with tui(fake_client(messages=messages)) as (app, pilot):
         await point_at(pilot, app.transcript, "你好")
         assert len("你好，世界") == 5
 
@@ -171,7 +174,7 @@ async def test_copy_key_counts_characters_not_bytes() -> None:
 
 # ------------------------------------------------------------- key routing
 async def test_ctrl_y_is_the_one_key_shortcut_for_the_copy_action() -> None:
-    async with tui(FakeClient()) as (app, pilot):
+    async with tui(fake_client()) as (app, pilot):
         app.transcript._pointed = None
         await pilot.press("ctrl+y")
         await pilot.pause()
@@ -184,14 +187,14 @@ async def test_ctrl_y_is_the_one_key_shortcut_for_the_copy_action() -> None:
 
 
 async def test_help_and_palette_advertise_the_new_chord() -> None:
-    async with tui(FakeClient()) as (app, _pilot):
+    async with tui(fake_client()) as (app, _pilot):
         row = next(item for item in app.keymap.rows() if item[0] == "messages.copy")
         assert row[1] == "ctrl+x y / ctrl+y"
         assert "光标" in row[2]  # the description names the cursor block
 
 
 async def test_ctrl_c_still_copies_the_selection_and_changes_nothing_else() -> None:
-    async with tui(FakeClient()) as (app, pilot):
+    async with tui(fake_client()) as (app, pilot):
         transcript = app.transcript
         lines = transcript.plain_lines()
         start = next(index for index, line in enumerate(lines) if "hello from before" in line)

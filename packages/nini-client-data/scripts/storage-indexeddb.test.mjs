@@ -19,7 +19,7 @@ import { installWatchdog } from './_watchdog.mjs';
 
 import { buildPackage, loadPackage } from './_build.mjs';
 import { createFakeIndexedDB } from './fake-indexeddb.mjs';
-import { NOW, messageDoc, runStorageContract, scope, sessionDoc, SCHEMA_VERSION } from './contract.mjs';
+import { NOW, messageDoc, partDoc, runStorageContract, scope, sessionDoc, SCHEMA_VERSION } from './contract.mjs';
 
 // T629: bound every test run — a leaked listener (or any open handle) would
 // otherwise keep the event loop alive and hang the serial batch forever.
@@ -56,6 +56,65 @@ runStorageContract(
   },
   HOST0,
 );
+
+test('indexeddb loadSession: structure — readonly get/getAll per store, whole-store JS filter (T989)', async () => {
+  const factory = createFakeIndexedDB();
+  const storage = await openStorage(factory, 'loadsession-structure');
+  await storage.commitEvents(
+    [
+      { store: 'sessions', key: 'ses_1', op: 'put', doc: sessionDoc(1) },
+      {
+        store: 'sessions',
+        key: 'ses_2',
+        op: 'put',
+        doc: sessionDoc(2, { id: 'ses_2' }),
+      },
+      { store: 'messages', key: 'm1', op: 'put', doc: messageDoc('m1', 1, NOW) },
+      {
+        store: 'messages',
+        key: 'm2',
+        op: 'put',
+        doc: messageDoc('m2', 2, NOW, { session_id: 'ses_2' }),
+      },
+      { store: 'messages', key: 'm3', op: 'put', doc: messageDoc('m3', 3, NOW) },
+      { store: 'parts', key: 'p1', op: 'put', doc: partDoc('p1', 'm1', 'a', 1, 1) },
+      {
+        store: 'parts',
+        key: 'p2',
+        op: 'put',
+        doc: partDoc('p2', 'm2', 'b', 1, 2, { session_id: 'ses_2' }),
+      },
+      { store: 'parts', key: 'p3', op: 'put', doc: partDoc('p3', 'm3', 'c', 1, 3) },
+    ],
+    3,
+  );
+
+  factory.transactions.length = 0;
+  const bundle = await storage.loadSession('ses_1');
+  const readonly = factory.transactions.filter((tx) => tx.mode === 'readonly');
+
+  // Current design: one readonly transaction per store read; messages/parts use
+  // `getAll()` (whole store, no index) and filter by session_id in JS. Pin the
+  // store set and operation shape so an extra store scan / second getAll / an
+  // accidental `index()` read is a structural change.
+  assert.deepEqual(
+    readonly.map((tx) => tx.stores[0]).sort(),
+    ['history', 'messages', 'parts', 'session_runtime', 'sessions'],
+  );
+  const messageTx = readonly.find((tx) => tx.stores[0] === 'messages');
+  const partTx = readonly.find((tx) => tx.stores[0] === 'parts');
+  assert.deepEqual(messageTx.ops, [{ op: 'getAll', store: 'messages' }]);
+  assert.deepEqual(partTx.ops, [{ op: 'getAll', store: 'parts' }]);
+  assert.ok(
+    readonly.every((tx) => tx.ops.every((op) => op.op === 'get' || op.op === 'getAll')),
+    'loadSession only reads; it never opens an index or writes',
+  );
+
+  assert.ok(bundle);
+  assert.deepEqual(bundle.messages.map((doc) => doc.id), ['m1', 'm3']);
+  assert.deepEqual(bundle.parts.map((doc) => doc.id), ['p1', 'p3']);
+  await storage.close();
+});
 
 test('indexeddb: DB_VERSION is the shared SCHEMA_VERSION, and the store carries the 26-index set', async () => {
   assert.equal(DB_VERSION, SCHEMA_VERSION, 'one number, not one per adapter (§14.11)');

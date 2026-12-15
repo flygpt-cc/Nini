@@ -27,7 +27,12 @@ from nini_cli.tui.widgets import (
     StatusBar,
     TranscriptView,
 )
-from test_tui_app import FakeClient, settle, sidebar_line, tui
+from support import (
+    fake_client,
+    settle,
+    sidebar_line,
+    tui,
+)
 
 pytestmark = pytest.mark.asyncio
 
@@ -136,7 +141,7 @@ async def test_table_has_one_unique_row_per_region_and_known_widgets() -> None:
 
 # -------------------------------------------------------------- 2. sessions
 async def test_session_row_is_a_hand_and_the_blank_tail_is_the_arrow() -> None:
-    async with tui(FakeClient()) as (app, pilot):
+    async with tui(fake_client()) as (app, pilot):
         view = app.query_one(SessionList)
         await pilot.hover(view, offset=(3, sidebar_line(view)))
         assert app.pointer.shape == "pointer"
@@ -151,7 +156,7 @@ async def test_session_row_is_a_hand_and_the_blank_tail_is_the_arrow() -> None:
 
 # ------------------------------------------------------------ 3. transcript
 async def test_transcript_card_is_a_hand_prose_is_i_beam_and_tail_is_arrow() -> None:
-    async with tui(FakeClient(messages=card_history())) as (app, pilot):
+    async with tui(fake_client(messages=card_history())) as (app, pilot):
         transcript = app.transcript
         card_x, card_y = card_offset(app)
         assert 0 <= card_y < transcript.size.height
@@ -177,7 +182,7 @@ async def test_transcript_card_is_a_hand_prose_is_i_beam_and_tail_is_arrow() -> 
 
 # ---------------------------------------------- 4. reasoning marker / chips
 async def test_reasoning_marker_and_steer_chip_are_hands() -> None:
-    async with tui(FakeClient(messages=reasoning_history())) as (app, pilot):
+    async with tui(fake_client(messages=reasoning_history())) as (app, pilot):
         card_x, card_y = card_offset(app)
         await pilot.hover(app.transcript, offset=(card_x, card_y))
         assert app.pointer.shape == "pointer"
@@ -185,7 +190,7 @@ async def test_reasoning_marker_and_steer_chip_are_hands() -> None:
 
     # ADR-0007 delivery chips (steer / break) live in a `steers` block that has
     # no per-part card: the regression this test exists for.
-    fake = FakeClient(auto_reply=False, capabilities=["prompt.steer"])
+    fake = fake_client(auto_reply=False, capabilities=["prompt.steer"])
     async with tui(fake) as (app, pilot):
         app.submit_text("first question")
         await settle(pilot, 0.12)
@@ -212,7 +217,7 @@ async def test_reasoning_marker_and_steer_chip_are_hands() -> None:
 
 # ----------------------------------------------------- 5. queue / completer
 async def test_queue_row_and_completion_row_are_hands() -> None:
-    fake = FakeClient(auto_reply=False)
+    fake = fake_client(auto_reply=False)
     async with tui(fake) as (app, pilot):
         app.submit_text("first question")
         await settle(pilot, 0.12)
@@ -225,7 +230,7 @@ async def test_queue_row_and_completion_row_are_hands() -> None:
         assert app.pointer.shape == "pointer"
         assert "队列" in app.status_bar._hover_hint
 
-    async with tui(FakeClient()) as (app, pilot):
+    async with tui(fake_client()) as (app, pilot):
         app.prompt.focus()
         await pilot.press("/")
         await settle(pilot, 0.15)
@@ -239,7 +244,7 @@ async def test_queue_row_and_completion_row_are_hands() -> None:
 
 # ------------------------------------------------------------- 6. status bar
 async def test_status_bar_is_chrome_not_a_target() -> None:
-    async with tui(FakeClient()) as (app, pilot):
+    async with tui(fake_client()) as (app, pilot):
         await pilot.hover(app.prompt, offset=(3, 0))
         assert app.pointer.shape == "text"
 
@@ -253,7 +258,7 @@ async def test_status_bar_is_chrome_not_a_target() -> None:
 async def test_a_disabled_option_is_the_arrow_not_a_hand() -> None:
     from nini_cli.tui.widgets import QueueScreen
 
-    async with tui(FakeClient()) as (app, pilot):
+    async with tui(fake_client()) as (app, pilot):
         # An empty queue renders exactly one *disabled* row (「队列为空」).
         app.push_screen(QueueScreen([]))
         await pilot.pause()
@@ -265,7 +270,7 @@ async def test_a_disabled_option_is_the_arrow_not_a_hand() -> None:
 
 # --------------------------------------------- 8. new panels + modal restore
 async def test_new_panel_rows_are_hands_and_closing_restores_the_shape() -> None:
-    async with tui(FakeClient()) as (app, pilot):
+    async with tui(fake_client()) as (app, pilot):
         # `/project` is a KeymapDialog: it inherits the hand from the one
         # OptionList rule, no per-screen entry needed.
         app.push_screen(ProjectsScreen([{"id": "p_1", "name": "Demo", "sessions": 2}], None))
@@ -296,7 +301,7 @@ async def test_new_panel_rows_are_hands_and_closing_restores_the_shape() -> None
 
 # ------------------------------------------------ 9. no writes inside a target
 async def test_moving_inside_one_target_never_repeats_the_osc22() -> None:
-    async with tui(FakeClient(messages=card_history())) as (app, pilot):
+    async with tui(fake_client(messages=card_history())) as (app, pilot):
         transcript = app.transcript
         card_x, card_y = card_offset(app)
         await pilot.hover(transcript, offset=(card_x, card_y))

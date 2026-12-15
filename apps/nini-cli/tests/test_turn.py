@@ -324,3 +324,81 @@ async def test_max_iterations_is_shown_not_silent(respx_mock, ws_server, monkeyp
     assert result.limit_reached is True
     assert notices, "§24: the budget must be announced, never a silent stop"
     assert "32" in notices[0], notices  # the iteration count is part of the copy
+
+
+async def _permission_bodies(
+    respx_mock, ws_server, broker: PermissionBroker
+) -> list[dict[str, Any]]:
+    events = [
+        {
+            "v": 1,
+            "seq": 6,
+            "type": "permission.requested",
+            "session": "ses_1",
+            "data": {
+                "request": {
+                    "id": "perm_1",
+                    "session": "ses_1",
+                    "message_id": "msg_a",
+                    "tool": "write",
+                    "title": "write: a.txt",
+                    "payload": {"path": "a.txt"},
+                }
+            },
+        },
+        {"$gate": True},
+        {
+            "v": 1,
+            "seq": 7,
+            "type": "message.completed",
+            "session": "ses_1",
+            "data": {"message_id": "msg_b", "usage": {"input_tokens": 1, "output_tokens": 2}},
+        },
+        {
+            "v": 1,
+            "seq": 8,
+            "type": "session.updated",
+            "session": "ses_1",
+            "data": {"session": {"id": "ses_1", "status": "idle"}},
+        },
+    ]
+    server = ws_server(events)
+    base = f"http://127.0.0.1:{server.port}"
+    respx_mock.get(f"{base}/api/sessions/ses_1/snapshot").mock(
+        return_value=httpx.Response(200, json={"session": SESSION, "messages": [], "last_seq": 5})
+    )
+    respx_mock.post(f"{base}/api/sessions/ses_1/prompt").mock(
+        return_value=httpx.Response(200, json={"session": "ses_1", "message_id": "msg_user"})
+    )
+    bodies: list[dict[str, Any]] = []
+
+    def resolve(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content))
+        server.release()
+        return httpx.Response(200, json={"ok": True})
+
+    respx_mock.post(f"{base}/api/permissions/perm_1").mock(side_effect=resolve)
+    async with NiniClient(base, token="tok") as client:
+        result = await run_turn(
+            client, "ses_1", "hi", EventPrinter(mode="live"), permissions=broker
+        )
+    assert result.status == "done"
+    return bodies
+
+
+async def test_yes_permission_sends_source_yes(respx_mock, ws_server) -> None:
+    broker = PermissionBroker(interactive=True, allow_all=True, notice=lambda text: None)
+    bodies = await _permission_bodies(respx_mock, ws_server, broker)
+    assert bodies == [{"decision": "allow", "scope": "once", "source": "yes"}]
+
+
+async def test_non_interactive_permission_sends_source_auto(respx_mock, ws_server) -> None:
+    broker = PermissionBroker(interactive=False, notice=lambda text: None)
+    bodies = await _permission_bodies(respx_mock, ws_server, broker)
+    assert bodies == [{"decision": "deny", "scope": "once", "source": "auto"}]
+
+
+async def test_interactive_permission_omits_source(respx_mock, ws_server) -> None:
+    broker = PermissionBroker(interactive=True, reader=_answer("y"), notice=lambda text: None)
+    bodies = await _permission_bodies(respx_mock, ws_server, broker)
+    assert bodies == [{"decision": "allow", "scope": "once"}]

@@ -113,6 +113,10 @@ REASON_KEYS: dict[str, str] = {
     "declined": "cli.question.reason.declined",
     # §40.5: abort closes every pending card; nobody picked.
     "aborted": "cli.question.reason.declined",
+    # T893: the local reader's wait cap expired before any answer arrived. The
+    # card is still unanswered (nothing is sent), but it is not "asked, nothing
+    # chosen" — the human may never have looked at it.
+    "local_timeout": "cli.question.reason.localTimeout",
     "restart": "cli.question.reason.restart",
 }
 
@@ -533,13 +537,18 @@ class Outcome:
     """What one question request resolved to, before it is sent to the service."""
 
     answers: list[list[str]]
-    reason: str | None = None  # None | no_channel | aborted
+    reason: str | None = None  # None | no_channel | aborted | local_timeout
 
     @property
     def delivers(self) -> bool:
-        """``aborted`` closed the card: the request stays pending, nothing is sent."""
+        """A local non-delivery closes the card: nothing is sent to the service.
 
-        return self.reason != "aborted"
+        ``aborted`` (Ctrl-C / a malformed empty card) and ``local_timeout``
+        (the reader's own wait cap expired) both leave the request pending for
+        the service's own timer (§5/§7).
+        """
+
+        return self.reason not in {"aborted", "local_timeout"}
 
 
 class QuestionBroker:
@@ -604,9 +613,10 @@ class QuestionBroker:
             except (EOFError, OSError):
                 line = ""
             if line is None:
-                # The reader's own cap expired. The service's 1800 s timeout owns
-                # this case; do not invent an answer for the human.
-                return Outcome(card.submitted(), reason="aborted")
+                # T893: the reader's own cap expired. The service's 1800 s timeout
+                # owns this case; do not invent an answer for the human — and do
+                # not call it 「已询问，未选择」, which claims the human looked.
+                return Outcome(card.submitted(), reason="local_timeout")
             self._apply_line(card, line)
         return Outcome(card.submitted())
 

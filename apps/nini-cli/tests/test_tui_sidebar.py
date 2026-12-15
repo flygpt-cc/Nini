@@ -20,8 +20,6 @@ from typing import Any
 
 import pytest
 from nini_cli.i18n import t
-from nini_cli.tui.app import NiniTUIApp
-from nini_cli.tui.keymap import Keymap
 from nini_cli.tui.models import SessionData
 from nini_cli.tui.session_timeline import (
     SIDEBAR_CURRENT,
@@ -35,51 +33,20 @@ from nini_cli.tui.session_timeline import (
     sidebar_day_bucket,
 )
 from nini_cli.tui.widgets import SessionList
-from test_tui_app import FakeClient, settle
+from support import (
+    OTHER,
+    ROOT,
+    PinnableFake,
+    SidebarApp,
+    UngatedFakeClient,
+    fake_client,
+    iso,
+    row_ids,
+    row_titles,
+    settle,
+    wire,
+)
 from textual.widgets import Input
-
-ROOT = "/Users/me/nini"
-OTHER = "/Users/me/otherproj"
-
-
-# --------------------------------------------------------------------- helpers
-def iso(moment: datetime) -> str:
-    return moment.isoformat().replace("+00:00", "Z")
-
-
-def wire(
-    session_id: str,
-    *,
-    title: str = "",
-    cwd: str = ROOT,
-    minutes_ago: int = 0,
-    days_ago: int = 0,
-    pinned_at: str | None = None,
-) -> dict[str, Any]:
-    now = datetime.now(UTC)
-    when = now - timedelta(minutes=minutes_ago, days=days_ago)
-    return {
-        "id": session_id,
-        "title": title or session_id,
-        "status": "idle",
-        "model": "echo",
-        "cwd": cwd,
-        "created_at": iso(when),
-        "updated_at": iso(when),
-        "pinned_at": pinned_at,
-    }
-
-
-def row_ids(widget: SessionList, section: str | None = None) -> list[str]:
-    return [
-        row.id
-        for row in widget._rows
-        if row.kind == "session" and (section is None or row.section == section)
-    ]
-
-
-def row_titles(widget: SessionList) -> list[str]:
-    return [row.title for row in widget._rows if row.kind == "session"]
 
 
 def action_rows(widget: SessionList) -> list[Any]:
@@ -97,32 +64,7 @@ def line_of(widget: SessionList, **predicate: Any) -> int:
     return widget.line_offset(index)
 
 
-class PinnableFake(FakeClient):
-    """Advertises contract §32 pin and records (optionally failing) calls."""
-
-    def __init__(self, **kwargs: Any) -> None:
-        super().__init__(**kwargs)
-        self.pinned: list[tuple[str, bool]] = []
-        self.pin_fails = False
-
-    async def info(self) -> dict[str, Any]:
-        return {
-            "workspace": "/tmp/nini-ws",
-            "protocol": 1,
-            "version": "test",
-            "capabilities": ["sessions", "sessions.pin"],
-        }
-
-    async def set_pin(self, session_id: str, *, pinned: bool = True) -> dict[str, Any]:
-        self.pinned.append((session_id, pinned))
-        if self.pin_fails:
-            raise RuntimeError("pin rejected")
-        row = next(item for item in self.sessions if item["id"] == session_id)
-        row["pinned_at"] = "2026-12-04T10:00:00Z" if pinned else None
-        return dict(row)
-
-
-class RenamingFake(FakeClient):
+class RenamingFake(UngatedFakeClient):
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(**kwargs)
         self.renamed: list[tuple[str, str]] = []
@@ -137,38 +79,11 @@ class RenamingFake(FakeClient):
         return dict(row)
 
 
-class PagedFake(FakeClient):
+class PagedFake(UngatedFakeClient):
     """Reports ``has_more`` so the search hint row has something to say."""
 
     async def page_sessions(self, limit: int = 30, before: str | None = None) -> dict[str, Any]:
         return {"pinned": [], "items": [dict(item) for item in self.sessions], "has_more": True}
-
-
-class SidebarApp:
-    """Run the real app at 120×40 with an explicit project root."""
-
-    def __init__(self, client: FakeClient, *, root: str = ROOT, open_first: bool = True) -> None:
-        self.app = NiniTUIApp(
-            client=client,
-            keymap=Keymap.default(),
-            workspace_root=root,
-            reconnect_initial=0.05,
-            flush_interval=0.02,
-        )
-        self.open_first = open_first
-
-    async def __aenter__(self) -> tuple[NiniTUIApp, Any]:
-        self._ctx = self.app.run_test(size=(120, 40))
-        pilot = await self._ctx.__aenter__()
-        await self.app.wait_bootstrap()
-        await pilot.pause()
-        if self.open_first and self.app.store.session_order:
-            await self.app.open_session(self.app.store.session_order[0])
-            await pilot.pause()
-        return self.app, pilot
-
-    async def __aexit__(self, *exc: Any) -> None:
-        await self._ctx.__aexit__(*exc)
 
 
 # ------------------------------------------------------------------ pure rules
@@ -245,7 +160,7 @@ def test_no_root_means_no_current_project_block() -> None:
 @pytest.mark.asyncio
 async def test_sidebar_renders_the_three_blocks_in_order() -> None:
     pinned_at = iso(datetime.now(UTC) - timedelta(minutes=2))
-    fake = FakeClient(
+    fake = fake_client(
         sessions=[
             wire("root_a", title="修 sidebar 三段式", cwd=ROOT, minutes_ago=1),
             wire("root_b", title="上下文预算修复", cwd=ROOT + "/docs", minutes_ago=3),
@@ -282,7 +197,7 @@ async def test_sidebar_renders_the_three_blocks_in_order() -> None:
 @pytest.mark.asyncio
 async def test_current_project_and_pinned_session_is_rendered_once() -> None:
     pinned_at = iso(datetime.now(UTC))
-    fake = FakeClient(
+    fake = fake_client(
         sessions=[
             wire("both", title="既是当前项目又置顶", cwd=ROOT, minutes_ago=1, pinned_at=pinned_at),
             wire("plain", title="普通", cwd=OTHER, minutes_ago=2),
@@ -297,7 +212,7 @@ async def test_current_project_and_pinned_session_is_rendered_once() -> None:
 
 @pytest.mark.asyncio
 async def test_current_project_folds_to_three_and_expands_on_click() -> None:
-    fake = FakeClient(
+    fake = fake_client(
         sessions=[
             wire(f"root_{index}", title=f"会话 {index}", cwd=ROOT, minutes_ago=index)
             for index in range(5)
@@ -325,7 +240,7 @@ async def test_current_project_folds_to_three_and_expands_on_click() -> None:
 
 @pytest.mark.asyncio
 async def test_new_session_here_creates_a_session() -> None:
-    fake = FakeClient(sessions=[wire("a", title="A", cwd=ROOT, minutes_ago=1)])
+    fake = fake_client(sessions=[wire("a", title="A", cwd=ROOT, minutes_ago=1)])
     async with SidebarApp(fake) as (app, pilot):
         widget = app.query_one(SessionList)
         assert any(row.action == "new-here" for row in action_rows(widget))
@@ -336,7 +251,7 @@ async def test_new_session_here_creates_a_session() -> None:
 
 @pytest.mark.asyncio
 async def test_keyboard_cursor_row_has_a_visible_highlight() -> None:
-    fake = FakeClient(
+    fake = fake_client(
         sessions=[
             wire("a", title="A", cwd=ROOT, minutes_ago=1),
             wire("b", title="B", cwd=ROOT, minutes_ago=2),
@@ -362,7 +277,7 @@ async def test_keyboard_cursor_row_has_a_visible_highlight() -> None:
 
 @pytest.mark.asyncio
 async def test_clicking_a_section_header_does_nothing() -> None:
-    fake = FakeClient(
+    fake = fake_client(
         sessions=[
             wire("a", title="A", cwd=ROOT, minutes_ago=1),
             wire("b", title="B", cwd=ROOT, minutes_ago=2),
@@ -379,7 +294,7 @@ async def test_clicking_a_section_header_does_nothing() -> None:
 # ---------------------------------------------------------------- keyboard
 @pytest.mark.asyncio
 async def test_keyboard_moves_between_sessions_and_skips_headers() -> None:
-    fake = FakeClient(
+    fake = fake_client(
         sessions=[
             wire("a", title="A", cwd=ROOT, minutes_ago=1),
             wire("b", title="B", cwd=ROOT, minutes_ago=2),
@@ -418,7 +333,7 @@ async def test_keyboard_moves_between_sessions_and_skips_headers() -> None:
 
 @pytest.mark.asyncio
 async def test_clicking_a_session_row_switches_session() -> None:
-    fake = FakeClient(
+    fake = fake_client(
         sessions=[
             wire("a", title="A", cwd=ROOT, minutes_ago=1),
             wire("b", title="B", cwd=ROOT, minutes_ago=2),
@@ -434,7 +349,7 @@ async def test_clicking_a_session_row_switches_session() -> None:
 # --------------------------------------------------------------------- pin
 @pytest.mark.asyncio
 async def test_pin_entry_is_hidden_without_the_capability_bit() -> None:
-    fake = FakeClient(sessions=[wire("a", title="A", cwd=ROOT, minutes_ago=1)])
+    fake = fake_client(sessions=[wire("a", title="A", cwd=ROOT, minutes_ago=1)])
     async with SidebarApp(fake) as (app, pilot):
         assert app.pin_capable() is False
         widget = app.query_one(SessionList)
@@ -491,7 +406,7 @@ async def test_leader_s_toggles_the_pin_from_the_keyboard() -> None:
 # ------------------------------------------------------------------ search
 @pytest.mark.asyncio
 async def test_search_filters_loaded_rows_and_esc_clears() -> None:
-    fake = FakeClient(
+    fake = fake_client(
         sessions=[
             wire("alpha", title="alpha 会话", cwd=ROOT, minutes_ago=1),
             wire("beta", title="beta 会话", cwd=ROOT, minutes_ago=2),
@@ -536,7 +451,7 @@ async def test_search_says_older_sessions_are_not_loaded() -> None:
 
 @pytest.mark.asyncio
 async def test_search_with_no_match_says_so() -> None:
-    fake = FakeClient(sessions=[wire("alpha", title="alpha 会话", cwd=OTHER, minutes_ago=1)])
+    fake = fake_client(sessions=[wire("alpha", title="alpha 会话", cwd=OTHER, minutes_ago=1)])
     async with SidebarApp(fake) as (app, pilot):
         await pilot.press("ctrl+f")
         await pilot.press("z", "z", "z")
@@ -592,7 +507,7 @@ async def test_rename_goes_through_update_session() -> None:
 
 @pytest.mark.asyncio
 async def test_rename_without_a_client_method_only_toasts() -> None:
-    fake = FakeClient(sessions=[wire("a", title="旧标题", cwd=ROOT, minutes_ago=1)])
+    fake = fake_client(sessions=[wire("a", title="旧标题", cwd=ROOT, minutes_ago=1)])
     async with SidebarApp(fake) as (app, pilot):
         before = len(app._notifications)
         await pilot.press("ctrl+r")

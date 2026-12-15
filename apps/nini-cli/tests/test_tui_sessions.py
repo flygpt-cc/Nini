@@ -35,7 +35,12 @@ from nini_cli.tui.session_timeline import (
 from nini_cli.tui.store import TuiStore
 from nini_cli.tui.widgets import ConfirmScreen, SessionsScreen, TimelineOptionList
 from nini_client import NiniClient
-from test_tui_app import FakeClient, settle, tui
+from support import (
+    UngatedFakeClient,
+    fake_client,
+    settle,
+    tui,
+)
 from textual.widgets import Input, Static
 
 FIXED_NOW = datetime(2026, 12, 3, 12, 0, tzinfo=UTC)
@@ -94,7 +99,7 @@ def option_text(screen: SessionsScreen) -> str:
     return "\n".join(str(option.prompt) for option in options.options)
 
 
-class PagedSessions(FakeClient):
+class PagedSessions(UngatedFakeClient):
     """The paged session-list protocol (§27), plus failure injection."""
 
     def __init__(
@@ -525,7 +530,7 @@ async def test_adapter_pages_sessions_and_counts_one_request(respx_mock: Any) ->
 async def test_a_service_without_cursors_shows_no_load_older_row() -> None:
     """An older service (no `page_sessions`) still opens the panel, just unpaged."""
 
-    async with tui(FakeClient(), open_first=False) as (app, pilot):
+    async with tui(fake_client(), open_first=False) as (app, pilot):
         assert app.store.session_order == ["ses_1"]
         screen = await open_picker(app, pilot)
         assert screen.LOAD_MORE_ID not in option_ids(screen)
@@ -701,8 +706,17 @@ async def test_opening_a_cold_session_keeps_the_pump_responsive() -> None:
     well over 0.6 s, the page lands, and the assertion fails on **correct**
     code.  So "not yet" is now a state this test owns: the fake client's
     ``snapshot_gate`` parks the fetch until we release it, and what we assert
-    about the pump is product state — a ``session`` worker exists and has not
-    finished — not how long a pause happened to take.
+    about the pump is product state — the snapshot was entered from a task that
+    owns a still-running app worker, not from the pump — not how long a pause
+    happened to take.
+
+    T1215 boundary — what this case does **not** cover: if the dialog callback
+    awaited a *synchronous* HTTP call (a lock / one-shot request inside
+    ``_align_project_for()``) before starting the worker, the snapshot would
+    still park on the worker and this assertion would stay green while the pump
+    had actually been blocked by that earlier call.  Pinning that layer needs the
+    gate at the transport layer; this case only proves the snapshot itself is
+    worker-owned.
     """
 
     client = PagedSessions(total=5)
@@ -717,19 +731,28 @@ async def test_opening_a_cold_session_keeps_the_pump_responsive() -> None:
         await pilot.pause()
 
         # The dialog is already gone and the callback only *dispatched* work:
-        # one session worker is in flight when the pump has drained, and the
-        # pick has already moved the "opening" state in front of the request.
+        # the snapshot is running inside an app worker when the pump has
+        # drained, and the pick has already moved the "opening" state in front
+        # of the request.
         assert app.screen is not screen
-        in_flight = [
-            worker for worker in app.workers if worker.name == "session" and not worker.is_finished
-        ]
-        assert len(in_flight) == 1, [worker.name for worker in app.workers]
+        in_flight = [worker for worker in app.workers if not worker.is_finished]
         assert app.opening_session == "ses_001"
         # The fetch was entered from a task that is not the message pump — the
         # product behaviour docs/TUI.md pins, observed by task identity instead
         # of by timing: an awaited-on-the-pump callback would be the pump task.
         assert pump_task and pump_task[0] is not None
         assert client.snapshot_task is not None and client.snapshot_task is not pump_task[0]
+        # T1215: tie the worker to the *snapshot task*, never to its name.  A
+        # renamed worker or an extra same-named background worker cannot make
+        # this case red or falsely green.
+        snapshot_workers = [
+            worker for worker in in_flight if getattr(worker, "_task", None) is client.snapshot_task
+        ]
+        assert len(snapshot_workers) == 1, [
+            (worker.name, getattr(worker, "_task", None) is client.snapshot_task)
+            for worker in app.workers
+        ]
+        in_flight = snapshot_workers
         # The page is parked on the gate → the transcript cannot be there.
         assert not app.store.has_transcript("ses_001")
 

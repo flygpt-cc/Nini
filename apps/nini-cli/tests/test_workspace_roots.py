@@ -13,7 +13,7 @@ from pathlib import Path
 import httpx
 import pytest
 from nini_cli.app import app
-from test_cli import env_for
+from support import env_for
 from typer.testing import CliRunner
 
 pytestmark = pytest.mark.respx(assert_all_called=False)
