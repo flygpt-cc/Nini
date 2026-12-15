@@ -56,6 +56,18 @@ test('other system reasons stay distinguishable', () => {
     permissionVerdict('system', 'deny', 'no_approval_channel'),
     '未询问（无人值守，无客户端可应答）',
   );
+  // T950: a restart leaves no question of "why" — the approval was swept.
+  assert.equal(
+    permissionVerdict('system', 'deny', 'restart'),
+    '系统拒绝（守护进程重启，审批已作废）',
+  );
+  assert.equal(
+    permissionRecordText('删除 tmp/build.log', 'system', 'deny', 'restart'),
+    '权限「删除 tmp/build.log」系统拒绝（守护进程重启，审批已作废）',
+  );
+  // T950: unknown reasons still fall back (never crash, never a blank line).
+  assert.equal(permissionVerdict('system', 'deny', 'some_future_reason'), '系统拒绝');
+  assert.equal(permissionVerdict('system', 'allow', 'some_future_reason'), '系统允许');
   // unknown/absent reason must still not pretend a client decided
   assert.ok(!permissionVerdict('system', 'deny').includes('cli'));
 });
@@ -80,6 +92,11 @@ test('the same verdicts read in English after a language switch', () => {
     permissionVerdict('system', 'deny', 'no_approval_channel'),
     'Not asked (unattended: no client to answer)',
   );
+  assert.equal(
+    permissionVerdict('system', 'deny', 'restart'),
+    'Denied by the system (daemon restarted, approval void)',
+  );
+  assert.equal(permissionVerdict('system', 'deny', 'some_future_reason'), 'Denied by the system');
   setLang('zh');
 });
 

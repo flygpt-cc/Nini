@@ -58,6 +58,9 @@ export function permissionVerdict(
     if (reason === 'client_lost') return t('permission.system.clientLost');
     if (reason === 'policy') return t('permission.system.policy');
     if (reason === 'no_approval_channel') return t('permission.system.noChannel');
+    // T950: a restart sweeps pending approvals to `deny/system`; without this
+    // branch the user only saw the generic 「系统拒绝」 and could not tell why.
+    if (reason === 'restart') return t('permission.system.restart');
     return decision === 'allow' ? t('permission.system.allow') : t('permission.system.deny');
   }
   return t(decision === 'allow' ? 'permission.verdict.allow' : 'permission.verdict.deny', {

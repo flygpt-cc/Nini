@@ -1580,7 +1580,8 @@ export function applyEvent(
       const requestId = str(data.request_id);
       const decision = (str(data.decision, 'deny') === 'allow' ? 'allow' : 'deny') as Decision;
       const by = str(data.by, 'unknown');
-      // Contract §21: `reason` says *why* the system decided (`timeout|client_lost|policy`).
+      // Contract §21: `reason` says *why* the system decided
+      // (`timeout|client_lost|policy|no_approval_channel|restart`).
       // A timeout is `by="system"` and must read 「系统超时拒绝」, not as a cli approval.
       const reason = str(data.reason) || undefined;
       // Contract §23: a policy approval echoes the granted scope + tool.
