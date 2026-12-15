@@ -18,6 +18,7 @@
  */
 
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 
@@ -306,6 +307,66 @@ test('the demo layer has no token at all — it serves a data: URL', () => {
   const demoPath = 'nini-works/rainy-bookstore/assets/cover.png';
   assert.equal(tokens.demoUrlFor(demoPath)?.startsWith('data:'), true);
   assert.equal(tokens.demoUrlFor('/etc/passwd'), null);
+});
+
+/**
+ * T1024 — 后台标签页被冻结时定时器不跑：恢复可见时必须立刻校验并续签，
+ * 而不是等播放器第一次 `error` 才换 URL（那一帧会重载）。
+ *
+ * 用假时钟 + 假元素把两条路径走一遍：改前（不校验）→ 死 URL 401 → 重载 1 次；
+ * 改后（`dueRenewalScopes` 在恢复时续签）→ 下一次要字节直接用新 URL → 重载 0 次。
+ * 正在播的元素手里那条 URL 仍不被续签替换（T811 的 `usePinnedSrc` 语义）。
+ */
+test('T1024: frozen tab resumes and renews before the first byte request (reload 1 → 0)', () => {
+  const clock = fakeClock(T0);
+  const server = fakeServer(clock);
+  const scope = 'assets';
+  const session = new tokens.MediaTokenSession();
+  session.absorb(
+    {
+      token: server.issue(scope, 'mt-1', 300_000),
+      prefix: scope,
+      expiresAt: clock.now() + 300_000,
+    },
+    clock.now(),
+  );
+  const stale = session.srcFor(BASE, 'assets/long.mp3', clock.now());
+  assert.equal(server.get(stale), 200);
+
+  // Frozen for 10 minutes: no timer woke, the token expired.
+  clock.advance(600_000);
+  // Before the fix: resume does not check; the element's next byte request hits
+  // the dead URL → 401 → player error → recover() reloads once.
+  let beforeReloads = 0;
+  if (server.get(stale) !== 200) beforeReloads += 1;
+  assert.equal(beforeReloads, 1);
+
+  // After the fix: visibilitychange → visible asks which scopes are due and
+  // mints immediately; the next byte request uses the fresh URL, no error.
+  assert.deepEqual(tokens.dueRenewalScopes(session, [scope], clock.now()), [scope]);
+  session.absorb(
+    {
+      token: server.issue(scope, 'mt-2', 300_000),
+      prefix: scope,
+      expiresAt: clock.now() + 300_000,
+    },
+    clock.now(),
+  );
+  let afterReloads = 0;
+  const fresh = session.srcFor(BASE, 'assets/long.mp3', clock.now());
+  if (server.get(fresh) !== 200) afterReloads += 1;
+  assert.equal(afterReloads, 0);
+  assert.match(fresh, /mt=mt-2/);
+  // The URL already pinned on a playing element is not replaced (T811).
+  assert.equal(stale, `${BASE}/api/files/raw?path=assets%2Flong.mp3&mt=mt-1`);
+  assert.deepEqual(tokens.dueRenewalScopes(session, [scope], clock.now()), []);
+});
+
+test('T1024 wiring: useMediaSrc registers visibilitychange and removes it on cleanup', () => {
+  const source = readFileSync(path.join(webDir, 'src/lib/useMediaSrc.ts'), 'utf8');
+  assert.match(source, /document\.addEventListener\('visibilitychange', onVisibility\)/);
+  assert.match(source, /document\.removeEventListener\('visibilitychange', onVisibility\)/);
+  assert.match(source, /dueRenewalScopes\(session, wanted, Date\.now\(\)\)/);
 });
 
 /* ------------------------------------------------------------- 5. renewAt */

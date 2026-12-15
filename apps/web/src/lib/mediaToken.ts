@@ -177,6 +177,22 @@ export function mediaUrl(baseUrl: string, artifactPath: string, mediaToken: stri
 }
 
 /** 演示模式没有 daemon，也就没有令牌：`data:` URL 照旧。 */
+/**
+ * 该立刻续签的前缀：续签时刻已过（`needsMint`）、且不是「签不出来」的拒绝态。
+ *
+ * T1024：后台标签页 / 移动端被冻结时 `setTimeout` 不会跑，`renewAt` 到了也没人
+ * 醒；恢复时（`visibilitychange` / `AppState` → active）必须立刻用这把尺子量一次，
+ * 而不是等下一次播放器 `error` 才去换 URL。纯函数，假时钟直接测。
+ */
+export function dueRenewalScopes(
+  session: MediaTokenSession,
+  scopes: readonly (string | null)[],
+  now: number,
+): string[] {
+  const wanted = [...new Set(scopes.filter((scope): scope is string => Boolean(scope)))];
+  return wanted.filter((scope) => !session.isRefused(scope) && session.needsMint(scope, now));
+}
+
 export function demoUrlFor(path: string): string | null {
   return safeMediaPath(path) ? mockMediaDataUrl(path) : null;
 }
