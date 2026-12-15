@@ -629,17 +629,33 @@ test('11. effective 驱动真实组件：入口出现/消失、项目标记跟�
 });
 
 /* -------------------------------------------------------------------------- */
-/* 12. T1300 — echo-only effective hides the agent filter                      */
+/* 12. T1300 / T1302 — agent filter needs agents.select, not agents.use        */
 /* -------------------------------------------------------------------------- */
 
 const EFF_ECHO_ONLY = {
   capabilities: ['sessions.list', 'info.read', 'projects.list', 'projects.select'],
   source: 'default',
 };
+/** Shipped default guest matrix (§43.3): agents.use allow, agents.select deny. */
+const EFF_GUEST_DEFAULT = {
+  capabilities: [
+    'sessions.list',
+    'sessions.read',
+    'sessions.prompt',
+    'agents.list',
+    'agents.use',
+    'projects.list',
+    'files.read',
+    'git.read',
+    'questions.answer',
+    'info.read',
+  ],
+  source: 'default',
+};
 const EFF_AGENTS_USE = { capabilities: ['sessions.list', 'agents.use'], source: 'default' };
 const EFF_AGENTS_SELECT = { capabilities: ['sessions.list', 'agents.select'], source: 'host' };
 
-test('12. T1300: effective 无 agents.use/agents.select → agent 过滤器不渲染；legacy 保持', () => {
+test('12. T1300/T1302: 只有 agents.select 才渲染 agent 过滤器；默认访客/agents.use 隐藏；legacy 保持', () => {
   setLang('zh');
   // Behaviour first (fails on the old DOM even before the shared helper exists).
   seed({ capabilities: CAPS_FULL, effective: EFF_ECHO_ONLY });
@@ -647,8 +663,20 @@ test('12. T1300: effective 无 agents.use/agents.select → agent 过滤器不�
   assert.doesNotMatch(hidden, /agent-filter-trigger/, 'echo-only：agent 过滤器不渲染');
   assert.match(hidden, /project-filter-trigger/, '项目过滤器仍在');
 
+  // T1302: the shipped default guest has agents.use allow but agents.select deny;
+  // the agent dropdown must stay hidden (only the built-in engine is usable).
+  seed({ capabilities: CAPS_FULL, effective: EFF_GUEST_DEFAULT });
+  assert.doesNotMatch(
+    render(createElement(SessionFilters)),
+    /agent-filter-trigger/,
+    '默认访客（仅 agents.use）不显示 agent 过滤器',
+  );
   seed({ capabilities: CAPS_FULL, effective: EFF_AGENTS_USE });
-  assert.match(render(createElement(SessionFilters)), /agent-filter-trigger/, 'agents.use 可见');
+  assert.doesNotMatch(
+    render(createElement(SessionFilters)),
+    /agent-filter-trigger/,
+    'agents.use 单独不足以显示 agent 过滤器',
+  );
   seed({ capabilities: CAPS_FULL, effective: EFF_AGENTS_SELECT });
   assert.match(render(createElement(SessionFilters)), /agent-filter-trigger/, 'agents.select 可见');
   seed({ capabilities: CAPS_FULL });
@@ -660,7 +688,8 @@ test('12. T1300: effective 无 agents.use/agents.select → agent 过滤器不�
     'canUseAgentFilter 必须存在于共享判定',
   );
   assert.equal(sessionAgentFilterLib.canUseAgentFilter(EFF_ECHO_ONLY), false);
-  assert.equal(sessionAgentFilterLib.canUseAgentFilter(EFF_AGENTS_USE), true);
+  assert.equal(sessionAgentFilterLib.canUseAgentFilter(EFF_GUEST_DEFAULT), false);
+  assert.equal(sessionAgentFilterLib.canUseAgentFilter(EFF_AGENTS_USE), false);
   assert.equal(sessionAgentFilterLib.canUseAgentFilter(EFF_AGENTS_SELECT), true);
   assert.equal(sessionAgentFilterLib.canUseAgentFilter(undefined), true, 'legacy 无 effective 不变');
   assert.equal(sessionAgentFilterLib.canUseAgentFilter(null), true);

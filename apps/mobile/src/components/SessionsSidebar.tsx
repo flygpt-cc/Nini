@@ -112,7 +112,7 @@ export function SessionsSidebar({
 
   const scopeLabel =
     projectById(projects, selectedProjectId)?.name ?? t('mobile.projects.filter.all');
-  // T1300: echo-only callers get no agent filter section in the sheet.
+  // T1300 / T1302: callers without `agents.select` get no agent filter section in the sheet.
   const showAgentFilter = canUseAgentFilter(effective);
   // T749: this agent's sessions are not archived per project (adopted OpenCode);
   // same predicate as the request layer, unknown directory ⇒ `true`.
