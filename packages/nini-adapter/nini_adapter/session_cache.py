@@ -89,6 +89,7 @@ not exist the claim is still written and read, and a claim younger than
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -201,6 +202,19 @@ A session's ``created_at`` only ever moves forward (an agent that reports no
 a live instant earlier than the stamp by more than this tolerance proves the row
 is a **different incarnation** of a recycled id. The same slack absorbs a
 sub-second clock difference on a slow create round trip.
+
+**Provenance matters more than the tolerance** (T1061). ``created_at`` is a real
+birth time for some agents (core's stored row, opencode's ``time.created``) and a
+*derived* value for others (ACP ``session/list`` rows only carry ``updatedAt``,
+and ``mapping.session_from_acp`` falls back to it). A clock difference larger
+than this tolerance on a derived instant would take a guest's own session away.
+So an adapter whose ``created_at`` is derived declares
+``capabilities["sessions.birth_time"] = false`` and the comparison is disabled
+for it (``birth_stamp_allows(..., verifiable=False)``); the create-path recycle
+detection and owner reconcile still apply. An adapter that says nothing keeps
+the strict comparison — the documented assumption is "same host or a
+clock-synced agent", and a future adapter reporting derived instants must say
+so in its handshake.
 """
 
 
@@ -217,7 +231,7 @@ _UNSET = _Unset()
 #: because claiming reports its verdict through :func:`_warn_foreign_writer`,
 #: which has to look at the same tables.
 _WRITER_LOCK = threading.RLock()
-_PATH_LOCKS: dict[str, threading.Lock] = {}
+_PATH_LOCKS: weakref.WeakValueDictionary[str, threading.Lock] = weakref.WeakValueDictionary()
 
 
 @dataclass
@@ -303,7 +317,11 @@ def _path_lock(path: Path) -> threading.Lock:
     """
     key = os.path.abspath(str(path))
     with _WRITER_LOCK:
-        return _PATH_LOCKS.setdefault(key, threading.Lock())
+        lock = _PATH_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _PATH_LOCKS[key] = lock
+        return lock
 
 
 def _hostname() -> str:
@@ -519,6 +537,31 @@ def _release_claim(key: str) -> None:
         os.close(held.fd)  # closing the descriptor is what releases the flock
     except OSError:  # pragma: no cover - already closed
         pass
+
+
+def _after_fork_child() -> None:
+    """Drop inherited claim descriptors in a forked child (T1095).
+
+    ``O_CLOEXEC`` only protects ``exec``; a bare ``os.fork()`` shares the open
+    file description, so a child that outlives its parent would keep the
+    ``flock`` and the next daemon would report a zombie ``foreign_writer``. The
+    liveness oracle stays the kernel ``flock`` (T1086); we only close *this
+    child's* duplicate of the descriptor, so the lock is released when the last
+    real holder exits. The child also forgets the process-wide tables (the path
+    locks are for threads and a forked child has only one).
+    """
+    with _WRITER_LOCK:
+        claims = list(_CLAIMS.values())
+        _CLAIMS.clear()
+        _PATH_LOCKS.clear()
+        _CLAIM_WARNED.clear()
+    for claim in claims:
+        with contextlib.suppress(OSError):
+            os.close(claim.fd)
+
+
+if hasattr(os, "register_at_fork"):  # pragma: no branch - POSIX always has it
+    os.register_at_fork(after_in_child=_after_fork_child)
 
 
 @dataclass(frozen=True)
@@ -832,9 +875,16 @@ class SessionMetaCache:
         because another live process has it, only costs the announcement. A cache
         never refuses to work, and never refuses to write.
         """
-        if self.path is None or self._claim_registered:
-            return self._claim_registered
+        if self.path is None:
+            return False
         key = os.path.abspath(str(self.path))
+        if self._claim_registered and key in _CLAIMS:
+            return True
+        if self._claim_registered:
+            # A fork cleared the inherited claim table (T1095): this child may
+            # write again, so it has to claim for itself.
+            self._claim_registered = False
+            self._claim_finalizer = None
         with _WRITER_LOCK:
             held = _CLAIMS.get(key)
             if held is not None:
@@ -1055,6 +1105,7 @@ def birth_stamp_allows(
     created_at: Any,
     *,
     tolerance: float = BIRTH_STAMP_TOLERANCE,
+    verifiable: bool = True,
 ) -> bool:
     """May an owner stamped at *owner_since* be applied to a row born *created_at*?
 
@@ -1075,6 +1126,11 @@ def birth_stamp_allows(
     * no stamp (a row written before T1040) or no live instant means there is
       nothing to compare, so the owner is kept (an unknown is not a mismatch).
     """
+    if not verifiable:
+        # T1061: the agent's ``created_at`` is derived (e.g. from ``updatedAt``),
+        # not a birth instant — comparing it against the stamp would misread a
+        # clock difference as a recycled id and take a guest's session away.
+        return True
     stamp = _as_instant(owner_since)
     live = _as_instant(created_at)
     if stamp is None or live is None:

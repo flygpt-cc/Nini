@@ -55,7 +55,7 @@ from .protocol import session_from_wire, session_to_wire
 from .registry import AgentRegistry, UnknownAgent
 from .remote import EVENT_BUFFER, SUBSCRIBER_QUEUE, RemoteRuntime
 from .session_cache import SessionMetaCache, birth_stamp_allows
-from .signature import declares, note_drop, takes
+from .signature import can_pass, note_drop, will_handle
 
 log = logging.getLogger("nini_adapter.router")
 
@@ -143,7 +143,8 @@ def _accepts_delivery(runtime: Any) -> bool:
             return bool(value)
         except Exception:  # noqa: BLE001 - a capability probe must never raise
             return False
-    if not declares(getattr(runtime, "prompt", None), "delivery"):
+    # T1026: commitment
+    if not will_handle(getattr(runtime, "prompt", None), "delivery"):
         return False
     capabilities = getattr(runtime, "capabilities", None)
     if isinstance(capabilities, Mapping) and capabilities.get("prompt.delivery") is False:
@@ -644,7 +645,11 @@ class AgentRouter:
             # an id the agent recycled must not hand a previous guest a *new*
             # session. The birth stamp decides; a mismatch fails closed (no
             # owner on the row) and the stale record is dropped.
-            if birth_stamp_allows(meta.owner_since, session.created_at):
+            if birth_stamp_allows(
+                meta.owner_since,
+                session.created_at,
+                verifiable=self._birth_time_verifiable(session),
+            ):
                 session.owner_code_id = meta.owner_code_id
             else:
                 # The whole row goes with the fact (same cleanup `remote.py` does):
@@ -660,6 +665,26 @@ class AgentRouter:
                     meta.owner_since,
                 )
         return session
+
+    def _birth_time_verifiable(self, session: WireSession) -> bool:
+        """False when the owning agent declared its ``created_at`` is derived (T1061).
+
+        An adapter that reports ``sessions.birth_time: false`` derives
+        ``created_at`` from ``updatedAt``; comparing it to the birth stamp would
+        misread a clock difference as a recycled id. Unknown / absent bit keeps
+        the strict comparison (the documented same-clock assumption).
+        """
+        agent_id = self.bindings.get(session.id) or session.agent
+        if not agent_id:
+            return True
+        try:
+            runtime = self.registry.runtime(agent_id)
+        except Exception:  # noqa: BLE001 - a missing runtime is not a verdict
+            return True
+        capabilities = getattr(runtime, "capabilities", None)
+        return not (
+            isinstance(capabilities, Mapping) and capabilities.get("sessions.birth_time") is False
+        )
 
     async def _metadata_row(self, session_id: str) -> WireSession:
         """The live row a pin/rename applies to: from memory, else from its agent.
@@ -1495,9 +1520,9 @@ class AgentRouter:
                     f"agent {agent_id!r} cannot list its own sessions (no `sessions.remote`)"
                 )
             options: dict[str, Any] = {"before": before, "cwd": cwd}
-            if takes(hook, "scope"):
+            if can_pass(hook, "scope"):
                 options["scope"] = scope
-            if takes(hook, "include_subagents"):
+            if can_pass(hook, "include_subagents"):
                 options["include_subagents"] = include_subagents
             return await hook(limit, **options)
         finally:
@@ -1596,13 +1621,13 @@ class AgentRouter:
         self._ensure_pump(agent_id, runtime)
         create = runtime.create_session
         kwargs: dict[str, Any] = {"title": title, "cwd": cwd, "model": model}
-        if agent == ECHO_ENGINE and takes(create, "agent"):
+        if agent == ECHO_ENGINE and can_pass(create, "agent"):
             # The engine marker, not a routing hint: core turns it into
             # `sessions.agent="echo"` + `model=NULL` (a stored question, never a
             # provider call). A named agent is deliberately *not* forwarded —
             # the router is what stamps `Session.agent` (see `_claim`).
             kwargs["agent"] = ECHO_ENGINE
-        if project_marker is not None and takes(create, "project_marker"):
+        if project_marker is not None and can_pass(create, "project_marker"):
             kwargs["project_marker"] = project_marker
         elif project_marker is not None:
             # Only the core profile has a bucket to file into. An external agent
@@ -1616,7 +1641,7 @@ class AgentRouter:
                 agent_id,
                 project_marker,
             )
-        if owner_code_id is not None and takes(create, "owner_code_id"):
+        if owner_code_id is not None and can_pass(create, "owner_code_id"):
             kwargs["owner_code_id"] = owner_code_id
         try:
             session = await runtime.create_session(**kwargs)
@@ -1984,7 +2009,7 @@ class AgentRouter:
         async with self._use(session_id) as runtime:
             prompt = runtime.prompt
             kwargs: dict[str, Any] = {"attachments": attachments}
-            if takes(prompt, "client_request_id"):
+            if can_pass(prompt, "client_request_id"):
                 kwargs["client_request_id"] = client_request_id
             elif client_request_id:
                 note_drop(
@@ -1998,7 +2023,7 @@ class AgentRouter:
                     session_id,
                 )
             if author is not None:
-                if takes(prompt, "author"):
+                if can_pass(prompt, "author"):
                     kwargs["author"] = author
                 else:
                     note_drop(
@@ -2013,9 +2038,12 @@ class AgentRouter:
                         session_id,
                     )
             if delivery is not None:
-                if declares(prompt, "delivery") and _accepts_delivery(runtime):
+                # T1026: commitment
+                if will_handle(prompt, "delivery") and _accepts_delivery(runtime):
                     kwargs["delivery"] = delivery
-                elif delivery == "queue" and takes(prompt, "queue"):
+                # T1026: commitment — `queue` is a promise too: a **kwargs sink
+                # that ignores it would make us answer "queued" for a busy turn.
+                elif delivery == "queue" and will_handle(prompt, "queue"):
                     # §36's `queue` spelling is §28 verbatim: an agent that only
                     # speaks §28 still gets the message.
                     kwargs["queue"] = True
@@ -2025,9 +2053,9 @@ class AgentRouter:
                         f"(delivery={delivery!r} needs contract §36)"
                     )
             else:
-                if queue and takes(prompt, "queue"):
+                if queue and can_pass(prompt, "queue"):
                     kwargs["queue"] = True
-                if priority and takes(prompt, "priority"):
+                if priority and can_pass(prompt, "priority"):
                     kwargs["priority"] = True
             return await runtime.prompt(session_id, text, **kwargs)
 
@@ -2085,5 +2113,15 @@ class AgentRouter:
                     if inspect.isawaitable(row):
                         row = await row
                     if isinstance(row, Mapping):
-                        return dict(row)
-        return self._perm_rows.get(request_id)
+                        result = dict(row)
+                        if "attributed" not in result:
+                            # T1121: an external runtime that forgot the marker
+                            # is NOT attributed (fail closed). A core ledger row
+                            # is the daemon's own statement, hence implicitly true.
+                            transport = getattr(self.registry.spec(owner), "transport", None)
+                            result["attributed"] = transport == "core"
+                        return result
+        cached = self._perm_rows.get(request_id)
+        if cached is not None and "attributed" not in cached:
+            return {**cached, "attributed": False}
+        return cached

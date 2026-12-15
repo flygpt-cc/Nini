@@ -63,6 +63,12 @@ restart = true
 （§25 职责边界表）；`true` 表示终端在 agent 侧，而协议 v1 没有 PTY 方法，
 因此 Nini 对 PTY 相关请求返回 `501 pty_unsupported`，而不是另开一个无关的 shell。
 
+**能力位来自「方法签名里显式写了这个关键字」（T1026）**：`nini_adapter.signature` 区分
+`can_pass`（安全传递：具名参数或 `**kwargs`）与 `will_handle`（承诺处理：仅具名参数）。
+`prompt.delivery` / `prompt.author` 以及 `delivery` / `queue` / `priority` 的转发用
+`will_handle`：一个 `**kwargs` 收下但忽略的 sink 不会被当作「支持 steer / 队列 / 作者」，
+丢掉的 kwarg 会留下 `note_drop` 告警（`has_dropped` 可断言）。
+
 **不支持的扩展能力一律 `501 <名字>_unsupported`，永远不是 500**（§32/§35/§35.5/§36）。
 host 侧 `RemoteRuntime` / `AgentRouter` 在调用前用 `getattr` 探测可选 hook：没声明就把
 方法藏起来，调用方拿到 typed 错误；`rename` 曾经因为路由器无条件调用而变成
@@ -84,11 +90,48 @@ host 侧可选 hook 清单（`PATCH /api/sessions/{id}` 会走到的那几个，
 | `sessions.create` | `{title?,cwd?,model?}` | `Session` | `title` 缺省 `"New session"` |
 | `sessions.get` | `{id}` | `Session` | 不存在 → `-32010` |
 | `sessions.delete` | `{id}` | `{ok:true}` | 幂等 |
-| `messages.list` | `{session,limit?,before?}` | `{items,has_more,oldest_seq}` | 一条消息带 `parts` |
+| `messages.list` | `{session,limit?,before?}` | `{items,has_more,oldest_seq,truncated?}` | 一条消息带 `parts`；游标见下 |
 | `snapshot` | `{session,limit?}` | `{session,messages,last_seq}` | 冷启动一次拿全 |
 | `prompt` | `{session,text,client_request_id?,attachments?}` | `{message_id}` | **立即返回**，内容走事件 |
 | `abort` | `{session}` | `{ok:true,aborted:bool}` | 空闲时 `aborted:false`，不发事件 |
 | `permissions.resolve` | `{request_id,decision,scope?,tool?,by?}` | `{ok:true,...}` | 重复决策回显既有结果 |
+
+**`sessions.list` 的 `has_more` 与 owner 对账（T1062）**：
+
+- stock `AdapterServer._rpc_sessions_list` 返回 `{items, pinned}`，**不带 `has_more`**。
+  对账只认显式 `has_more: false`（`_page_complete`），所以 stock adapter 上 host 的
+  `RemoteRuntime._reconcile_owners` 是**惰性的**（不会误删）。
+- adapter 若声称 `has_more: false` 就必须是完整列表。host 对连续 2 次缺席的 owner id
+  会先 `sessions.get` 确认：还能取到行 → **不清记录**并记结构化事件
+  `remote.owner_reconcile_disproved`（list 不诚实）；`-32010 session_not_found` → 才清，
+  并记 `remote.owner_reconcile_cleared`（`agent` / `count` / `session_ids`）；其他错误 →
+  保守保留。这样第三方 adapter 持续谎报 `has_more:false` 也清不掉活人的记录。
+- 需要参与对账的 adapter 请诚实返回 `has_more`（还有下一页时为 `true`，并给 `next_before`）。
+
+**消息分页与 `truncated`（T1231）**：
+
+- `messages.list` 的 `before` 是 adapter 签的游标；`has_more` 表示该页之前还有更旧的行；
+  `oldest_seq` 是页内最旧一条的游标（没有行时为 `null`）。
+- 缓存/窗口裁掉了更旧的行时，adapter **必须**带 `"truncated": true`（例如 ACP 桥接器
+  2000 条缓存上限丢头后 `messages.list` 会带这个字段），host 会把它原样带进
+  `/api/sessions/{id}/messages` 的 `truncated`；**不得**把被裁剪的页说成完整历史。
+- 握手能力位 `messages.paging: true` 表示该 adapter 的 `messages.list` 真正实现了
+  `before` 游标并诚实报告 `has_more` / `oldest_seq` / `truncated`（ACP 桥接器与
+  opencode-http 适配器已声明）。只有声明了这个位的 adapter，host 才会走
+  `RemoteRuntime.history_page` 直接按它的游标翻页；未声明的 adapter 走 host 本地窗口
+  并标 `truncated: true`，不会拿一个短页冒充全量。
+- `AdapterServer` 的 `message_cursor_trusted = True` 类属性会让握手自动带
+  `messages.paging`；只在对 `before` 有真实实现时设置它。
+
+**`sessions.birth_time` 与 `created_at` 语义（T1061）**：
+
+- `created_at` 的语义是 per-agent 的：core 的库行、opencode 的 `time.created` 是真出生
+  时刻；ACP `session/list` 只有 `updatedAt` 时 `mapping.session_from_acp` 会用它兜底，
+  这种值是**派生**的（每轮会变）。
+- 真出生时刻的 agent 不需要声明；派生 `created_at` 的 adapter **必须**在握手声明
+  `sessions.birth_time: false`（ACP 桥接器已声明）。host 对这类 agent 关闭 T1040 的
+  出生时间戳比较（避免跨机时钟差 >60s 把访客自己的会话判成“被回收的旧 id”），
+  create 路径的回收检测与 owner 对账仍然生效；未声明的 adapter 保持严格比较。
 
 **可选扩展方法**（不属于 `protocol.METHODS` 的必需集合，只在
 `server._HANDLERS` 里可派发；agent 覆盖了对应 hook 才在握手能力里声明，否则调用返回
@@ -203,6 +246,32 @@ agent 主动推送，`seq` **由 agent 持久化**：
 按主机处理（主机在网页/手机/CLI 上照常批）。`capability: prompt.author` 声明
 了「我收得到 `prompt.author`」，能不能把这条身份写到自己的审批行上，由 agent
 自己决定（它的账本是它自己的，daemon 看不到）。
+
+**`permission.requested` 是访客可见的（T1144）**：`request.tool` 会被 daemon 原样
+引用进 `403 host_only_approval` 的 `capability`，`payload.toolCall` 会被广播给会话内
+所有客户端（包括共享 echo 区里的其他访客）。所以：
+
+- 不要回显主机绝对路径：`tool` / `title` / `payload.toolCall` 里的路径必须是
+  **workspace 相对路径**（workspace 外只留 basename）；
+- **不要**把上游工具的 `rawInput` / `input` / `diff` / `content` / `command` /
+  `output` 原文放进 `payload`；只发元数据（`toolCallId` / `kind` / `status`）+
+  结构化摘要（例如 `touches src/main.py; writes 3 lines; runs a command`）；
+- 完整原文留在 agent/主机侧，主机审批界面若需要完整信息，由 service 侧按 host-only
+  通道提供（不在广播的 `permission.requested` 里）。
+
+### 4.2 adapter 拓扑下的 `question.requested`（T1138）
+
+- **当前 adapter 拓扑不上报 `question.requested`**：`RemoteRuntime` 没有
+  `list_questions` / `question_row`，路由对访客先 404，`nini-service` 对 adapter 的卡
+  一律按 host-only / fail-closed 处理（今天没有可观察回归 —— 因为没有卡）。
+- **显式契约**：任何 adapter 开始上报 `question.requested` 之前，必须让
+  `QuestionRequest` 带上 `author`（与 §4.1 的 `PermissionRequest.author` 同形，回显
+  发起该回合的 `prompt.author`），并由新卡同步改 `nini-protocol`（字段 +
+  `export_schema` 生成物）与 service 判定。没有 `author` 的卡在 daemon 侧没有归因，
+  按 §4.1 同款 fail-closed：访客答不了自己的卡，只有主机能答。
+- 守卫：`packages/nini-acp-bridge/tests/test_t1138_adapter_questions_contract.py` 扫描
+  adapter/bridge 源码没有 `question.requested` 发射，且 `RemoteRuntime` 不提供
+  `list_questions` / `question_row`；有人加上时这条测试会红，提醒先补 `author` 契约。
 
 ## 5. 职责边界
 

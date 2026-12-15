@@ -78,6 +78,12 @@ OWNER_RECONCILE_PAGE = 200
 OWNER_RECONCILE_MAX_PAGES = 10
 """Upper bound on the paging a reconcile may do (a cache fact, not a query)."""
 
+OWNER_RECONCILE_EVENT = "remote.owner_reconcile_cleared"
+"""``extra["event"]`` when a reconcile actually drops owner records (T1062)."""
+
+OWNER_RECONCILE_DISPROVED_EVENT = "remote.owner_reconcile_disproved"
+"""``extra["event"]`` when ``sessions.get`` contradicts a complete-looking list."""
+
 OWNER_MISSES_BEFORE_DROP = 2
 """Complete lists an id must be missing from before its owner record goes.
 
@@ -439,6 +445,9 @@ class RemoteRuntime:
         #: T1040: how many consecutive *complete* lists missed an owner id, per
         #: id. An owner row goes only after :data:`OWNER_MISSES_BEFORE_DROP`.
         self._owner_misses: dict[str, int] = {}
+        #: T1062: ids for which a complete-looking list was already contradicted
+        #: by a direct ``sessions.get`` (warn once per id).
+        self._owner_disproved: set[str] = set()
         #: T1007: the durable home of ``_owners``, when the wiring gave us one.
         #:
         #: In the **router** topology the digest is persisted by the router in
@@ -1123,7 +1132,10 @@ class RemoteRuntime:
         record = self._owners.get(session.id)
         if record is None:
             return None
-        if birth_stamp_allows(record.since, session.created_at):
+        # T1061: a derived ``created_at`` (``sessions.birth_time`` false) cannot
+        # prove a different incarnation — the comparison is disabled for it.
+        verifiable = self.capabilities.get("sessions.birth_time") is not False
+        if birth_stamp_allows(record.since, session.created_at, verifiable=verifiable):
             return record.code
         self._clear_owner(
             session.id,
@@ -1199,18 +1211,61 @@ class RemoteRuntime:
         for session_id in self._owners:
             if session_id in seen:
                 self._owner_misses.pop(session_id, None)
+                self._owner_disproved.discard(session_id)
                 continue
             misses = self._owner_misses.get(session_id, 0) + 1
             if misses < OWNER_MISSES_BEFORE_DROP:
                 self._owner_misses[session_id] = misses
                 continue
             stale.append(session_id)
+        # T1062: a list that lies about completeness must not clear a live
+        # guest's record. Confirm every candidate with a direct `sessions.get`:
+        # a row still there disproves the list (logged as a stable event), a
+        # not-found confirms the deletion, and any other error leaves the record
+        # alone (unknown is not evidence).
+        confirmed: list[str] = []
         for session_id in stale:
+            try:
+                await self._rpc("sessions.get", {"id": session_id})
+            except (KeyError, AdapterSessionMissing):
+                confirmed.append(session_id)
+            except Exception as exc:  # noqa: BLE001 - a cache fact never breaks a read
+                log.debug("owner reconcile could not confirm %s: %s", session_id, exc)
+                continue
+            else:
+                self._owner_misses.pop(session_id, None)
+                if session_id not in self._owner_disproved:
+                    self._owner_disproved.add(session_id)
+                    log.warning(
+                        "keeping owner record for session %s: a complete-looking list "
+                        "missed it but sessions.get still answers the row (the adapter's "
+                        "list is incomplete or its has_more is false)",
+                        session_id,
+                        extra={
+                            "event": OWNER_RECONCILE_DISPROVED_EVENT,
+                            "agent": self.agent_id,
+                            "session_id": session_id,
+                        },
+                    )
+        for session_id in confirmed:
             self._clear_owner(
                 session_id,
                 reason=f"the agent no longer lists the session in {OWNER_MISSES_BEFORE_DROP} "
                 "complete lists (deleted or reaped outside the host, so its owner "
                 "record is stale)",
+            )
+        if confirmed:
+            log.warning(
+                "dropped %d stale owner record(s) for %s: %s",
+                len(confirmed),
+                self.agent_id or self.name or "adapter",
+                ", ".join(confirmed),
+                extra={
+                    "event": OWNER_RECONCILE_EVENT,
+                    "agent": self.agent_id,
+                    "count": len(confirmed),
+                    "session_ids": confirmed,
+                },
             )
 
     # ------------------------------------------------- §33 subagents (read-only)
@@ -1392,6 +1447,43 @@ class RemoteRuntime:
             "session": session,
             "messages": messages,
             "last_seq": int(payload.get("last_seq") or 0),
+        }
+
+    async def history_page(
+        self,
+        session_id: str,
+        *,
+        limit: int,
+        before: str | None = None,
+        window: int = 1000,
+    ) -> dict[str, Any] | None:
+        """One page from an adapter that declared a trusted message cursor (T1231).
+
+        Only an adapter whose handshake carries ``messages.paging`` (meaning its
+        ``messages.list`` really honours ``before`` and reports a truthful
+        ``has_more`` / ``oldest_seq`` / optional ``truncated``) is read through
+        its cursor. An untrusted adapter answers ``None`` so the service falls
+        back to its local window (which says ``truncated`` instead of guessing).
+        """
+        if not self.capabilities.get("messages.paging"):
+            return None
+        size = max(1, min(int(limit), int(window)))
+        params: dict[str, Any] = {"session": session_id, "limit": size}
+        if before not in (None, ""):
+            params["before"] = before
+        payload = await self._rpc("messages.list", params)
+        if not isinstance(payload, Mapping):
+            return None
+        items = payload.get("items") or []
+        oldest = payload.get("oldest_seq")
+        if items and not isinstance(oldest, int):
+            return None
+        messages = [message_from_wire(item) for item in items]
+        return {
+            "items": messages,
+            "has_more": bool(payload.get("has_more")),
+            "oldest_seq": int(oldest) if isinstance(oldest, int) else None,
+            "truncated": bool(payload.get("truncated", False)),
         }
 
     async def prompt(

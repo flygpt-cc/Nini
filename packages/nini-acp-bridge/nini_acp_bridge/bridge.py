@@ -322,11 +322,17 @@ class _NullRecorder:
     ``_ensure_acp_loaded`` replays a transcript only to make the *agent* accept a
     prompt for this id, never to build one: this process reads history from its
     own in-memory cache (``history.py``), a cold cache is replayed by the read
-    path itself, and keeping these frames would add a second copy of every
-    message next to the ones the turn mints. Emitting them would re-render a
-    history the client already has. ``_on_session_update`` prefers a registered
-    recorder over emitting events, so a null one is the "consume, do not record"
-    switch.
+    path itself. Emitting these frames would re-render a history the client
+    already has, and recording them into the cache would write the agent's
+    replayed transcript next to the rows this turn mints (the replay is history,
+    not a copy of the turn, but the prompt path has no reason to fill the cache).
+    T1081 measured the earlier "a second copy of every message" inference
+    (``tests/test_t1081_null_recorder_experiment.py``): swapping this recorder
+    for a real ``ReplayRecorder`` on a tool-call turn produced no duplicate row
+    per message id (``insert_message`` is idempotent by id — replaying the same
+    frames a second time keeps the same count), but it did add the replayed
+    rows to the cache. ``_on_session_update`` prefers a registered recorder over
+    emitting events, so a null one is the "consume, do not record" switch.
     """
 
     def feed(self, update: Mapping[str, Any]) -> None:
@@ -336,7 +342,18 @@ class _NullRecorder:
 class AcpBridge(AdapterServer):
     """AdapterServer that drives an ACP agent as if it were a native Nini agent."""
 
-    capabilities = {"tools": True, "pty": False, "resume": True}
+    # T1061: ACP ``session/list`` rows only carry ``updatedAt`` when the agent
+    # reports no ``createdAt``, so ``created_at`` is derived, not a birth time.
+    capabilities = {
+        "tools": True,
+        "pty": False,
+        "resume": True,
+        "sessions.birth_time": False,
+    }
+    # T1231: ``messages.list`` pages through 1-based seqs and reports
+    # ``has_more`` / ``oldest_seq`` (plus ``truncated`` when the cache dropped
+    # its head) honestly.
+    message_cursor_trusted = True
 
     def __init__(
         self,
@@ -936,6 +953,9 @@ class AcpBridge(AdapterServer):
             # from adding them just because this class overrides the hooks.
             "sessions.remote": self._remote_supported(),
             "sessions.adopt": self._remote_supported(),
+            # T1061: see the class comment — ACP's created_at is derived when
+            # the agent sends no createdAt.
+            "sessions.birth_time": False,
         }
 
     # ------------------------------------------------------ §35.5 model config
@@ -1968,12 +1988,16 @@ class AcpBridge(AdapterServer):
     ) -> Mapping[str, Any]:
         status = await self._ensure_history(session_id)
         items, has_more, oldest_seq = self.history.page_messages(session_id, limit, before)
-        return {
+        page: dict[str, Any] = {
             "items": items,
             "has_more": has_more,
             "oldest_seq": oldest_seq,
             "history": status,
         }
+        if self.history.head_dropped(session_id):
+            # T1231: the 2000-message cache cap dropped the head; say so.
+            page["truncated"] = True
+        return page
 
     async def _rpc_messages_list(self, params: dict[str, Any]) -> dict[str, Any]:
         """``messages.list`` with the ``history`` marker kept (additive key)."""
@@ -1983,12 +2007,15 @@ class AcpBridge(AdapterServer):
         if before is not None and not isinstance(before, (str, int)):
             raise AdapterError("before must be a string or an integer", code=INVALID_PARAMS)
         raw = await self.list_messages(session_id, limit=limit, before=before)
-        return {
+        reply: dict[str, Any] = {
             "items": messages_to_wire(raw["items"]),
             "has_more": bool(raw.get("has_more", False)),
             "oldest_seq": raw.get("oldest_seq"),
             "history": raw.get("history"),
         }
+        if raw.get("truncated"):
+            reply["truncated"] = True
+        return reply
 
     async def snapshot(self, session_id: str, *, limit: int | None = None) -> Mapping[str, Any]:
         status = await self._ensure_history(session_id)
@@ -2288,7 +2315,9 @@ class AcpBridge(AdapterServer):
             else (turn.user_message_id if turn else None)
         )
         tool_call = params.get("toolCall")
-        tool = mapping.tool_name_of(tool_call if isinstance(tool_call, Mapping) else {})
+        tool = mapping.tool_name_of(
+            tool_call if isinstance(tool_call, Mapping) else {}, workspace=self.workspace
+        )
         if self.auto_approve:
             # `opencode 不设限`: pick the agent's own allow option and answer at
             # once. A `permission.resolved` is still published so the transcript
@@ -2330,6 +2359,9 @@ class AcpBridge(AdapterServer):
                     # judgement (T1028/T1109), and a turn nobody attributed stays
                     # `None` so the key is omitted and that rule applies.
                     author=turn.author if turn is not None else None,
+                    # T1144: the guest-visible toolCall is metadata + summary,
+                    # never rawInput / diff / absolute host paths.
+                    workspace=self.workspace,
                 )
             },
         )
@@ -2575,7 +2607,7 @@ class AcpBridge(AdapterServer):
                 id=self.new_id("prt"),
                 message_id=message.id,
                 type="tool",
-                tool=mapping.tool_name_of(update),
+                tool=mapping.tool_name_of(update, workspace=self.workspace),
                 state={"status": status, "input": mapping.tool_input_of(update)},
             )
             turn.tools[tool_call_id] = part
