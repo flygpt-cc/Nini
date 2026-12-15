@@ -35,6 +35,49 @@ user_email=$(git config user.email 2>/dev/null || echo "${USER:-unknown}")
 branch=$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown)
 ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 
+# T1195: keep the SSH connection alive across a long --fast run.
+# Measured: `git push` opens the ssh transport BEFORE running pre-push, so an
+# export from this hook cannot reach the connection already in progress; the
+# durable fix is repo-local core.sshCommand (set by `scripts/gate.sh --install`)
+# plus this self-heal for clones installed before T1195.  Exporting it here still
+# covers any ssh a git child of this hook would start.
+if [ -z "${GIT_SSH_COMMAND:-}" ] && ! git config --get core.sshCommand >/dev/null 2>&1; then
+  git config core.sshCommand "ssh -o ServerAliveInterval=15 -o ServerAliveCountMax=8" 2>/dev/null || true
+fi
+if [ -z "${GIT_SSH_COMMAND:-}" ]; then
+  GIT_SSH_COMMAND=$(git config --get core.sshCommand 2>/dev/null || \
+    echo "ssh -o ServerAliveInterval=15 -o ServerAliveCountMax=8")
+  export GIT_SSH_COMMAND
+fi
+
+# T1195 D: if the remote closed the connection while the gate was running, the
+# push is about to fail with exit 141 (SIGPIPE) — NOT because the gate failed.
+# Say so, and only when it is actually true: on a healthy connection the ssh
+# transport process is still a descendant of the parent git push, and this stays
+# silent (no noise on a successful push).
+push_parent=${PPID:-0}
+ssh_child_alive() {
+  local queue="$push_parent" pid kid cmd
+  while [ -n "$queue" ]; do
+    pid=${queue%% *}
+    if [ "$queue" = "$pid" ]; then queue=""; else queue=${queue#* }; fi
+    for kid in $(pgrep -P "$pid" 2>/dev/null); do
+      cmd=$(ps -p "$kid" -o command= 2>/dev/null || true)
+      case "$cmd" in
+        *git-receive-pack*|*git-upload-pack*|ssh\ *|*/ssh\ *) return 0 ;;
+      esac
+      queue="$queue $kid"
+    done
+  done
+  return 1
+}
+is_ssh_remote() {
+  case "${remote_url:-}" in
+    ssh://*|*@*:*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 log_skip() { # log_skip <head> <reason>
   mkdir -p "$state_dir"
   printf '%s\t%s\t%s\t%s\t%s\n' "$(ts)" "$branch" "$1" "$user_email" "$2" >>"$skips"
@@ -71,8 +114,11 @@ done
 
 rc=0
 for rec in ${refs[@]+"${refs[@]}"}; do
-  set -- $rec
-  local_ref=$1 local_sha=$2 remote_ref=$3
+  local_ref=${rec%% *}
+  rec_rest=${rec#* }
+  local_sha=${rec_rest%% *}
+  rec_rest=${rec_rest#* }
+  remote_ref=${rec_rest%% *}
   case "$local_ref" in
     refs/tags/*) echo "pre-push: tag push ($remote_ref) — code gate does not apply" >&2; continue ;;
   esac
@@ -133,5 +179,10 @@ for rec in ${refs[@]+"${refs[@]}"}; do
     if [ $status -eq 2 ] && [ $rc -eq 0 ]; then rc=2; else rc=1; fi
   fi
 done
+
+if [ $rc -eq 0 ] && is_ssh_remote && ! ssh_child_alive; then
+  echo "pre-push: gate passed; the push connection is gone (SIGPIPE — git push will exit 141)." >&2
+  echo "pre-push: the push itself failed on the connection, not on a gate failure — retry." >&2
+fi
 
 exit $rc

@@ -13,6 +13,18 @@ each one let through. A wall-clock budget ("5000 writes must take < 15 s",
 "at most 20 * (write_seconds + 2.5)") measures the disk of whatever box runs the
 suite, so it goes red while the watcher is perfectly fine — see T1051.
 
+Basis strength (T1072): **not reproduced**. The old wall-clock assertions
+(`changed <= 20 * (write_seconds + 2.5) + 10`, `write_seconds < 15`) were never
+seen red here: 8 runs in T1051 (load 71→293) and 5 more in T1072 (3 at load
+150–180, 1 at load 333, 1 with 8 CPU spinners at load 278) all passed. Writes
+took 0.47–1.56 s (worst bound 91, changed 41), nowhere near the 15 s limit or
+the `changed` bound. So "CI's full shared runner goes red" remains an arithmetic
+inference, not an observation: CI is an `ubuntu-latest` 4-vCPU runner with
+serial `uv run pytest -q` (no pytest-xdist), where a slow disk and neighbours'
+load can push `write_seconds` past 15 s. The new window/clock assertions do not
+depend on wall time, so this suspicion is recorded here rather than left
+implicit.
+
 `seq` is assigned by the bus *after* coalescing, so dropping never leaves holes.
 """
 

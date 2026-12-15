@@ -50,6 +50,12 @@
 #               `exit 0`) reported stale instead of installed, and no sha256
 #               tool reported `unverifiable` instead of stale (still exit 0).
 #
+#   --precheck  also refuses to pass when the shared git config carries
+#               `user.*` (T1196: a test that writes `git config user.email`
+#               overwrites identity for every worktree of this clone).  The
+#               author whitelist covers `origin/main..main`; the hard block on a
+#               wrong identity is `.githooks/pre-commit` (same whitelist).
+#
 # State (all outside the repo, so a dirty worktree cannot fake it):
 #   ${NINI_GATE_STATE_DIR:-~/.local/share/nini}/push-gate.log    every run, pass or fail
 #   ${NINI_GATE_STATE_DIR:-~/.local/share/nini}/hook-skips.log   attempted/suspected skips
@@ -104,13 +110,16 @@ set -uo pipefail
 # If a future step ever needs the *outer* repository's identity it must ask git
 # from its own cwd; it must not read GIT_DIR back out of the environment.
 EXT_GIT_ENV_VARS="GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_COMMON_DIR GIT_PREFIX GIT_CONFIG_PARAMETERS"
-unset_ext_git_env() { unset $EXT_GIT_ENV_VARS; }  # shellcheck disable=SC2086 # intentional word splitting
+unset_ext_git_env() {
+  local v
+  for v in $EXT_GIT_ENV_VARS; do unset "$v"; done
+}
 unset_ext_git_env
 
 # Witness for the check that hands work to pytest (T1193 anti-regression): the
 # count must be 0, and every run that runs pytest prints it.  One list, two
 # uses, so the unset above and the pattern below cannot drift apart.
-EXT_GIT_ENV_RE="^($(echo $EXT_GIT_ENV_VARS | sed 's/ /|/g'))="
+EXT_GIT_ENV_RE="^(${EXT_GIT_ENV_VARS// /|})="
 ext_git_env_count() { # ext_git_env_count -> "0" when the environment is clean
   local n
   n=$(env | grep -cE "$EXT_GIT_ENV_RE" 2>/dev/null || true)
@@ -253,10 +262,11 @@ fast_save_log() { # fast_save_log <name> <content> -> path on stdout
 fast_check() { # fast_check <label> <cmd> <fail_tail> [ok_tail]
   local label=$1 cmd=$2 fail_tail=${3:-30} ok_tail=${4:-0}
   local out rc start dur log fail_load ncpu retry_start retry_dur rlog elapsed
-  FAST_LAST_RC=0
   FAST_LAST_FLAKY=0
+  FAST_LAST_OUT=""
   start=$SECONDS
   out=$(bash -c "$cmd" 2>&1); rc=$?
+  FAST_LAST_OUT=$out
   if [ $rc -eq 0 ]; then
     [ "$ok_tail" -gt 0 ] && [ -n "$out" ] && printf '%s\n' "$out" | tail -n "$ok_tail"
     return 0
@@ -273,6 +283,7 @@ fast_check() { # fast_check <label> <cmd> <fail_tail> [ok_tail]
     echo "gate:fast    load $fail_load > ${LOAD_RETRY_FACTOR} x $ncpu cpu — retrying once" >&2
     retry_start=$SECONDS
     out=$(bash -c "$cmd" 2>&1); rc=$?
+    FAST_LAST_OUT=$out
     retry_dur=$((SECONDS - retry_start))
     if [ $rc -eq 0 ]; then
       rlog=$(fast_save_log "retry-pass-$label" "$out")
@@ -290,7 +301,6 @@ fast_check() { # fast_check <label> <cmd> <fail_tail> [ok_tail]
     [ -n "$out" ] && printf '%s\n' "$out" | tail -n "$fail_tail" >&2
     echo "gate:fast    full retry output: $rlog" >&2
   fi
-  FAST_LAST_RC=$rc
   return 1
 }
 
@@ -343,6 +353,15 @@ member_for_path() {
     esac
   done
   echo "$best"
+}
+
+# Glob match for the step table's `when` field. Only `*` wildcards are used;
+# implemented as a regex translation so `case $x in $pattern)` does not trip
+# the shell linter's "quote expansion in case" warning for an intentional glob.
+glob_match() { # glob_match <text> <pattern-with-*>
+  local text=$1 pattern=$2 re
+  re=$(printf '%s' "$pattern" | sed 's/[][\\.^$+?(){}|]/\\&/g; s/\*/.*/g')
+  [[ "$text" =~ ^${re}$ ]]
 }
 
 # ---------------------------------------------------------------------------
@@ -420,7 +439,7 @@ member_checks() { # member_checks <member> <tier> <changed files, newline separa
     hit=0
     while IFS= read -r f; do
       case "$f" in "$m"/*) ;; *) continue ;; esac
-      case "$f" in $lw) hit=1; break ;; esac
+      if glob_match "$f" "$lw"; then hit=1; break; fi
     done <<EOF
 $files
 EOF
@@ -533,11 +552,24 @@ repo_checks_for_path() { # repo_checks_for_path <path> <tier> -> 0 gated | 1 unk
       echo "bash -n $p"
       echo "bash scripts/install-cli.test.sh"
       return 0 ;;
-    *.py)                     echo "-"; return 0 ;;   # step 2: ruff, repo-wide
-    *.mjs|*.js|*.cjs)         echo "node --check $p"; return 0 ;;
-    *.sh|*.bash|.githooks/*)  echo "bash -n $p"; return 0 ;;
-    *.yml|*.yaml)             echo "uv run python -c 'import sys,yaml; yaml.safe_load(open(sys.argv[1]))' $p"; return 0 ;;
-    *.toml)                   echo "uv run python -c 'import sys,tomllib; tomllib.load(open(sys.argv[1],\"rb\"))' $p"; return 0 ;;
+    scripts/check_conflict_markers.py)
+      # T1068: the marker guard's `docs/** + ```diff fence` exemption has its own
+      # selftest (inside fence green / outside fence red / unclosed fence red).
+      echo "python3 scripts/check_conflict_markers.py --selftest"
+      echo "-"
+      return 0 ;;
+    scripts/gate.sh|scripts/gate-selftest.sh|.githooks/pre-push|.githooks/pre-commit)
+      # T1170: the gate must test itself.  Editing gate.sh or a hook runs the
+      # pure-bash semantic selftest (web path is not "none", Python member runs
+      # pytest, unknown path exits 2, clean tree exits 0) plus, for the gate
+      # files, the existing --selftest (hook-state lies + retry semantics).
+      echo "bash -n $p"
+      echo "bash scripts/gate-selftest.sh"
+      case "$p" in
+        scripts/gate.sh|.githooks/pre-push|.githooks/pre-commit)
+          echo "bash scripts/gate.sh --selftest" ;;
+      esac
+      return 0 ;;
     uv.lock)                  echo "uv lock --check"; return 0 ;;
 
     # --- root JS dependency files: they can break every JS member -----------
@@ -552,8 +584,17 @@ repo_checks_for_path() { # repo_checks_for_path <path> <tier> -> 0 gated | 1 unk
       return 0 ;;
 
     # --- JS/TS tooling config: only a real consumer can validate it ---------
+    # Specific paths MUST precede the generic `*.mjs` / `*.yaml` rules above
+    # (T1170 shellcheck SC2221/SC2222): `case` does not know the generic glob
+    # was meant for source files, so eslint.config.mjs and pnpm-lock.yaml used
+    # to fall into `node --check` / YAML-parse instead of their real consumer.
     eslint.config.mjs|*.eslintrc.*) echo "pnpm exec eslint $ESLINT_SCOPES"; return 0 ;;
     tsconfig.base.json)             echo "pnpm -C apps/web build"; return 0 ;;
+    *.py)                     echo "-"; return 0 ;;   # step 2: ruff, repo-wide
+    *.mjs|*.js|*.cjs)         echo "node --check $p"; return 0 ;;
+    *.sh|*.bash|.githooks/*)  echo "bash -n $p"; return 0 ;;
+    *.yml|*.yaml)             echo "uv run python -c 'import sys,yaml; yaml.safe_load(open(sys.argv[1]))' $p"; return 0 ;;
+    *.toml)                   echo "uv run python -c 'import sys,tomllib; tomllib.load(open(sys.argv[1],\"rb\"))' $p"; return 0 ;;
 
     # --- declared exemptions (reason printed on every run that hits one) ----
     # Not "we are sure this is fine": it is "this tree has no check anywhere,
@@ -638,7 +679,10 @@ run_fast() {
   [ "$FAST_ESCALATE" = 1 ] && tier=main
   local changed; changed=$(changed_files "$sha")
   local -a affected=()
-  affected=($(affected_members "$sha"))
+  local _m
+  while IFS= read -r _m; do
+    [ -n "$_m" ] && affected+=("$_m")
+  done < <(affected_members "$sha")
 
   command -v uv >/dev/null || { echo "gate:fast  uv not on PATH — cannot check" >&2; exit 2; }
 
@@ -700,10 +744,10 @@ EOF
   done
 
   # ci.yml lints exactly two trees in one command; run it once when either moved.
-  local eslint_hit=0 scope
+  local eslint_hit=0
   while IFS= read -r f; do
     [ -n "$f" ] || continue
-    if scope=$(eslint_scope_for_path "$f"); then eslint_hit=1; fi
+    if eslint_scope_for_path "$f" >/dev/null; then eslint_hit=1; fi
   done <<EOF
 $changed
 EOF
@@ -759,6 +803,11 @@ EOF
     esac
   done
 
+  local -a py_affected=()
+  for m in ${affected[@]+"${affected[@]}"}; do
+    [ "$(member_kind "$m")" = py ] && py_affected+=("$m")
+  done
+
   # ---- say what this run is going to do ------------------------------------
   echo "gate:fast  sha=$sha  branch=$(current_branch)  tier=$tier$([ "$tier" = main ] && echo ' (push to main: fast + main steps)' || echo ' (fast steps; main steps wait for a push to main)')"
   echo "gate:fast  changed files: $(echo "$changed" | grep -c . || true)"
@@ -767,8 +816,13 @@ EOF
   else
     echo "gate:fast  affected members: ${affected[*]}"
   fi
-  local ncmds=$(( ${#member_cmds[@]} + ${#repo_cmds[@]} ))
-  echo "gate:fast  plan: ${ncmds} check(s) — ${#member_cmds[@]} from members, ${#repo_cmds[@]} repo-level"
+  # T1222: the three Python steps below always run (schema / ruff / pytest),
+  # even when no Python member is touched; excluding them printed `0 check(s)`
+  # for a push that ran 2621 tests for 7 minutes.  `python_checks` is kept as
+  # its own field so the ledger can say what the 3 are.
+  local python_checks=3
+  local ncmds=$(( ${#member_cmds[@]} + ${#repo_cmds[@]} + python_checks ))
+  echo "gate:fast  plan: ${ncmds} check(s) — ${#member_cmds[@]} member step(s) + ${#repo_cmds[@]} repo step(s) + ${python_checks} python check(s)"
   [ ${#exempt_paths[@]} -gt 0 ] && printf 'gate:fast  exempt: %s\n' "${exempt_paths[@]}"
   [ ${#deleted_paths[@]} -gt 0 ] && printf 'gate:fast  deleted (no file left to check): %s\n' "${deleted_paths[@]}"
   [ ${#notes[@]} -gt 0 ] && printf 'gate:fast  covered by a repo-wide step: %s\n' "${notes[@]}"
@@ -811,11 +865,8 @@ EOF
   # 3. the touched Python members' own suites, in one invocation.  Member level,
   #    NOT whole repo: the full suite is ~10 min and does not belong between a
   #    developer and `git push` (docs/DEV-GATE.md, "why not the full suite here").
-  local -a py_affected=()
-  for m in ${affected[@]+"${affected[@]}"}; do
-    [ "$(member_kind "$m")" = py ] && py_affected+=("$m")
-  done
   echo "gate:fast  [3/5] pytest on affected Python members"
+  local tests=none
   # T1193: say out loud that the suite is about to run without git's own
   # environment.  If it is ever polluted again (someone reads GIT_DIR back in,
   # or exports it after the top-of-file unset), refuse instead of producing a
@@ -827,8 +878,16 @@ EOF
   elif [ ${#py_affected[@]} -eq 0 ]; then
     echo "gate:fast  [3/5] skipped (no Python member touched)"
   else
-    fast_check "pytest ${py_affected[*]}" "uv run pytest -q ${py_affected[*]}" 30 3 ||
-      { failed+=("pytest:${py_affected[*]}"); rc=1; }
+    if fast_check "pytest ${py_affected[*]}" "uv run pytest -q ${py_affected[*]}" 30 3; then
+      # T1222: the ledger must say whether 2621 tests ran or nothing did.  Parse
+      # pytest's own summary ("2621 passed in ...") from the captured output.
+      tests=$(printf '%s\n' "$FAST_LAST_OUT" | grep -oE '[0-9]+ passed' | tail -1 | awk '{print $1}')
+      tests=${tests:-0}
+    else
+      failed+=("pytest:${py_affected[*]}"); rc=1
+      tests=$(printf '%s\n' "$FAST_LAST_OUT" | grep -oE '[0-9]+ passed' | tail -1 | awk '{print $1}')
+      tests=${tests:-0}
+    fi
   fi
 
   # 4. the non-Python members' steps, copied from the ci.yml job that covers
@@ -863,9 +922,10 @@ EOF
   local -a ledger_args=()
   if [ $rc -eq 0 ] && [ ${#FLAKY_STEPS[@]} -eq 0 ]; then
     ledger fast-pass "$sha" "dur=${dur}s" "tier=$tier" "affected=${affected[*]:-none}" \
-      "checks=$ncmds" "load=$run_load" "ncpu=$run_ncpu" "mem=$run_mem" \
+      "checks=$ncmds" "python_checks=$python_checks" "tests=$tests" \
+      "load=$run_load" "ncpu=$run_ncpu" "mem=$run_mem" \
       "source=$FAST_SOURCE" "remote=${FAST_REMOTE:--}"
-    echo "gate:fast  PASS in ${dur}s  (${ncmds} check(s), tier=$tier, load=$run_load, ncpu=$run_ncpu)"
+    echo "gate:fast  PASS in ${dur}s  (${ncmds} check(s), tier=$tier, tests=$tests, load=$run_load, ncpu=$run_ncpu)"
     full_gate_note
     return 0
   fi
@@ -874,6 +934,7 @@ EOF
     # fast-flaky is a distinct ledger event so `--status` cannot read it as a
     # gated commit and nobody can mistake it for fast-pass.
     ledger_args=("dur=${dur}s" "tier=$tier" "flaky=${FLAKY_STEPS[*]}" \
+      "checks=$ncmds" "python_checks=$python_checks" "tests=$tests" \
       "load=${FAIL_LOAD_LAST:-$run_load}" "ncpu=$run_ncpu" "mem=$run_mem" \
       "source=$FAST_SOURCE" "remote=${FAST_REMOTE:--}")
     [ -d "${FAST_LOG_DIR:-}" ] && ledger_args+=("log=$FAST_LOG_DIR")
@@ -885,6 +946,7 @@ EOF
     return 1
   fi
   ledger_args=("dur=${dur}s" "tier=$tier" "failed=${failed[*]}" \
+    "checks=$ncmds" "python_checks=$python_checks" "tests=$tests" \
     "load=$run_load" "fail_load=${FAIL_LOAD_LAST:-$run_load}" \
     "ncpu=$run_ncpu" "mem=$run_mem" \
     "source=$FAST_SOURCE" "remote=${FAST_REMOTE:--}")
@@ -917,6 +979,27 @@ full_gate_note() {
 
 kv() { [ -f "$2" ] && grep -m1 "^$1=" "$2" | cut -d= -f2- ; }
 short() { git rev-parse --short "$1" 2>/dev/null || echo "$1"; }
+has() { case "$1" in *"$2"*) return 0 ;; *) return 1 ;; esac; }
+line_kv() { # line_kv <ledger line> <key> -> value, or empty
+  # ledger() packs the trailing key=value list into ONE tab field separated by
+  # spaces, so split tabs and then scan whitespace-separated tokens.
+  printf '%s\n' "$1" | tr '\t' '\n' |
+    awk -v p="$2=" '{ for (i = 1; i <= NF; i++) if (index($i, p) == 1) { print substr($i, length(p) + 1); exit } }'
+}
+# T1189: a commit on the upstream ref is covered by a fast-pass record when the
+# record's sha is that commit OR a descendant of it (the ledger records the tip
+# of a push, and changed_files() gates the whole merge-base..tip range).  Reads
+# the caller's `fast_shas` array (bash dynamic scoping).
+fast_pass_tip_for() { # fast_pass_tip_for <commit> -> covering tip sha on stdout
+  local c=$1 f
+  for f in ${fast_shas[@]+"${fast_shas[@]}"}; do
+    [ "$f" = "$c" ] && { echo "$f"; return 0; }
+  done
+  for f in ${fast_shas[@]+"${fast_shas[@]}"}; do
+    if git merge-base --is-ancestor "$c" "$f" 2>/dev/null; then echo "$f"; return 0; fi
+  done
+  return 1
+}
 
 # ---------------------------------------------------------------------------
 # --full
@@ -927,7 +1010,8 @@ run_full() {
   warn_if_gate_not_installed
   mkdir -p "$LOG_DIR"
   local sha; sha=$(git rev-parse HEAD)
-  local log="$LOG_DIR/$(date -u +%Y%m%dT%H%M%SZ)-$(short "$sha").log"
+  local log
+  log="$LOG_DIR/$(date -u +%Y%m%dT%H%M%SZ)-$(short "$sha").log"
   local start=$SECONDS
   local dirty=no
   [ -n "$(git status --porcelain 2>/dev/null)" ] && dirty=yes
@@ -1135,16 +1219,51 @@ run_status() {
     echo "full gate    NEVER RUN on this machine — 4597 tests nobody has run whole"
   fi
 
-  # last fast gate for HEAD
-  local feas; feas=$(last_line_for fast-pass || true)
-  if [ -n "$feas" ] && [[ "$feas" == *"sha=$head"* ]]; then
-    echo "fast gate    HEAD was gated: $(echo "$feas" | cut -f1,6-)"
+  # fast-pass tips, loaded once for HEAD and for the upstream coverage check
+  local -a fast_shas=()
+  if [ -f "$LEDGER" ]; then
+    while IFS= read -r s; do [ -n "$s" ] && fast_shas+=("$s"); done < <(
+      awk -F'\t' '$2=="fast-pass"{for(i=3;i<=NF;i++) if($i ~ /^sha=/){sub(/^sha=/,"",$i); print $i}}' "$LEDGER"
+    )
+  fi
+
+  # last fast gate for HEAD (exact, or covered as an ancestor of a batch tip)
+  local feas tip
+  feas=$(last_line_for fast-pass || true)
+  if tip=$(fast_pass_tip_for "$head"); then
+    if [ "$tip" = "$head" ] && [ -n "$feas" ] && [[ "$feas" == *"sha=$head"* ]]; then
+      echo "fast gate    HEAD was gated: $(echo "$feas" | cut -f1,6-)"
+    elif [ "$tip" = "$head" ]; then
+      local head_pass
+      head_pass=$(awk -F'\t' -v s="sha=$head" '$2=="fast-pass" && index($0,s)' "$LEDGER" 2>/dev/null | tail -1)
+      echo "fast gate    HEAD was gated: $(echo "$head_pass" | cut -f1,6-)"
+    else
+      echo "fast gate    HEAD was gated as an ancestor of fast-pass $(short "$tip") (the ledger records a batch push's tip)"
+    fi
   else
     local head_events; head_events=$(awk -F'\t' -v s="sha=$head" 'index($0,s)' "$LEDGER" 2>/dev/null | tail -1)
     if [ -n "$head_events" ]; then
       echo "fast gate    HEAD: $(echo "$head_events" | cut -f1,2,6-)"
     else
       echo "fast gate    NO RECORD FOR HEAD → the hook did not run (--no-verify / not installed)"
+    fi
+  fi
+
+  # T1198: a fast failure's full step output is saved and its path recorded in
+  # the ledger; surface it here so "why was the push blocked" has an answer
+  # without re-running 8 minutes of tests.
+  local last_fast_fail
+  last_fast_fail=$(awk -F'\t' '$2=="fast-fail"{line=$0} END{if(line!="") print line}' "$LEDGER" 2>/dev/null || true)
+  if [ -n "$last_fast_fail" ]; then
+    local lfsha lflog lfwhen
+    lfsha=$(line_kv "$last_fast_fail" sha)
+    lflog=$(line_kv "$last_fast_fail" log)
+    lfwhen=$(printf '%s' "$last_fast_fail" | cut -f1)
+    echo "last fast fail $(short "$lfsha") at $lfwhen"
+    if [ -n "$lflog" ]; then
+      echo "             full step output: $lflog"
+    else
+      echo "             (no log= on that ledger line — recorded before T1198)"
     fi
   fi
 
@@ -1172,18 +1291,11 @@ run_status() {
     return 0
   fi
   list=$(git rev-list "$ref" --not "${fulls[@]}" 2>/dev/null)
-  local -a fast_shas=()
-  if [ -f "$LEDGER" ]; then
-    while IFS= read -r s; do [ -n "$s" ] && fast_shas+=("$s"); done < <(
-      awk -F'\t' '$2=="fast-pass"{for(i=3;i<=NF;i++) if($i ~ /^sha=/){sub(/^sha=/,"",$i); print $i}}' "$LEDGER"
-    )
-  fi
   while IFS= read -r c; do
     [ -n "$c" ] || continue
-    local gated=""
-    local f
-    for f in ${fast_shas[@]+"${fast_shas[@]}"}; do [ "$f" = "$c" ] && gated=1 && break; done
-    [ -z "$gated" ] && uncovered+=("$c")
+    # T1189: exact sha OR an ancestor of a fast-pass tip (batch pushes record
+    # only the tip; the check covers the whole merge-base..tip range).
+    if ! fast_pass_tip_for "$c" >/dev/null; then uncovered+=("$c"); fi
   done <<<"$list"
 
   if [ ${#uncovered[@]} -eq 0 ]; then
@@ -1219,6 +1331,27 @@ run_status() {
 run_precheck() {
   local upstream=${1:-${NINI_GATE_UPSTREAM:-origin/main}}
   local whitelist=${NINI_GATE_AUTHOR_WHITELIST:-xusai@presence.email}
+  # T1196: shared git config must not carry user.*.  `git config user.email x`
+  # (without --global) writes <common-dir>/config, which every worktree of this
+  # clone shares; a test that did that once turned later commits into
+  # `T <t@example.com>`.  Identity belongs in the global config.
+  local common_dir common_config shared_user
+  common_dir=$(git rev-parse --git-common-dir 2>/dev/null || true)
+  case "$common_dir" in
+    "") ;;
+    /*) ;;
+    *) common_dir="$REPO_ROOT/$common_dir" ;;
+  esac
+  if [ -n "$common_dir" ]; then
+    common_config="$common_dir/config"
+    shared_user=$(git config --file "$common_config" --get-regexp '^user\.' 2>/dev/null || true)
+    if [ -n "$shared_user" ]; then
+      echo "precheck: FAILED — shared git config has user.* set (must be global-only):" >&2
+      printf '  %s\n' "$shared_user" >&2
+      echo "precheck: fix: git config --file $common_config --unset-all user.name; git config --file $common_config --unset-all user.email" >&2
+      return 1
+    fi
+  fi
   if ! git rev-parse --verify --quiet "$upstream" >/dev/null; then
     echo "precheck: upstream ref $upstream does not exist locally (fetch it first)" >&2
     return 2
@@ -1271,6 +1404,18 @@ run_install() {
   echo "hooks installed: core.hooksPath=$(git config --get core.hooksPath)"
   echo "pre-push:   $(ls -l "$REPO_ROOT/.githooks/pre-push" 2>/dev/null || echo MISSING)"
   echo "pre-commit: $(ls -l "$REPO_ROOT/.githooks/pre-commit" 2>/dev/null || echo MISSING)"
+  # T1195: a fast gate can run 5 minutes; GitHub closes an idle SSH connection
+  # before the push pack is sent, and then `git push` exits 141 (SIGPIPE) right
+  # after the gate printed PASS.  `core.sshCommand` is repo-local config that
+  # actually reaches the ssh process (which is started BEFORE pre-push runs —
+  # a hook cannot fix the current connection).  Only set it when the user has
+  # not configured their own; never override a custom ssh command.
+  if [ -z "${GIT_SSH_COMMAND:-}" ] && ! git config --get core.sshCommand >/dev/null 2>&1; then
+    git config --local core.sshCommand "ssh -o ServerAliveInterval=15 -o ServerAliveCountMax=8"
+    echo "ssh keepalive: core.sshCommand=$(git config --get core.sshCommand)"
+  else
+    echo "ssh keepalive: existing GIT_SSH_COMMAND / core.sshCommand left untouched"
+  fi
   # core.hooksPath lives in <common-dir>/config, so this one command covers every
   # worktree of this clone (measured 2026-12-14).  Only a fresh `git clone` needs
   # to run it again — that is the case T1160 exists for.
@@ -1326,7 +1471,7 @@ STUB
     out=$(cd "$repo" && PATH="$bin:$PATH" NINI_GATE_STATE_DIR="$state" \
       bash scripts/gate.sh --fast 2>&1); run_rc=$?
     if [ $run_rc -ne 0 ] ||
-       ! printf '%s\n' "$out" | grep -q 'gate: WARNING — the push gate is NOT INSTALLED'; then
+       ! has "$out" 'gate: WARNING — the push gate is NOT INSTALLED'; then
       echo "selftest FAIL: --fast run $i (rc=$run_rc) did not print the NOT-INSTALLED WARNING" >&2
       printf '%s\n' "$out" | tail -20 >&2
       rc=1
@@ -1343,7 +1488,7 @@ STUB
   if [ $st -ne 0 ]; then
     echo "selftest FAIL: --status exited $st on a stale hook (must stay 0 — it is a report)" >&2
     rc=1
-  elif printf '%s\n' "$out" | grep -q 'hooks stale — .githooks/pre-push changed since install'; then
+  elif has "$out" 'hooks stale — .githooks/pre-push changed since install'; then
     echo "selftest ok: exit-0 pre-push reported stale, --status exit 0"
   else
     echo "selftest FAIL: exit-0 pre-push was not reported stale" >&2
@@ -1355,7 +1500,7 @@ STUB
   (cd "$repo" && git config core.hooksPath .githooks)
   out=$(cd "$repo" && PATH="$bin:$PATH" NINI_GATE_STATE_DIR="$state" \
     bash scripts/gate.sh --status 2>&1); st=$?
-  if [ $st -eq 0 ] && printf '%s\n' "$out" | grep -q 'installed (core.hooksPath=.githooks)'; then
+  if [ $st -eq 0 ] && has "$out" 'installed (core.hooksPath=.githooks)'; then
     echo "selftest ok: installed hook matches .githooks/pre-push by sha256, --status exit 0"
   else
     echo "selftest FAIL: installed hook was not reported installed (status $st)" >&2
@@ -1392,9 +1537,9 @@ STUB
   if [ $st -ne 0 ]; then
     echo "selftest FAIL: --status exited $st without a sha256 tool (must stay 0)" >&2
     rc=1
-  elif printf '%s\n' "$out" | grep -q 'hooks unverifiable — no sha256 tool' &&
-       ! printf '%s\n' "$out" | grep -q 'hooks stale' &&
-       ! printf '%s\n' "$out" | grep -q 'no active gate hook'; then
+  elif has "$out" 'hooks unverifiable — no sha256 tool' &&
+       ! has "$out" 'hooks stale' &&
+       ! has "$out" 'no active gate hook'; then
     echo "selftest ok: no sha256 tool reported unverifiable (not stale), --status exit 0"
   else
     echo "selftest FAIL: no sha256 tool was not reported unverifiable" >&2
@@ -1406,10 +1551,10 @@ STUB
   if [ $run_rc -ne 0 ]; then
     echo "selftest FAIL: --fast exited $run_rc without a sha256 tool (must stay 0)" >&2
     rc=1
-  elif printf '%s\n' "$out" | grep -q 'gate: WARNING — the push gate hook could not be verified' &&
-       printf '%s\n' "$out" | grep -q 'hooks unverifiable — no sha256 tool' &&
-       ! printf '%s\n' "$out" | grep -q 'hooks stale' &&
-       ! printf '%s\n' "$out" | grep -q 'NOT INSTALLED'; then
+  elif has "$out" 'gate: WARNING — the push gate hook could not be verified' &&
+       has "$out" 'hooks unverifiable — no sha256 tool' &&
+       ! has "$out" 'hooks stale' &&
+       ! has "$out" 'NOT INSTALLED'; then
     echo "selftest ok: --fast without a sha256 tool stayed exit 0 and said unverifiable"
   else
     echo "selftest FAIL: --fast without a sha256 tool did not say unverifiable" >&2
@@ -1419,12 +1564,8 @@ STUB
 
   # 5. T1202: every fast ledger line carries the machine state, and a failed
   #    step's full output is saved under gate-logs/fast-<ts>-<sha>/.
-  if awk -F'\t' '$2=="fast-pass"' "$state/push-gate.log" 2>/dev/null | tail -1 |
-       grep -q 'load=' &&
-     awk -F'\t' '$2=="fast-pass"' "$state/push-gate.log" 2>/dev/null | tail -1 |
-       grep -q 'ncpu=' &&
-     awk -F'\t' '$2=="fast-pass"' "$state/push-gate.log" 2>/dev/null | tail -1 |
-       grep -q 'mem='; then
+  last_pass=$(awk -F'\t' '$2=="fast-pass"' "$state/push-gate.log" 2>/dev/null | tail -1)
+  if has "$last_pass" 'load=' && has "$last_pass" 'ncpu=' && has "$last_pass" 'mem='; then
     echo "selftest ok: fast ledger line carries load=/ncpu=/mem="
   else
     echo "selftest FAIL: fast-pass ledger line has no load=/ncpu=/mem=" >&2
@@ -1461,11 +1602,13 @@ STUB
     PATH="$bin:$tmp/nodebin:$PATH" NINI_GATE_STATE_DIR="$flaky_state" NINI_GATE_LOAD1=999 \
     bash scripts/gate.sh --fast 2>&1); flaky_rc=$?
   calls=$(cat "$tmp/node.count.1" 2>/dev/null || echo 0)
+  flaky_led=$(awk -F'\t' '$2=="fast-flaky"' "$flaky_state/push-gate.log" 2>/dev/null)
+  flaky_pass=$(awk -F'\t' '$2=="fast-pass"' "$flaky_state/push-gate.log" 2>/dev/null)
   if [ "$flaky_rc" -eq 1 ] &&
-     printf '%s\n' "$flaky_out" | grep -q "FLAKY (load 999): step 'node --check scripts/t1202-probe.mjs'" &&
-     printf '%s\n' "$flaky_out" | grep -q 'logged as flaky, not green' &&
-     awk -F'\t' '$2=="fast-flaky"' "$flaky_state/push-gate.log" 2>/dev/null | grep -q 'load=999' &&
-     ! awk -F'\t' '$2=="fast-pass"' "$flaky_state/push-gate.log" 2>/dev/null | grep -q . &&
+     has "$flaky_out" "FLAKY (load 999): step 'node --check scripts/t1202-probe.mjs'" &&
+     has "$flaky_out" 'logged as flaky, not green' &&
+     has "$flaky_led" 'load=999' &&
+     [ -z "$flaky_pass" ] &&
      [ "$calls" = 2 ] &&
      [ -n "$(find "$flaky_state/gate-logs" -name 'step-*.log' 2>/dev/null | head -1)" ]; then
     echo "selftest ok: overloaded fail-then-pass -> FLAKY + fast-flaky + full log, exit 1"
@@ -1481,11 +1624,13 @@ STUB
     PATH="$bin:$tmp/nodebin:$PATH" NINI_GATE_STATE_DIR="$red_state" NINI_GATE_LOAD1=999 \
     bash scripts/gate.sh --fast 2>&1); red_rc=$?
   calls=$(cat "$tmp/node.count.2" 2>/dev/null || echo 0)
+  red_led=$(awk -F'\t' '$2=="fast-fail"' "$red_state/push-gate.log" 2>/dev/null)
+  red_flaky=$(awk -F'\t' '$2=="fast-flaky"' "$red_state/push-gate.log" 2>/dev/null)
   if [ "$red_rc" -eq 1 ] &&
-     printf '%s\n' "$red_out" | grep -q 'gate:fast  FAILED in' &&
-     ! printf '%s\n' "$red_out" | grep -q 'FLAKY' &&
-     awk -F'\t' '$2=="fast-fail"' "$red_state/push-gate.log" 2>/dev/null | grep -q 'load=999' &&
-     ! awk -F'\t' '$2=="fast-flaky"' "$red_state/push-gate.log" 2>/dev/null | grep -q . &&
+     has "$red_out" 'gate:fast  FAILED in' &&
+     ! has "$red_out" 'FLAKY' &&
+     has "$red_led" 'load=999' &&
+     [ -z "$red_flaky" ] &&
      [ "$calls" = 2 ]; then
     echo "selftest ok: real red under load retried once -> still FAILED + fast-fail"
   else
@@ -1501,7 +1646,7 @@ STUB
     bash scripts/gate.sh --fast 2>&1); calm_rc=$?
   calls=$(cat "$tmp/node.count.3" 2>/dev/null || echo 0)
   if [ "$calm_rc" -eq 1 ] && [ "$calls" = 1 ] &&
-     ! printf '%s\n' "$calm_out" | grep -q 'retrying once'; then
+     ! has "$calm_out" 'retrying once'; then
     echo "selftest ok: normal load -> no retry (1 attempt), FAILED"
   else
     echo "selftest FAIL: normal load retried or did not fail (rc=$calm_rc calls=$calls)" >&2

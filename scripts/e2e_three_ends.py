@@ -876,6 +876,15 @@ class Harness:
         Every gate here runs after the turn's own ``turn.finished``, where the
         row must already be ``idle`` — so a reset here would be the product bug
         this gate must report, never paper over.
+
+        T1158: this is still a *write* endpoint used as a read probe. The
+        preferred fix (option A, a read-only ``GET /sessions/{id}/turn``) lives
+        in ``apps/nini-service`` product code and is out of this card's boundary
+        (recorded as a gap in the T1250 report). The cheap guard (option B) is
+        here: a ``200`` answer may not claim it killed a turn (``killed: true``)
+        nor that a turn is still running (``running: true``). If the route ever
+        grows the side effect of killing a live turn, this raises instead of
+        silently letting the gate "successfully" kill the turn and carry on.
         """
         deadline = time.monotonic() + timeout
         while True:
@@ -887,6 +896,20 @@ class Harness:
                     raise AssertionError(
                         "the service had to reset a stale 'running' row: a turn ended "
                         f"without setting the session idle ({body})"
+                    )
+                # T1158 (B): force-idle is a write endpoint used as a read probe.
+                # These two answers would mean the route's semantics changed from
+                # "never touch a live turn" to something with side effects.
+                if (body or {}).get("killed"):
+                    raise AssertionError(
+                        "force-idle answered 200 with killed=true: the probe just "
+                        f"killed a live turn — this gate cannot use a write route as a "
+                        f"read probe any more (T1158) ({body})"
+                    )
+                if (body or {}).get("running"):
+                    raise AssertionError(
+                        "force-idle answered 200 while still reporting running=true: "
+                        f"the session is not idle, retrying would be a lie ({body})"
                     )
                 return True
             if status != 409:  # 404/501: not a busy answer — never swallow it

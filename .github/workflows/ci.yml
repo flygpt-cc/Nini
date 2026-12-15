@@ -132,41 +132,44 @@ jobs:
         # so it is gated. It runs first because it needs nothing but the
         # checkout (cheap, and independent of the ruff signal below).
         #
-        # What matches: git's own markers, at column 0 with their trailing
-        # space — `<<<<<<< <ref>`, `>>>>>>> <ref>`, and diff3's `||||||| <base>`.
-        # A bare `=======` is deliberately NOT matched: it is a valid Markdown
-        # setext underline and would fire on ordinary documentation.
+        # What matches (scripts/check_conflict_markers.py): git's own markers,
+        # at column 0 with their trailing space — `<<<<<<< <ref>`,
+        # `>>>>>>> <ref>`, and diff3's `||||||| <base>`. A bare `=======` is
+        # deliberately NOT matched: it is a valid Markdown setext underline and
+        # would fire on ordinary documentation (comment kept in the script).
         #
-        # Excluded directories (dependency/build output only — never source or
-        # docs, so a marker in `docs/` or `packages/*/` is always caught):
-        #   .git       git's own objects/refs, not ours to police
-        #   node_modules  pnpm install output (third-party fixtures/READMEs)
-        #   .venv, venv   uv/pip environments (vendored package trees)
-        #   target        cargo build output
-        #   dist, build   JS/py build output
-        #   .next, .turbo, coverage  framework caches
-        #
-        # Deliberate examples (a file that documents conflict markers) opt out
-        # per line by ending that line with the literal sentinel
-        # `conflict-marker-example`.
+        # T1068 hardens the exemption: the literal sentinel
+        # `conflict-marker-example` now only exempts a line under `docs/` that
+        # sits inside a **closed** ```diff fence. Outside that shape it is a
+        # real finding (the old grep -v was a social constraint: anyone could
+        # append the sentinel to a real conflict line to pass CI). Exempted
+        # lines are printed, and the script selftest proves fence-in green /
+        # outside-fence red / unclosed-fence red.
         run: |
           set -euo pipefail
-          hits=$(grep -rnE '^(<<<<<<<|\|\|\|\|\|\|\||>>>>>>>) ' \
-            --exclude-dir=.git --exclude-dir=node_modules \
-            --exclude-dir=.venv --exclude-dir=venv \
-            --exclude-dir=target --exclude-dir=dist --exclude-dir=build \
-            --exclude-dir=.next --exclude-dir=.turbo --exclude-dir=coverage \
-            . | grep -v 'conflict-marker-example' || true)
-          if [ -n "$hits" ]; then
-            echo "::error::unresolved merge conflict markers found:"
-            echo "$hits"
-            echo
-            echo "A marker in main means a merge was committed unread. Resolve it"
-            echo "by merging both sides (not by picking one), never by deleting"
-            echo "the line silently."
-            exit 1
+          python3 scripts/check_conflict_markers.py --selftest
+          python3 scripts/check_conflict_markers.py .
+
+      - name: Gate shellcheck
+        # T1170 — `bash -n` only checks syntax; shellcheck catches the real
+        # static bugs in scripts/gate.sh and the hooks (unquoted expansions,
+        # pipefail+grep -q races, dead case patterns). Clean here: the three
+        # existing warnings were fixed in code, not disabled.
+        run: |
+          set -euo pipefail
+          if ! command -v shellcheck >/dev/null 2>&1; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck
           fi
-          echo "no conflict markers"
+          shellcheck scripts/gate.sh scripts/gate-selftest.sh \
+            .githooks/pre-push .githooks/pre-commit
+          shellcheck scripts/check-primary-checkout.sh
+
+      - name: Gate selftest
+        # T1170 — the semantic half: the gate tests itself in throwaway repos
+        # (T1166 web-change regression, unknown path exit 2, Python member
+        # pytest, T1189 batch --status, T1198 failure log, T1196 author guard,
+        # T1195 keepalive/hint). Runs here and in --fast when a gate file changes.
+        run: bash scripts/gate-selftest.sh
 
       - name: Install uv
         uses: astral-sh/setup-uv@v5
