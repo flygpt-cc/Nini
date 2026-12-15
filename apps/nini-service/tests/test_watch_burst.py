@@ -429,8 +429,23 @@ def test_five_thousand_writes_stay_bounded(tmp_path) -> None:
     when the same file ran alone (T1051).
 
     The real filesystem writes are kept on purpose: the point of 5,000 is that a
-    real FSEvents/inotify burst cannot flood `file.changed` nor lose a write
-    silently (published + dropped accounts for every one of them).
+    real FSEvents/inotify burst cannot flood `file.changed` nor lose a change
+    silently *inside the watcher*: every entry the coalescer ingests is either
+    published or counted in `dropped_total` (`published + dropped == noted_total`,
+    exact after shutdown `drain()`).
+
+    T1296: that invariant cannot be stated as `published + dropped >= 5000`.
+    Those 5,000 writes are files on disk; they are not a guarantee that the OS
+    watcher delivers 5,000 distinct paths to Python. Under load macOS FSEvents
+    replaces a slice of the burst with a `MustScanSubDirs` rescan notice, notify
+    maps it to `EventKind::Other`, and watchfiles drops that event in Rust
+    (`raw-event=Other event.kind=Other no change detected`) before the watcher
+    sees any path — the one full-repo gate failure showed 40 published + 4,928
+    dropped = 4,968 over 601 windows (T1296 log). Nothing in `Coalescer` can
+    count what it never received, and faking those as dropped would be a lie.
+    The accounting assertion is therefore exact over `WatchStats.noted_total`
+    (what the watcher actually ingested), while the 5,000 real writes still
+    exercise the bound, the burst and path uniqueness.
     """
     window_step = watcher.MERGE_WINDOW_S + 0.05
 
@@ -479,8 +494,15 @@ def test_five_thousand_writes_stay_bounded(tmp_path) -> None:
     # Structure: one admission window admits at most `per_second` events, however
     # long the writes took on this machine.
     assert changed <= watcher.MAX_EVENTS_PER_SECOND * windows, (changed, windows)
-    # Every write is either published or counted as dropped (plus the src/ dir).
-    assert changed + stats.dropped_total >= 5000, (changed, stats.dropped_total)
+    # Every entry the watcher ingested is either published or counted as dropped:
+    # exact, not `>= 5000` — see the docstring (FSEvents may drop paths before
+    # watchfiles ever yields them; T1296).
+    assert stats.noted_total > 0, stats
+    assert changed + stats.dropped_total == stats.noted_total, (
+        changed,
+        stats.dropped_total,
+        stats.noted_total,
+    )
     # No duplicates: each path appears at most once.
     paths = [event["data"]["path"] for event in recorder.changed]
     assert len(paths) == len(set(paths)), "duplicate paths escaped the 1 s merge"
@@ -513,6 +535,8 @@ def test_five_thousand_notes_are_cut_to_twenty_per_window() -> None:
     per_second = watcher.MAX_EVENTS_PER_SECOND
     assert len(recorder.changed) == per_second
     assert stats.dropped_total == 5000 - per_second
+    assert stats.noted_total == 5000
+    assert len(recorder.changed) + stats.dropped_total == stats.noted_total
     # Bounded state: the limiter remembers `per_second` admissions, not 5,000.
     assert len(coal.recent) == per_second
     assert coal.pending == {}
