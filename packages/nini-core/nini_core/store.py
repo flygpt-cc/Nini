@@ -107,10 +107,15 @@ BUSY_WRITE_TOTALS: dict[str, int] = {
 # produced the row is persisted beside it instead of being reverse-looked-up
 # from the 24 h `prompt_keys` ledger, so it survives expiry/restart. Backfilled
 # from the ledger on migration.
+# v19 adds `messages.client_request_id` (T1233): the idempotency key that
+# survived the in-memory ledger; v20 adds `console_calls(started_at)` (T823) so
+# the token-usage aggregate can restrict its per-row `json_extract` work to a
+# time window instead of scanning the call table on every query.
+#
 # Migrations are additive only: an existing older database opens, gains the
 # new tables/columns and is stamped with the current ``SCHEMA_VERSION`` (below)
 # without touching a single row (see `_migrate`).
-SCHEMA_VERSION = 19
+SCHEMA_VERSION = 20
 
 #: Provenance recorded in ``sessions``/``messages``/``parts``. Local rows keep
 #: ``source = NULL`` and are invisible to the partial unique index, so nothing
@@ -542,6 +547,15 @@ BACKFILL_V19_SQL = (
     " AND EXISTS (SELECT 1 FROM prompt_keys WHERE prompt_keys.message_id = messages.id)"
 )
 
+_DDL_V20: list[str] = [
+    # T823 — `/api/usage/stats` aggregates `console_calls.usage_json` over a
+    # time window. The existing `idx_console_calls_session` starts with
+    # `session`, so a range on `started_at` could not use it; this index lets
+    # the range scan stop at the window's edges (the service reports the
+    # EXPLAIN QUERY PLAN and a measured elapsed time). Additive: no row changes.
+    "CREATE INDEX IF NOT EXISTS idx_console_calls_started ON console_calls(started_at, session)",
+]
+
 _DDL_V17: list[str] = [
     # T1124 — the same fact on the decision card. `questions` records what the
     # model asked a person; without an initiator a visitor sharing the session
@@ -574,6 +588,7 @@ MIGRATIONS: dict[int, list[str]] = {
     17: _DDL_V17,
     18: _DDL_V18,
     19: _DDL_V19,
+    20: _DDL_V20,
 }
 
 #: Indexes that must exist on any store this build opens, independent of the
@@ -602,6 +617,12 @@ _REQUIRED_INDEXES: tuple[tuple[str, str, str], ...] = (
         "idx_console_calls_session",
         "CREATE INDEX IF NOT EXISTS idx_console_calls_session"
         " ON console_calls(session, started_at DESC)",
+    ),
+    (
+        "console_calls",
+        "idx_console_calls_started",
+        "CREATE INDEX IF NOT EXISTS idx_console_calls_started"
+        " ON console_calls(started_at, session)",
     ),
     # T816: every author read is "by session", and a database stamped v14 can
     # still be missing the index (a hand-edited file, a DROP INDEX, a restore).

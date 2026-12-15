@@ -282,6 +282,8 @@ ROUTE_RULES: tuple[RouteRule, ...] = (
     _rule(None, r"/api/service.*", "restart"),
     # --- insights -------------------------------------------------------
     _rule(None, r"/api/insights/.*", "insights.read"),
+    # --- usage stats (T823) ---------------------------------------------
+    _rule(None, r"/api/usage/stats", "insights.read"),
 )
 
 

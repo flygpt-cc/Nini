@@ -5929,6 +5929,43 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '我连别人：地址簿与配对码输入',
     en: 'Me → others: address book and code entry',
   },
+  // T823 — token usage panel (contract §55). Token counts only: no amount,
+  // currency or estimate copy anywhere.
+  'settings.usage.title': { zh: '用量统计', en: 'Token usage' },
+  'settings.usage.subtitle': {
+    zh: '按模型调用次数统计 token（只给 token 数，不含任何金额）',
+    en: 'Token counts per model call — token counts only, never an amount',
+  },
+  'settings.usage.refresh': { zh: '刷新', en: 'Refresh' },
+  'settings.usage.range': { zh: '时间范围', en: 'Time range' },
+  'settings.usage.rangeDays': { zh: '近 {n} 天', en: 'Last {n} days' },
+  'settings.usage.dimension.project': { zh: '项目', en: 'Project' },
+  'settings.usage.dimension.agent': { zh: 'Agent', en: 'Agent' },
+  'settings.usage.dimension.code': { zh: '配对码', en: 'Pairing code' },
+  'settings.usage.dimension.user': { zh: '用户', en: 'User' },
+  'settings.usage.col.input': { zh: '输入', en: 'Input' },
+  'settings.usage.col.output': { zh: '输出', en: 'Output' },
+  'settings.usage.col.cached': { zh: '缓存', en: 'Cached' },
+  'settings.usage.col.reasoning': { zh: '推理', en: 'Reasoning' },
+  'settings.usage.col.total': { zh: '合计', en: 'Total' },
+  'settings.usage.col.calls': { zh: '调用', en: 'Calls' },
+  'settings.usage.col.sessions': { zh: '会话', en: 'Sessions' },
+  'settings.usage.unattributed': { zh: '未归属', en: 'Unattributed' },
+  'settings.usage.unattributedHint': {
+    zh: '未归属：{tokens} token / {calls} 次调用（旧数据不回填，也不按后续会话猜测）',
+    en: 'Unattributed: {tokens} tokens / {calls} calls (old rows are never backfilled or guessed)',
+  },
+  'settings.usage.credibleFrom': {
+    zh: '归属可信起点：{from}',
+    en: 'Attribution is credible from {from}',
+  },
+  'settings.usage.empty': { zh: '该时间范围内没有用量。', en: 'No usage in this range.' },
+  'settings.usage.loading': { zh: '正在读取用量……', en: 'Loading usage…' },
+  'settings.usage.error': { zh: '读取用量失败。', en: 'Failed to load usage.' },
+  'settings.usage.unsupported': {
+    zh: '此服务不支持用量统计。',
+    en: 'This service does not support usage stats.',
+  },
   // T800 — 配对管理（contract §49）。文案与 App 同口径（apps/mobile/src/i18n.ts），
   // 撤销的语义按 T875：已开通道不踢 / 断线后 ?ct= 重连被拒、需要重新配对。
   'settings.pairing.title': {

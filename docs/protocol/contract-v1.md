@@ -4671,3 +4671,160 @@ prompt、assistant 行仍**不带**该字段。v19 迁移把账本中已有的 k
 服务的 busy 窗口，写请求返回与 §52.2 同形的
 `503 {"code":"store_busy","message":…,"waited_ms":N,"retry_after_ms":1000,"budget":"request"}`
 （`Retry-After: 1`），且**没有写入**；非 busy 的校验错误（`422 invalid_policy`）不变。
+
+---
+
+## 55. Token 用量统计（`GET /api/usage/stats`，T823，增量，向后兼容）
+
+本机模型调用的 token 消耗统计，按 `project` / `agent` / `code` / `user` 四个维度聚合。
+**只给 token 数，不出现任何金额 / 单价 / 估算费用字段**（本机拿不到可靠单价，编出来的
+金额是假数据）。
+
+### 55.1 数据源与口径
+
+- 唯一数据源：`console_calls.usage_json`（每次模型调用一行，四键
+  `{input, output, cached, reasoning}`，与 T825 `usage.py` 的 `USAGE_KEYS` 同一套）。
+  **不读** `messages.data.usage`（另一套 `*_tokens` 键名，属 assistant 消息行）。
+- 响应中的四个计数器与合计：
+  - `input` / `output` / `cached` / `reasoning` 为列出的 token 数；
+  - `total = input + output`（`input` 已含缓存命中、`output` 已含推理，
+    四者相加会双算）；
+  - `calls` = 该组内 `console_calls` 行数；`sessions` = 该组内不同 `session` id 数
+    （含已删除 session 的孤儿 call 的 session id）。
+  - 非法/负数/非整数 usage 读作 0；`json_valid(usage_json)=0` 的行读作四个 0，
+    但行仍计入 `calls` / `sessions`。
+- 时间按 `started_at`（ISO 字符串）过滤，**显式 `tz`**（IANA 名，默认 `UTC`）把
+  date-only 的 `from` / `to` 与无时区时间戳转换成 UTC 边界；
+  `from=YYYY-MM-DD` 取该时区当天 00:00:00，`to=YYYY-MM-DD` 取该时区当天
+  23:59:59.999999，均为闭区间。**不使用** SQLite 的隐式 `localtime`。
+- `include_subagents`（默认 `true`）：`false` 时排除 `sessions.parent_id` 非空的子会话调用。
+
+### 55.2 维度与归属（未归属 = `unattributed`，不回填）
+
+每个 call 通过 `session` 左连接 `sessions`；session 行缺失 → 四个维度均归
+`unattributed`。维度值解析：
+
+| 维度 | 值 | 归属失败（→ `unattributed`） |
+| --- | --- | --- |
+| `project` | `sessions.project_id`；否则 `cwd` 按 `projects.path` 最长前缀映射到项目 id；否则 `cwd` 本身 | `project_id` 与 `cwd` 均空 |
+| `agent` | `sessions.agent`；为空时按 ADR-0006 归内置引擎 `nini` | session 行缺失 |
+| `code` | `guest_users.codes[].id`（配对码的公开稳定 id） | 宿主调用（`owner_code_id` NULL）或旧码/未绑定 digest |
+| `user` | `guest_users.id`（同一用户的多个码合并） | 未绑定/查找不到的用户 |
+
+- **`code` 只返回公开 id**，`sessions.owner_code_id` 与 `guest_users.codes[].code_id`
+  的 digest 永不出现在响应（§44.3 禁发摘要）。
+- `user` 维度展开用一次性 CTE（`guest_users` × `json_each(codes)`），再 join
+  `sessions.owner_code_id`，**禁止**逐行相关子查询。
+- 未绑定任何用户的码不并入真实用户；旧数据与无法归属的调用统一进 `unattributed`，
+  绝不按「同一 code 后续会话」猜测或回填。
+- 没有调用的维度值不产生 0 行（例如 `echo` 会话没有模型调用）。
+
+### 55.3 请求
+
+```
+GET /api/usage/stats?group_by=project[&from=YYYY-MM-DD][&to=YYYY-MM-DD][&tz=UTC][&include_subagents=true]
+```
+
+- `group_by`（必填）：`project` / `agent` / `code` / `user`，逗号分隔 1–2 个且不重复；
+  二维时每行同时带两个维度键（如 `user,agent`）。
+- `from` / `to`：ISO 日期或 ISO 时间戳；可只给一端。
+- `tz`：IANA 时区名，默认 `UTC`。
+- `include_subagents`：布尔，默认 `true`。
+
+### 55.4 响应（200）
+
+```json
+{
+  "generated_at": "2026-12-15T03:00:00+00:00",
+  "group_by": ["project"],
+  "tz": "Asia/Shanghai",
+  "rows": [
+    {
+      "project": "proj-a",
+      "input": 100, "output": 20, "cached": 30, "reasoning": 5,
+      "total": 120, "calls": 1, "sessions": 1
+    }
+  ],
+  "totals": {
+    "input": 100, "output": 20, "cached": 30, "reasoning": 5,
+    "total": 120, "calls": 1, "sessions": 1
+  },
+  "coverage": {
+    "from": "2026-12-14T03:00:00.000000+00:00",
+    "to": "2026-12-14T03:00:00.000000+00:00",
+    "window_from": "2026-12-14T00:00:00+00:00",
+    "window_to": "2026-12-14T23:59:59.999999+00:00",
+    "instrumented_from": "2026-12-14T03:00:00.000000+00:00",
+    "unattributed_calls": 0,
+    "unattributed_tokens": 0
+  }
+}
+```
+
+- `rows` 按 `total` 降序（同值按 `calls` 降序，再按维度键升序）；`totals` 是各列对
+  `rows` 的求和。
+- `coverage`：
+  - `from` / `to`：本次结果中最早 / 最晚 `started_at`（无数据为 `null`）；
+  - `window_from` / `window_to`：按 `tz` 换算后的 UTC 边界（请求未给该端时为 `null`）；
+  - `instrumented_from`：**已归属**（本次请求的每个维度都不是 `unattributed`）的调用中
+    最早的 `started_at`；无已归属调用时为 `null`。用于提示「归属可信起点」；
+  - `unattributed_calls` / `unattributed_tokens`：本次结果中任一请求维度为
+    `unattributed` 的 `calls` 数 / `total` 之和。
+- 缺少 `console_calls` 表（adapter/未初始化库）返回 200 空结果（`rows: []`、计数全 0、
+  coverage 全 `null`/0），不返回 404/500。
+- 响应中**不得**出现 `code_id` / `owner_code_id` / `sha256` / `digest` 等摘要字段，
+  也不得出现任何金额 / 币种 / 估算费用字段。
+
+### 55.5 错误
+
+| 情况 | 状态码 | `code` | 附带 |
+| --- | --- | --- | --- |
+| `group_by` 缺失 / 未知 / 超过 2 维 / 重复 | 400 | `invalid_group_by` | `allowed: ["project","agent","code","user"]` |
+| `from` 晚于 `to` | 400 | `invalid_range` | — |
+| `tz` 不是合法 IANA 名 | 400 | `invalid_tz` | — |
+| `from` / `to` 无法解析 | 400 | `invalid_time` | — |
+
+### 55.6 能力位与权限
+
+- `GET /api/info.capabilities` 在本地 runtime（`insights_available(runtime)` 成立、可读
+  本机 `console_calls`）时追加 `usage.stats`；adapter 模式不宣告。
+- 客户端在能力位缺失（旧 daemon）时显示「此服务不支持用量统计」，不发请求也不留空白。
+- 路由权限沿用 `insights.read`（访客策略 `ROUTE_RULES`：`/api/usage/stats`）。
+
+### 55.7 性能与迁移（schema v20）
+
+- 迁移 v20 新增 `CREATE INDEX IF NOT EXISTS idx_console_calls_started
+  ON console_calls(started_at, session)`（增量，不改行）。
+- 聚合只扫描时间窗内 `console_calls`，连接 `sessions`（主键）与展开后的
+  `guest_users` CTE；**不触碰** `events` / `messages` / `parts`。
+- 时间过滤为索引友好形式：`started_at >= floor(from)` / `< ceil(to)` 加
+  `julianday` 精确边界；无时间参数时扫描 `console_calls` 全表（该表按调用计，量级远
+  小于 `events`）。
+- 动态列回退：旧库（如 v10 无 `guest_users` 表或 `sessions.owner_code_id` 列）仍可
+  查询，缺列维度归 `unattributed`。
+
+### 55.8 客户端（桌面 / Web / App）
+
+- 桌面与 Web 共用 Web UI：设置页「服务」段内嵌用量面板（`settings-usage`）——
+  四维切换（`project` / `agent` / `code` / `user`）、7/30/90 天范围、未归属提示、
+  横向可滚动 token 表格。
+- App：同一套维度与范围，设置页「服务」tab 内嵌（`settings-usage`），窄屏横向滚动。
+- 两端均只显示 token 数，不存在金额列。
+
+### 55.9 兼容矩阵
+
+| 端 / 服务 | 新 daemon（有 `usage.stats`） | 老 daemon（无该能力位） |
+| --- | --- | --- |
+| Web / 桌面 | 面板请求 `/api/usage/stats` 并渲染表格 | 显示「此服务不支持用量统计」 |
+| App | 同上 | 同上 |
+| adapter 模式 | 不宣告能力位，面板降级同上 | — |
+
+### 55.10 自检
+
+- `apps/nini-service/tests/test_usage_stats_api.py`：空库/缺表、单会话计数与
+  `total=input+output`、跨项目（cwd 映射 / 未映射 / 孤儿 call）、agent 与子会话开关、
+  多码合一用户与不可回填的未归属、时间窗 tz（Asia/Shanghai vs UTC）、非法参数 400、
+  损坏/负数 usage、能力位、120k 行索引计划与耗时、无摘要/无金额守卫。
+- `packages/nini-core/tests/test_usage_stats_index.py`：v20 索引 + `EXPLAIN QUERY PLAN`，
+  以及 `session_tokens()` 读取的键与 agent 实际写入（`Usage.to_dict()` 的
+  `input_tokens` / `output_tokens`）一致（诊断，不是 bug）。

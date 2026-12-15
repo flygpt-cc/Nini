@@ -28,6 +28,8 @@ import logging
 import sqlite3
 from typing import Any
 
+from nini_core.usage_stats import USAGE_KEYS
+
 from nini_service.errors import ApiError
 from nini_service.guest_policy import is_guest
 
@@ -37,7 +39,9 @@ log = logging.getLogger("nini_service.usage")
 #: reported but excluded — see module docstring.
 QUOTA_KEYS = ("input", "output")
 REPORTED_KEYS = ("cached", "reasoning")
-_USAGE_COLUMNS = ("input", "output", "cached", "reasoning")
+# The four token counters have one definition (core `usage_stats.USAGE_KEYS`):
+# `input`/`output`/`cached`/`reasoning` — the same keys the aggregate reads.
+_USAGE_COLUMNS = USAGE_KEYS
 
 
 def _empty() -> dict[str, int]:
