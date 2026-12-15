@@ -357,3 +357,58 @@ async def test_a_dotdot_glob_pattern_cannot_walk_out_of_base(registry, workspace
     (workspace / "pkg" / "a.py").write_text("x = 1\n", encoding="utf-8")
     nested = await registry.execute("glob", {"pattern": "pkg/*.py"}, ctx(workspace))
     assert nested.ok is True and "pkg/a.py" in nested.output
+
+
+# -- T1292/T1275: whole-file writes are atomic (temp + fsync + os.replace) ------
+async def test_write_keeps_the_old_file_when_replace_fails(registry, workspace, monkeypatch):
+    target = workspace / "chapter.txt"
+    target.write_text("complete chapter\n", encoding="utf-8")
+
+    import os as os_mod
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("simulated crash before rename")
+
+    monkeypatch.setattr(os_mod, "replace", boom)
+    result = await registry.execute(
+        "write", {"path": "chapter.txt", "content": "half-written"}, ctx(workspace)
+    )
+    assert result.ok is False
+    # Old behaviour (path.write_bytes) had already truncated the file.
+    assert target.read_text(encoding="utf-8") == "complete chapter\n"
+    assert [p.name for p in workspace.iterdir() if p.name.startswith(".nini-write-")] == []
+
+
+async def test_edit_keeps_the_old_file_when_replace_fails(registry, workspace, monkeypatch):
+    target = workspace / "chapter.txt"
+    target.write_text("complete chapter\n", encoding="utf-8")
+
+    import os as os_mod
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("simulated crash before rename")
+
+    monkeypatch.setattr(os_mod, "replace", boom)
+    result = await registry.execute(
+        "edit",
+        {"path": "chapter.txt", "old_string": "complete", "new_string": "edited"},
+        ctx(workspace),
+    )
+    assert result.ok is False
+    assert target.read_text(encoding="utf-8") == "complete chapter\n"
+    assert [p.name for p in workspace.iterdir() if p.name.startswith(".nini-write-")] == []
+
+
+async def test_atomic_write_leaves_no_temp_file_and_keeps_regular_mode(registry, workspace):
+    target = workspace / "script.sh"
+    target.write_text("echo old\n", encoding="utf-8")
+    target.chmod(0o755)
+    result = await registry.execute(
+        "edit",
+        {"path": "script.sh", "old_string": "old", "new_string": "new"},
+        ctx(workspace),
+    )
+    assert result.ok is True
+    assert target.read_text(encoding="utf-8") == "echo new\n"
+    assert [p.name for p in workspace.iterdir() if p.name.startswith(".nini-write-")] == []
+    assert target.stat().st_mode & 0o777 == 0o755

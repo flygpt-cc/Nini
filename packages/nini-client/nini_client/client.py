@@ -543,9 +543,10 @@ class NiniClient:
         return self._headers(auth=True)
 
     def _events_url(self, since: int) -> str:
+        # T1244: the bearer travels only in the Authorization header
+        # (`_ws_headers`), never in the URL query — logs, proxies and browser
+        # history keep query strings far longer than headers.
         query = urlencode({"since": int(since)})
-        if self.token:
-            query += "&" + urlencode({"token": self.token})
         return _ws_url(self.base_url, f"/ws?{query}")
 
     async def events(

@@ -45,6 +45,13 @@ scripts/gate.sh --status      # what has actually been gated, and what has not
 * If `scripts/gate.sh --status` prints commits with no gate record, someone
   pushed past the gate. Say so; do not quietly re-run the gate to make the line
   disappear.
+* **The fast gate does not expand to reverse dependencies (T1163).** Affected =
+  members whose own files changed. `packages/nini-protocol` is depended on by
+  every package, so reverse-dep expansion is the whole repo; that is what
+  `--full` is for. A `--fast` pass that only touched `packages/nini-core` says
+  nothing about `apps/nini-service` — run the dependents' suites (or `--full`)
+  before merging to main. The exact gap is spelled out in `docs/DEV-GATE.md`
+  under "What the fast gate deliberately does not cover".
 * **Package right is not step right.** A package's gate is a *set* of steps
   (test / lint / typecheck / schema), and the set is defined by the job in
   `.github/workflows/ci.yml` — copy it from there, never from memory. For
@@ -101,3 +108,31 @@ uv run pytest -q                                  # whole repo, ~10 min (measure
 uv run pytest packages/nini-core                  # one package
 pnpm -r --if-present run test                     # web / mobile / TS SDK
 ```
+
+* **`apps/nini-service` full pytest is serial-only (T1186).** Two concurrent
+  service suites can hang each other for ~52 minutes at 0 % CPU (T895);
+  `apps/nini-service/tests/conftest.py` now enforces a machine-wide non-blocking
+  `flock` (`~/.local/share/nini/service-pytest.lock`) and a second run exits 3
+  immediately with the holder's pid/command. Do not work around the lock.
+* **Duration baseline (T1162).** Service suite measured ~186–210 s (`1517`
+  tests at T1261) and whole-repo ~10 min; the slowest service tests are watch /
+  PTY / approval-timeout waits, not compute. Use
+  `uv run pytest -q <path> --durations=30` when investigating a slow member;
+  xdist is not installed (serial is intentional, see above). Minimise fixed
+  `sleep`-then-assert windows (see `docs/WALLCLOCK.md`).
+
+### Window-class defect proof (`< 10 ms` windows, T1159)
+
+Some races only exist for a few milliseconds (for example the turn-closing tail
+in `409 session_busy`: `is_running` is true while `running_info()["turn_id"]` is
+already `None`). For such a defect a **"delete the gate and it must turn red on
+this box"** counter-proof is not required and must not be claimed if the box
+cannot hit the window:
+
+* acceptable evidence = **≥ 1/N stable reproduction + a 0/N control group**
+  (same script/path with the fix or with the pre-wait `free()` gate), **plus**
+  both the mechanism (which millisecond window, which two signals in which
+  order) and a measured timing comparison (CI `running_ms` vs local window);
+* the reproduction script and control-group command must be recorded in the
+  report; "0/1800 vs 6/1800" is the documented shape;
+* ordinary (non-window) defects still require the normal red → green proof.

@@ -39,6 +39,7 @@ from ._compat import (
     now,
     wire_timestamp,
 )
+from ._settle import settle_conditionally
 from ._version import __version__
 from .agent import (
     DEFAULT_MAX_AUTO_CONTINUES,
@@ -114,6 +115,13 @@ DEFAULT_DB_PATH = "~/.nini/nini.db"
 RUNTIME_VERSION = __version__
 SNAPSHOT_MESSAGE_LIMIT = 1000
 PROMPT_KEY_TTL_SECONDS = 24 * 3600
+
+# T1157: a turn task can stay alive for ~ms after its turn id is popped
+# (`turn.finished`, cleanup). A prompt landing in that tail is waited out
+# (bounded) instead of being refused as `409 session_busy`; the measured tail
+# is tens of ms, 1 s is a hard ceiling.
+TURN_CLOSING_WAIT_S = 1.0
+TURN_CLOSING_POLL_S = 0.005
 """How long a ``client_request_id`` keeps answering with the same message.
 
 24 h is the contract's retry window: a client that lost the response (timeout,
@@ -2868,6 +2876,10 @@ class RuntimeBase:
         # *ahead* of that item, and the kept steer would only reach the model one
         # turn later. §28's FIFO says a waiting item is always first, so the new
         # prompt joins the tail and the drain delivers the steer turn.
+        # T1157: wait out a closing tail before deciding busy/queue. A prompt
+        # that lands right after `turn.finished` must not be told the session is
+        # busy by a task that is only finishing cleanup.
+        await self._wait_out_closing_tail(session_id)
         waiting = self._prompt_queues.get(session_id)
         running = self.agent.is_running(session_id)
         if (queue and (running or waiting)) or (waiting and not running):
@@ -2917,6 +2929,35 @@ class RuntimeBase:
                 await self.store.release_prompt_key(session_id, key, message_id)
             raise
         return message_id
+
+    async def _wait_out_closing_tail(self, session_id: str) -> None:
+        """Wait (bounded) while *session_id* is only closing its finished turn.
+
+        The closing tail is the agent's post-``_turns.pop`` ``finally`` block:
+        the task is alive but has no turn id. That state must be distinguished
+        from the startup window (task alive, turn id *not set yet*), which is a
+        genuinely busy turn — treating it as closing would let a short turn
+        finish and silently turn ``SessionBusy`` into an overlapped prompt
+        (T1292 / ``test_prompt_queue``).
+        """
+        checker = getattr(self.agent, "turn_closing", None)
+
+        def closing() -> bool:
+            if callable(checker):
+                return bool(checker(session_id))
+            info = self.agent.running_info(session_id)
+            return bool(info.get("running") and "turn_id" in info and info.get("turn_id") is None)
+
+        if not closing():
+            return
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + TURN_CLOSING_WAIT_S
+        while loop.time() < deadline:
+            await asyncio.sleep(TURN_CLOSING_POLL_S)
+            if not self.agent.is_running(session_id):
+                return
+            if not closing():
+                return
 
     async def _echo_prompt(
         self,
@@ -4346,15 +4387,22 @@ class RuntimeBase:
         """
         request_id = str(row.get("id"))
         answers = unanswered_answers(row.get("questions") or [])
-        changed = await self.store.resolve_question(
-            request_id,
-            answers=answers,
-            by=by,
-            reason=reason,
-            status="expired",
-            resolved_at=iso_now(),
+        # T930: one conditional-write + announce/wake gate for every closer.
+        settled = await settle_conditionally(
+            lambda: self.store.resolve_question(
+                request_id,
+                answers=answers,
+                by=by,
+                reason=reason,
+                status="expired",
+                resolved_at=iso_now(),
+            ),
+            read_back=self.store.get_question,
+            row_id=request_id,
+            what=f"question {request_id}",
+            logger=log,
         )
-        if changed:
+        if settled.may_announce:
             # Best-effort announce, then wake the waiter (T931): the row is
             # already the winner's, so a publish failure must not keep the tool
             # parked until the 1800 s deadline.
@@ -4372,7 +4420,7 @@ class RuntimeBase:
             # are separate waiters and must keep waiting.
             self.questions.expire(request_id, reason=reason, by=by)
         stored = await self.store.get_question(request_id)
-        return CardClose(request_id, applied=bool(changed), row=stored or row)
+        return CardClose(request_id, applied=settled.may_announce, row=stored or row)
 
     async def _settle_pending_questions(self, session_id: str, *, reason: str) -> None:
         """Close every still-pending card of *session* with a system reason."""
@@ -4433,23 +4481,30 @@ class RuntimeBase:
             if not request_id:
                 continue
             try:
-                # Same conditional write as every other permission closer: if
-                # some other writer already closed the row, `changed` is False
-                # and this sweep stays silent instead of contradicting it.
-                changed = await self.store.resolve_permission(
-                    request_id, "deny", "system", iso_now()
+                # T930: shared conditional-write + announce/wake gate. A row
+                # another writer already closed is LOST and stays silent.
+                settled = await settle_conditionally(
+                    lambda rid=request_id: self.store.resolve_permission(
+                        rid, "deny", "system", iso_now()
+                    ),
+                    read_back=self.store.get_permission,
+                    row_id=request_id,
+                    what=f"permission {request_id}",
+                    logger=log,
                 )
-                if changed:
-                    await self.bus.publish(
-                        "permission.resolved",
-                        row.get("session"),
-                        {
-                            "request_id": request_id,
-                            "decision": "deny",
-                            "by": "system",
-                            "reason": "restart",
-                        },
-                    )
+                if not settled.may_announce:
+                    continue
+                await self.bus.publish(
+                    "permission.resolved",
+                    row.get("session"),
+                    {
+                        "request_id": request_id,
+                        "decision": "deny",
+                        "by": "system",
+                        "reason": "restart",
+                    },
+                )
+                await self.permissions.wake_closed(request_id, decision="deny", by="system")
             except Exception:  # noqa: BLE001 - one row must not stop the boot sweep
                 log.debug("could not expire permission %s", request_id, exc_info=True)
 

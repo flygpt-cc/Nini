@@ -396,9 +396,9 @@ def test_a_request_nobody_can_attribute_is_host_only() -> None:
         by_host = _State(_Ledger({"tool": "write", "author": {"kind": "host"}, "attributed": True}))
         assert await host_only_for_request(by_host, "perm_x") is None
         # A local ledger's "unknown" (a direct `start()`) stays settleable **when
-        # it is positively attributed** — the row core's `permission_row` must
-        # mark explicitly (T1121; a service-side normalisation covers a core
-        # runtime that owns a store, see `approvals.permission_row`).
+        # it is positively attributed** — core's `SqliteRuntime.permission_row`
+        # marks its own rows explicitly (T1121; the service normalisation branch
+        # is gone, the marker is the only fact).
         local = _State(
             _Ledger({"tool": "write", "author": {"kind": "unknown"}, "attributed": True})
         )

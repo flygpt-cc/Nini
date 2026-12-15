@@ -14,6 +14,8 @@ use serde_json::Value;
 use tauri::{AppHandle, Manager};
 use tauri_plugin_notification::NotificationExt;
 use tokio_tungstenite::connect_async;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::http::HeaderValue;
 
 use crate::copy;
 use crate::state::AppState;
@@ -33,12 +35,18 @@ pub async fn run(app: AppHandle) {
             tokio::time::sleep(Duration::from_secs(2)).await;
             continue;
         };
-        let url = format!(
-            "ws://127.0.0.1:{}/ws?since={}&token={}",
-            service.port, since, token
-        );
+        let url = format!("ws://127.0.0.1:{}/ws?since={}", service.port, since);
+        // T1244: bearer in the Authorization header, never in the URL query.
+        let request = match notification_request(&url, &token) {
+            Ok(request) => request,
+            Err(error) => {
+                eprintln!("[nini-desktop] notification stream bad token header: {error}");
+                tokio::time::sleep(RECONNECT).await;
+                continue;
+            }
+        };
 
-        match connect_async(&url).await {
+        match connect_async(request).await {
             Ok((mut socket, _response)) => {
                 eprintln!("[nini-desktop] notification stream connected");
                 last_error = None;
@@ -73,6 +81,19 @@ pub async fn run(app: AppHandle) {
 
         tokio::time::sleep(RECONNECT).await;
     }
+}
+
+/// Build the `/ws` upgrade request with the bearer in the Authorization header
+/// (T1244) — a URL query token leaks into logs/proxies and is no longer used.
+fn notification_request(
+    url: &str,
+    token: &str,
+) -> Result<tokio_tungstenite::tungstenite::http::Request<()>, String> {
+    let mut request = url.into_client_request().map_err(|e| e.to_string())?;
+    let value = HeaderValue::from_str(&format!("Bearer {token}"))
+        .map_err(|e| format!("invalid bearer token: {e}"))?;
+    request.headers_mut().insert("authorization", value);
+    Ok(request)
 }
 
 fn handle_event(app: &AppHandle, event: &Value, recent: &mut VecDeque<String>) {
@@ -134,5 +155,27 @@ fn notify(app: &AppHandle, title: &str, body: &str, tag: &str) {
         .show()
     {
         eprintln!("[nini-desktop] notification ({tag}) failed: {error}");
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn notification_request_carries_bearer_in_header_not_query() {
+        let request = notification_request("ws://127.0.0.1:4096/ws?since=7", "secret-token")
+            .expect("request builds");
+        let uri = request.uri().to_string();
+        assert_eq!(uri, "ws://127.0.0.1:4096/ws?since=7");
+        assert!(!uri.contains("token="));
+        assert_eq!(
+            request
+                .headers()
+                .get("authorization")
+                .and_then(|value| value.to_str().ok()),
+            Some("Bearer secret-token")
+        );
     }
 }

@@ -4,7 +4,16 @@ from __future__ import annotations
 
 from typing import Any
 
-from .base import Tool, ToolContext, ToolError, ToolResult, relative, require_str, resolve_path
+from .base import (
+    Tool,
+    ToolContext,
+    ToolError,
+    ToolResult,
+    atomic_write_bytes,
+    relative,
+    require_str,
+    resolve_path,
+)
 
 
 class EditTool(Tool):
@@ -43,7 +52,8 @@ class EditTool(Tool):
                 code="ambiguous_match",
             )
         updated = text.replace(old, new) if replace_all else text.replace(old, new, 1)
-        path.write_text(updated, encoding="utf-8")
+        # T1275/T1292: atomic whole-file replace, preserving the file's mode.
+        atomic_write_bytes(path, updated.encode("utf-8"))
         rel = relative(ctx.workspace, path)
         replaced = occurrences if replace_all else 1
         return ToolResult(

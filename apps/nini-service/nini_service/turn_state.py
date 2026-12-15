@@ -62,9 +62,14 @@ def turn_state(runtime: Any, session_id: str) -> dict[str, Any]:
         return {"running": False, "closing": False, "since_ms": 0}
     if not isinstance(payload, dict):
         payload = {}
-    # Only an engine that reports `turn_id` can distinguish "closing". A stub's
-    # running_info has no turn id concept and its turn is never in that window.
-    closing = bool(running and "turn_id" in payload and payload.get("turn_id") is None)
+    # Prefer the agent's explicit flag (T1292: a starting turn also has
+    # `turn_id=None`, so the old `turn_id is None` heuristic could mistake a
+    # genuine busy session for the closing tail). Doubles that only expose
+    # `turn_id` keep the documented heuristic.
+    if "closing" in payload:
+        closing = bool(running and payload.get("closing"))
+    else:
+        closing = bool(running and "turn_id" in payload and payload.get("turn_id") is None)
     since_ms = int(payload.get("running_ms") or 0) if running else 0
     return {"running": running, "closing": closing, "since_ms": since_ms}
 

@@ -48,7 +48,12 @@ import {
   type CheckpointExhausted,
   type CheckpointRecord,
 } from './checkpoints';
-import { policyPermissionText, retryPermissionText, systemPermissionText } from './permission';
+import {
+  externalPermissionText,
+  policyPermissionText,
+  retryPermissionText,
+  systemPermissionText,
+} from './permission';
 import {
   insertQuestion,
   mergePendingQuestions,
@@ -756,6 +761,19 @@ export function applyEvent(state: ChatState, event: EventEnvelope): ChatState {
           lastNotice: {
             text: retryPermissionText(),
             reason: 'retry',
+            ts: event.ts,
+          },
+        };
+      }
+      // T1242: a reply made in an external TUI is a person's decision, not the
+      // system's — say so instead of dropping the bar silently.
+      if (payload.by === 'external') {
+        return {
+          ...base,
+          permissions,
+          lastNotice: {
+            text: externalPermissionText(payload.decision),
+            reason: 'external',
             ts: event.ts,
           },
         };

@@ -221,11 +221,13 @@ ALL_TOOLS_SCOPE = "*"
 """``tool="*"`` in a resolution: the scope covers *every* tool (§23)."""
 ClientKind = Literal["cli", "web", "mobile"]
 """Who is *connected* (client hello / attribution of a user action)."""
-DecidedBy = Literal["cli", "web", "mobile", "system", "policy"]
-"""``permission.resolved.by`` (contract §21 + §23): the connected clients plus two
-server-side deciders.
+DecidedBy = Literal["cli", "web", "mobile", "external", "system", "policy"]
+"""``permission.resolved.by`` (contract §21 + §23): the connected clients plus
+the external TUI and server-side deciders.
 
-* ``system`` — timeouts / lost clients (§21);
+* ``external`` — a reply made outside Nini (an opencode TUI/desktop window, T1242);
+  a real person's decision that is neither one of our clients nor the system;
+* ``system`` — timeouts / lost clients / daemon sweep (§21);
 * ``policy`` — an approval served from the scope table (§23), i.e. a decision the
   user already made once in this turn/session; never attributed to a client.
 """
@@ -1094,7 +1096,8 @@ class PermissionResolvedData(NiniModel):
 
     A timeout is ``{"decision": "deny", "by": "system", "reason": "timeout"}``.
     A policy approval is ``{"decision": "allow", "by": "policy", "scope": "turn"}``
-    (no ``reason``, no client attribution).
+    (no ``reason``, no client attribution). A reply made in an external TUI is
+    ``by:"external"`` (T1242), distinct from both.
     """
 
     request_id: str

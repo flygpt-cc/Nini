@@ -1,12 +1,13 @@
 {
   "additionalProperties": true,
-  "description": "``permission.resolved`` — contract §21 + §23.\n\nA timeout is ``{\"decision\": \"deny\", \"by\": \"system\", \"reason\": \"timeout\"}``.\nA policy approval is ``{\"decision\": \"allow\", \"by\": \"policy\", \"scope\": \"turn\"}``\n(no ``reason``, no client attribution).",
+  "description": "``permission.resolved`` — contract §21 + §23.\n\nA timeout is ``{\"decision\": \"deny\", \"by\": \"system\", \"reason\": \"timeout\"}``.\nA policy approval is ``{\"decision\": \"allow\", \"by\": \"policy\", \"scope\": \"turn\"}``\n(no ``reason``, no client attribution). A reply made in an external TUI is\n``by:\"external\"`` (T1242), distinct from both.",
   "properties": {
     "by": {
       "enum": [
         "cli",
         "web",
         "mobile",
+        "external",
         "system",
         "policy"
       ],

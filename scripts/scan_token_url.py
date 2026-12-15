@@ -102,25 +102,12 @@ KNOWN_PRODUCTION_HITS: tuple[dict[str, str], ...] = (
         ),
     },
     {
-        "path": "apps/desktop/src-tauri/src/notify.rs",
-        "shape": "template",
-        "snippet": "/ws?since={}&token={}",
-        "reason": (
-            "desktop notification socket still carries the bearer in the /ws query (open debt)"
-        ),
-    },
-    {
-        "path": "packages/nini-client/nini_client/client.py",
-        "shape": "urlencode",
-        "snippet": 'urlencode({"token": self.token})',
-        "reason": "python client /ws query carries the bearer (open debt; the shape grep missed)",
-    },
-    {
         "path": "packages/nini-sdk-ts/src/http-transport.ts",
         "shape": "searchparams-set",
         "snippet": "query.set('token', this.token)",
         "reason": (
-            "ts sdk wsUrl puts the bearer in the /ws query (open debt; the shape grep missed)"
+            "browser WebSocket cannot set request headers (T1244): the browser TS SDK "
+            "keeps ?token= as contract §4/§5 permits; non-browser clients use Authorization"
         ),
     },
 )

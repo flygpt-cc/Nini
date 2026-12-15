@@ -76,8 +76,8 @@ export type PermissionDecision = 'allow' | 'deny';
 /** Contract §23: how long an approval lasts. */
 export type PermissionScope = 'once' | 'turn' | 'session';
 export type ClientKind = 'cli' | 'web' | 'mobile';
-/** `permission.resolved.by` (contract §21 + §23): clients plus server-side deciders. */
-export type DecidedBy = ClientKind | 'system' | 'policy';
+/** `permission.resolved.by` (contract §21 + §23): clients, external TUI, server-side deciders. */
+export type DecidedBy = ClientKind | 'external' | 'system' | 'policy';
 /**
  * Optional `permission.resolved.reason` (contract §21).
  *

@@ -854,7 +854,9 @@ class OpenCodeHttpAdapter(AdapterServer):
         scope = "session" if raw_reply == "always" else "once"
         self._permission_sessions.pop(request_id, None)
         tool = self._permission_tools.pop(request_id, None)
-        stored: dict[str, Any] = {"decision": decision, "by": "system", "scope": scope}
+        # T1242: this reply came from a person in opencode's own TUI/desktop,
+        # not from Nini's clients and not from the system/policy.
+        stored: dict[str, Any] = {"decision": decision, "by": "external", "scope": scope}
         if tool:
             stored["tool"] = tool
         self._remember_external_resolution(request_id, stored)
@@ -870,7 +872,7 @@ class OpenCodeHttpAdapter(AdapterServer):
         resolved: dict[str, Any] = {
             "request_id": request_id,
             "decision": decision,
-            "by": "system",
+            "by": "external",
             "scope": scope,
         }
         if tool:

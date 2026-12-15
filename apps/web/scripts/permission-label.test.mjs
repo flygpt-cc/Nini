@@ -79,6 +79,17 @@ test('other system reasons stay distinguishable', () => {
   assert.ok(!permissionVerdict('system', 'deny').includes('cli'));
 });
 
+test('T1242: an external TUI reply reads as 外部 TUI, never as the system', () => {
+  assert.equal(decidedByLabel('external'), '外部 TUI');
+  assert.equal(permissionVerdict('external', 'allow'), '外部 TUI 允许');
+  assert.equal(permissionVerdict('external', 'deny'), '外部 TUI 拒绝');
+  assert.ok(!permissionVerdict('external', 'allow').includes('系统'));
+  setLang('en');
+  assert.equal(decidedByLabel('external'), 'External TUI');
+  assert.equal(permissionVerdict('external', 'deny'), 'External TUI denied');
+  setLang('zh');
+});
+
 test('missing by falls back to 未知审批方 instead of inventing cli', () => {
   assert.equal(decidedByLabel(undefined), '未知审批方');
   assert.equal(permissionVerdict(undefined, 'deny'), '未知审批方 拒绝');

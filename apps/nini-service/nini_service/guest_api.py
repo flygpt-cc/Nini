@@ -35,6 +35,7 @@ daemon: the stored column, `digests()`, and the policy key.
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from fastapi import APIRouter, Request
@@ -148,14 +149,14 @@ class RoleIn(BaseModel):
 
 # ---------------------------------------------------------------------- users
 @router.get("/users")
-async def list_users(request: Request) -> dict[str, Any]:
+def list_users(request: Request) -> dict[str, Any]:
     _require_host(request)
     users = _store(request).users()
     return {"items": [user.as_json() for user in users], "total": len(users)}
 
 
 @router.post("/users")
-async def create_user(request: Request, body: GuestUserIn | None = None) -> dict[str, Any]:
+def create_user(request: Request, body: GuestUserIn | None = None) -> dict[str, Any]:
     _require_host(request)
     payload = body.model_dump(exclude_unset=True) if body is not None else {}
     if payload.get("enabled") is None:
@@ -170,7 +171,10 @@ async def create_user(request: Request, body: GuestUserIn | None = None) -> dict
 @router.get("/users/{user_id}")
 async def get_user(request: Request, user_id: str) -> dict[str, Any]:
     _require_host(request)
-    user = _store(request).user(user_id)
+    # T1128: the store is blocking sqlite; keep the event loop free while it
+    # reads (the other guest_api handlers are plain `def` and run in the
+    # threadpool for the same reason).
+    user = await asyncio.to_thread(_store(request).user, user_id)
     if user is None:
         raise not_found(f"unknown guest {user_id}")
     # T825: quota visibility for the host UI — used/limit per direction from the
@@ -186,9 +190,7 @@ async def get_user(request: Request, user_id: str) -> dict[str, Any]:
 
 
 @router.patch("/users/{user_id}")
-async def patch_user(
-    request: Request, user_id: str, body: GuestUserIn | None = None
-) -> dict[str, Any]:
+def patch_user(request: Request, user_id: str, body: GuestUserIn | None = None) -> dict[str, Any]:
     """Patch what was **sent**: an explicit `null` clears a field (a quota = ∞)."""
     _require_host(request)
     fields = body.model_dump(exclude_unset=True) if body is not None else {}
@@ -200,7 +202,7 @@ async def patch_user(
 
 
 @router.delete("/users/{user_id}")
-async def delete_user(request: Request, user_id: str) -> dict[str, Any]:
+def delete_user(request: Request, user_id: str) -> dict[str, Any]:
     _require_host(request)
     try:
         user = _store(request).delete_user(user_id)
@@ -217,7 +219,7 @@ async def delete_user(request: Request, user_id: str) -> dict[str, Any]:
 
 
 @router.patch("/users/{user_id}/role")
-async def set_role(request: Request, user_id: str, body: RoleIn) -> dict[str, Any]:
+def set_role(request: Request, user_id: str, body: RoleIn) -> dict[str, Any]:
     _require_host(request)
     try:
         user = _store(request).set_role(user_id, body.role)
@@ -228,7 +230,7 @@ async def set_role(request: Request, user_id: str, body: RoleIn) -> dict[str, An
 
 # ------------------------------------------------------------------- template
 @router.get("/users/{user_id}/template")
-async def get_template(request: Request, user_id: str) -> dict[str, Any]:
+def get_template(request: Request, user_id: str) -> dict[str, Any]:
     _require_host(request)
     if _store(request).user(user_id) is None:
         raise not_found(f"unknown guest {user_id}")
@@ -242,7 +244,7 @@ async def get_template(request: Request, user_id: str) -> dict[str, Any]:
 
 
 @router.put("/users/{user_id}/template")
-async def put_template(request: Request, user_id: str, body: dict[str, Any]) -> dict[str, Any]:
+def put_template(request: Request, user_id: str, body: dict[str, Any]) -> dict[str, Any]:
     """Replace one user's template.
 
     No reconnect is needed for the change to apply: the guest gate asks the
@@ -267,7 +269,7 @@ async def put_template(request: Request, user_id: str, body: dict[str, Any]) -> 
 
 # ---------------------------------------------------------------------- codes
 @router.get("/codes")
-async def list_codes(request: Request) -> dict[str, Any]:
+def list_codes(request: Request) -> dict[str, Any]:
     """Every code of every user, flattened. Each row is named by its stable `id`."""
     _require_host(request)
     store = _store(request)
@@ -283,7 +285,7 @@ async def list_codes(request: Request) -> dict[str, Any]:
 
 
 @router.post("/users/{user_id}/codes")
-async def add_code(request: Request, user_id: str, body: CodeIn) -> dict[str, Any]:
+def add_code(request: Request, user_id: str, body: CodeIn) -> dict[str, Any]:
     """Attach a pairing code to this person (two devices, one human)."""
     _require_host(request)
     try:
@@ -294,7 +296,7 @@ async def add_code(request: Request, user_id: str, body: CodeIn) -> dict[str, An
 
 
 @router.delete("/users/{user_id}/codes/{entry_id}")
-async def revoke_code(request: Request, user_id: str, entry_id: str) -> dict[str, Any]:
+def revoke_code(request: Request, user_id: str, entry_id: str) -> dict[str, Any]:
     """Revoke a code: `revoked_at` is stamped and **the row stays**.
 
     `entry_id` is the code's stable id (§44.2), the one the roster row already

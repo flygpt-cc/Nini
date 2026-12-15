@@ -138,6 +138,25 @@ def test_permission_row_without_attributed_is_fail_closed() -> None:
     asyncio.run(scenario())
 
 
+def test_permission_row_does_not_normalise_missing_attributed_from_a_store_runtime() -> None:
+    """T1121 core now marks its own rows; the service must not guess by `.store`."""
+
+    async def scenario() -> None:
+        class Runtime:
+            store = object()
+
+            async def permission_row(self, request_id: str) -> dict[str, Any]:
+                return {"id": request_id, "tool": "bash", "author": {"kind": "unknown"}}
+
+        class State:
+            runtime = Runtime()
+
+        initiated = await approvals_mod.host_only_for_request(State(), "perm_x")
+        assert initiated == ("bash", {})
+
+    asyncio.run(scenario())
+
+
 # ------------------------------------------------------------------- T1137
 def test_may_answer_question_accepts_every_steering_visitor() -> None:
     actor = {"kind": "guest", "code_id": "code-a"}

@@ -42,6 +42,7 @@ from ._compat import (
     iso_now,
     new_id,
 )
+from ._settle import settle_conditionally
 from ._version import __version__
 from .authors import GUEST, author_fields, author_view
 from .autocompact import (
@@ -913,6 +914,10 @@ class Agent:
         self._pending_enqueued_at: dict[str, str] = {}
         # Live turn bookkeeping (steps/duration/reason), one dict per running turn.
         self._turn_ctx: dict[str, dict[str, Any]] = {}
+        # T1157: sessions whose turn id is already popped while the task is
+        # still in its `finally` tail. Distinct from the startup window, where
+        # the task is live and `_turns` is not set yet (a genuine busy turn).
+        self._closing_turns: set[str] = set()
         # Last finished turn per session, for `GET /api/sessions/{id}.last_turn`
         # (cold start shows "完成 · N 步" without replaying the whole event log).
         self._last_turns: dict[str, dict[str, Any]] = {}
@@ -1156,11 +1161,18 @@ class Agent:
             "running": running,
             "turn_id": self._turns.get(session_id),
             "running_ms": running_ms,
+            # T1157: true only in the post-`_turns.pop` tail, never before the
+            # turn id is set (a starting turn is a genuinely busy session).
+            "closing": self.turn_closing(session_id),
             # Design §4.2: clients decide button availability from this field
             # (`awaiting-subagent` → only break is actionable); the *copy* still
             # comes from `steer_state`, never from here.
             "phase": self.turn_phase(session_id),
         }
+
+    def turn_closing(self, session_id: str) -> bool:
+        """T1157: the turn task is alive but its turn id has already been popped."""
+        return self.is_running(session_id) and session_id in self._closing_turns
 
     def last_turn(self, session_id: str) -> dict[str, Any] | None:
         """Summary of the most recent finished turn, or ``None``.
@@ -1477,6 +1489,7 @@ class Agent:
         self._turn_readable.pop(session_id, None)
         self._turn_directive.pop(session_id, None)
         self._turn_ctx.pop(session_id, None)
+        self._closing_turns.discard(session_id)
         self._pending_user_message.pop(session_id, None)
         self._pending_enqueued_at.pop(session_id, None)
         self._turn_started.pop(session_id, None)
@@ -1502,6 +1515,7 @@ class Agent:
         if self.is_running(session_id):
             info = self.running_info(session_id)
             raise SessionBusy(session_id, running_ms=int(info.get("running_ms") or 0))
+        self._closing_turns.discard(session_id)
         if message_id:
             # Contract §29: `turn.started.message_id` is the user message that
             # opened the turn. The runtime knows it; a direct `start()` without
@@ -1569,6 +1583,7 @@ class Agent:
         if self._tasks.get(session_id) is None:
             self._turn_started.pop(session_id, None)
             self._phase.pop(session_id, None)
+            self._closing_turns.discard(session_id)
         # `is_running` is now False, so the queue drain may start the next turn.
         if self.on_turn_end is not None:
             try:
@@ -2244,6 +2259,9 @@ class Agent:
             # Contract §23: `turn` grants die with the turn, whether it finished
             # normally, was aborted, or failed.
             self.permissions.end_turn(session_id, turn_id)
+            # T1157: from here on the task is only cleaning up; a prompt landing
+            # now waits this bounded tail out instead of being refused busy.
+            self._closing_turns.add(session_id)
             self._turns.pop(session_id, None)
             self._turn_system.pop(session_id, None)
             self._turn_readable.pop(session_id, None)
@@ -5416,10 +5434,20 @@ class Agent:
             if not request_id:
                 continue
             try:
-                changed = await self.store.resolve_permission(
-                    request_id, "deny", "system", iso_now()
+                # T930: same shared gate as runtime._close_card / the restart
+                # sweep — write, and only a WRITTEN verdict may announce + wake.
+                settled = await settle_conditionally(
+                    lambda rid=request_id: self.store.resolve_permission(
+                        rid, "deny", "system", iso_now()
+                    ),
+                    read_back=self.store.get_permission,
+                    row_id=request_id,
+                    what=f"permission {request_id}",
+                    logger=log,
                 )
-                if changed:
+                if not settled.may_announce:
+                    continue
+                try:
                     await self.bus.publish(
                         "permission.resolved",
                         session_id,
@@ -5430,6 +5458,14 @@ class Agent:
                             "reason": reason,
                         },
                     )
+                except Exception:  # T931: a failed announce must not skip the wake
+                    log.warning(
+                        "could not publish permission.resolved for %s",
+                        request_id,
+                        exc_info=True,
+                    )
+                # T930: the runtime sweep woke its waiter; this one now agrees.
+                await self.permissions.wake_closed(request_id, decision="deny", by="system")
             except Exception:  # noqa: BLE001 - one row must not stop the cleanup
                 log.debug("could not settle permission %s", request_id, exc_info=True)
 
@@ -5451,15 +5487,23 @@ class Agent:
                 continue
             answers = [[] for _ in (row.get("questions") or [])]
             try:
-                changed = await self.store.resolve_question(
-                    request_id,
-                    answers=answers,
-                    by="system",
-                    reason=reason,
-                    status="expired",
-                    resolved_at=iso_now(),
+                settled = await settle_conditionally(
+                    lambda rid=request_id, a=answers: self.store.resolve_question(
+                        rid,
+                        answers=a,
+                        by="system",
+                        reason=reason,
+                        status="expired",
+                        resolved_at=iso_now(),
+                    ),
+                    read_back=self.store.get_question,
+                    row_id=request_id,
+                    what=f"question {request_id}",
+                    logger=log,
                 )
-                if changed:
+                if not settled.may_announce:
+                    continue
+                try:
                     await self.bus.publish(
                         "question.resolved",
                         session_id,
@@ -5471,6 +5515,14 @@ class Agent:
                             "reason": reason,
                         },
                     )
+                except Exception:  # T931: a failed announce must not skip the wake
+                    log.warning(
+                        "could not publish question.resolved for %s",
+                        request_id,
+                        exc_info=True,
+                    )
+                # T930: wake the parked tool call, same as runtime._close_card.
+                self.questions.expire(request_id, reason=reason, by="system")
             except Exception:  # noqa: BLE001 - one row must not stop the cleanup
                 log.debug("could not settle question %s", request_id, exc_info=True)
 
@@ -5543,6 +5595,7 @@ class Agent:
         self._tasks.pop(session_id, None)
         self._turn_started.pop(session_id, None)
         self._phase.pop(session_id, None)
+        self._closing_turns.discard(session_id)
         self._scopes.pop(session_id, None)
         self._state.pop(session_id, None)
         self._turn_system.pop(session_id, None)

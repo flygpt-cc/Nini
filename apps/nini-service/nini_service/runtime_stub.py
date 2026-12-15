@@ -1241,23 +1241,52 @@ class MemoryRuntime:
         request = self._permissions.get(request_id)
         if request is None:
             raise LookupError(f"unknown permission request {request_id}")
-        already = self._decisions.get(request_id)
-        if already is not None:
+        # T930: the in-memory twin sits behind the same conditional-write seam
+        # as the real store — duplicate resolutions are LOST and stay silent.
+        from nini_core import settle_conditionally
+
+        # Contract §2: `by` records which client approved (cli | web | mobile).
+        if by not in {"cli", "web", "mobile"}:
+            by = "cli"
+
+        async def read_row(rid: str) -> dict[str, Any] | None:
+            already = self._decisions.get(rid)
+            if already is None:
+                return {"id": rid, "session": request.session, "status": "pending"}
             return {
-                "id": request_id,
+                "id": rid,
                 "session": request.session,
                 "tool": request.tool,
                 "status": "resolved",
                 "decision": already,
+                "by": self._deciders.get(rid, by),
+                "resolved_by_source": self._sources.get(rid),
+            }
+
+        async def write() -> bool:
+            if request_id in self._decisions:
+                return False  # conditional write lost: first decision wins
+            self._decisions[request_id] = decision
+            self._deciders[request_id] = by
+            self._sources[request_id] = source
+            return True
+
+        settled = await settle_conditionally(
+            write,
+            read_back=read_row,
+            row_id=request_id,
+            what=f"permission {request_id}",
+        )
+        if not settled.may_announce:
+            return await read_row(request_id) or {
+                "id": request_id,
+                "session": request.session,
+                "tool": request.tool,
+                "status": "resolved",
+                "decision": self._decisions.get(request_id, decision),
                 "by": self._deciders.get(request_id, by),
                 "resolved_by_source": self._sources.get(request_id),
-            }  # idempotent
-        # Contract §2: `by` records which client approved (cli | web | mobile).
-        if by not in {"cli", "web", "mobile"}:
-            by = "cli"
-        self._decisions[request_id] = decision
-        self._deciders[request_id] = by
-        self._sources[request_id] = source
+            }
         payload: dict[str, Any] = {
             "request_id": request_id,
             "decision": decision,
@@ -1427,10 +1456,31 @@ class MemoryRuntime:
             # "Nobody was asked" is the whole statement: an answer cannot ride
             # along with it, so the stored answers are the empty ones (§40.4).
             normalized = [[] for _ in request.questions]
-        request.status = "expired" if reason else "resolved"
-        request.answers = normalized[: len(request.questions)]
-        request.by = by
-        request.reason = reason
+        # T930: same conditional-write seam as the real store (status='pending'
+        # is the guard; a closed card is LOST and cannot be rewritten).
+        from nini_core import settle_conditionally
+
+        async def read_row(rid: str) -> dict[str, Any] | None:
+            card = self._questions.get(rid)
+            return None if card is None else self._question_state(card)
+
+        async def write() -> bool:
+            if request.status != "pending":
+                return False
+            request.status = "expired" if reason else "resolved"
+            request.answers = normalized[: len(request.questions)]
+            request.by = by
+            request.reason = reason
+            return True
+
+        settled = await settle_conditionally(
+            write,
+            read_back=read_row,
+            row_id=request_id,
+            what=f"question {request_id}",
+        )
+        if not settled.may_announce:
+            return self._question_state(request)
         payload = {
             "request_id": request.id,
             "answers": request.answers,

@@ -772,6 +772,38 @@ class PermissionManager:
             tool=pending.tool,
         )
 
+    async def wake_closed(
+        self,
+        request_id: str,
+        *,
+        decision: str = "deny",
+        by: str = "system",
+    ) -> bool:
+        """Wake a waiter whose row a system sweep just closed (T930).
+
+        Unlike :meth:`resolve`, this stores no grant and produces no event: the
+        sweep already performed the conditional write and published on it
+        (T927). This only delivers the stored outcome to a parked ``request()``
+        so the tool call ends with the ledger's answer instead of waiting for
+        its own timer or a bare cancellation. The read-back guard is the same as
+        :meth:`resolve`: only a row that is really closed may wake a tool.
+        """
+        try:
+            normalized = normalize_decision(decision)
+        except ValueError:
+            return False
+        pending = self._pending.get(request_id)
+        if pending is None or pending.future.done():
+            return False
+        if self.get_permission is not None:
+            row = await self.get_permission(request_id)
+            if row is None or row.get("status") == "pending":
+                raise ResolveWithoutWrite(
+                    f"permission {request_id} must be closed in the ledger before wake_closed()"
+                )
+        pending.future.set_result((normalized, by, DEFAULT_SCOPE))
+        return True
+
     def cancel(self, request_id: str) -> bool:
         pending = self._pending.get(request_id)
         if pending is None or pending.future.done():
