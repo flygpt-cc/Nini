@@ -38,6 +38,29 @@ The counter-test this file was written for: delete ``AND status='pending'`` from
 (they observe 3 events and the *last* writer's row). A test that stays green
 under that edit would pin nothing.
 
+**Why the deterministic seams are load-bearing (T916).** The T889 mutation run
+measured this, not guessed it (``20261213-t889-question-race.md`` §4): deleting
+``AND status='pending'`` made the three parameterised cases observe **3 / 3 / 3**
+``question.resolved`` events and the mirror case **2** (the assertions see
+``3 == 1`` / ``2 == 1``); making ``rowcount > 0`` return ``True`` — keeping the
+SQL intact — produced the same red **3 / 3 / 3 / 2**. In other words the bug is
+only observable when two actors both hold a stale ``pending`` snapshot and both
+reach the conditional ``UPDATE``. Without :class:`_Seams` parking the
+``SELECT`` and the ``UPDATE`` in a chosen order, an ``UPDATE`` whose condition
+was deleted still passes almost every ordinary case (the late actor hits the
+``if row["status"] != "pending": return`` early return), so the suite would
+silently degrade into an idempotency test. That is also why "ran it 100 times
+and it was green" is *not* evidence for a race: without the forced interleaving
+the dangerous window is rarely entered at all. ``test_the_seams_are_armed``
+below is the tripwire: if the seam wiring is ever removed or simplified away it
+fails immediately instead of letting the race tests pass vacuously.
+
+The early return in ``RuntimeBase.resolve_question`` / ``expire_question`` is
+kept on purpose: it is the contract §40.4 idempotent fast path (a duplicate
+submission answers with the stored row), not the correctness boundary. The
+boundary is the conditional ``UPDATE``, which the seams deliberately drive both
+actors past when the snapshot is stale.
+
 Boundary note (deliberately asserted, not hidden): once the 1800 s timer has
 fired it owns the *wait* — ``wait_for`` cancels the future, so the waiter returns
 ``timeout`` / ``Unanswered`` even when a submission wins the *row* microseconds
@@ -194,6 +217,7 @@ class _Seams:
         self._writers = writers
         self._fail_on = fail_on or set()
         self.read_count = 0
+        self.read_rows: list[dict[str, Any] | None] = []
         self.write_count = 0
         self.reads_done = asyncio.Event()
         self.all_writes = asyncio.Event()
@@ -206,6 +230,7 @@ class _Seams:
         row = await self._real_read(question_id)
         if self.read_count < self._readers:
             self.read_count += 1
+            self.read_rows.append(dict(row) if row is not None else None)
             if self.read_count == self._readers:
                 self.reads_done.set()
             await self.reads_done.wait()
@@ -429,6 +454,40 @@ async def test_answer_landing_before_the_timer_wakes_the_waiter_with_the_answer(
         assert (outcome.reason, outcome.by, outcome.answers) == (None, "web", ANSWER)
         assert race.future.wakes == 1
         assert race.runtime.questions.pending_count == 0
+    finally:
+        race.clock.restore()
+        await race.runtime.stop()
+
+
+async def test_the_seams_are_armed_and_two_stale_readers_saw_pending(tmp_path, monkeypatch):
+    """T916 tripwire: the race tests must really park two stale ``pending`` readers.
+
+    If ``_Seams`` is removed, bypassed or its read seam simplified away, this
+    fails before the race cases can pass vacuously: both actors must have been
+    stopped on the ``SELECT`` holding a ``pending`` row, the store methods must
+    still be the seams' own wrappers, and no write may have landed yet.
+    """
+    assert _Seams is not None
+    race, actors = await _start_both(tmp_path, monkeypatch, writers=2)
+    try:
+        await wait_until(lambda: race.seams.reads_done.is_set())
+        assert isinstance(race.seams, _Seams)
+        assert race.seams.read_count == 2
+        assert [row and row.get("status") for row in race.seams.read_rows] == [
+            "pending",
+            "pending",
+        ], "the seams did not park two stale pending readers"
+        assert getattr(race.runtime.store.get_question, "__self__", None) is race.seams
+        assert getattr(race.runtime.store.resolve_question, "__self__", None) is race.seams
+        # Both actors have reached the conditional UPDATE seam and are parked
+        # there: still no event and the row is still pending until one is let go.
+        await wait_until(lambda: race.seams.write_count == 2)
+        assert await _resolved(race.runtime) == []
+        assert (await race.runtime.store.get_question(race.card))["status"] == "pending"
+
+        for key in (SUBMIT, SWEEP):
+            await race.seams.release(key)
+        await asyncio.gather(race.waiter, *actors, return_exceptions=True)
     finally:
         race.clock.restore()
         await race.runtime.stop()
