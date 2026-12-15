@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import contextlib
 import hashlib
 import inspect
 import json
@@ -5548,11 +5549,9 @@ class Agent:
         """
         if not message_id:
             return
-        try:
+        parts: list[dict[str, Any]] = []
+        with contextlib.suppress(Exception):
             parts = await self.store.list_parts(message_id)
-        except Exception:  # noqa: BLE001 - cleanup must never fail an abort
-            log.debug("could not list tool parts for %s", message_id, exc_info=True)
-            return
         for part in parts:
             if part.get("type") != "tool":
                 continue
@@ -5562,7 +5561,7 @@ class Agent:
             state["status"] = "error"
             state["error"] = "interrupted"
             state["reason"] = reason
-            try:
+            with contextlib.suppress(Exception):
                 await self._finish_tool_part(
                     part,
                     state,
@@ -5571,8 +5570,6 @@ class Agent:
                     duration_ms=0,
                     error="interrupted",
                 )
-            except Exception:  # noqa: BLE001 - one bad part must not block the abort
-                log.debug("could not settle tool part %s", part.get("id"), exc_info=True)
 
     async def force_cancel(self, session_id: str) -> bool:
         """Cancel a live turn and force the row idle, whatever the turn says.
