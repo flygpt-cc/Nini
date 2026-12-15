@@ -239,6 +239,7 @@ class TranscriptCache:
             role=message.role,
             created_at=message.created_at,
             parts=self.message_parts(message.id),
+            author=message.author,
         )
 
     def session_id_of(self, message_id: str) -> str | None:

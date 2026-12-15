@@ -33,6 +33,7 @@ import httpx
 from nini_adapter.server import AdapterServer
 from nini_protocol import Message, Part, Session, SessionStatus, utcnow
 
+from . import mapping
 from .live import (
     EventStream,
     Service,
@@ -416,11 +417,20 @@ class OpenCodeHttpAdapter(AdapterServer):
         # assistant's reasoning can arrive before any history refresh. Emit the
         # user message from the prompt result so it is on screen *before* the
         # stream starts (no "reasoning first, sent message later" gap).
+        # T1154: carry the same author the turn's ask echoes, from the same
+        # `mapping.message_author` conversion (unknown when the daemon named none).
         user_part = Part(id=f"{message_id}:text:0", message_id=message_id, type="text", text=text)
         await self.emit(
             "message.created",
             session_id,
-            {"message": {"id": message_id, "session": session_id, "role": "user"}},
+            {
+                "message": {
+                    "id": message_id,
+                    "session": session_id,
+                    "role": "user",
+                    "author": mapping.message_author(author).model_dump(mode="json"),
+                }
+            },
         )
         await self.emit(
             "part.updated",

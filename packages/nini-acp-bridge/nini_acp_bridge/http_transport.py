@@ -41,7 +41,7 @@ import contextlib
 import json
 import logging
 from collections import deque
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Iterator, Mapping
 from typing import Any
 
 import httpx
@@ -251,6 +251,18 @@ class AcpHttpTransport:
         budget = self.request_timeout if timeout is None else float(timeout)
         idle = None if idle_timeout is None else float(idle_timeout)
         return await self._post(frame, budget=budget, want_id=request_id, method=method, idle=idle)
+
+    @contextlib.contextmanager
+    def hold_idle(self, session_id: str) -> Iterator[None]:
+        """Interface parity with the stdio transport's ``hold_idle``.
+
+        This transport enforces the turn's idle budget as httpx's *read* timeout
+        on the SSE stream. While `session/request_permission` is handled the
+        stream consumer is awaiting that handler, so no read is pending and the
+        read clock does not tick: an approval already is not silence here. The
+        hook stays so the bridge can hold both transports symmetrically.
+        """
+        yield
 
     async def notify(self, method: str, params: Mapping[str, Any] | None = None) -> None:
         """Post one notification (no id, no result awaited)."""
