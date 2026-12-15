@@ -891,6 +891,21 @@ export function StoreProvider({ children }: PropsWithChildren) {
   const agentsRef = useRef<AgentCatalogue | null>(null);
   agentsRef.current = agents;
   const [agentsError, setAgentsError] = useState<string | undefined>(undefined);
+  /**
+   * T998 — which agent the next new session binds to (`selectAgent`, the
+   * `NewSessionSheet` pick).
+   *
+   * **有意不持久化（deliberately NOT persisted）**: a cold start / new
+   * connection always goes back to the catalogue default (`defaultAgentId`),
+   * so a session can never be silently created against an external agent the
+   * user picked in a previous run. This is the product decision (T998 option
+   * B), not a missing `writeAgentPick` — the **list filter**
+   * (`sessionAgentFilter`, persisted per machine as `nini.agent.v1.<server_id>`
+   * by T756) is intentionally the only persisted agent memory, and it is a
+   * different concept (what the list shows, not what a new session binds to).
+   * `apps/web` has the same split (`agentSelection` in memory, only its list
+   * `agentFilter` in localStorage).
+   */
   const [selectedAgent, setSelectedAgent] = useState<string | null>(null);
   /**
    * The **session-list** agent filter (`?agent=`), `null` = 所有 agent.
@@ -1881,6 +1896,8 @@ export function StoreProvider({ children }: PropsWithChildren) {
     }
   }, [setSessionAgentFilterValue]);
 
+  // T998 (B) — in-memory only on purpose; see the `selectedAgent` comment for
+  // why new-session binding is not persisted.
   const selectAgent = useCallback((id: string) => {
     if (id) setSelectedAgent(id);
   }, []);
