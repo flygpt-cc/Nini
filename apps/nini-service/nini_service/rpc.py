@@ -221,12 +221,17 @@ async def _guest_gate(
         # checked here so a `permissions.approve` grant cannot reach it.
         initiated = await host_only_for_request(state, request_id)
         if initiated is not None:
-            tool, _author = initiated
+            tool, author = initiated
             gp.record_denial(state, actor, tool, gp.DENY, method=method, path=path)
+            # T1123 (option A): name *why* the model-initiated ask is host-only,
+            # so the restart window (ledger not read yet / unattributed) is a
+            # distinguishable refusal instead of a bare `host_only`. The code
+            # (`host_only_approval`) is unchanged; clients branch on the code.
+            reason = "host_only_guest" if author else "host_only_unattributed"
             return _forbidden(
                 frame_id,
                 tool,
-                "host_only",
+                reason,
                 code="host_only_approval",
                 approval_id=request_id,
             )

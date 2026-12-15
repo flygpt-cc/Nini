@@ -42,14 +42,32 @@ def _policy(request: Request) -> gp.GuestPolicy:
     return request.app.state.guest_policy
 
 
+def _applies(request: Request) -> tuple[bool, str | None]:
+    """T965: do per-code overrides take effect under the current e2e setting?
+
+    `e2e=off` has no §17 digest, so `actor.code_id` is always `null` and only
+    the default tier is ever consulted (§43.1). Per-code rows can still be
+    saved (the host may configure before turning sealing on), but the API must
+    say so explicitly instead of returning an indistinguishable 200.
+    """
+    settings = getattr(request.app.state, "settings", None)
+    if bool(getattr(settings, "e2e_required", True)):
+        return True, None
+    return False, "e2e_off"
+
+
 def _payload(request: Request) -> dict[str, Any]:
     policy = _policy(request)
     codes = policy.codes()
     approvals = getattr(request.app.state, "approvals", None)
+    applies, reason = _applies(request)
     return {
         "default": policy.default(),
         "codes": codes,
         "effective": {code_id: policy.effective(code_id) for code_id in codes},
+        # T965: visible on the main payload too — the host can tell at a glance
+        # that per-code overrides are stored but not in force right now.
+        "policy_applies": {"code_overrides": applies, "reason": reason},
         "capabilities": list(gp.CAPABILITIES),
         # T1218: what the one-time upgrade migration auto-granted this boot so
         # the host UI can show "升级自动授予，可关闭" instead of a silent change.
@@ -126,7 +144,16 @@ async def get_code_policy(request: Request, code_id: str) -> dict[str, Any]:
     _require_host(request)
     policy = _policy(request)
     override = policy.codes().get(code_id, {})
-    return {"code_id": code_id, "override": override, "effective": policy.effective(code_id)}
+    applies, reason = _applies(request)
+    return {
+        "code_id": code_id,
+        "override": override,
+        "effective": policy.effective(code_id),
+        # T965: read-only visibility — `applies:false` + reason `e2e_off` when
+        # the current configuration can never reach the code tier.
+        "applies": applies,
+        "reason": reason,
+    }
 
 
 @router.put("/guest/{code_id}")
@@ -141,4 +168,11 @@ async def put_code_policy(
         override = policy.set_code(code_id, gp.validate_states(body))
     except gp.PolicyError as exc:
         raise ApiError(422, "invalid_policy", str(exc)) from None
-    return {"code_id": code_id, "override": override, "effective": policy.effective(code_id)}
+    applies, reason = _applies(request)
+    return {
+        "code_id": code_id,
+        "override": override,
+        "effective": policy.effective(code_id),
+        "applies": applies,
+        "reason": reason,
+    }

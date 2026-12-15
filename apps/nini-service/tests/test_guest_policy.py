@@ -1239,3 +1239,41 @@ def test_denied_audit_endpoint_and_capability_bit(client, app: Any) -> None:
     audit = client.get("/api/policy/guest/denied?limit=5")
     assert audit.status_code == 200
     assert set(audit.json()) == {"items", "total"}
+
+
+def test_t965_e2e_off_reports_that_code_overrides_do_not_apply(client, app: Any) -> None:
+    """T965: `e2e=off` has no digest, so per-code rows are stored but inert — say so."""
+    put = client.put("/api/policy/guest/code-1", json={"files.write": ALLOW})
+    assert put.status_code == 200, put.text
+    body = put.json()
+    assert body["override"] == {"files.write": ALLOW}
+    assert body["applies"] is False
+    assert body["reason"] == "e2e_off"
+
+    got = client.get("/api/policy/guest/code-1").json()
+    assert (got["applies"], got["reason"]) == (False, "e2e_off")
+
+    main = client.get("/api/policy/guest").json()
+    assert main["policy_applies"] == {"code_overrides": False, "reason": "e2e_off"}
+
+
+def test_t965_e2e_required_says_code_overrides_apply(workspace, tmp_path) -> None:
+    from fastapi.testclient import TestClient
+    from nini_service.app import create_app
+    from nini_service.config import Settings
+
+    app = create_app(
+        settings=Settings(
+            home=tmp_path / "home", workspace=workspace, watch_files=False, e2e="required"
+        ),
+        runtime=MemoryRuntime(workspace=workspace),
+    )
+    with TestClient(app) as live:
+        live.headers["Authorization"] = f"Bearer {app.state.token}"
+        put = live.put("/api/policy/guest/code-1", json={"files.write": ALLOW})
+        assert put.status_code == 200, put.text
+        assert (put.json()["applies"], put.json()["reason"]) == (True, None)
+        assert live.get("/api/policy/guest").json()["policy_applies"] == {
+            "code_overrides": True,
+            "reason": None,
+        }

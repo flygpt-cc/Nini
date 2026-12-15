@@ -2697,8 +2697,19 @@ T812 改为：
   事件只投递给触发它的访客与主机（`requested_by.id` 是配对行的稳定 id，不是码摘要）。
 - **读取队列**：`GET /api/permissions?session=` —— 主机看全量，访客**只看自己触发的**；
   行的 `host_only` 恒为 `true`，`status ∈ pending|resolved`。
+
+> T1123 行为变化（发布说明）：访客对未知审批 id 的 `POST /api/permissions/{id}` 从旧版
+> `404` 改为 `403 host_only_approval`（不泄露该 id 是否存在）；无法归因（账本缺失 / 重启
+> 窗口 / 未订阅）的模型发起审批一律 host-only，`reason:"host_only_unattributed"`。
 - **审计**：批准/拒绝都记 `permission.resolved.by` 与触发请求的 `channel`
   （`GET /api/policy/guest/denied` 可读，host-only）。
+
+> T965（策略可见性）：`GET/PUT /api/policy/guest/{code_id}` 的响应新增只读字段
+> `applies: boolean` 与 `reason: string|null`；`GET /api/policy/guest` 顶层新增
+> `policy_applies: {code_overrides: boolean, reason: string|null}`。`e2e=off`（没有 §17
+> digest，访客 `code_id` 恒为 `null`，见 §43.1）时 `applies:false, reason:"e2e_off"`——码层
+> 覆盖仍可保存（便于先配置再开密封），但接口明确告知当前配置下不会生效；不拒绝 PUT，
+> 不改默认策略与三层解析顺序。
 
 #### 43.5.3 模型发起的审批（T1028）
 
@@ -2712,7 +2723,11 @@ T812 改为：
 - **规则**：`author.kind == "guest"` ⇒ host-only。主机发起的请求**不是** host-only，持有
   `permissions.approve` 的访客仍可决议（与 T804 之前一致）；`unknown` 同理，不臆测访客。
 - **拒绝形状**与 43.5.2 相同：`403 {"code":"host_only_approval","capability":"<tool>",
-  "reason":"host_only","approval_id":"<id>"}`，且请求保持 `pending`。
+  "reason":"host_only_guest|host_only_unattributed","approval_id":"<id>"}`，且请求保持
+  `pending`。T1123 起 `reason` 区分两种情况：`host_only_guest` = 该访客自己的回合发起
+  （`permissions.author.kind == "guest"`）；`host_only_unattributed` = 账本未读到 / 适配器
+  无法归因 / 未知 id（fail-closed，不泄露存在性——未知 id 仍是 `403`，**不是** `404`）。
+  客户端按 `code`（`host_only_approval`）分支；`reason` 只用于提示与日志。
 
 #### 43.5.4 发消息 → 工具执行（T1141）
 
@@ -3188,6 +3203,9 @@ T803 把访客的文件根集收成「echo 桶 ∪ 自己会话的 cwd」，但 
   中继的启动时建一条 root 会话，`_find_area()`（`echo_area.py:249-286`）先按
   `project_id == "echo"` 找已有行并 adopt，marker 是
   `$NINI_HOME/echo-area.json`（`echo_area.py:76`）。已有行存在就不会再建第二条。
+  T848：`creating` claim 带 `pid` + `started_at`，活着的 claim（pid 存在且未超 10 分钟）
+  不会被另一个进程当崩溃残留接管；接管/收尾旧 claim 用独占的 `.lock` 串行化，并发
+  `ensure()` 只落一行。
 - 「一个访客区」指**一个保留的桶 id**；桶里可以有多条会话（访客各自建的 echo 会话），
   但不存在第二个保留桶名，也没有「每个 agent 一个访客区」。
 

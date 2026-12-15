@@ -390,12 +390,16 @@ def test_a_request_nobody_can_attribute_is_host_only() -> None:
 
 
 # ------------------------------------------------------------ through the wire
-def _assert_refused(refused: dict[str, Any], request_id: str, tool: str) -> None:
-    """T804's 403 shape, before `permissions.approve` is even consulted."""
+def _assert_refused(refused: dict[str, Any], request_id: str, tool: str, *, reason: str) -> None:
+    """T804's 403 shape, before `permissions.approve` is even consulted.
+
+    T1123: `reason` distinguishes a guest's own turn (`host_only_guest`) from
+    an adapter that cannot attribute the ask (`host_only_unattributed`).
+    """
     assert refused["status"] == 403, refused
     body = refused["body"]
     assert body["code"] == "host_only_approval", body
-    assert body["reason"] == "host_only", body
+    assert body["reason"] == reason, body
     assert body["capability"] == tool, body
     assert body["approval_id"] == request_id, body
 
@@ -434,7 +438,7 @@ def test_an_adapter_that_cannot_attribute_is_host_only(
                 f"/api/permissions/{ask['id']}",
                 {"decision": "allow", "by": "web"},
             )
-            _assert_refused(refused, ask["id"], "write")
+            _assert_refused(refused, ask["id"], "write", reason="host_only_unattributed")
             # `host_only_approval` before the capability map: this visitor was
             # *granted* `permissions.approve`, and it still must not sign.
             #
@@ -514,7 +518,7 @@ def test_an_echoed_guest_identity_is_host_only(
                 f"/api/permissions/{ask['id']}",
                 {"decision": "allow", "by": "web"},
             )
-            _assert_refused(refused, ask["id"], "write")
+            _assert_refused(refused, ask["id"], "write", reason="host_only_guest")
             assert not target.exists()
 
     asyncio.run(scenario())

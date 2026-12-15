@@ -2799,8 +2799,13 @@ async def patch_session(
         # answers the documented 422 instead of a 501.
         raise _model_not_applicable(target_agent)
     if target_agent is not None:
-        # T1049: a rebind is the create path's judgement, not a second one. The
-        # very same `_require_bindable_agent` decides here, so an id the
+        # T1049/T1090: a rebind is the create path's judgement, not a second one.
+        # Reachability note (T1090): the real `AgentRouter` carries no
+        # `bind_session_agent` (only core / the stub / test doubles do), so the
+        # "router has a binder but no core profile" shape is not reachable from a
+        # shipped config today — this ordering check is defensive hardening for a
+        # future router that proxies core, not a fix for a known live path.
+        # The very same `_require_bindable_agent` decides here, so an id the
         # directory lists but this daemon cannot serve (`nini` on a daemon with
         # no core store — single adapter, or a router without a
         # `transport="core"` profile) is `422 agent_not_available`, **before**
@@ -3537,12 +3542,21 @@ async def resolve_permission(
     if gp.is_guest(_actor_of(request)):
         initiated = await host_only_for_request(request.app.state, request_id)
         if initiated is not None:
-            tool, _author = initiated
+            tool, author = initiated
+            # T1123: `row is None => host-only` is fail-closed, but an unknown
+            # id and a guest's own turn used to look the same (and both answer
+            # 403, not 404, so existence is never leaked). Name the reason:
+            # `host_only_guest` = this visitor's own turn asked; anything else
+            # (no ledger row / unattributed) is `host_only_unattributed`.
             raise ApiError(
                 403,
                 "host_only_approval",
                 "only the host may resolve an approval the visitor's own turn triggered",
-                extra={"request_id": request_id, "capability": tool},
+                extra={
+                    "request_id": request_id,
+                    "capability": tool,
+                    "reason": "host_only_guest" if author else "host_only_unattributed",
+                },
             )
     try:
         row = await _resolve_permission(

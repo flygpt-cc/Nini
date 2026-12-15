@@ -402,3 +402,43 @@ def test_event_payload_is_json_serialisable(workspace: Path, tmp_path: Path) -> 
             assert code_sha256(CODE_B) not in encoded
 
     asyncio.run(scenario())
+
+
+def test_t1123_unknown_request_id_for_a_guest_is_403_not_404(
+    workspace: Path, tmp_path: Path
+) -> None:
+    """T1123: fail-closed, no existence leak — and the reason names the branch.
+
+    A guest asking to settle an id the daemon knows nothing about gets
+    `403 host_only_approval` (not 404), with `reason: host_only_unattributed` so
+    a log/UI can tell "no ledger row yet" apart from "that was your own turn".
+    """
+    from nini_service.app import create_app
+    from nini_service.config import Settings
+    from nini_service.runtime_stub import MemoryRuntime
+
+    code = "ABCDE-FGHJK"
+    app = create_app(
+        settings=Settings(
+            home=tmp_path / "home", workspace=workspace, watch_files=False, e2e="required"
+        ),
+        runtime=MemoryRuntime(workspace=workspace),
+    )
+    app.state.guest_policy.set_default({**default_states(), "permissions.approve": "allow"})
+    guest = {"kind": "guest", "code_id": code_sha256(code), "channel": "ch_t1123"}
+
+    async def scenario() -> None:
+        frame = {
+            "type": "rpc",
+            "id": "t1123",
+            "method": "POST",
+            "path": "/api/permissions/perm_does_not_exist",
+            "body": {"decision": "allow", "by": "web"},
+        }
+        result = await handle_rpc(app, frame, guest)
+        assert result["status"] == 403, result
+        body = result["body"]
+        assert body["code"] == "host_only_approval", body
+        assert body["reason"] == "host_only_unattributed", body
+
+    asyncio.run(scenario())

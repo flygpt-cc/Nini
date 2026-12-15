@@ -4,6 +4,23 @@
 
 ### Upgrade notes
 
+- **Guest approvals: unknown ids answer `403 host_only_approval` (was `404`), and
+  an ask nobody can attribute is host-only (T1109/T1123).** A visitor posting to
+  `POST /api/permissions/{id}` for an id the daemon does not know now gets `403`
+  instead of `404` (deliberately fail-closed, and it does not leak whether the id
+  exists). Model-initiated asks are host-only whenever the ledger cannot name
+  their initiator — including the window right after a daemon restart. The
+  refusal's `reason` is now `host_only_guest` for a visitor's own turn and
+  `host_only_unattributed` for "ledger unread / unattributed / unknown id";
+  clients should keep branching on `code: "host_only_approval"`. Host-only
+  queue approvals (T804) keep `reason: "host_only"`.
+- **`e2e=off` guest code policies are stored but never applied (T965).** With
+  sealed pairing off there is no pairing digest, so visitors are anonymous
+  (`code_id: null`) and only the default tier is consulted. `PUT
+  /api/policy/guest/<code_id>` still succeeds (so you can pre-configure), but
+  its response now says `applies: false, reason: "e2e_off"`, and
+  `GET /api/policy/guest` carries `policy_applies: {code_overrides, reason}`.
+
 - **Existing guests may need `agents.tools` after this upgrade (T1218).** Since
   T1141 a prompt on a session that can run host tools (built-in Nini, any
   configured agent; `echo` is exempt) needs the `agents.tools` capability, which
