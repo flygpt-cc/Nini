@@ -124,6 +124,24 @@ GetQuestionFn = Callable[[str], Awaitable[dict[str, Any] | None]]
 """Read one card row back. Used only after a *failed* write, to decide who owns it."""
 AttendedFn = Callable[[str], bool]
 
+#: T921: per-verdict counters for system closes (mirrors ``store.BUSY_WRITE_TOTALS``).
+#: ``question.settle_unwritten`` is the T914 *silent* branch: the conditional
+#: write raised **and** the read-back failed (``WriteVerdict.UNKNOWN``), so the
+#: card stays pending for the next sweep and nothing may be announced. It was
+#: already logged; now it is also counted so a long-lived daemon can be watched.
+QUESTION_SETTLE_TOTALS: dict[str, int] = {
+    "question.settle_written": 0,
+    "question.settle_lost": 0,
+    "question.settle_pending": 0,
+    "question.settle_unwritten": 0,
+}
+_VERDICT_COUNTER: dict[WriteVerdict, str] = {
+    WriteVerdict.WRITTEN: "question.settle_written",
+    WriteVerdict.LOST: "question.settle_lost",
+    WriteVerdict.PENDING: "question.settle_pending",
+    WriteVerdict.UNKNOWN: "question.settle_unwritten",
+}
+
 
 class QuestionValidationError(ValueError):
     """A decision card breaks the frozen schema (contract §40)."""
@@ -613,8 +631,22 @@ class QuestionManager:
                 what=f"question {request_id}",
                 logger=log,
             )
+        QUESTION_SETTLE_TOTALS[_VERDICT_COUNTER[settled.verdict]] += 1
         if settled.verdict is WriteVerdict.PENDING:
             self._settle_unwritten(request_id, reason=reason, by=by)
+            return
+        if settled.verdict is WriteVerdict.UNKNOWN:
+            # T921: the read-back also failed, so the row may still be pending
+            # and the next sweep owns it. Stay silent on the bus (a wrong event
+            # cannot be withdrawn) but make the state observable.
+            log.warning(
+                "question.settle_unwritten{request_id=%s, reason=%s, count=%d} "
+                "conditional write failed and read-back failed; the card stays "
+                "pending for the next sweep",
+                request_id,
+                reason,
+                QUESTION_SETTLE_TOTALS["question.settle_unwritten"],
+            )
             return
         if not settled.may_announce:
             return
@@ -682,6 +714,7 @@ __all__ = [
     "MAX_QUESTIONS",
     "MAX_QUESTION_CHARS",
     "MODEL_VISIBLE_REASONS",
+    "QUESTION_SETTLE_TOTALS",
     "CardClose",
     "PendingQuestion",
     "QuestionManager",

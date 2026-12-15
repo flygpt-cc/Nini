@@ -21,6 +21,7 @@ import logging
 import pytest
 from core_helpers import wait_until
 from nini_core import EchoProvider, SqliteRuntime
+from nini_core.question import QUESTION_SETTLE_TOTALS, QuestionManager
 
 pytestmark = pytest.mark.asyncio
 
@@ -120,3 +121,47 @@ async def test_expire_question_wakes_the_waiter_even_when_publish_raises(
         assert runtime.questions.pending_count == 0
     finally:
         await runtime.stop()
+
+
+# ----------------------------------------- T914/T921 read-back failure counter
+async def test_a_failed_write_with_a_failed_read_back_is_counted_not_silent(caplog):
+    """T921 (option B): T914's UNKNOWN branch stays silent, but is observable.
+
+    Write raises *and* the read-back raises, so ``settle_conditionally`` cannot
+    tell whether the row is still open (``UNKNOWN``). It still must not announce
+    (a second event is unrepairable), but it now increments
+    ``QUESTION_SETTLE_TOTALS["question.settle_unwritten"]`` and emits a
+    grep-able ``question.settle_unwritten{...}`` warning so operators can see
+    cards left for the next sweep without a daemon restart.
+    """
+    published: list[tuple[str, dict]] = []
+
+    async def publish(kind, session, data):
+        published.append((kind, data))
+        return 0
+
+    async def persist_resolved(request_id, answers, by, reason, status):
+        raise _BrokenPublish("database is locked (simulated write failure)")
+
+    async def get_question(question_id):
+        raise _BrokenPublish("database is locked (simulated read-back failure)")
+
+    manager = QuestionManager(
+        publish=publish,
+        persist_resolved=persist_resolved,
+        get_question=get_question,
+        timeout=0.05,
+    )
+    before = QUESTION_SETTLE_TOTALS["question.settle_unwritten"]
+    with caplog.at_level(logging.WARNING, logger="nini_core.question"):
+        outcome = await asyncio.wait_for(
+            manager.request(session="ses_unwritten", questions=QUESTIONS, tool_call_id="call_u"),
+            timeout=5,
+        )
+
+    assert outcome.reason == "timeout"
+    assert QUESTION_SETTLE_TOTALS["question.settle_unwritten"] == before + 1
+    assert "question.settle_unwritten" in caplog.text
+    # Silence on the event ledger: one request event, no false resolution.
+    assert [kind for kind, _ in published] == ["question.requested"]
+    assert manager.pending_count == 0
