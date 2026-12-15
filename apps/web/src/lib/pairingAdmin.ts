@@ -157,7 +157,10 @@ export function parseRoster(value: unknown): PairingRoster {
  */
 export const PAIRING_RETRY_LIMIT = 3;
 export const PAIRING_RETRY_DELAY_MS = 5000;
-export function pairingPollDelay(roster: PairingRoster | null, retries: number): number | null {
+export function pairingPollDelay(
+  roster: PairingRoster | null,
+  retries: number,
+): number | null {
   if (!roster || !roster.enabled || roster.connected) return null;
   if (!Number.isFinite(retries) || retries >= PAIRING_RETRY_LIMIT) return null;
   return PAIRING_RETRY_DELAY_MS;
@@ -280,7 +283,10 @@ export function formatStamp(value: string | null): string | null {
 /** Which of the three (§49.5 / §49.2) states the block is in. */
 export type PairingAdminMode = 'hidden' | 'loading' | 'disabled' | 'ready';
 
-export function pairingAdminMode(visible: boolean, roster: PairingRoster | null): PairingAdminMode {
+export function pairingAdminMode(
+  visible: boolean,
+  roster: PairingRoster | null,
+): PairingAdminMode {
   if (!visible) return 'hidden';
   if (!roster) return 'loading';
   return roster.enabled ? 'ready' : 'disabled';

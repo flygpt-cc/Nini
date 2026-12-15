@@ -123,7 +123,11 @@ export function SessionFilters() {
   // `projects.list`. A guest may be allowed to list projects and still not pick
   // one (the data layer then files sessions in the echo bucket); rendering the
   // selector there would only produce a 403 after the click.
-  const projectModel = canSelectProject(server?.capabilities, server?.effective, connectionMode)
+  const projectModel = canSelectProject(
+    server?.capabilities,
+    server?.effective,
+    connectionMode,
+  )
     ? projectSwitcherModel({
         capabilities: server?.capabilities,
         projects,

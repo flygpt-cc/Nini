@@ -70,10 +70,7 @@ function RevokeCodeButton({
   const [armed, setArmed] = useState(false);
   if (armed) {
     return (
-      <div
-        className="pairing-admin-armed"
-        data-testid={`settings-pairing-admin-revoke-${row.pairingId}`}
-      >
+      <div className="pairing-admin-armed" data-testid={`settings-pairing-admin-revoke-${row.pairingId}`}>
         {/* T875: 已开通道不踢；断线后重连被拒、需要重新配对。 */}
         <span className="muted small">{t('settings.pairing.revokeMessage')}</span>
         <span className="pairing-admin-armed-actions">
@@ -211,7 +208,9 @@ function RenameCode({
 /** Roster row: the local record is qualified — the relay decides the real TTL (T1014). */
 function expiryLine(row: PairingCodeRow): string {
   const when = formatStamp(row.expiresAt);
-  return when ? t('settings.pairing.expiresRelay', { when }) : t('settings.pairing.forever');
+  return when
+    ? t('settings.pairing.expiresRelay', { when })
+    : t('settings.pairing.forever');
 }
 
 /**
@@ -328,7 +327,9 @@ export function PairingAdmin({
                   key={row.pairingId}
                 >
                   <div className="pairing-admin-code-text">
-                    <span>{row.label || row.userName || t('settings.pairing.defaultLabel')}</span>
+                    <span>
+                      {row.label || row.userName || t('settings.pairing.defaultLabel')}
+                    </span>
                     <span className="muted small">
                       {row.revokedAt ? t('settings.pairing.revoked') : expiryLine(row)}
                     </span>
@@ -388,12 +389,12 @@ export function PairingAdmin({
             </button>
 
             {generated && (
-              <div
-                className="pairing-admin-generated"
-                data-testid="settings-pairing-admin-generated"
-              >
+              <div className="pairing-admin-generated" data-testid="settings-pairing-admin-generated">
                 <span className="muted small">{t('settings.pairing.generated')}</span>
-                <code className="pairing-admin-plaintext" data-testid="settings-pairing-admin-code">
+                <code
+                  className="pairing-admin-plaintext"
+                  data-testid="settings-pairing-admin-code"
+                >
                   {formatPairingCode(generated.code)}
                 </code>
                 <span className="muted small">

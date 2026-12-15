@@ -464,6 +464,7 @@ try {
       actionGone: row?.querySelector('[data-testid="settings-hosts-clear-action"]') === null,
     };
   })()`);
+  log(`T1047 hosts-clear armed DOM: ${JSON.stringify({ hostsUnarmed, hostsArmedDom })}`);
   runner.check(
     '清空主机清单第一下只 arm（显示「确认清空主机清单？」+ 确认执行/取消，原按钮收起）',
     hostsUnarmed.action === true &&
