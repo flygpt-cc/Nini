@@ -271,6 +271,9 @@ curl -s -H "Authorization: Bearer $(cat ~/.nini/token)" \
 | `token`        | 认证                                               | 重新生成后所有客户端要换 token                        |
 | `machine.json` | relay 地址 + machine_id/key                        | 重新生成会被 relay 当成新机器                         |
 | `server_id`    | `server.hello.server_id`                           | 变了客户端会认为是另一台机器                          |
+| `agents.json`  | 多 agent 路由表（`session id → agent id`）         | 会话仍列出，但绑定需手工恢复（缓存行里的 `agent` 可兜底） |
+| `agent_sessions.json` | 多 agent 会话的本地 UI 元数据（置顶 / 改名 / model / 访客归属） | 只丢本地 UI 元数据，会话本身仍在 agent 里            |
+| `agent_sessions.json.lock` | 写者 claim（`pid` / `host` / `claimed_at`，POSIX `flock`） | **无害：可删可重建**（0600，不是状态文件、不进备份；停服后下次构造 cache / 重启 daemon 时重建）；进程运行时删除会削弱对第二个写者的告警且不会马上重建，建议停服后清 |
 
 备份：停掉 service 后复制 `nini.db`（或在线 `sqlite3 ~/.nini/nini.db ".backup ..."`）。
 relay 不需要备份。
