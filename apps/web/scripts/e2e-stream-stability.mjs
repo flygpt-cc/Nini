@@ -480,20 +480,42 @@ async function main() {
       // self-consistent (one row per id, exactly one assistant row) and then
       // assert it. A transient duplicate that resolves is fine; one that stays
       // is the bug this check exists for.
+      //
+      // T1180 — two fixes to the predicate, both required:
+      //   1. `rows.length > 0`: the old `rows.length === new Set(ids).size` is
+      //      true on an empty list (`0 === 0`), so "nothing rendered yet" was
+      //      indistinguishable from "no duplicates". Empty is "not ready", not
+      //      "converged".
+      //   2. no 5 s wall clock: a `resync()` clears the transcript while the
+      //      snapshot is in flight, and on a slow CI runner that gap exceeded
+      //      5 s. The rebuild's own completion signal is the pill seq reaching
+      //      the server's latest — wait for that (bounded like the 30 s text
+      //      wait above) together with the positive row count.
+      const targetSeq = service.seq;
+      // Return the sampled row state from the same evaluate that decides
+      // convergence: sampling it again in a second round-trip is what let a
+      // resync clear the DOM in between (the old `rows:0` detail).
       const converged = await waitFor(
         `(() => {
           const rows = [...document.querySelectorAll('.msg')];
           const ids = rows.map((el) => el.getAttribute('data-message-id'));
-          return rows.length === new Set(ids).size &&
-            document.querySelectorAll('.msg-assistant').length === 1;
+          const assistant = document.querySelectorAll('.msg-assistant').length;
+          const seq = Number((document.querySelector('.pill-seq')?.textContent ?? '').replace(/[^0-9]/g, ''));
+          if (rows.length > 0 &&
+              rows.length === new Set(ids).size &&
+              assistant === 1 &&
+              seq >= ${targetSeq}) {
+            return JSON.stringify({ rows: rows.length, unique: new Set(ids).size, assistant, seq });
+          }
+          return '';
         })()`,
-        5000,
+        30000,
       );
-      const rows = await rowState();
+      const rows = converged ? JSON.parse(String(converged)) : await rowState();
       runner.check(
         '重建后消息仍只有 1 条（且没有重复 id 的行）',
-        Boolean(converged) && rows.assistant === 1 && rows.rows === rows.unique,
-        JSON.stringify(rows),
+        Boolean(converged) && rows.rows > 0 && rows.assistant === 1 && rows.rows === rows.unique,
+        `${JSON.stringify(rows)}${converged ? '' : `（未在 30s 内等到 rows>0 且 seq ≥ ${targetSeq}）`}`,
       );
     }
     {
