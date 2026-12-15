@@ -145,6 +145,13 @@ def add(
         str | None, typer.Option("--cwd", help="agent 的工作目录（默认当前目录）。")
     ] = None,
     model: Annotated[str | None, typer.Option("--model", help="传给 agent 的模型 id。")] = None,
+    auto_approve: Annotated[
+        bool,
+        typer.Option(
+            "--auto-approve",
+            help="仅 opencode 预设：透传 --auto-approve 给 nini-opencode-http（默认关闭）。",
+        ),
+    ] = False,
     force: Annotated[bool, typer.Option("--force", help="同 id 已存在时替换该块。")] = False,
     restart: Annotated[bool, typer.Option("--restart", help="写完后重启 daemon。")] = False,
     config: Annotated[
@@ -154,7 +161,7 @@ def add(
 ) -> None:
     """新增一个 agent（预设或完全自定义）。"""
     try:
-        agent = _build_preset(preset, agent_id, name, command, acp_auth, cwd, model)
+        agent = _build_preset(preset, agent_id, name, command, acp_auth, cwd, model, auto_approve)
         path = _path(config)
         add_agent(path, agent, force=force)
     except AgentError as exc:
@@ -199,6 +206,7 @@ def _build_preset(
     acp_auth: str | None,
     cwd: str | None,
     model: str | None,
+    auto_approve: bool = False,
 ) -> AgentPreset:
     workdir = str(Path(cwd).expanduser().resolve()) if cwd else str(Path.cwd())
     if preset is not None:
@@ -208,13 +216,28 @@ def _build_preset(
                 f"未知预设 {preset!r}（可选：{', '.join(PRESETS)}）",
                 exit_code=2,
             )
+        if auto_approve and preset != "opencode":
+            # T1241: only the opencode HTTP adapter defines `--auto-approve`; a
+            # silent no-op (or a flag another adapter rejects) is worse than a
+            # usage error, mirroring the service's 422.
+            raise AgentError(
+                "usage",
+                "--auto-approve 仅支持 opencode 预设（nini-opencode-http）。",
+                exit_code=2,
+            )
         if preset == "workbuddy":
             return workbuddy_preset(nini_home(), cwd=workdir, login_method=acp_auth or "internal")
-        return opencode_preset(cwd=workdir, model=model)
+        return opencode_preset(cwd=workdir, model=model, auto_approve=auto_approve)
     if not agent_id or not command:
         raise AgentError(
             "usage",
             "需要预设（workbuddy|opencode），或同时给 --id 与 --command。",
+            exit_code=2,
+        )
+    if auto_approve:
+        raise AgentError(
+            "usage",
+            "--auto-approve 仅支持 opencode 预设（自定义 command 请自行写入 flag）。",
             exit_code=2,
         )
     bridge = resolve_bridge()

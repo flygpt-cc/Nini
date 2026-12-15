@@ -48,6 +48,37 @@ export function isSystemDecision(by?: string): boolean {
 }
 
 /**
+ * T1029: a host approval releases the *next* attempt (there is no waiter for
+ * the refused call), so the resolved event carries `retry: true`. The wording
+ * matches the service's `message` / `message_en`.
+ */
+export function retryPermissionText(): string {
+  return t('mobile.permission.retry');
+}
+
+/**
+ * T1143: is this connection a paired visitor? `member` / `admin` are guests; a
+ * pre-`actor_role` relay connection is one too; the host is not.
+ */
+export function isGuestConnection(actorRole: unknown, transport?: string | null): boolean {
+  if (actorRole === 'member' || actorRole === 'admin') return true;
+  const roleKnown = actorRole !== undefined && actorRole !== null && actorRole !== '';
+  return !roleKnown && transport === 'relay';
+}
+
+/**
+ * T1143: a guest cannot settle a host-only ask — the bar shows a waiting state
+ * instead of action buttons that could only answer 403.
+ */
+export function waitsForHost(
+  hostOnly: unknown,
+  actorRole: unknown,
+  transport?: string | null,
+): boolean {
+  return hostOnly === true && isGuestConnection(actorRole, transport);
+}
+
+/**
  * Contract §23: the service served an approval from the scope table the user
  * already granted this turn/session. It is *not* a rejection and needs no tap —
  * the phone just shows a one-line notice instead of the approval bar.

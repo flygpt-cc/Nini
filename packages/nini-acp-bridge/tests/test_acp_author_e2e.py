@@ -151,11 +151,12 @@ async def wait_for_turn_finished(runtime: Any, session_id: str, timeout: float =
     raise AssertionError(f"turn did not finish for {session_id}")
 
 
-def _assert_host_only_refused(refused: dict[str, Any], request_id: str) -> None:
+def _assert_host_only_refused(refused: dict[str, Any], request_id: str, reason: str) -> None:
+    """Contract §43.5.3: the refusal names why — guest turn vs unattributed."""
     assert refused["status"] == 403, refused
     body = refused["body"]
     assert body["code"] == "host_only_approval", body
-    assert body["reason"] == "host_only", body
+    assert body["reason"] == reason, body
     assert body["approval_id"] == request_id, body
 
 
@@ -183,7 +184,13 @@ async def _guest_opens_the_turn(
         f"/api/permissions/{ask['id']}",
         {"decision": "allow", "by": "web"},
     )
-    _assert_host_only_refused(refused, ask["id"])
+    # T1123 / contract §43.5.3: a guest's own turn (attributed) answers
+    # `host_only_guest`; an old daemon that sent no author answers
+    # `host_only_unattributed`. The old generic `host_only` was the pre-T1123
+    # reason; the code stays the same.
+    _assert_host_only_refused(
+        refused, ask["id"], "host_only_guest" if attributed else "host_only_unattributed"
+    )
     allowed = await host_rpc(
         app, "POST", f"/api/permissions/{ask['id']}", {"decision": "allow", "by": "web"}
     )
@@ -219,7 +226,7 @@ async def _host_opens_the_turn(
     else:
         # No author: T1109's fail-closed branch makes the ask host-only even for
         # a guest holding `permissions.approve`; the host still settles it.
-        _assert_host_only_refused(settled, ask["id"])
+        _assert_host_only_refused(settled, ask["id"], "host_only_unattributed")
         allowed = await host_rpc(
             app, "POST", f"/api/permissions/{ask['id']}", {"decision": "allow", "by": "web"}
         )

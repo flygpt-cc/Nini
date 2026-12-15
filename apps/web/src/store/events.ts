@@ -17,7 +17,7 @@ import {
   str,
   toolNameFrom,
 } from '../lib/parse';
-import { permissionRecordText } from '../lib/permission';
+import { permissionRecordText, retryApprovalText } from '../lib/permission';
 import {
   EMPTY_CONSOLE_LOG,
   applyDelta,
@@ -1597,8 +1597,15 @@ export function applyEvent(
       if (!request) return null;
       if (state.permissions.some((entry) => entry.request.id === request.id)) return null;
       const previous = state.turnPermissionCount[request.session] ?? 0;
+      // T1143: the service derives `host_only` onto the event (top level; the
+      // host-only queue view also echoes it on the request). A guest cannot
+      // settle it, so the modal shows a waiting state instead of dead buttons.
+      const hostOnly = data.host_only === true || request.host_only === true;
       return {
-        permissions: [...state.permissions, { request }],
+        permissions: [
+          ...state.permissions,
+          { request, ...(hostOnly ? { hostOnly: true } : {}) },
+        ],
         turnPermissionCount: {
           ...state.turnPermissionCount,
           [request.session]: previous + 1,
@@ -1614,6 +1621,9 @@ export function applyEvent(
       // (`timeout|client_lost|policy|no_approval_channel|restart`).
       // A timeout is `by="system"` and must read 「系统超时拒绝」, not as a cli approval.
       const reason = str(data.reason) || undefined;
+      // T1029: a host-only approval releases the next attempt; the service
+      // sends `retry: true` (plus message/message_en) on the resolved event.
+      const retry = data.retry === true && decision === 'allow';
       // Contract §23: a policy approval echoes the granted scope + tool.
       const rawScope = str(data.scope);
       const scope: PermissionScope = isPermissionScope(rawScope) ? rawScope : 'once';
@@ -1670,13 +1680,14 @@ export function applyEvent(
       // system decision (timeout/deny) is not an approval; policy was handled above.
       const approval =
         decision === 'allow' && by !== 'system' ? withApproval(state, entry.request, scope) : null;
+      const record = permissionRecordText(entry.request.title, by, decision, reason);
       return {
         ...(approval ?? {}),
         permissions: [...pendingEntries, ...decidedEntries],
         ...withToast(
           state,
           'info',
-          permissionRecordText(entry.request.title, by, decision, reason),
+          retry ? `${record} · ${retryApprovalText()}` : record,
         ),
       };
     }

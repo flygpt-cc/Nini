@@ -4159,6 +4159,20 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '权限「{name}」{verdict}',
     en: 'Permission “{name}” {verdict}',
   },
+  // T1029: a host approval releases the next attempt (the refused call ended).
+  'permission.retry': {
+    zh: '已批准，可重试',
+    en: 'Approved — retry the action',
+  },
+  // T1143: a guest cannot settle a host-only ask — show why there is no button.
+  'approval.hostOnly.waiting': {
+    zh: '等待主机批准',
+    en: 'Waiting for the host to approve',
+  },
+  'approval.hostOnly.hint': {
+    zh: '已提交主机批准；主机批准后请重新执行该操作。',
+    en: 'Approval requested from the host; re-run the action once it is approved.',
+  },
   'permission.nameFallback': {
     zh: '该操作',
     en: 'this action',

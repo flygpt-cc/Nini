@@ -13,6 +13,7 @@
  */
 
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
@@ -26,8 +27,14 @@ const build = await compileForNode(
   [path.join(webDir, 'src/lib/permission.ts'), path.join(webDir, 'src/lib/i18n.ts')],
   'nini-label-',
 );
-const { decidedByLabel, permissionRecordText, permissionToolLabel, permissionVerdict } =
-  await build.load('lib/permission.js');
+const {
+  decidedByLabel,
+  isGuestConnection,
+  permissionRecordText,
+  permissionToolLabel,
+  permissionVerdict,
+  retryApprovalText,
+} = await build.load('lib/permission.js');
 const { setLang } = await build.load('lib/i18n.js');
 
 test.after(() => build.cleanup());
@@ -98,6 +105,32 @@ test('the same verdicts read in English after a language switch', () => {
   );
   assert.equal(permissionVerdict('system', 'deny', 'some_future_reason'), 'Denied by the system');
   setLang('zh');
+});
+
+test('T1029 retry wording matches the service message/message_en (zh + en)', () => {
+  assert.equal(retryApprovalText(), '已批准，可重试');
+  setLang('en');
+  assert.equal(retryApprovalText(), 'Approved — retry the action');
+  setLang('zh');
+});
+
+test('T1143 guest connection matches the echo-notice role rule', () => {
+  assert.equal(isGuestConnection('member', 'relay'), true);
+  assert.equal(isGuestConnection('admin', 'relay'), true);
+  assert.equal(isGuestConnection('host', 'direct'), false);
+  // A pre-§49 daemon omits actor_role; a relay connection is still a visitor.
+  assert.equal(isGuestConnection(undefined, 'relay'), true);
+  assert.equal(isGuestConnection(null, 'relay'), true);
+  assert.equal(isGuestConnection(undefined, 'direct'), false);
+  assert.equal(isGuestConnection(null, null), false);
+});
+
+test('T1143: the permission dialog shows a waiting state instead of guest buttons', () => {
+  const modal = readFileSync(path.join(webDir, 'src/components/PermissionModal.tsx'), 'utf8');
+  assert.match(modal, /entry\?\.hostOnly === true && isGuestConnection/);
+  assert.match(modal, /approval\.hostOnly\.waiting/);
+  assert.match(modal, /waitingHost \?/);
+  assert.match(modal, /if \(waitingHost && action !== 'close'\) return;/);
 });
 
 test('the external_path pseudo-tool gets a real label, not its wire name', () => {

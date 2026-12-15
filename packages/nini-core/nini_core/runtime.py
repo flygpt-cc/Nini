@@ -4071,8 +4071,15 @@ class RuntimeBase:
         name — decides whether only the machine owner may answer it. Reading the
         ledger (rather than a side table kept by the gate) is what makes the
         answer survive two clients of the same database.
+
+        T1121: the row comes from *this* process's core ledger, so it is the
+        daemon's own statement and carries ``attributed: True`` explicitly. The
+        service gate treats a row without the marker as fail-closed; the
+        explicit key keeps core's answer independent of "does this runtime own
+        a store" heuristics.
         """
-        return await self.store.get_permission(request_id)
+        row = await self.store.get_permission(request_id)
+        return None if row is None else {**row, "attributed": True}
 
     async def question_row(self, request_id: str) -> dict[str, Any] | None:
         """One stored decision card, `author` included (T1124).

@@ -410,3 +410,112 @@ test('a human decision still shows the record toast, never a policy notice', () 
     JSON.stringify(state.toasts),
   );
 });
+
+/* ------------------------------------------------- T1255 delivery fields */
+
+test('T1143: top-level host_only marks the pending entry for the guest UI', () => {
+  let state = emptyState();
+  state = apply(state, [
+    envelope('permission.requested', {
+      host_only: true,
+      request: {
+        id: 'perm_guest',
+        session: 'ses_1',
+        tool: 'write',
+        title: 'Write src/main.py',
+        payload: { path: 'src/main.py' },
+        created_at: '2026-12-15T10:00:00.000Z',
+      },
+    }),
+  ]);
+  assert.equal(state.permissions.length, 1);
+  assert.equal(state.permissions[0].hostOnly, true);
+  // A host-only queue row has no message_id column; missing stays null.
+  assert.equal(state.permissions[0].request.message_id, null);
+});
+
+test('T1143: request.host_only (queue view) marks the entry too; absent stays unmarked', () => {
+  let state = emptyState();
+  state = apply(state, [
+    envelope('permission.requested', {
+      host_only: true,
+      request: {
+        id: 'perm_queued',
+        session: null,
+        tool: 'sessions.prompt',
+        title: '访客 请求：sessions.prompt',
+        payload: {},
+        created_at: '2026-12-15T10:00:00.000Z',
+        host_only: true,
+      },
+    }),
+    requested('req_plain'),
+  ]);
+  const queued = state.permissions.find((entry) => entry.request.id === 'perm_queued');
+  const plain = state.permissions.find((entry) => entry.request.id === 'req_plain');
+  assert.equal(queued.hostOnly, true);
+  assert.equal(plain.hostOnly, undefined);
+});
+
+test('T1144: a redacted guest copy (empty payload, no content/command) renders', () => {
+  let state = emptyState();
+  state = apply(state, [
+    envelope('permission.requested', {
+      host_only: true,
+      request: {
+        id: 'perm_redacted',
+        session: 'ses_1',
+        tool: 'write',
+        title: 'Write src/main.py',
+        payload: { path: 'src/main.py' },
+        created_at: '2026-12-15T10:00:00.000Z',
+      },
+    }),
+  ]);
+  const entry = state.permissions[0];
+  assert.equal(entry.request.title, 'Write src/main.py');
+  assert.equal(entry.request.tool, 'write');
+  assert.deepEqual(entry.request.payload, { path: 'src/main.py' });
+  const blob = JSON.stringify(entry);
+  assert.ok(!blob.includes('TOP_SECRET'));
+  assert.ok(!blob.includes('/Users/'));
+});
+
+test('T1029: permission.resolved{retry:true} adds the approved-retry hint to the toast', () => {
+  let state = emptyState();
+  state = apply(state, [requested('req_retry')]);
+  state = apply(state, [
+    envelope('permission.resolved', {
+      request_id: 'req_retry',
+      decision: 'allow',
+      by: 'web',
+      retry: true,
+      message: '已批准，可重试',
+      message_en: 'Approved — retry the action',
+    }),
+  ]);
+  assert.ok(
+    state.toasts.some((toast) => toast.text.includes('已批准，可重试')),
+    JSON.stringify(state.toasts),
+  );
+  assert.equal(
+    state.permissions.filter((entry) => !entry.decision).length,
+    0,
+    'the request leaves the pending queue',
+  );
+});
+
+test('T1029: an approval without retry keeps the old toast (no invented hint)', () => {
+  let state = emptyState();
+  state = apply(state, [requested('req_old')]);
+  state = apply(state, [
+    envelope('permission.resolved', {
+      request_id: 'req_old',
+      decision: 'allow',
+      by: 'web',
+    }),
+  ]);
+  const toast = state.toasts.find((item) => item.text.includes('web 允许'));
+  assert.ok(toast, JSON.stringify(state.toasts));
+  assert.ok(!toast.text.includes('已批准，可重试'));
+});

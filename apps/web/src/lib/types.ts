@@ -440,6 +440,8 @@ export interface PermissionEntry {
   scope?: PermissionScope;
   /** Contract §23: the tool covered by the grant (`*` = every tool). */
   tool?: string;
+  /** T1143: service-derived `host_only` on the wire event (`true` = host settles). */
+  hostOnly?: boolean;
   submitting?: boolean;
 }
 

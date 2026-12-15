@@ -3,7 +3,7 @@ import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-nati
 
 import type { PermissionDecision, PermissionRequest } from '../api/types';
 import { t } from '../i18n';
-import { permissionToolLabel } from '../store/permission';
+import { permissionToolLabel, waitsForHost } from '../store/permission';
 import { radius, spacing, useTheme, useThemedStyles, type Palette } from '../theme';
 
 /** Contract §23 approval lifetimes. */
@@ -26,6 +26,9 @@ export interface PermissionBarProps {
    * request. V1 has no push channel, so this pulse is the "notice" the user gets.
    */
   flash?: number;
+  /** T1143: this connection's role + transport; a guest cannot settle host-only. */
+  actorRole?: string | null;
+  transport?: string | null;
 }
 
 /**
@@ -40,7 +43,13 @@ export interface PermissionBarProps {
  * Everything goes through `onResolve`, so an invalid scope cannot be sent from
  * this component (the store builds the body).
  */
-export function PermissionBar({ requests, onResolve, flash = 0 }: PermissionBarProps) {
+export function PermissionBar({
+  requests,
+  onResolve,
+  flash = 0,
+  actorRole = null,
+  transport = null,
+}: PermissionBarProps) {
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const [busy, setBusy] = useState<PermissionDecision | null>(null);
@@ -62,6 +71,10 @@ export function PermissionBar({ requests, onResolve, flash = 0 }: PermissionBarP
   }, [request?.id]);
 
   if (!request) return null;
+
+  // T1143: a guest cannot settle a host-only ask (403) — show the waiting
+  // state instead of buttons that can only fail.
+  const waitingHost = waitsForHost(request.host_only, actorRole, transport);
 
   const resolve = async (decision: PermissionDecision, scope: PermissionScope = 'once') => {
     setBusy(decision);
@@ -111,6 +124,13 @@ export function PermissionBar({ requests, onResolve, flash = 0 }: PermissionBarP
         {request.title || t('approval.titleFallback')}
       </Text>
 
+      {waitingHost ? (
+        <>
+          <Text style={styles.hint}>{t('mobile.permission.hostOnly.waiting')}</Text>
+          <Text style={styles.hint}>{t('mobile.permission.hostOnly.hint')}</Text>
+        </>
+      ) : (
+        <>
       <View style={styles.actions}>
         <Pressable
           onPress={() => resolve('deny')}
@@ -189,6 +209,8 @@ export function PermissionBar({ requests, onResolve, flash = 0 }: PermissionBarP
       ) : null}
 
       <Text style={styles.hint}>{t('mobile.approval.hint')}</Text>
+        </>
+      )}
     </View>
   );
 }

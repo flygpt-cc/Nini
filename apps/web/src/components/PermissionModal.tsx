@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 
 import { prettyJSON } from '../lib/format';
 import { t } from '../lib/i18n';
-import { permissionToolLabel } from '../lib/permission';
+import { isGuestConnection, permissionToolLabel } from '../lib/permission';
 import {
   permissionKeyAction,
   turnApprovalLabel,
@@ -28,6 +28,8 @@ import { useStore } from '../store/useStore';
 export function PermissionModal() {
   const entry = useStore((state) => state.permissions.find((item) => !item.decision));
   const resolvePermission = useStore((state) => state.resolvePermission);
+  const actorRole = useStore((state) => state.server?.actor_role);
+  const connectionMode = useStore((state) => state.connectionMode);
   const turnCount = useStore((state) =>
     entry ? (state.turnPermissionCount[entry.request.session] ?? 1) : 1,
   );
@@ -43,6 +45,11 @@ export function PermissionModal() {
     setMenuOpen(false);
     setHidden(false);
   }, [requestId]);
+
+  // T1143: a guest cannot settle a host-only ask — the modal must not offer a
+  // button that can only answer 403. The host still gets the full action set.
+  const waitingHost =
+    entry?.hostOnly === true && isGuestConnection(actorRole, connectionMode);
 
   const decide = useCallback(
     (decision: 'allow' | 'deny', scope: PermissionScope, tool?: string) => {
@@ -79,6 +86,8 @@ export function PermissionModal() {
       if (!action) return;
       event.preventDefault();
       if (submitted) return;
+      // Waiting on the host: only Escape (hide the sheet) is meaningful.
+      if (waitingHost && action !== 'close') return;
       switch (action) {
         case 'allow-once':
           allowOnce();
@@ -99,7 +108,7 @@ export function PermissionModal() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [entry, submitted, allowOnce, allowTurn, allowTurnAll, deny]);
+  }, [entry, submitted, waitingHost, allowOnce, allowTurn, allowTurnAll, deny]);
 
   if (!entry) return null;
   const request = entry.request;
@@ -141,6 +150,15 @@ export function PermissionModal() {
           {prettyJSON(request.payload) || t('approval.params.empty')}
         </pre>
 
+        {waitingHost ? (
+          <>
+            <p className="modal-hint" data-testid="permission-host-waiting">
+              {t('approval.hostOnly.waiting')}
+            </p>
+            <p className="modal-hint">{t('approval.hostOnly.hint')}</p>
+          </>
+        ) : (
+          <>
         <div className="modal-actions">
           <button
             type="button"
@@ -217,6 +235,8 @@ export function PermissionModal() {
         <p className="modal-hint">
           {submitted ? t('approval.submitted') : `${t('approval.hint')} ${t('approval.misclick')}`}
         </p>
+          </>
+        )}
       </div>
     </div>
   );
