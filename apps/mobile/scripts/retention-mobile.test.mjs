@@ -357,6 +357,65 @@ test('sweep: 6 months evicts the old session, keeps the recent one and its rows'
   await storage.close();
 });
 
+/* --------------------------------------------------------------- preview */
+
+test('preview: same planner estimate as the sweep, and deletes NOTHING', async () => {
+  const storage = await openStorage();
+  await seedSession(storage, 's-old', ANCIENT, 2);
+  await seedSession(storage, 's-new', RECENT, 2);
+  const before = await sizesOf(storage);
+
+  // Age preview: same plan as `runMobileRetention`, no write.
+  const preview = await retentionModule.previewMobileRetention({
+    view: storage.for(HOST0),
+    retention: 6,
+    nowMs: NOW,
+  });
+  assert.deepEqual(preview.evicted, ['s-old']);
+  assert.equal(preview.reasons['s-old'], 'retention');
+  assert.equal(preview.sessions, 1);
+  assert.equal(preview.bytesFreed, before.byId.get('s-old').bytes);
+  // Read-only: every row still present, nothing logged or removed.
+  const after = await sizesOf(storage);
+  assert.equal(after.total, before.total);
+  assert.equal((await storage.for(HOST0).loadSession('s-old')).messages.length, 2);
+  assert.equal(preview.log, undefined, 'a preview has no sweep log side effect');
+
+  // Size preview obeys the same cap/reserve rules.
+  const capPreview = await retentionModule.previewMobileRetention({
+    view: storage.for(HOST0),
+    retention: 'permanent',
+    policy: { maxBytes: before.byId.get('s-new').bytes + 1 },
+    nowMs: NOW,
+  });
+  assert.deepEqual(capPreview.evicted, ['s-old']);
+  assert.equal(capPreview.reasons['s-old'], 'bytes');
+  assert.equal(capPreview.bytesFreed, preview.bytesFreed);
+
+  // Actual sweep agrees with the estimate (same policy + planner).
+  const report = await retentionModule.runMobileRetention({
+    view: storage.for(HOST0),
+    retention: 6,
+    nowMs: NOW,
+    log: () => undefined,
+  });
+  assert.deepEqual(report.evicted, preview.evicted);
+  assert.equal(report.bytesFreed, preview.bytesFreed);
+  assert.equal(report.sessions, preview.sessions);
+
+  // Null view previews as nothing to do, never throws.
+  const empty = await retentionModule.previewMobileRetention({
+    view: null,
+    retention: 6,
+    nowMs: NOW,
+  });
+  assert.equal(empty.sessions, 0);
+  assert.equal(empty.bytesFreed, 0);
+  assert.deepEqual(empty.evicted, []);
+
+  await storage.close();
+});
+
 /* ------------------------------------------------------------ permanent */
 
 test('sweep: permanent turns off the age rule, the size cap still evicts', async () => {

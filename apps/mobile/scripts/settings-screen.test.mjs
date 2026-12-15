@@ -427,6 +427,35 @@ test('T665: the retention copy exists in both languages, and the module is teste
   assert.match(pkg, /node scripts\/settings-screen\.test\.mjs/);
 });
 
+test('T777: the cache preview is wired through the store, same seam as the sweep', () => {
+  const store = readFileSync(
+    path.resolve(here, '../src/store/StoreProvider.tsx'),
+    'utf8',
+  );
+  const boot = readFileSync(path.resolve(here, '../src/local/boot.ts'), 'utf8');
+  assert.match(settings, /const \{ previewEvictLocalBodies \} = useStore\(\)/);
+  assert.match(
+    store,
+    /previewEvictLocalBodies\(retention\?: RetentionValue \| null\): Promise<MobileRetentionPreview \| null>;/,
+  );
+  assert.match(
+    store,
+    /const previewEvictLocalBodies = useCallback\(async \(retention\?: RetentionValue \| null\) => \{/,
+  );
+  assert.match(store, /local\.previewEvictBodies\(\{ retention: retention \?\? null \}\)/);
+  assert.ok(
+    store.includes('      previewEvictLocalBodies,\n      evictLocalBodies,\n      api,\n    }),'),
+    'missing preview from the memo value',
+  );
+  assert.ok(
+    store.includes('      previewEvictLocalBodies,\n      evictLocalBodies,\n      api,\n    ],'),
+    'missing preview from the memo deps',
+  );
+  assert.match(boot, /previewEvictBodies\(options\?: \{/);
+  assert.match(boot, /previewMobileRetention\(/);
+  assert.match(boot, /async previewEvictBodies\(sweepOptions = \{\}\) \{/);
+});
+
 // ------------------------------------- T779: identity dirty guard (dirty state)
 test('T779: dirty 判定与离开决策（纯函数：改内容/放弃/保存/未改动）', () => {
   const files = { 'SOUL.md': 'soul-a', 'USER.md': 'user-a' };

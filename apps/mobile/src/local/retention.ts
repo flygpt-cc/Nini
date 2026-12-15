@@ -552,6 +552,62 @@ const DEFAULT_RETENTION_LOG: RetentionLog = (record) => {
 };
 
 /**
+ * T777 — read-only estimate for the settings confirm dialog: the same policy
+ * resolution and `planBodyEviction` call `runMobileRetention` uses, with no
+ * delete and no log. `sessions` / `bytesFreed` match the body plan's victims;
+ * summary-only rows (T737) carry no bytes and are not counted here.
+ */
+export interface MobileRetentionPreview {
+  readonly policy: SyncPolicy;
+  readonly evicted: string[];
+  readonly reasons: Record<string, EvictionReason>;
+  readonly sessions: number;
+  readonly bytesFreed: number;
+}
+
+/** Resolve the one policy a sweep and its preview share. */
+function resolveMobilePolicy(
+  input: Pick<MobileRetentionInput, 'retention' | 'policy'>,
+): SyncPolicy {
+  const policyInput: SyncPolicyInput = {
+    ...(input.policy ?? {}),
+    ...(input.retention === undefined || input.retention === null
+      ? {}
+      : { retentionMonths: input.retention }),
+  };
+  return resolveSyncPolicy(policyInput);
+}
+
+/**
+ * T777 — estimate one body sweep without touching storage. Same policy, same
+ * stats, same `planBodyEviction` as {@link runMobileRetention}; only the delete
+ * loop is omitted, so the confirm dialog can show 「预计释放」 that agrees with
+ * the real sweep.
+ */
+export async function previewMobileRetention(
+  input: Pick<MobileRetentionInput, 'view' | 'retention' | 'policy' | 'nowMs'>,
+): Promise<MobileRetentionPreview> {
+  const nowMs = typeof input.nowMs === 'number' && Number.isFinite(input.nowMs)
+    ? input.nowMs
+    : Date.now();
+  const policy = resolveMobilePolicy(input);
+  if (!input.view) {
+    return { policy, evicted: [], reasons: {}, sessions: 0, bytesFreed: 0 };
+  }
+  const stats = await sessionBodyStats(input.view);
+  const plan = planBodyEviction(stats, policy, nowMs);
+  const bytesById = new Map(stats.map((stat) => [stat.sessionId, stat.bytes]));
+  const bytesFreed = plan.evict.reduce((sum, id) => sum + (bytesById.get(id) ?? 0), 0);
+  return {
+    policy,
+    evicted: [...plan.evict],
+    reasons: { ...plan.reasons },
+    sessions: plan.evict.length,
+    bytesFreed,
+  };
+}
+
+/**
  * Run one **whole-session** eviction pass.
  *
  * Decision comes from the package's two plans (not a local approximation):
@@ -588,13 +644,7 @@ export async function runMobileRetention(
   // The one place a policy is resolved: the package's resolver, with the user's
   // retention laid over any explicit override. `retention` defaults to the
   // package default (6), never to a mobile-local number.
-  const policyInput: SyncPolicyInput = {
-    ...(input.policy ?? {}),
-    ...(input.retention === undefined || input.retention === null
-      ? {}
-      : { retentionMonths: input.retention }),
-  };
-  const policy = resolveSyncPolicy(policyInput);
+  const policy = resolveMobilePolicy(input);
 
   const emptyLog = (): RetentionLogRecord => ({
     event: 'retention.sweep',

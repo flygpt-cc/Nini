@@ -173,7 +173,11 @@ import type { PromptAttachment } from '../uploads/attachment';
 import { bootMobileLocal, type MobileLocalRuntime, type MobileLocalStatus } from '../local/boot';
 import { nextPersistedAnchor, planLocalBoot } from '../local/bootAnchor';
 import { readLocalBootAnchor, writeLocalBootAnchor } from '../local/bootAnchorRuntime';
-import type { MobileRetentionReport, RetentionValue } from '../local/retention';
+import type {
+  MobileRetentionPreview,
+  MobileRetentionReport,
+  RetentionValue,
+} from '../local/retention';
 import { backfillLocalSession, readLocalSession, readLocalSessionRows } from '../local/read';
 import type { MobileLocalSeam } from '../local/seam';
 import {
@@ -866,6 +870,12 @@ export interface StoreValue {
    * error. The settings screen calls this so a new number applies immediately.
    */
   evictLocalBodies(retention?: RetentionValue | null): Promise<MobileRetentionReport | null>;
+  /**
+   * T777 — read-only estimate of the next sweep (same policy/planner), shown
+   * in the settings confirm before the user commits. `null` when the local
+   * layer is off.
+   */
+  previewEvictLocalBodies(retention?: RetentionValue | null): Promise<MobileRetentionPreview | null>;
   api: NiniClient | null;
 }
 
@@ -4291,6 +4301,12 @@ export function StoreProvider({ children }: PropsWithChildren) {
    * what boot does. A storage-level failure propagates to the caller, which
    * shows it as a notice — a save must not look like it silently did nothing.
    */
+  const previewEvictLocalBodies = useCallback(async (retention?: RetentionValue | null) => {
+    const local = localRef.current;
+    if (!local) return null;
+    return local.previewEvictBodies({ retention: retention ?? null });
+  }, []);
+
   const evictLocalBodies = useCallback(async (retention?: RetentionValue | null) => {
     const local = localRef.current;
     if (!local) return null;
@@ -4397,6 +4413,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
       localData,
       searchLocal,
       localMinChars,
+      previewEvictLocalBodies,
       evictLocalBodies,
       api,
     }),
@@ -4482,6 +4499,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
       localData,
       searchLocal,
       localMinChars,
+      previewEvictLocalBodies,
       evictLocalBodies,
       api,
     ],

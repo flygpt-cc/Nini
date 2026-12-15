@@ -48,9 +48,11 @@ import { mobileAccountScope, mobileDatabaseName } from './scope';
 import { createMobileSqliteStorage } from './store';
 import { createMobileLocalSeam, type MobileLocalSeam } from './seam';
 import {
+  previewMobileRetention,
   readCacheCapSetting,
   readRetentionSetting,
   runMobileRetention,
+  type MobileRetentionPreview,
   type MobileRetentionReport,
   type RetentionLog,
   type RetentionSettingStorage,
@@ -161,6 +163,16 @@ export interface MobileLocalRuntime {
     nowMs?: number;
     signal?: AbortSignal;
   }): Promise<MobileRetentionReport | null>;
+  /**
+   * T777 — read-only estimate for the settings confirm dialog: the same
+   * policy/planner as {@link evictBodies}, with nothing deleted. `null` when
+   * the store is not open.
+   */
+  previewEvictBodies(options?: {
+    retention?: SyncRetention | null;
+    maxBytes?: number | null;
+    nowMs?: number;
+  }): Promise<MobileRetentionPreview | null>;
   minChars(scope: 'session' | 'all'): number;
 }
 
@@ -501,6 +513,23 @@ export function createMobileLocalRuntime(
       const store = storage;
       if (!store || status !== 'open') return null;
       return runRetentionOnce(store, sweepOptions);
+    },
+    async previewEvictBodies(sweepOptions = {}) {
+      const store = storage;
+      if (!store || status !== 'open') return null;
+      try {
+        const policyInput = await sweepPolicyInput(sweepOptions);
+        return await previewMobileRetention({
+          view: store.for(HOST0),
+          policy: policyInput,
+          ...(sweepOptions.nowMs === undefined ? {} : { nowMs: sweepOptions.nowMs }),
+        });
+      } catch (error) {
+        // Estimation is UI sugar on top of a sweep: a failure means "no
+        // estimate", never a failed open or a failed clear.
+        warn('[nini-local] retention preview failed', error);
+        return null;
+      }
     },
     search,
     minChars(scope: 'session' | 'all') {
