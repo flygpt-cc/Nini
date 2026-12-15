@@ -102,7 +102,9 @@ async function solidShot(page, name) {
   const file = path.join(OUT, name);
   await writeFile(file, buffer);
   log(
-    `· 截图：screenshots/narrow-20261212-t708/${name}（${buffer.byteLength} bytes, sha256 ${createHash('sha256')
+    `· 截图：screenshots/narrow-20261212-t708/${name}（${buffer.byteLength} bytes, sha256 ${createHash(
+      'sha256',
+    )
       .update(buffer)
       .digest('hex')
       .slice(0, 16)}…）`,
@@ -202,7 +204,12 @@ async function narrowScenario({ runner, cdp, base, shot }) {
         m.syncDisplay === 'flex' &&
         m.syncPosition === 'absolute' &&
         m.syncBusy === 'false',
-      JSON.stringify({ display: m.syncDisplay, position: m.syncPosition, busy: m.syncBusy, inside: m.syncInsideWrap }),
+      JSON.stringify({
+        display: m.syncDisplay,
+        position: m.syncPosition,
+        busy: m.syncBusy,
+        inside: m.syncInsideWrap,
+      }),
     );
     // overlay 契约：定位盒的高度就是 scroller 的可见高度，同步点没有把列表垫高。
     runner.check(
@@ -227,12 +234,11 @@ async function narrowScenario({ runner, cdp, base, shot }) {
       JSON.stringify({ lastRowVisible: bottom.lastRowVisible, rows: bottom.rows }),
     );
 
-    await page.evaluate(`(() => { document.querySelector('.session-scroll').scrollTop = 0; return true; })()`);
-    await sleep(220);
-    shot(
-      `narrow-${vp.name}-sessions.png`,
-      await solidShot(page, `narrow-${vp.name}-sessions.png`),
+    await page.evaluate(
+      `(() => { document.querySelector('.session-scroll').scrollTop = 0; return true; })()`,
     );
+    await sleep(220);
+    shot(`narrow-${vp.name}-sessions.png`, await solidShot(page, `narrow-${vp.name}-sessions.png`));
     await page.send('Target.closeTarget', { targetId: page.targetId });
   }
 }
@@ -243,7 +249,10 @@ async function desktopScenario({ runner, cdp, base, shot }) {
   await freezeClock(page);
   await viewport(page, { ...vp, mobile: false });
   await page.send('Page.navigate', { url: `${base}/?mock=1` });
-  await page.waitFor(`!!document.querySelector('.topbar') && !!document.querySelector('.session-item')`, 20000);
+  await page.waitFor(
+    `!!document.querySelector('.topbar') && !!document.querySelector('.session-item')`,
+    20000,
+  );
   await sleep(360);
 
   const m = await page.evaluate(MEASURE);

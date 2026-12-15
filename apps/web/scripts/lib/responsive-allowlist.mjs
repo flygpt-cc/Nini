@@ -34,11 +34,15 @@
 export const PROOFS = {
   // 展示型容器（内容比容器宽）
   'preformatted-scroll': '容器与内容是 white-space: pre（不折行），且能滚到行尾（内容完整可达）',
-  'code-block-wrapper': '.code-block 内含 white-space: pre 的 <pre>，且包装层没有 overflow-x: hidden 把横滚裁掉',
-  'diff-preformatted': '.git-diff-body 里的 .diff-lines/.diff-line 是 white-space: pre（整行不折行）且能滚到行尾',
-  'table-scroll-on-narrow': '窄屏的 .md table 是 display:block + overflow-x:auto 的行内滚动块（列宽可超出容器）',
+  'code-block-wrapper':
+    '.code-block 内含 white-space: pre 的 <pre>，且包装层没有 overflow-x: hidden 把横滚裁掉',
+  'diff-preformatted':
+    '.git-diff-body 里的 .diff-lines/.diff-line 是 white-space: pre（整行不折行）且能滚到行尾',
+  'table-scroll-on-narrow':
+    '窄屏的 .md table 是 display:block + overflow-x:auto 的行内滚动块（列宽可超出容器）',
   // 输入控件（长 token 不折行）
-  'textarea-reachable': '<textarea> 本身在横滚，且 scrollLeft 能到行尾（长 token 不被裁掉、不是 ellipsis 伪装）',
+  'textarea-reachable':
+    '<textarea> 本身在横滚，且 scrollLeft 能到行尾（长 token 不被裁掉、不是 ellipsis 伪装）',
 };
 
 /**
@@ -103,9 +107,7 @@ export const NEVER_ALLOWLISTED = [
 
 /** `closest()` 用的选择器串：**只**从上面那份数据生成（脚本里不许再手写一份）。 */
 export function allowlistSelector(extra = []) {
-  return [...ALLOWED_HORIZONTAL_SCROLLERS, ...extra]
-    .map((entry) => entry.selector)
-    .join(', ');
+  return [...ALLOWED_HORIZONTAL_SCROLLERS, ...extra].map((entry) => entry.selector).join(', ');
 }
 
 /**
@@ -132,27 +134,39 @@ export function validateAllowlist(entries = ALLOWED_HORIZONTAL_SCROLLERS) {
     seen.add(selector);
     // 理由必须说到点子上：太短的理由等于没写。
     if (reason.length < 16) {
-      problems.push(`${selector} 的 reason 太短（${reason.length} 字）：必须写清「为什么这里的横滚是设计」`);
+      problems.push(
+        `${selector} 的 reason 太短（${reason.length} 字）：必须写清「为什么这里的横滚是设计」`,
+      );
     }
     if (!proof) {
       problems.push(`${selector} 没有 proof：白名单条目必须指一条存在的断言`);
     } else if (!Object.hasOwn(PROOFS, proof)) {
-      problems.push(`${selector} 的 proof「${proof}」在 PROOFS 里找不到：证明不存在的条目不许进白名单`);
+      problems.push(
+        `${selector} 的 proof「${proof}」在 PROOFS 里找不到：证明不存在的条目不许进白名单`,
+      );
     }
     const denied = NEVER_ALLOWLISTED.find(
       // 只比**主体**（选择器的最后一段）：`.md table` 的主体是 `table`（表格自
       // 己就是那个滚动块，这是设计），而 `.settings-page` 的主体就是页面本身。
-      (blocked) => selector.split(/[\s>+~]+/).filter(Boolean).pop() === blocked,
+      (blocked) =>
+        selector
+          .split(/[\s>+~]+/)
+          .filter(Boolean)
+          .pop() === blocked,
     );
     if (denied) {
-      problems.push(`${selector} 命中反向清单（${denied}）：页面/布局级容器横滚就是 bug 本身，不许洗白`);
+      problems.push(
+        `${selector} 命中反向清单（${denied}）：页面/布局级容器横滚就是 bug 本身，不许洗白`,
+      );
     }
   }
   const unused = Object.keys(PROOFS).filter(
     (id) => !entries.some((entry) => String(entry?.proof ?? '').trim() === id),
   );
   if (unused.length > 0) {
-    problems.push(`PROOFS 里有用不到的证明：${unused.join(', ')}（没挂到条目上的证明迟早被顺手借用）`);
+    problems.push(
+      `PROOFS 里有用不到的证明：${unused.join(', ')}（没挂到条目上的证明迟早被顺手借用）`,
+    );
   }
   return problems;
 }
