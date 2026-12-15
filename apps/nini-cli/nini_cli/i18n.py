@@ -1256,6 +1256,11 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
         "问题已由 {by} 回答",
         "Question answered by {by}",
     ),
+    # T1293: TUI cross-device answer — same wording as the Web/App read-only card.
+    "cli.question.answeredElsewhere": (
+        "已在其它设备回答（{by}）",
+        "Answered on another device ({by})",
+    ),
     "cli.turn.resync": (
         "事件日志已被裁剪，正在用快照重建",
         "event log was trimmed; rebuilding from snapshot",

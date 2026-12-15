@@ -1552,11 +1552,16 @@ export function applyEvent(
         status: 'running',
         input: data.input ?? prevState.input,
       };
+      // T1293: the model call id joins the part to `question.requested`.
+      const callId =
+        (typeof data.call_id === 'string' && data.call_id.trim()) ||
+        (existing?.type === 'tool' ? existing.call_id : undefined);
       const part: Part = {
         id: partId,
         message_id: messageId,
         type: 'tool',
         tool,
+        ...(callId ? { call_id: callId } : {}),
         state: nextState,
       };
       return withPhase(state, sessionId, 'tools', upsertPart(state, part));
@@ -1583,11 +1588,15 @@ export function applyEvent(
         toolNameFrom(data.tool) ||
         (existing && existing.type === 'tool' ? existing.tool : '') ||
         t('tool.fallback');
+      const callId =
+        (typeof data.call_id === 'string' && data.call_id.trim()) ||
+        (existing?.type === 'tool' ? existing.call_id : undefined);
       return upsertPart(state, {
         id: partId,
         message_id: messageId || (existing?.message_id ?? ''),
         type: 'tool',
         tool,
+        ...(callId ? { call_id: callId } : {}),
         state: toolState,
       });
     }

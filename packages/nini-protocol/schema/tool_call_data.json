@@ -1,6 +1,19 @@
 {
   "additionalProperties": true,
+  "description": "``tool.call`` — one tool invocation started.\n\nT1293: ``call_id`` is the model's tool-call id (``call_…``), the same value\nthe snapshot tool part carries under ``tool.call_id`` and the decision card\nechoes as ``question.requested.request.tool_call_id``. The part id is a\nseparate namespace (``part_…``); clients need this id to link the two.\nOptional with ``exclude_if`` so a pre-T1293 producer keeps the v1 shape.",
   "properties": {
+    "call_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Call Id"
+    },
     "input": {
       "additionalProperties": true,
       "title": "Input",

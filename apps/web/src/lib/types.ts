@@ -276,6 +276,12 @@ export interface ToolPart {
   message_id: string;
   type: 'tool';
   tool: string;
+  /**
+   * T1293: the model tool-call id (`call_…`) from `tool.call.call_id` or the
+   * snapshot part's `tool.call_id`. The part id (`part_…`) is a separate
+   * namespace; decision cards join on this id.
+   */
+  call_id?: string;
   state: ToolState;
 }
 

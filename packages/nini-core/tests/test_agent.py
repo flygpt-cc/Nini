@@ -82,6 +82,46 @@ async def test_full_turn_with_tool_call(tmp_path):
     await runtime.stop()
 
 
+async def test_tool_call_event_carries_call_id_that_matches_the_snapshot_part(tmp_path):
+    """T1293: live `tool.call` and the snapshot tool part name the same call id.
+
+    The part id (`part_*`) and model call id (`call_*`) are separate namespaces;
+    clients link a decision card (`question.requested.tool_call_id`) to its tool
+    part through the call id on both paths.
+    """
+    runtime, workspace = await make_runtime(
+        tmp_path,
+        [
+            tool_turn(
+                call("write", {"path": "hello.txt", "content": "hi"}, id="call_web_single"),
+                text="working",
+            ),
+            text_turn("done"),
+        ],
+        auto_allow=AUTO_ALL,
+    )
+    session = await runtime.create_session("call-id")
+    await runtime.prompt(session.id, "write a file")
+    await wait_idle(runtime, session.id)
+
+    events = await runtime.replay(0)
+    call_events = [event_data(item) for item in events if event_type(item) == "tool.call"]
+    assert call_events, "the turn called a tool"
+    payload = call_events[-1]
+    assert payload["call_id"] == "call_web_single"
+    part_id = payload["part_id"]
+    assert part_id.startswith("part_")
+    assert part_id != payload["call_id"]
+
+    parts = await runtime.store.list_parts_for_session(session.id)
+    tool_parts = [part for part in parts if part.get("type") == "tool"]
+    assert len(tool_parts) == 1
+    part = tool_parts[0]
+    assert part["id"] == part_id
+    assert (part.get("tool") or {}).get("call_id") == "call_web_single"
+    await runtime.stop()
+
+
 async def test_reasoning_part_is_streamed_and_persisted(tmp_path):
     runtime, workspace = await make_runtime(
         tmp_path,

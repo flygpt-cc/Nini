@@ -302,6 +302,48 @@ async def test_abort_closes_pending_cards_as_aborted(tmp_path):
         await runtime.stop()
 
 
+async def test_abort_converges_the_pending_question_tool_part(tmp_path):
+    """T1293 / EVAL-20261215-033: abort must not leave a tool row running forever."""
+    runtime = SqliteRuntime(
+        tmp_path / "nini.db",
+        workspace=tmp_path / "ws",
+        provider=EchoProvider(
+            [
+                tool_turn(call("question", {"questions": QUESTIONS}, id="call_abort")),
+                text_turn("after"),
+            ]
+        ),
+    )
+    await runtime.start()
+    try:
+        session = await runtime.create_session("abort-part")
+        await runtime.prompt(session.id, "hang here")
+        await wait_until(lambda: runtime.questions.pending_count == 1, timeout=10)
+        await runtime.abort(session.id)
+        await wait_until(lambda: not runtime.agent.is_running(session.id), timeout=10)
+
+        parts = await runtime.store.list_parts_for_session(session.id)
+        tool_parts = [part for part in parts if part.get("type") == "tool"]
+        assert len(tool_parts) == 1
+        part = tool_parts[0]
+        assert part["state"]["status"] == "error"
+        assert part["state"]["error"] == "interrupted"
+        assert part["state"]["reason"] == "aborted"
+        assert await runtime.store.list_pending_tool_parts() == []
+
+        events = await runtime.replay(0)
+        results = [
+            event_data(item)
+            for item in events
+            if event_type(item) == "tool.result" and event_data(item).get("part_id") == part["id"]
+        ]
+        assert results, "a tool.result must close the aborted tool row"
+        assert results[-1]["status"] == "error"
+        assert results[-1]["error"] == "interrupted"
+    finally:
+        await runtime.stop()
+
+
 # --------------------------------------------------------------- attendance
 async def test_unattended_and_loop_return_immediately():
     published: list[dict] = []

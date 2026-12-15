@@ -236,6 +236,8 @@ export interface ToolCallPayload {
   part_id?: string;
   tool?: string;
   input?: unknown;
+  /** T1293: model tool-call id (`call_…`), matching the snapshot tool part. */
+  call_id?: string | null;
 }
 export interface ToolResultPayload {
   message_id?: string;

@@ -122,6 +122,8 @@ function reset(transport, { capabilities = ['questions'], questions = [] } = {})
       capabilities,
     },
     questions,
+    partById: {},
+    parts: {},
     lastSeq: 0,
     toasts: [],
   });
@@ -273,6 +275,48 @@ test('requested frames queue in arrival order; a replay does not duplicate', asy
     ['qst_a', 'qst_b'],
     'arrival order, deduped by id',
   );
+});
+
+test('real daemon ids: tool.call call_id and snapshot tool.call_id land on the part', async () => {
+  // T789 / EVAL-20261215-030: the live event and the snapshot both carry the
+  // model call id; the part row must keep it so the card can find its request.
+  const { transport } = scriptedTransport(() => ({}));
+  reset(transport);
+  const partId = 'part_001a279a37d3d55d6cebe';
+  const callId = 'call_web_single';
+  deliver('question.requested', { request: request({ tool_call_id: callId }) }, 1);
+  deliver(
+    'tool.call',
+    { message_id: 'msg_1', part_id: partId, tool: 'question', input: {}, call_id: callId },
+    2,
+  );
+  await settle();
+  assert.equal(get().partById[partId].call_id, callId);
+
+  deliver(
+    'part.updated',
+    {
+      message_id: 'msg_1',
+      part: {
+        id: 'part_snapshot',
+        message_id: 'msg_1',
+        type: 'tool',
+        tool: { name: 'question', input: {}, call_id: 'call_snapshot' },
+        state: { status: 'pending' },
+      },
+    },
+    3,
+  );
+  await settle();
+  assert.equal(get().partById.part_snapshot.call_id, 'call_snapshot');
+
+  deliver(
+    'tool.result',
+    { message_id: 'msg_1', part_id: partId, status: 'completed', output: 'ok', duration_ms: 2 },
+    4,
+  );
+  await settle();
+  assert.equal(get().partById[partId].call_id, callId, 'tool.result keeps the call id');
 });
 
 test('resolved by another device keeps one read-only row and leaves the queue intact', async () => {

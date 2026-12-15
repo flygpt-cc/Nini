@@ -295,6 +295,36 @@ async def test_question_resolved_elsewhere_closes_the_card() -> None:
         assert app.store.pending_question() is None
 
 
+async def test_answered_elsewhere_parses_the_labels_and_names_the_other_device() -> None:
+    """T789 / EVAL-20261215-032: a real answer must not read as unanswered."""
+
+    fake = QuestionClient()
+    async with tui(fake) as (app, pilot):
+        await push(fake, pilot, requested(question()))
+        await push(
+            fake,
+            pilot,
+            {
+                "type": "question.resolved",
+                "data": {
+                    "request_id": "qst_1",
+                    "answers": [["Production"]],
+                    "by": "web",
+                    "tool_call_id": "call_1",
+                    "reason": None,
+                },
+            },
+        )
+
+        entry = next(item for item in app.store.questions if item.id == "qst_1")
+        assert entry.answers == [["Production"]]
+        assert entry.by == "web"
+        text = app.transcript.visible_text(80)
+        assert "已在其它设备回答（web）" in text
+        assert "本题未回答" not in text
+        assert "systemsystem" not in text
+
+
 async def test_escape_closes_the_editor_not_the_card() -> None:
     fake = QuestionClient()
     async with tui(fake) as (app, pilot):

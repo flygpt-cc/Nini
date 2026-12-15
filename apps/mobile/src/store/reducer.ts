@@ -491,6 +491,7 @@ function withToolState(
   partId: string,
   patch: ToolState,
   toolName?: string,
+  callId?: string,
 ): ChatState {
   const located = findMessage(state, messageId);
   if (!located) return state;
@@ -498,17 +499,19 @@ function withToolState(
   const message = list[located.index];
   const partIndex = message.parts.findIndex((item) => item.id === partId);
   const parts = message.parts.slice();
+  const callPatch = callId ? { call_id: callId } : {};
   if (partIndex < 0) {
     parts.push({
       id: partId,
       message_id: messageId,
       type: 'tool',
       tool: toolName ?? 'tool',
+      ...callPatch,
       state: patch,
     });
   } else {
     const current = parts[partIndex];
-    parts[partIndex] = { ...current, state: { ...(current.state ?? {}), ...patch } };
+    parts[partIndex] = { ...current, ...callPatch, state: { ...(current.state ?? {}), ...patch } };
   }
   const next = list.slice();
   next[located.index] = { ...message, parts };
@@ -694,12 +697,15 @@ export function applyEvent(state: ChatState, event: EventEnvelope): ChatState {
     case 'tool.call': {
       const data = event.data as ToolCallPayload;
       if (!data.part_id || !data.message_id) return base;
+      const callId =
+        typeof data.call_id === 'string' && data.call_id.trim() ? data.call_id.trim() : undefined;
       return withToolState(
         base,
         data.message_id,
         data.part_id,
         { status: 'running', input: data.input },
         typeof data.tool === 'string' ? data.tool : undefined,
+        callId,
       );
     }
     case 'tool.result': {

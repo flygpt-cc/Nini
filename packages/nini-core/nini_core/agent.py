@@ -5054,6 +5054,10 @@ class Agent:
                 "part_id": part_id,
                 "tool": call.name,
                 "input": call.arguments,
+                # T1293: the decision card (and every call_id consumer) joins
+                # this event to the snapshot part by the *model* call id — the
+                # part id is a different namespace (`part_…` vs `call_…`).
+                "call_id": call.id,
             },
         )
 
@@ -5327,6 +5331,11 @@ class Agent:
                 await self._complete_message(session_id, message, text, Usage(), aborted=True)
         await self._settle_pending_permissions(session_id, reason="aborted")
         await self._settle_pending_questions(session_id, reason="aborted")
+        # T1293 / EVAL-20261215-033: a tool part still `pending` when the turn
+        # was cancelled must be closed here — the cancelled tool coroutine
+        # never reaches `_finish_tool_part`, so without this the persisted row
+        # (and the live clients) keep rendering a running tool forever.
+        await self._settle_pending_tool_parts(session_id, message_id, reason="aborted")
         # ADR-0024 §3: an aborted turn still owns its detached children.
         await self._cancel_detached(session_id)
         await self._set_status(session_id, "idle")
@@ -5525,6 +5534,45 @@ class Agent:
                 self.questions.expire(request_id, reason=reason, by="system")
             except Exception:  # noqa: BLE001 - one row must not stop the cleanup
                 log.debug("could not settle question %s", request_id, exc_info=True)
+
+    async def _settle_pending_tool_parts(
+        self, session_id: str, message_id: str | None, *, reason: str
+    ) -> None:
+        """Close tool parts the cancelled turn left ``status:"pending"`` (T1293).
+
+        The restart sweep in ``runtime._reconcile_pending_tool_parts`` owns the
+        boot case; this is its abort-time twin. The part keeps the transient
+        state, error ``"interrupted"`` and the reason (``aborted``), and is
+        announced with the same ``tool.result`` + ``part.updated`` pair a normal
+        finish publishes so every client stops drawing it as running.
+        """
+        if not message_id:
+            return
+        try:
+            parts = await self.store.list_parts(message_id)
+        except Exception:  # noqa: BLE001 - cleanup must never fail an abort
+            log.debug("could not list tool parts for %s", message_id, exc_info=True)
+            return
+        for part in parts:
+            if part.get("type") != "tool":
+                continue
+            state = dict(part.get("state") or {})
+            if state.get("status") != "pending":
+                continue
+            state["status"] = "error"
+            state["error"] = "interrupted"
+            state["reason"] = reason
+            try:
+                await self._finish_tool_part(
+                    part,
+                    state,
+                    status="error",
+                    output="",
+                    duration_ms=0,
+                    error="interrupted",
+                )
+            except Exception:  # noqa: BLE001 - one bad part must not block the abort
+                log.debug("could not settle tool part %s", part.get("id"), exc_info=True)
 
     async def force_cancel(self, session_id: str) -> bool:
         """Cancel a live turn and force the row idle, whatever the turn says.

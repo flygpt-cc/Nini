@@ -653,6 +653,8 @@ export interface ToolCallData {
   part_id: string;
   tool: string;
   input: Record<string, unknown>;
+  /** T1293: the model call id (`call_…`); matches `Part.tool.call_id`. */
+  call_id?: string | null;
   [key: string]: unknown;
 }
 
