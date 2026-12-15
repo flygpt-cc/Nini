@@ -291,6 +291,16 @@ export function normalizeMeta(input: unknown, path = 'meta.json'): MetaDoc {
 
   const media = normalizeMediaMeta(input.media, path);
 
+  let chapter_end_marker: boolean | undefined;
+  if (input.chapter_end_marker !== undefined) {
+    if (typeof input.chapter_end_marker !== 'boolean') {
+      throw new CreativeError('invalid_field', `${path}: "chapter_end_marker" must be a boolean`, {
+        path,
+      });
+    }
+    chapter_end_marker = input.chapter_end_marker;
+  }
+
   return {
     slug,
     title,
@@ -308,6 +318,7 @@ export function normalizeMeta(input: unknown, path = 'meta.json'): MetaDoc {
     budget: { tokens: budgetTokens },
     cancelled_at,
     ...(media === undefined ? {} : { media }),
+    ...(chapter_end_marker === undefined ? {} : { chapter_end_marker }),
   };
 }
 

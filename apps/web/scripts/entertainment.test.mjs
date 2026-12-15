@@ -98,6 +98,10 @@ writeFileSync(
       path.join(repoRoot, 'apps/web/src/components/EntertainmentHome.tsx'),
       path.join(repoRoot, 'apps/web/src/components/EntertainmentConfirm.tsx'),
       path.join(repoRoot, 'apps/web/src/components/EntertainmentRun.tsx'),
+      path.join(repoRoot, 'apps/web/src/components/EntertainmentReplay.tsx'),
+      path.join(repoRoot, 'apps/mobile/src/entertainment/replay.ts'),
+      path.join(repoRoot, 'apps/mobile/src/entertainment/share.ts'),
+      path.join(repoRoot, 'apps/mobile/src/entertainment/daily.ts'),
     ],
   }),
 );
@@ -138,6 +142,7 @@ const store = load('apps/web/src/lib/entertainment/store.js');
 const { EntertainmentHome } = load('apps/web/src/components/EntertainmentHome.js');
 const { EntertainmentConfirm } = load('apps/web/src/components/EntertainmentConfirm.js');
 const { EntertainmentRun } = load('apps/web/src/components/EntertainmentRun.js');
+const { EntertainmentReplay } = load('apps/web/src/components/EntertainmentReplay.js');
 
 const { renderToStaticMarkup } = require('react-dom/server');
 const { createElement } = require('react');
@@ -591,4 +596,142 @@ test('narrow CSS keeps the entertainment pane inside the viewport', () => {
   assert.match(block, /\.ent-page\s*\{[^}]*overflow-x:\s*hidden/);
   assert.match(block, /\.ent-scroll\s*\{[^}]*overflow-x:\s*hidden/);
   assert.match(block, /\.ent-card[^}]*overflow-wrap:\s*anywhere/);
+});
+
+/* ── T783：每日一局 / 回放 / 分享 的 Web 渲染 ─────────────────────────── */
+
+test('T783 web home: daily game shows an unavailable reason instead of an empty button', () => {
+  const html = renderToStaticMarkup(
+    createElement(EntertainmentHome, {
+      cards: shared.packCards(PACKS),
+      resumable: null,
+      played: [],
+      notice: null,
+      onPick: () => {},
+      onResume: () => {},
+      daily: {
+        available: false,
+        reasonKey: 'entertainment.daily.unavailable.offline',
+        record: null,
+      },
+    }),
+  );
+  assert.match(html, /data-testid="entertainment-daily-unavailable"/);
+  assert.ok(html.includes(t('entertainment.daily.unavailable.offline')));
+  assert.doesNotMatch(html, /data-testid="entertainment-daily-generate"/);
+  assert.doesNotMatch(html, /data-testid="entertainment-daily-start"/);
+});
+
+test('T783 web home: daily game shows estimate before generation and real usage after', () => {
+  const before = renderToStaticMarkup(
+    createElement(EntertainmentHome, {
+      cards: shared.packCards(PACKS),
+      resumable: null,
+      played: [],
+      notice: null,
+      onPick: () => {},
+      onResume: () => {},
+      daily: {
+        available: true,
+        reasonKey: null,
+        record: null,
+        estimate: { calls: 1, tokens: 1800 },
+      },
+    }),
+  );
+  assert.match(before, /data-testid="entertainment-daily-estimate"/);
+  assert.match(before, /data-testid="entertainment-daily-generate"/);
+  assert.ok(before.includes('1800'));
+
+  const pack = packsModule.builtInPack('interactive-drama');
+  const after = renderToStaticMarkup(
+    createElement(EntertainmentHome, {
+      cards: shared.packCards(PACKS),
+      resumable: null,
+      played: [],
+      notice: null,
+      onPick: () => {},
+      onResume: () => {},
+      daily: {
+        available: true,
+        reasonKey: null,
+        record: {
+          format: shared.DAILY_FORMAT ?? 'nini.game.daily/1',
+          date: '2026-12-18',
+          seed: 1,
+          source: 'builtin',
+          pack,
+          fallbackReason: 'invalid_pack',
+          estimate: { calls: 1, promptChars: 100, inTokens: 45, outTokens: 1500, tokens: 1545 },
+          calls: 1,
+          usage: { input: 900, output: 300, cached: 100, reasoning: 0 },
+          generatedAt: '2026-12-18T00:00:00.000Z',
+        },
+      },
+    }),
+  );
+  assert.match(after, /data-testid="entertainment-daily-ready"/);
+  assert.match(after, /data-testid="entertainment-daily-usage"/);
+  assert.ok(after.includes(t('entertainment.daily.fallback.invalid_pack')));
+  assert.ok(after.includes('900'));
+  assert.match(after, /data-testid="entertainment-daily-start"/);
+  assert.doesNotMatch(after, /[¥￥]/);
+});
+
+test('T783 web replay: valid chain renders the timeline, tampering says 回放已损坏', async () => {
+  const pack = packsModule.builtInPack('interactive-drama');
+  const session = shared.createGameSession({
+    pack,
+    port: shared.createLocalAgentPort(),
+    seed: 7,
+    now: () => 0,
+  });
+  await session.confirm();
+  let guard = 0;
+  while (!session.snapshot.ended && guard < 20) {
+    const choice = session.snapshot.pending?.choices?.[0];
+    assert.ok(choice);
+    await session.choose(choice.id);
+    guard += 1;
+  }
+  const entry = shared.buildReplayEntry({
+    pack,
+    log: session.snapshot.replay,
+    labels: session.snapshot.labels,
+    outcome: session.snapshot.outcome,
+    calls: 0,
+    usage: null,
+    endedAt: '2026-12-18T00:00:00.000Z',
+  });
+  assert.ok(entry);
+  const html = renderToStaticMarkup(
+    createElement(EntertainmentReplay, { entry, onBack: () => {} }),
+  );
+  assert.match(html, /data-testid="entertainment-replay"/);
+  assert.match(html, /data-testid="entertainment-replay-turn-1"/);
+  assert.doesNotMatch(html, /entertainment-replay-corrupt/);
+
+  const tampered = JSON.parse(JSON.stringify(entry));
+  tampered.log.turns[0].narration[0] = '被篡改的叙述';
+  const corrupt = renderToStaticMarkup(
+    createElement(EntertainmentReplay, { entry: tampered, onBack: () => {} }),
+  );
+  assert.match(corrupt, /data-testid="entertainment-replay-corrupt"/);
+  assert.ok(corrupt.includes(t('entertainment.replay.corrupt')));
+  assert.ok(corrupt.includes('回放已损坏'));
+  assert.doesNotMatch(corrupt, /data-testid="entertainment-replay-turn-1"/);
+  await session.dispose();
+});
+
+test('T783 web copy: daily/replay/share keys are bilingual and money-free', () => {
+  for (const key of Object.keys(MESSAGES).filter((k) => k.startsWith('entertainment.'))) {
+    assert.ok(t(key), `${key} resolves`);
+  }
+  const source = read('components/EntertainmentReplay.tsx');
+  assert.doesNotMatch(source, /[¥￥]/);
+  const runSource = read('components/EntertainmentRun.tsx');
+  assert.doesNotMatch(runSource, /[¥￥]/);
+  assert.match(runSource, /buildShareCard/);
+  assert.match(read('components/EntertainmentPane.tsx'), /ensureDailyGame/);
+  assert.match(read('components/EntertainmentPane.tsx'), /ListReplays|listReplays/);
 });

@@ -7,7 +7,12 @@ import {
   chapterFilePath,
   workDirPath,
 } from './layout';
-import { assertSingleChapterPrompt, buildChapterPrompt, buildOutlinePrompt } from './prompt';
+import {
+  CHAPTER_END_MARKER,
+  assertSingleChapterPrompt,
+  buildChapterPrompt,
+  buildOutlinePrompt,
+} from './prompt';
 import { normalizeMeta, normalizeWork, parseMetaJson } from './validate';
 import type {
   ChapterStatus,
@@ -47,6 +52,28 @@ function emptyUsage(): TokenUsage {
  */
 export function chapterHasContent(content: string | null | undefined): boolean {
   return typeof content === 'string' && content.trim().length > 0;
+}
+
+/**
+ * T882: is a chapter file **complete**?
+ *
+ * - `empty`: no non-whitespace text → not written;
+ * - `partial`: text exists but does not end with `CHAPTER_END_MARKER` (when the
+ *   work requires it) → a turn was killed mid-write; it must be rewritten;
+ * - `complete`: text ends with the marker (or the work predates the marker).
+ */
+export type ChapterContentState = 'empty' | 'partial' | 'complete';
+
+export function chapterContentState(
+  content: string | null | undefined,
+  options: { requireMarker?: boolean } = {},
+): ChapterContentState {
+  if (!chapterHasContent(content)) return 'empty';
+  const text = (content as string).trimEnd();
+  if (options.requireMarker) {
+    if (!text.endsWith(CHAPTER_END_MARKER)) return 'partial';
+  }
+  return 'complete';
 }
 
 /**
@@ -119,6 +146,8 @@ export class CreativePipeline {
   private readonly stoppedChapters = new Set<number>();
   /** Chapters already reported as `recovered` — one event, one entry per chapter. */
   private readonly recoveredChapters = new Set<number>();
+  /** Chapters already reported as `partial` (one event / error per chapter). */
+  private readonly partialChapters = new Set<number>();
   private running = false;
   private finished = false;
   private writeChain: Promise<void> = Promise.resolve();
@@ -390,6 +419,11 @@ export class CreativePipeline {
         this.emit({ type: 'chapter:failed', chapter: index, error: info });
         continue;
       }
+      if (this.chapterContentStateOf(content) === 'partial') {
+        await this.markChapter(index, 'failed');
+        this.reportPartial(index, chapter.file);
+        continue;
+      }
 
       await this.markChapter(index, 'done');
       this.emit({ type: 'chapter:done', chapter: index, tokens: this.currentTokens() });
@@ -494,7 +528,7 @@ export class CreativePipeline {
       chapters.push({
         index,
         file,
-        status: content !== null && content.trim().length > 0 ? 'done' : 'planned',
+        status: this.chapterContentStateOf(content) === 'complete' ? 'done' : 'planned',
       });
     }
     return {
@@ -730,11 +764,19 @@ export class CreativePipeline {
    */
   private async settleFromContent(chapter: WorkChapter): Promise<boolean> {
     const statusBefore = chapter.status;
-    if (!(await this.fileHasContent(chapter.file))) {
+    const state = this.chapterContentStateOf(await this.readChapterFile(chapter.file));
+    if (state === 'empty') {
       // `writing` / `done` with no text is not a written chapter: retry it. The
       // reset is persisted so a paused run never leaves a `writing` row behind
       // (no turn is in flight once the run is over).
       if (statusBefore !== 'planned') await this.markChapter(chapter.index, 'planned');
+      return false;
+    }
+    if (state === 'partial') {
+      // T882: a half-written file is not a finished chapter — even if `status`
+      // says `failed` / `writing` / `done`. Mark it failed and rewrite it.
+      if (statusBefore !== 'failed') await this.markChapter(chapter.index, 'failed');
+      this.reportPartial(chapter.index, chapter.file);
       return false;
     }
     if (statusBefore === 'done') return true;
@@ -751,11 +793,15 @@ export class CreativePipeline {
    */
   private async settleStoppedChapter(chapter: WorkChapter): Promise<'done' | 'failed'> {
     const index = chapter.index;
-    if (await this.fileHasContent(chapter.file)) {
+    const state = this.chapterContentStateOf(await this.readChapterFile(chapter.file));
+    if (state === 'complete') {
       const statusBefore = chapter.status;
       await this.markChapter(index, 'done');
       this.emitRecovered(index, chapter.file, 'cancelled_turn_wrote_chapter', statusBefore);
       return 'done';
+    }
+    if (state === 'partial') {
+      this.reportPartial(index, chapter.file);
     }
     await this.markChapter(index, 'failed');
     if (!this.stoppedChapters.has(index)) {
@@ -805,8 +851,41 @@ export class CreativePipeline {
     );
   }
 
-  private async fileHasContent(path: string): Promise<boolean> {
-    return chapterHasContent(await this.readChapterFile(path));
+  private chapterContentStateOf(content: string | null | undefined): ChapterContentState {
+    return chapterContentState(content, {
+      requireMarker: this.meta?.chapter_end_marker === true,
+    });
+  }
+
+  private reportPartial(index: number, file: string): CreativeErrorInfo {
+    if (this.partialChapters.has(index)) {
+      return (
+        this.lastPartialInfo(index) ?? {
+          code: 'chapter_partial',
+          message: `chapter ${index} (${file}) is incomplete: missing ${CHAPTER_END_MARKER}`,
+          chapter: index,
+          path: file,
+        }
+      );
+    }
+    this.partialChapters.add(index);
+    const info = this.record(
+      new CreativeError(
+        'chapter_partial',
+        `chapter ${index} (${file}) is a partial file (missing ${CHAPTER_END_MARKER}); it will be rewritten`,
+        { chapter: index, path: file },
+      ),
+    );
+    this.emit({ type: 'chapter:partial', chapter: index, error: info });
+    return info;
+  }
+
+  private lastPartialInfo(index: number): CreativeErrorInfo | undefined {
+    for (let i = this.errors.length - 1; i >= 0; i -= 1) {
+      const error = this.errors[i];
+      if (error.code === 'chapter_partial' && error.chapter === index) return error;
+    }
+    return undefined;
   }
 
   private async readChapterFile(path: string): Promise<string | null> {

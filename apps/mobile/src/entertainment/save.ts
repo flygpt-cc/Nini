@@ -16,7 +16,7 @@
  */
 
 import { restoreState, snapshotState } from '@nini/game-runtime';
-import type { GamePack, GameState } from '@nini/game-runtime';
+import type { GamePack, GameState, RunLog } from '@nini/game-runtime';
 import type { Usage } from './cost';
 
 export const SAVE_FORMAT = 'nini.game.save/1';
@@ -35,6 +35,10 @@ export interface GameSave {
   usage: Usage | null;
   ended: boolean;
   outcome: string | null;
+  /** T783: seed + verified hash-chain log + labels so a run can be replayed. */
+  seed?: number;
+  replay?: RunLog | null;
+  labels?: string[];
 }
 
 export interface SaveExtras {
@@ -42,6 +46,9 @@ export interface SaveExtras {
   calls?: number;
   usage?: Usage | null;
   now?: string;
+  seed?: number;
+  replay?: RunLog | null;
+  labels?: string[];
 }
 
 export type SaveFailure = 'missing' | 'corrupt' | 'stale-version' | 'different-pack';
@@ -71,6 +78,9 @@ export function buildSave(pack: GamePack, state: GameState, extras: SaveExtras =
     usage: extras.usage ?? null,
     ended: state.ended,
     outcome: state.outcome,
+    ...(extras.seed === undefined ? {} : { seed: extras.seed }),
+    ...(extras.replay === undefined ? {} : { replay: extras.replay }),
+    ...(extras.labels === undefined ? {} : { labels: [...extras.labels] }),
   };
 }
 

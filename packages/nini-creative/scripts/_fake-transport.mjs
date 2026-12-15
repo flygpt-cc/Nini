@@ -111,7 +111,10 @@ export class FakeTransport {
     ) {
       const path = chapterPath(chapterIndex);
       if (!this.files.has(path)) {
-        this.files.set(path, `# 第 ${chapterIndex} 章\n\n这是第 ${chapterIndex} 章的正文。\n`);
+        this.files.set(
+          path,
+          `# 第 ${chapterIndex} 章\n\n这是第 ${chapterIndex} 章的正文。\n\n<!-- nini:chapter:end -->\n`,
+        );
       }
     }
   }

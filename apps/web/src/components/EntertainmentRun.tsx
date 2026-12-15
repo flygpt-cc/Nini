@@ -16,7 +16,12 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from '
 
 import type { GamePack, GameValue } from '@nini/game-runtime';
 
-import { usageTextKey, type GameSession, type Usage } from '../lib/entertainment/shared';
+import {
+  buildShareCard,
+  usageTextKey,
+  type GameSession,
+  type Usage,
+} from '../lib/entertainment/shared';
 import { t } from '../lib/i18n';
 
 export interface EntertainmentRunProps {
@@ -26,15 +31,24 @@ export interface EntertainmentRunProps {
   /** False while the pane is kept mounted but hidden (switched to another tab). */
   active: boolean;
   onExit(options: { replay: boolean; ended: boolean; outcome: string | null }): void;
+  onReplay?: () => void;
 }
 
-export function EntertainmentRun({ pack, session, resumed, active, onExit }: EntertainmentRunProps) {
+export function EntertainmentRun({
+  pack,
+  session,
+  resumed,
+  active,
+  onExit,
+  onReplay,
+}: EntertainmentRunProps) {
   const snapshot = useSyncExternalStore(
     session.subscribe,
     () => session.snapshot,
     () => session.snapshot,
   );
   const [draft, setDraft] = useState('');
+  const [shareNote, setShareNote] = useState<string | null>(null);
   const turnKey = `${snapshot.view?.scene ?? ''}:${snapshot.view?.turn ?? 0}`;
   const [left, setLeft] = useState<number | null>(() => session.timerSeconds());
   const fired = useRef('');
@@ -88,6 +102,38 @@ export function EntertainmentRun({ pack, session, resumed, active, onExit }: Ent
 
   const exit = (replay: boolean): void => {
     onExit({ replay, ended: snapshot.ended, outcome: snapshot.outcome });
+  };
+
+  const shareCard = () =>
+    buildShareCard({
+      title: pack.title,
+      turns: snapshot.view?.turn ?? 0,
+      outcomeTitle: snapshot.outcome
+        ? (pack.outcomes?.[snapshot.outcome]?.title ?? snapshot.outcome)
+        : null,
+      calls: snapshot.calls,
+      usage: snapshot.usage,
+    });
+
+  const copyShare = async (): Promise<void> => {
+    try {
+      await navigator.clipboard.writeText(shareCard().text);
+      setShareNote(t('entertainment.share.copied'));
+    } catch {
+      setShareNote(shareCard().text);
+    }
+  };
+
+  const downloadShare = (): void => {
+    if (typeof document === 'undefined') return;
+    const card = shareCard();
+    const blob = new Blob([card.text], { type: 'text/markdown' });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = card.fileName;
+    anchor.click();
+    URL.revokeObjectURL(url);
   };
 
   const choices = snapshot.view?.choices ?? [];
@@ -224,6 +270,39 @@ export function EntertainmentRun({ pack, session, resumed, active, onExit }: Ent
           <h3 className="ent-outcome-title">{outcome?.title ?? t('entertainment.run.outcome')}</h3>
           {outcome?.text ? <p className="ent-outcome-text">{outcome.text}</p> : null}
           <p className="ent-cost-text">{usageLine}</p>
+          <div className="ent-sheet-actions">
+            <button
+              type="button"
+              className="ent-btn ent-btn-secondary"
+              data-testid="entertainment-share-copy"
+              onClick={() => void copyShare()}
+            >
+              {t('entertainment.share.copy')}
+            </button>
+            <button
+              type="button"
+              className="ent-btn ent-btn-secondary"
+              data-testid="entertainment-share-download"
+              onClick={downloadShare}
+            >
+              {t('entertainment.share.download')}
+            </button>
+            {onReplay ? (
+              <button
+                type="button"
+                className="ent-btn ent-btn-secondary"
+                data-testid="entertainment-replay-open"
+                onClick={onReplay}
+              >
+                {t('entertainment.replay.open')}
+              </button>
+            ) : null}
+          </div>
+          {shareNote ? (
+            <p className="ent-notice" data-testid="entertainment-share-note" role="status">
+              {shareNote}
+            </p>
+          ) : null}
           <div className="ent-sheet-actions">
             <button
               type="button"

@@ -25,3 +25,6 @@ export * from '../../../../mobile/src/entertainment/save';
 export * from '../../../../mobile/src/entertainment/agent';
 export * from '../../../../mobile/src/entertainment/session';
 export * from '../../../../mobile/src/entertainment/archive';
+export * from '../../../../mobile/src/entertainment/replay';
+export * from '../../../../mobile/src/entertainment/share';
+export * from '../../../../mobile/src/entertainment/daily';

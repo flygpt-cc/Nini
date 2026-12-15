@@ -234,11 +234,26 @@ export function createDaemonTransport(options: DaemonTransportOptions): DaemonTr
    * `Infinity` on a failed read: "no baseline" then means **only `running` ends
    * the turn**, which is slower but never resolves a turn that has not started.
    */
-  const assistantBaseline = async (sessionId: string): Promise<number> => {
+  const assistantBaseline = async (
+    sessionId: string,
+  ): Promise<{ count: number; userIds: string[] }> => {
     try {
-      return countAssistantText(await request('GET', snapshotPath(sessionId)));
+      const snapshot = await request('GET', snapshotPath(sessionId));
+      const messages =
+        snapshot &&
+        typeof snapshot === 'object' &&
+        Array.isArray((snapshot as { messages?: unknown }).messages)
+          ? (snapshot as { messages: unknown[] }).messages
+          : [];
+      const userIds: string[] = [];
+      for (const raw of messages) {
+        if (!raw || typeof raw !== 'object') continue;
+        const row = raw as { id?: unknown; role?: unknown };
+        if (row.role === 'user' && typeof row.id === 'string' && row.id) userIds.push(row.id);
+      }
+      return { count: countAssistantText(snapshot), userIds };
     } catch {
-      return Number.POSITIVE_INFINITY;
+      return { count: Number.POSITIVE_INFINITY, userIds: [] };
     }
   };
 
@@ -279,7 +294,10 @@ export function createDaemonTransport(options: DaemonTransportOptions): DaemonTr
       // Read the assistant count *before* sending while the daemon has not yet
       // proven it answers with `message_id`: without an id this baseline is the
       // only way to tell a finished fast turn from one that never started.
-      const baseline = messageIdDaemon === true ? 0 : await assistantBaseline(id);
+      const baseline =
+        messageIdDaemon === true
+          ? { count: 0, userIds: [] as string[] }
+          : await assistantBaseline(id);
 
       const raw = await request('POST', `/api/sessions/${encodeURIComponent(id)}/prompt`, {
         text: input.text,
@@ -290,7 +308,8 @@ export function createDaemonTransport(options: DaemonTransportOptions): DaemonTr
 
       await waitForTurnEnd({
         messageId,
-        baseline,
+        baseline: baseline.count,
+        baselineUserIds: baseline.userIds,
         snapshot: () => readSnapshot(id),
         abort: () => request('POST', `/api/sessions/${encodeURIComponent(id)}/abort`),
         now,

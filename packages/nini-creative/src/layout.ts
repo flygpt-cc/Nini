@@ -87,6 +87,7 @@ export async function createWork(options: CreateWorkOptions): Promise<CreatedWor
     chapters_done: 0,
     budget: options.budget ?? { tokens: DEFAULT_BUDGET_TOKENS },
     cancelled_at: null,
+    chapter_end_marker: true,
   };
   normalizeMeta(meta, META_FILE);
 

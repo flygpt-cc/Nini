@@ -4828,3 +4828,61 @@ GET /api/usage/stats?group_by=project[&from=YYYY-MM-DD][&to=YYYY-MM-DD][&tz=UTC]
 - `packages/nini-core/tests/test_usage_stats_index.py`：v20 索引 + `EXPLAIN QUERY PLAN`，
   以及 `session_tokens()` 读取的键与 agent 实际写入（`Usage.to_dict()` 的
   `input_tokens` / `output_tokens`）一致（诊断，不是 bug）。
+
+
+---
+
+## 56. 娱乐 v1 补与创作产线加固（T783 / T882 / T883，增量，向后兼容）
+
+### 56.1 每日一局（`nini.game.daily/1`，T783）
+
+- **生成**：客户端向已连接 agent 发一次 prompt（最多重试 1 次），要求返回完整的
+  `nini.game/1` JSON 包；模型输出只作为数据，经 `validatePack` 全量校验 + 质量自检
+  （choice-only 回合、每个结局 ≥3 回合、win 与 lose 均可达、无死路/闭环）才入库。
+- **失败回落**：任一生成失败（agent 失败 / 校验失败 / 质量不足）回落到按日期确定性
+  选取的内置包，并保留 `fallbackReason`（`agent_failed` / `invalid_pack` /
+  `quality_loop` / `quality_turns` / `quality_outcome` / `offline` / `old_daemon`）。
+- **同日幂等**：本地按本地日历日缓存 `nini.entertainment.daily.1.<YYYY-MM-DD>`；
+  同一台机器同一日两次请求返回同一局（同 pack / 同 seed）。`seed = FNV1a(date)`。
+- **成本**：生成前展示估算（1 次调用 + token 粗估，**只有 token 数**）；生成后展示
+  `console-log` 观察到的真实 usage，拿不到写「未获取到用量」，不出现金额/币种。
+- **降级**：离线（`mode=local`）或老 daemon（`/api/info.capabilities` 不含
+  `snapshot`）时每日一局入口显示不可用原因文案，不渲染可点按钮；内置 8 包仍可离线玩。
+
+### 56.2 回放与分享（`nini.game.replay/1`，T783）
+
+- 对局每消费一回合，客户端按 T770 的公式追加一条 `TurnRecord`：
+  `hash_n = sha256(prev_hash + canonical({idx,input,narration,events,stateHash}))`，
+  输入里内嵌模型判定的 `answer`，回放校验不重调模型。
+- 回放条目保存完整包快照 + `RunLog` + `labels`；校验先重算链，再重执行记录输入比对
+  状态哈希与叙述。任何篡改/断链/包哈希不符都显示「回放已损坏」，不渲染回放内容。
+- 分享只导出**文本**（Web 复制/下载 `.md`，App 走系统分享面板），内容为局名、
+  回合数、结果、真实 token 消耗（`usage=null` 写「未获取到用量」），不含金额与任何
+  排名/榜单。
+
+### 56.3 创作产线：半截章节与完成标记（T882）
+
+- **写盘取证**：web/mobile 的 `CreativeTransport.writeText` 与 daemon
+  `PUT /api/files/content` 都是整文件覆盖（非追加/流式）；daemon `FileService.write`
+  已改为**同目录临时文件 + `fsync` + `os.replace`**，崩溃不会留下半截写入。
+  agent 侧 `write` 工具是整文件 `write_bytes`（非流式，但非原子），因此读侧仍需判完整性。
+- **完成标记**：新建作品（`meta.json` 带 `chapter_end_marker: true`）的章节 prompt 要求
+  在整章写完后的最后一行写入 `<!-- nini:chapter:end -->`。缺该标记的非空文件被判为
+  `partial`，**不**算 `done`：产线记录 `chapter_partial` 错误并发出 `chapter:partial`
+  事件，该章保持/标为 `failed` 并在下一次运行时重写。
+- **兼容**：旧作品（`meta.json` 无 `chapter_end_marker`）继续按「正文非空白」判定；
+  T820 的「内容优先」只在**完整**文件上成立。
+
+### 56.4 创作 prompt 等待：老 daemon 分支（T883）
+
+- **取证**：`POST /api/sessions/{id}/prompt` 的 `message_id` 自初版契约（§3/§25
+  `PromptResponse.message_id`）即必填；adapter 在响应缺少 `message_id` 时直接拒绝
+  （`packages/nini-adapter/nini_adapter/server.py:688`），仓库内不存在不返回
+  `message_id` 的 daemon 实现。
+- **未验证声明**：`packages/nini-creative` 的 120 s `no_message_id` 兜底与
+  `baseline` 条数分支仅用于兼容**极老/非本仓库**的 daemon，**未在真老 daemon 上验证**。
+- **收紧**：当发 prompt 前的快照带有用户消息 id（`baselineUserIds`）时，无
+  `message_id` 的结束判据必须是「baseline 中未见过的用户消息之后出现 assistant 文本」；
+  仅「assistant 条数 > baseline」不再能结束回合。因此快照脏读少回 1 条 assistant
+  不会把尚未回复的新回合误判为完成（超时仍报 `no_message_id`）。空 baseline 才退回
+  旧的条数信号。

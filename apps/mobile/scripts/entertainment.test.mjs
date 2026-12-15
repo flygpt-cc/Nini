@@ -60,6 +60,9 @@ const entries = [
   'apps/mobile/src/entertainment/agent.ts',
   'apps/mobile/src/entertainment/session.ts',
   'apps/mobile/src/entertainment/archive.ts',
+  'apps/mobile/src/entertainment/replay.ts',
+  'apps/mobile/src/entertainment/share.ts',
+  'apps/mobile/src/entertainment/daily.ts',
 ];
 writeFileSync(
   path.join(outDir, 'tsconfig.json'),
@@ -116,6 +119,9 @@ const saveModule = await importOut('apps/mobile/src/entertainment/save.js');
 const agent = await importOut('apps/mobile/src/entertainment/agent.js');
 const sessionModule = await importOut('apps/mobile/src/entertainment/session.js');
 const archiveModule = await importOut('apps/mobile/src/entertainment/archive.js');
+const replayModule = await importOut('apps/mobile/src/entertainment/replay.js');
+const shareModule = await importOut('apps/mobile/src/entertainment/share.js');
+const dailyModule = await importOut('apps/mobile/src/entertainment/daily.js');
 const i18n = await importOut('apps/mobile/src/i18n.js');
 
 const { validatePack, startRun, step, snapshotState, restoreState } = engine;
@@ -771,6 +777,326 @@ test('a dead daemon turns every ask into a fixed line, not an exception', async 
   assert.equal(session.snapshot.ended, false, 'a dead model never ends the run');
   assert.ok(session.snapshot.lines.some((line) => line.text.includes('主持人没有回答')));
   assert.equal(session.snapshot.degraded, true, 'the run says the AI is not there');
+});
+
+
+/* ═══════════════════════════════════════════════════════════════════════════
+ * T783 — 每日一局（agent 现造）+ 回放 hash 链 + 分享 + 成本/降级
+ * ═══════════════════════════════════════════════════════════════════════════ */
+
+const DAILY_OK = {
+  dsl: 'nini.game/1',
+  id: 'daily-2026-12-18',
+  version: 1,
+  class: 'E',
+  title: '每日一局测试',
+  tagline: '三条线索，两条结局。',
+  objective: '走到结局之一。',
+  mood: '雨夜。',
+  tags: ['每日一局'],
+  minutes: 5,
+  difficulty: 'easy',
+  locale: 'zh',
+  requires_model: false,
+  estimate: { turns: 3, chars_per_call: 200 },
+  model_policy: { calls_cap: 1, timeout_s: 30, max_retries: 0, concurrency: 1, on_error: 'fallback' },
+  players: { min: 1, max: 1, seats: [] },
+  vars: {},
+  start: 's1',
+  scenes: {
+    s1: {
+      narration: '第一步。',
+      turn: { kind: 'choice', label: '选' },
+      choices: [
+        { id: 'a', label: '左边', ops: [{ op: 'goto', scene: 's2' }] },
+        { id: 'b', label: '右边', ops: [{ op: 'goto', scene: 's2' }] },
+      ],
+    },
+    s2: {
+      narration: '第二步。',
+      turn: { kind: 'choice', label: '选' },
+      choices: [{ id: 'a', label: '往前', ops: [{ op: 'goto', scene: 's3' }] }],
+    },
+    s3: {
+      narration: '第三步。',
+      turn: { kind: 'choice', label: '选' },
+      choices: [
+        { id: 'win', label: '推开窗', ops: [{ op: 'goto', scene: 'end_win' }] },
+        { id: 'lose', label: '关上门', ops: [{ op: 'goto', scene: 'end_lose' }] },
+      ],
+    },
+    end_win: { narration: '天亮了。', on_enter: [{ op: 'end', outcome: 'win' }] },
+    end_lose: { narration: '天没亮。', on_enter: [{ op: 'end', outcome: 'lose' }] },
+  },
+  endings: [],
+  outcomes: {
+    win: { title: '赢了', text: '你赢了。', tone: 'win' },
+    lose: { title: '输了', text: '你输了。', tone: 'lose' },
+  },
+  save: { auto_every_turns: 1, max_points: 10 },
+  replay: { mode: 'recorded' },
+};
+
+test('T783 daily: same day two requests return the same game and cache it', async () => {
+  const storage = memoryStorage();
+  const port = fakePort(() => ({ ok: true, data: DAILY_OK }));
+  port.__state.usage = { input: 800, output: 300, cached: 100, reasoning: 0 };
+  const date = '2026-12-18';
+  const first = await dailyModule.ensureDailyGame({ date, now: () => 1, storage, port });
+  assert.equal(first.available, true);
+  assert.equal(first.cached, false);
+  assert.equal(first.record.source, 'agent');
+  assert.equal(first.record.pack.id, DAILY_OK.id);
+  assert.equal(first.record.seed, dailyModule.dailySeed(date));
+  assert.deepEqual(first.record.usage, { input: 800, output: 300, cached: 100, reasoning: 0 });
+  assert.ok(first.record.estimate.tokens > 0, 'pre-generation estimate is visible');
+  assert.ok(first.record.calls >= 1);
+
+  const asksBefore = port.asks;
+  const second = await dailyModule.ensureDailyGame({ date, now: () => 2, storage, port });
+  assert.equal(second.cached, true, 'second call same day is the cached game');
+  assert.equal(second.record.pack.id, first.record.pack.id);
+  assert.deepEqual(second.record.pack, first.record.pack);
+  assert.equal(port.asks, asksBefore, 'no second generation call on the same day');
+
+  const otherDay = await dailyModule.ensureDailyGame({
+    date: '2026-12-19',
+    now: () => 3,
+    storage,
+    port,
+  });
+  assert.equal(otherDay.cached, false, 'a new day generates/asks again');
+  assert.ok(port.asks > asksBefore);
+});
+
+test('T783 daily: generation failure falls back to a built-in pack with a reason', async () => {
+  const storage = memoryStorage();
+  const date = '2026-12-18';
+  // Invalid pack on both attempts.
+  const port = fakePort(() => ({ ok: true, data: { dsl: 'nini.game/1', id: 'x' } }));
+  const result = await dailyModule.ensureDailyGame({ date, now: () => 1, storage, port });
+  assert.equal(result.available, true);
+  assert.equal(result.record.source, 'builtin');
+  assert.equal(result.record.fallbackReason, 'invalid_pack');
+  assert.equal(result.record.pack.id, dailyModule.fallbackPackFor(date).id);
+  assert.equal(result.record.pack.id, dailyModule.fallbackPackFor(date).id);
+  assert.ok(
+    i18n.t(dailyModule.fallbackReasonKey(result.record.fallbackReason)),
+    'fallback reason has copy',
+  );
+  assert.match(i18n.t(dailyModule.fallbackReasonKey(result.record.fallbackReason)), /校验|回落|内置/);
+
+  // Dead agent: same honest fallback, never an exception.
+  const dead = await dailyModule.ensureDailyGame({
+    date: '2026-12-20',
+    now: () => 1,
+    storage: memoryStorage(),
+    port: fakePort(() => ({ ok: false, error: 'request-failed' })),
+  });
+  assert.equal(dead.record.source, 'builtin');
+  assert.equal(dead.record.fallbackReason, 'agent_failed');
+});
+
+test('T783 daily: quality gate requires ≥3 turns, win+lose outcomes and no loop', () => {
+  const good = dailyModule.checkPackQuality(DAILY_OK);
+  assert.equal(good.ok, true, JSON.stringify(good));
+
+  const shallow = {
+    ...DAILY_OK,
+    id: 'daily-shallow',
+    start: 's3',
+    scenes: {
+      s3: DAILY_OK.scenes.s3,
+      end_win: DAILY_OK.scenes.end_win,
+      end_lose: DAILY_OK.scenes.end_lose,
+    },
+  };
+  assert.equal(dailyModule.checkPackQuality(shallow).reason, 'quality_turns');
+
+  const noLose = {
+    ...DAILY_OK,
+    id: 'daily-no-lose',
+    scenes: {
+      ...DAILY_OK.scenes,
+      s3: {
+        narration: '第三步。',
+        turn: { kind: 'choice', label: '选' },
+        choices: [{ id: 'win', label: '推开窗', ops: [{ op: 'goto', scene: 'end_win' }] }],
+      },
+    },
+  };
+  assert.equal(dailyModule.checkPackQuality(noLose).reason, 'quality_outcome');
+
+  const loop = {
+    ...DAILY_OK,
+    id: 'daily-loop',
+    scenes: {
+      s1: {
+        narration: '原地。',
+        turn: { kind: 'choice', label: '选' },
+        choices: [{ id: 'a', label: '再来', ops: [{ op: 'goto', scene: 's1' }] }],
+      },
+    },
+  };
+  assert.equal(dailyModule.checkPackQuality(loop).reason, 'quality_loop');
+});
+
+test('T783 daily: offline / old daemon is an unavailable reason, not an empty button', async () => {
+  const local = dailyModule.dailyAvailability('local');
+  assert.equal(local.available, false);
+  assert.match(local.reasonKey, /^entertainment\.daily\.unavailable\./);
+  assert.match(i18n.t(local.reasonKey), /离线|不可用/);
+  const old = dailyModule.dailyAvailability('nini', { oldDaemon: true });
+  assert.equal(old.available, false);
+  assert.match(i18n.t(old.reasonKey), /旧|老|daemon/i);
+
+  const result = await dailyModule.ensureDailyGame({
+    date: '2026-12-18',
+    now: () => 1,
+    available: false,
+    unavailableReasonKey: local.reasonKey,
+    storage: memoryStorage(),
+    port: fakePort(() => ({ ok: true, data: DAILY_OK })),
+  });
+  assert.equal(result.available, false);
+  assert.equal(result.record, null);
+});
+
+test('T783 replay: a finished run records a verifiable hash chain and tampering is caught', async () => {
+  const pack = packsModule.builtInPack('interactive-drama');
+  const session = sessionModule.createGameSession({
+    pack,
+    port: fakePort(() => ({ ok: false })),
+    seed: 42,
+    now: () => 1000,
+  });
+  await session.confirm();
+  let guard = 0;
+  while (!session.snapshot.ended && guard < 20) {
+    guard += 1;
+    const choice = session.snapshot.pending?.kind === 'choice' ? session.snapshot.pending.choices[0] : null;
+    assert.ok(choice, 'interactive-drama always offers choices');
+    await session.choose(choice.id);
+  }
+  assert.equal(session.snapshot.ended, true);
+  const log = session.snapshot.replay;
+  assert.ok(log && log.turns.length >= 1);
+  assert.equal(log.turns.length, session.snapshot.view.turn);
+
+  const entry = replayModule.buildReplayEntry({
+    pack,
+    log,
+    labels: session.snapshot.labels,
+    outcome: session.snapshot.outcome,
+    calls: session.snapshot.calls,
+    usage: session.snapshot.usage,
+    endedAt: '2026-12-18T10:00:00.000Z',
+  });
+  assert.ok(entry);
+  assert.equal(entry.turns, log.turns.length);
+  assert.equal(entry.outcomeTitle, pack.outcomes[session.snapshot.outcome].title);
+
+  const checked = replayModule.verifyReplayEntry(entry);
+  assert.equal(checked.ok, true, JSON.stringify(checked));
+  assert.equal(checked.timeline.length, log.turns.length);
+  assert.ok(checked.timeline[0].narration.length > 0, 'narration is replayed per turn');
+
+  // Tamper one narration byte → chain/hash check fails with 「回放已损坏」.
+  const tampered = JSON.parse(JSON.stringify(entry));
+  tampered.log.turns[0].narration[0] = '被改过的叙述';
+  const bad = replayModule.verifyReplayEntry(tampered);
+  assert.equal(bad.ok, false);
+  assert.equal(bad.reason, 'tampered');
+  assert.match(i18n.t(bad.messageKey), /回放已损坏/);
+  await session.dispose();
+});
+
+test('T783 replay: archive persists finished replays and survives a round-trip', async () => {
+  const storage = memoryStorage();
+  const archive = archiveModule.createGameArchive(storage);
+  const pack = packsModule.builtInPack('riddle-set');
+  const session = sessionModule.createGameSession({
+    pack,
+    port: fakePort(() => ({ ok: false })),
+    seed: 9,
+  });
+  await session.confirm();
+  const first = session.snapshot.pending?.choices?.[0];
+  if (first) await session.choose(first.id);
+  while (!session.snapshot.ended) {
+    const choice = session.snapshot.pending?.choices?.[0];
+    if (!choice) break;
+    await session.choose(choice.id);
+  }
+  const entry = replayModule.buildReplayEntry({
+    pack,
+    log: session.snapshot.replay,
+    labels: session.snapshot.labels,
+    outcome: session.snapshot.outcome,
+    calls: session.snapshot.calls,
+    usage: session.snapshot.usage,
+    endedAt: '2026-12-18T11:00:00.000Z',
+  });
+  assert.ok(entry);
+  await archive.writeReplay(entry);
+  const loaded = await archive.readReplay(entry.id);
+  assert.ok(loaded);
+  assert.equal(loaded.id, entry.id);
+  assert.equal(loaded.turns, entry.turns);
+  assert.equal(replayModule.verifyReplayEntry(loaded).ok, true);
+  const list = await archive.listReplays();
+  assert.equal(list.length, 1);
+  assert.equal(list[0].id, entry.id);
+  await session.dispose();
+});
+
+test('T783 share: text carries name, turns, result and real tokens — never money or rank', () => {
+  const card = shareModule.buildShareCard({
+    title: '雨夜列车',
+    turns: 4,
+    outcomeTitle: '天快亮了',
+    calls: 3,
+    usage: { input: 1200, output: 80, cached: 600, reasoning: 0 },
+  });
+  assert.match(card.text, /雨夜列车/);
+  assert.match(card.text, /回合数：4/);
+  assert.match(card.text, /结果：天快亮了/);
+  assert.match(card.text, /1200/);
+  assert.match(card.text, /80/);
+  assert.match(card.text, /调用 3 次/);
+  assert.doesNotMatch(card.text, /[¥￥$]|\bprice\b|排名|rank|榜首|第\s*1\s*名/i);
+  assert.match(card.fileName, /\.md$/);
+
+  const missing = shareModule.buildShareText({
+    title: '雨夜列车',
+    turns: 2,
+    outcomeTitle: null,
+    calls: 0,
+    usage: null,
+  });
+  assert.match(missing, /未获取到用量/);
+  assert.match(missing, /未结束/);
+  assert.doesNotMatch(missing, /[¥￥$]/);
+});
+
+
+test('T783 mobile screens wire daily, replay and system share', () => {
+  const home = read('src/screens/EntertainmentScreen.tsx');
+  const run = read('src/screens/EntertainmentRunScreen.tsx');
+  const replay = read('src/screens/EntertainmentReplayScreen.tsx');
+  assert.match(home, /ensureDailyGame/);
+  assert.match(home, /entertainment-daily-unavailable/);
+  assert.match(home, /entertainment-daily-estimate/);
+  assert.match(home, /listReplays/);
+  assert.match(home, /EntertainmentReplayScreen/);
+  assert.match(run, /Share\.share/);
+  assert.match(run, /buildShareCard/);
+  assert.match(run, /entertainment-replay-open/);
+  assert.match(replay, /verifyReplayEntry/);
+  assert.match(replay, /entertainment-replay-corrupt/);
+  for (const source of [home, run, replay]) {
+    assert.doesNotMatch(source, /[¥￥]/);
+  }
 });
 
 /* ------------------------------------------------------------------- copy */

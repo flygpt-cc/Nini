@@ -184,3 +184,29 @@ def test_t911_unreadable_entry_is_null_not_zero(client: TestClient, workspace: P
     assert "error" not in by_name["empty.txt"]
     assert by_name["dangling"]["size"] is None
     assert by_name["dangling"]["error"] == "unreadable"
+
+
+def test_t882_write_replaces_atomically(client: TestClient, workspace: Path, monkeypatch) -> None:
+    """T882: write is temp-file + os.replace, never an in-place truncate."""
+    target = workspace / "chapter.md"
+    target.write_text("old complete chapter\n", encoding="utf-8")
+    real_replace = os.replace
+
+    def fail_replace(src: str, dst: Path) -> None:
+        raise OSError("simulated crash before rename")
+
+    monkeypatch.setattr(os, "replace", fail_replace)
+    with pytest.raises(OSError):
+        FileService(workspace).write("chapter.md", "half-written")
+    assert target.read_text(encoding="utf-8") == "old complete chapter\n"
+    assert [p.name for p in workspace.iterdir() if p.name.startswith(".nini-write-")] == []
+
+    monkeypatch.setattr(os, "replace", real_replace)
+    response = client.put(
+        "/api/files/content",
+        params={"root": str(workspace)},
+        json={"path": "chapter.md", "content": "new complete chapter\n"},
+    )
+    assert response.status_code == 200
+    assert target.read_text(encoding="utf-8") == "new complete chapter\n"
+    assert [p.name for p in workspace.iterdir() if p.name.startswith(".nini-write-")] == []

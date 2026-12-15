@@ -71,6 +71,15 @@ export function planTurnWait(input: TurnWaitPlanInput = {}): TurnWaitPlan {
 export interface TurnWaitInput extends TurnWaitPlanInput {
   /** Assistant text messages already in the session **before** the prompt was sent. */
   baseline?: number;
+  /**
+   * User message ids already present in the pre-prompt snapshot (T883).
+   *
+   * When present, a no-`message_id` daemon only counts an assistant reply that
+   * arrives **after** a user message the baseline had never seen. A dirty read
+   * that misses one assistant message therefore cannot make the old count look
+   * like this turn's reply.
+   */
+  baselineUserIds?: readonly string[];
   /** One `GET /api/sessions/{id}/snapshot`. A throw is a failed poll, not a finish. */
   snapshot: () => Promise<unknown>;
   /** Abort the turn when the ceiling is hit (`POST /abort`). */
@@ -115,7 +124,15 @@ export async function waitForTurnEnd(input: TurnWaitInput): Promise<TurnWaitResu
 
     if (snapshot) {
       if (statusOf(snapshot) === 'running') seenRunning = true;
-      if (turnEnded({ snapshot, messageId: input.messageId, baseline, seenRunning })) {
+      if (
+        turnEnded({
+          snapshot,
+          messageId: input.messageId,
+          baseline,
+          baselineUserIds: input.baselineUserIds,
+          seenRunning,
+        })
+      ) {
         return { polls, timeoutMs: plan.timeoutMs, diagnostic: plan.diagnostic };
       }
     }
@@ -137,6 +154,8 @@ export interface TurnEndedInput {
   messageId?: string | null;
   /** Assistant text messages seen before the prompt. */
   baseline?: number;
+  /** User message ids seen in the pre-prompt snapshot (T883). */
+  baselineUserIds?: readonly string[];
   /** The session has been observed `running` at least once. */
   seenRunning: boolean;
 }
@@ -158,7 +177,29 @@ export function turnEnded(input: TurnEndedInput): boolean {
   if (messageId) return repliedAfter(snapshot, messageId);
   const baseline =
     typeof input.baseline === 'number' && !Number.isNaN(input.baseline) ? input.baseline : 0;
-  return countAssistantText(snapshot) > baseline;
+  if (countAssistantText(snapshot) <= baseline) return false;
+  const seenUserIds = Array.isArray(input.baselineUserIds) ? input.baselineUserIds : [];
+  if (seenUserIds.length === 0) {
+    // No usable pre-prompt anchor (empty / synthetic snapshot): keep the legacy
+    // count signal. This is the compatibility branch only.
+    return true;
+  }
+  const seen = new Set(seenUserIds.map((id) => String(id)));
+  const messages = isRecord(snapshot) ? snapshot.messages : undefined;
+  if (!Array.isArray(messages)) return false;
+  const rows = messages.map((message) => (isRecord(message) ? message : {}));
+  let anchor = -1;
+  for (let index = rows.length - 1; index >= 0; index -= 1) {
+    const row = rows[index];
+    if (row.role !== 'user') continue;
+    const id = String(row.id ?? '');
+    if (id && !seen.has(id)) {
+      anchor = index;
+      break;
+    }
+  }
+  if (anchor < 0) return false;
+  return rows.slice(anchor + 1).some((row) => hasAssistantText(row));
 }
 
 /** Assistant messages that carry non-blank text (tool-only rows do not count). */

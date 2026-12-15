@@ -260,7 +260,7 @@ test('draft → outline → chapter(i) → done: an empty plan gets one outline 
 
 test('resume skips chapters that are done with a non-empty file', async () => {
   const { transport, pipeline } = await setup();
-  transport.files.set('chapters/ch-01.md', '# 第 1 章\n\n已经写好的正文。\n');
+  transport.files.set('chapters/ch-01.md', '# 第 1 章\n\n已经写好的正文。\n\n<!-- nini:chapter:end -->\n');
   const work = JSON.parse(transport.files.get('work.json'));
   work.chapters[0].status = 'done';
   transport.files.set('work.json', JSON.stringify(work));
@@ -329,4 +329,53 @@ test('re-running after a failed chapter retries only the failed one', async () =
   assert.equal(transport.prompts.length, 4, 'only chapter 2 is retried');
   assert.equal(result.status, 'done');
   assert.equal(JSON.parse(transport.files.get('meta.json')).chapters_done, 3);
+});
+
+
+/* ── T882 — 半截章节不会被判 done，下一轮会重写 ────────────────────────── */
+
+test('a half-written chapter file is retried, not silently kept as done', async () => {
+  const { transport } = await setup({
+    transportOptions: {
+      hook: async ({ chapterIndex }) => {
+        if (chapterIndex === 1) {
+          transport.files.set(
+            'chapters/ch-01.md',
+            '# 第 1 章\n\n重写完成的正文。\n\n<!-- nini:chapter:end -->\n',
+          );
+        }
+      },
+    },
+  });
+  const work = JSON.parse(transport.files.get('work.json'));
+  work.chapters[0].status = 'failed';
+  transport.files.set('work.json', JSON.stringify(work));
+  // A turn killed mid-write: non-empty bytes, no end marker.
+  transport.files.set('chapters/ch-01.md', '# 第 1 章\n\n写到一半就被打断了');
+
+  const events = [];
+  const retry = new creative.CreativePipeline({
+    transport,
+    workspace: '/ws',
+    slug: 'book',
+    now,
+    onEvent: (event) => events.push(event),
+  });
+  const result = await retry.run();
+
+  assert.equal(transport.prompts.length, 3, 'the partial chapter is rewritten (3 prompts total)');
+  const saved = JSON.parse(transport.files.get('work.json'));
+  assert.deepEqual(
+    saved.chapters.map((chapter) => chapter.status),
+    ['done', 'done', 'done'],
+  );
+  assert.equal(result.status, 'done');
+  assert.match(transport.files.get('chapters/ch-01.md'), /chapter:end/);
+  const partialFailure = result.errors.find((error) => error.code === 'chapter_partial');
+  assert.ok(partialFailure, JSON.stringify(result.errors));
+  assert.equal(partialFailure.chapter, 1);
+  assert.ok(
+    events.some((event) => event.type === 'chapter:partial' && event.chapter === 1),
+    'the partial chapter is visible as an event, not silent',
+  );
 });
