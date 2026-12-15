@@ -503,13 +503,13 @@ async def test_leader_timeout_expires_and_the_next_key_goes_to_the_prompt() -> N
     async with tui(fake, keymap=keymap) as (app, pilot):
         app.prompt.focus()
         await pilot.press("ctrl+x")
-        await pilot.pause()
-        assert app.leader_armed
-        # Wait for the *timer callback*, not for a wall-clock delay: on a loaded
-        # CI box the 250 ms sleep used to elapse before Textual processed the
-        # timer message, so `leader_armed` was still true.
-        assert await _wait_until(lambda: not app.leader_armed)
-        assert "leader 超时" in app._hint_extra
+        # T1130: do NOT assert `leader_armed` first. Under 8x CPU contention the
+        # 120 ms timer can fire while `pilot.pause()` drains the pump, so the
+        # intermediate "still armed" state was a wall-clock race (13/20 red).
+        # What the case guards is the transition *caused by the timer callback*:
+        # the armed leader ends with the timeout hint — a state that cannot be
+        # true unless the leader was armed and its callback ran.
+        assert await _wait_until(lambda: not app.leader_armed and "leader 超时" in app._hint_extra)
         await pilot.press("n")
         await pilot.pause()
         assert fake.created == []

@@ -525,15 +525,22 @@ def test_the_entry_never_delays_bootstrap_or_input() -> None:
     """
 
     async def run() -> None:
+        # `manual=True`: the overlay has no auto-dismiss timer at all, so the only
+        # way `wait_bootstrap` can return is by not waiting for the entry. If
+        # bootstrap awaited the animation it would hit the 5.0 s guard and fail.
+        # T1130: no wall-clock bound here — under 8x CPU contention the old
+        # `elapsed < 0.2` was a stopwatch on the scheduler, not on this contract.
         app = _app(fake_client(), splash_on=True, manual=True)
         async with app.run_test(size=(110, 34)) as pilot:
             await pilot.pause()
             assert app.splash_active is True
-            started = time.monotonic()
+            assert type(app.screen).__name__ == "SplashScreen"
             await app.wait_bootstrap(5.0)
-            elapsed = time.monotonic() - started
-            assert elapsed < 0.2  # bootstrap did not wait for the 1400 ms entry
-            assert app.splash_active is True  # ... and the entry is still playing
+            # Bootstrap finished while the entry is still on screen and has not
+            # been advanced by any key: the two run in parallel, not in sequence.
+            assert app.bootstrap_done.is_set()
+            assert app.splash_active is True
+            assert type(app.screen).__name__ == "SplashScreen"
             assert app.prompt.has_focus
             await pilot.press("x")  # input during the entry is live
             await pilot.pause()
@@ -548,11 +555,11 @@ def test_a_key_skips_the_entry_without_waiting_for_the_animation(
 ) -> None:
     """One key dismisses the entry immediately, at the maximum length too.
 
-    What matters is the *shape* of the behaviour, not a stopwatch: the entry
-    runs 5000 ms here, so anything that returns well inside a second cannot be
-    waiting out the animation. The bound is deliberately loose because the
-    suite runs on a busy machine — under load, scheduling jitter alone can eat
-    a few hundred milliseconds of wall clock without the skip being slower.
+    T1130: the old `elapsed < 1.0` was a wall-clock proxy for "the key skipped it
+    instead of letting the 5000 ms animation run". The structural statement is
+    narrower and load-proof: the key pops the overlay through the skip path
+    (`finish_splash`) and the animation's completion path (`_finish`) never runs;
+    the same key still lands in the prompt.
     """
 
     async def run() -> None:
@@ -561,14 +568,16 @@ def test_a_key_skips_the_entry_without_waiting_for_the_animation(
             await pilot.pause()
             assert app.splash_ms == 5000
             assert app.splash_active is True
-            started = time.monotonic()
+            screen = app.screen
+            completed: list[bool] = []
+            monkeypatch.setattr(
+                type(screen), "_finish", lambda self: completed.append(True), raising=True
+            )
             await pilot.press("h")
             await pilot.pause()
-            elapsed = time.monotonic() - started
             assert app.splash_active is False
-            # The entry is 5000 ms; closing inside 1 s proves the key skipped it
-            # instead of letting the animation run to completion.
-            assert elapsed < 1.0
+            assert type(app.screen).__name__ != "SplashScreen"
+            assert completed == [], "the key must skip the entry, not wait out its animation"
             assert app.prompt.text == "h"
 
     monkeypatch.setenv("NINI_SPLASH_MS", "5000")
