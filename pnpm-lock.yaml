@@ -182,6 +182,9 @@ importers:
       vite:
         specifier: ^8.4.1
         version: 8.4.1(@types/node@26.6.11)(terser@5.51.4)
+      ws:
+        specifier: ^8.23.1
+        version: 8.23.1
 
   packages/nini-client-data:
     devDependencies:
