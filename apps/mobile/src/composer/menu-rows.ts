@@ -15,7 +15,7 @@
  *  - one page of skills at a time (`SKILL_PAGE`), with a "more" footer row.
  */
 
-import { t } from '../i18n';
+import { MESSAGES, t, translate, type Lang } from '../i18n';
 import {
   SKILL_PAGE,
   pageSkills,
@@ -72,6 +72,12 @@ export interface AtMenuInput {
   skillsFailed: boolean;
   /** Pages appended so far (0 = first page). Reset on every query change. */
   page?: number;
+  /**
+   * T1000 — explicit copy language (the screen's subscribed `useLang()` value).
+   * Omitted keeps the module-global `t()` behaviour for existing callers; when
+   * present, `translate(..., lang, …)` makes the memo's `lang` dependency real.
+   */
+  lang?: Lang;
 }
 
 export interface AtMenuResult {
@@ -92,29 +98,32 @@ export interface AtMenuResult {
  * what is already on screen (web parity).
  */
 export function atMenuRows(input: AtMenuInput): AtMenuResult {
+  const copyLang = input.lang;
+  const tr = (key: string, params?: Record<string, string | number>): string =>
+    copyLang === undefined ? t(key, params) : translate(MESSAGES, copyLang, key, params);
   const mode = skillQuery(input.query);
   const query = input.query.trim();
   const page = Math.max(0, Math.floor(input.page ?? 0));
 
   const fileRows: ComposerRow[] = (() => {
     if (query.length === 0) {
-      return [{ key: 'hint:type', kind: 'hint', label: t('mobile.composer.menu.filesHint') }];
+      return [{ key: 'hint:type', kind: 'hint', label: tr('mobile.composer.menu.filesHint') }];
     }
     if (input.searching) {
-      return [{ key: 'hint:loading', kind: 'hint', label: t('mobile.composer.menu.searching') }];
+      return [{ key: 'hint:loading', kind: 'hint', label: tr('mobile.composer.menu.searching') }];
     }
     if (input.searchFailed) {
-      return [{ key: 'hint:error', kind: 'hint', label: t('mobile.composer.menu.searchFailed') }];
+      return [{ key: 'hint:error', kind: 'hint', label: tr('mobile.composer.menu.searchFailed') }];
     }
     if (input.files.length === 0) {
-      return [{ key: 'hint:none', kind: 'hint', label: t('mobile.composer.menu.noFiles') }];
+      return [{ key: 'hint:none', kind: 'hint', label: tr('mobile.composer.menu.noFiles') }];
     }
     return input.files.map((hit) => ({
       key: `file:${hit.path}`,
       kind: 'file' as const,
       label: hit.path,
       icon: fileGlyph(hit),
-      detail: hit.kind === 'dir' ? t('mobile.composer.menu.dirTag') : undefined,
+      detail: hit.kind === 'dir' ? tr('mobile.composer.menu.dirTag') : undefined,
       path: hit.path,
       pathKind: hit.kind,
     }));
@@ -124,7 +133,7 @@ export function atMenuRows(input: AtMenuInput): AtMenuResult {
   // file group already answers, but a silent empty is worse than a hint, so the
   // hint is added after the files instead of replacing them.
   const failureHint = (): ComposerRow[] => [
-    { key: 'hint:skills-failed', kind: 'hint', label: t('mobile.composer.skills.unavailable') },
+    { key: 'hint:skills-failed', kind: 'hint', label: tr('mobile.composer.skills.unavailable') },
   ];
 
   const ranked =
@@ -136,15 +145,15 @@ export function atMenuRows(input: AtMenuInput): AtMenuResult {
     if (input.skillsFailed) return failureHint();
     if (input.skills === null) {
       return mode.skillsOnly
-        ? [{ key: 'hint:skills-loading', kind: 'hint', label: t('mobile.composer.skills.loading') }]
+        ? [{ key: 'hint:skills-loading', kind: 'hint', label: tr('mobile.composer.skills.loading') }]
         : [];
     }
     if (input.skills.length === 0) {
-      return [{ key: 'hint:skills-empty', kind: 'hint', label: t('mobile.composer.skills.empty') }];
+      return [{ key: 'hint:skills-empty', kind: 'hint', label: tr('mobile.composer.skills.empty') }];
     }
     if (shown.length === 0) {
       return mode.skillsOnly
-        ? [{ key: 'hint:skills-none', kind: 'hint', label: t('mobile.composer.skills.noMatch') }]
+        ? [{ key: 'hint:skills-none', kind: 'hint', label: tr('mobile.composer.skills.noMatch') }]
         : [];
     }
     const rows: ComposerRow[] = shown.map((skill) => ({
@@ -152,14 +161,14 @@ export function atMenuRows(input: AtMenuInput): AtMenuResult {
       kind: 'skill' as const,
       label: skill.name,
       icon: '◆',
-      detail: skillDetail(skill, t('mobile.composer.skills.noDescription')),
+      detail: skillDetail(skill, tr('mobile.composer.skills.noDescription')),
       skill,
     }));
     if (paged.hasMore) {
       rows.push({
         key: 'hint:skills-more',
         kind: 'hint',
-        label: t('mobile.composer.skills.more', { n: paged.remaining }),
+        label: tr('mobile.composer.skills.more', { n: paged.remaining }),
       });
     }
     return rows;
@@ -174,7 +183,7 @@ export function atMenuRows(input: AtMenuInput): AtMenuResult {
     rows.push({
       key: 'group:skills',
       kind: 'group',
-      label: `${t('mobile.composer.menu.groupSkills')} · ${t('mobile.composer.skills.total', { n: paged.total })}`,
+      label: `${tr('mobile.composer.menu.groupSkills')} · ${tr('mobile.composer.skills.total', { n: paged.total })}`,
     });
   }
   rows.push(...skillRows);

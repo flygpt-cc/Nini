@@ -239,6 +239,64 @@ test('T761: dangerous actions are confirmed through one helper with consequences
   assert.match(settings, /request\('PUT', '\/api\/identity', \{ file: identityFile, content: '' \}\)/);
 });
 
+// ------------------------------------------- T777: 清缓存 = 按当前策略清理
+test('T777: the cache button says it is a policy sweep, not a wipe-all', () => {
+  // The label, title and body all name the policy (age + cap) and deny the
+  // "clear everything" reading; the empty state says the same.
+  setLang('zh');
+  assert.equal(t('settings.danger.cacheClear'), '立即按当前策略清理');
+  assert.match(t('settings.danger.cacheClearTitle'), /按当前策略/);
+  assert.match(t('settings.danger.cacheClearMessage'), /不是清空全部正文/);
+  assert.match(t('settings.danger.cacheClearMessage'), /重新同步/);
+  assert.match(t('settings.danger.cacheClearEmpty'), /当前策略/);
+  assert.match(
+    t('settings.danger.cacheClearEstimate', { sessions: 3, size: '1.5 MiB' }),
+    /3.*1\.5 MiB/,
+  );
+
+  setLang('en');
+  assert.equal(t('settings.danger.cacheClear'), 'Clean by current policy now');
+  assert.match(t('settings.danger.cacheClearTitle'), /current policy/i);
+  assert.match(t('settings.danger.cacheClearMessage'), /does not clear all/i);
+  assert.match(t('settings.danger.cacheClearMessage'), /resync/i);
+  assert.match(t('settings.danger.cacheClearEmpty'), /current policy/i);
+  assert.match(
+    t('settings.danger.cacheClearEstimate', { sessions: 3, size: '1.5 MiB' }),
+    /3.*1\.5 MiB/,
+  );
+  for (const key of [
+    'settings.danger.cacheClear',
+    'settings.danger.cacheClearTitle',
+    'settings.danger.cacheClearMessage',
+    'settings.danger.cacheClearEmpty',
+    'settings.danger.cacheClearEstimate',
+  ]) {
+    const entry = MESSAGES[key];
+    assert.ok(entry, `missing ${key}`);
+    assert.ok(entry.zh.trim().length > 0, `${key} missing zh`);
+    assert.ok(entry.en.trim().length > 0, `${key} missing en`);
+    assert.doesNotMatch(entry.en, /[\u4e00-\u9fff]/, `${key} has Chinese in en`);
+  }
+  setLang(null);
+
+  // Behaviour matches the label: the handler still runs one policy sweep
+  // (`evictLocalBodies()` with no full-wipe argument), and the confirm shows
+  // the planner's estimate before anything is deleted.
+  const sweep = sliceBetween(settings, 'const sweepCache = () =>', 'const confirmCacheSweep =');
+  assert.match(sweep, /evictLocalBodies\(\)/);
+  assert.doesNotMatch(sweep, /maxBytes\s*:\s*0|full\s*:\s*true/, 'not a wipe-all sweep');
+  const confirm = sliceBetween(settings, 'const confirmCacheSweep =', 'const togglePermanent');
+  assert.match(confirm, /previewEvictLocalBodies\(\)/);
+  assert.match(confirm, /settings\.danger\.cacheClearEstimate/);
+  assert.match(confirm, /sessions:\s*estimate\.sessions/);
+  assert.match(confirm, /size:\s*formatBytes\(estimate\.bytesFreed\)/);
+  const previewAt = confirm.indexOf('previewEvictLocalBodies');
+  const confirmAt = confirm.indexOf('confirmDanger(');
+  assert.ok(previewAt >= 0 && confirmAt >= 0 && previewAt < confirmAt, 'estimate before confirm');
+  // The preview is not a delete: the sweep only runs inside the confirm action.
+  assert.doesNotMatch(confirm.slice(0, confirmAt), /evictLocalBodies\(/);
+});
+
 // ------------------------------------- 5. one fact, one place (版本 / 条数)
 test('T761: the same fact is printed once', () => {
   // App build and the daemon's version are two different facts, so they keep

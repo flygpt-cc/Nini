@@ -100,7 +100,7 @@ import {
   isCompactCommand,
   runCompactCommand,
 } from '../composer/slashCompact';
-import { t } from '../i18n';
+import { MESSAGES, translate, t } from '../i18n';
 import { sessionHasGuestAuthor } from '../lib/messageAuthor';
 import { agentById, agentLabel, sessionAgentId } from '../agents/agents';
 import { useKeyboardInset } from '../keyboard/useKeyboardInset';
@@ -1285,8 +1285,10 @@ export function ChatScreen({
       skills,
       skillsFailed,
       page: skillPage,
+      // T1000: pass the subscribed language so `atMenuRows` rebuilds through
+      // an explicit translator dependency instead of module-global `t()`.
+      lang,
     });
-    // Copy inside (`t()`), so the rows rebuild when the language flips.
   }, [trigger, hits, searching, searchFailed, skills, skillsFailed, skillPage, lang]);
 
   const menuRows = useMemo<ComposerRow[]>(() => {
@@ -1296,19 +1298,26 @@ export function ChatScreen({
       if (commands.length === 0) {
         // One grey line inside the same panel — no separate "unknown command"
         // banner, no empty 210pt block.
-        return [{ key: 'hint:none', kind: 'hint', label: t('mobile.composer.menu.noCommands') }];
+        return [
+          {
+            key: 'hint:none',
+            kind: 'hint',
+            label: translate(MESSAGES, lang, 'mobile.composer.menu.noCommands'),
+          },
+        ];
       }
       return commands.map((command) => ({
         key: `cmd:${command.id}`,
         kind: 'command' as const,
         label: command.insert,
-        detail: t(command.descriptionKey),
+        detail: translate(MESSAGES, lang, command.descriptionKey),
         commandId: command.id,
       }));
     }
     // `@`: files + the Skills group, merged by the pure builder (web parity).
     return atMenu?.rows ?? [];
-    // Copy inside (`t()`), so the rows rebuild when the language flips.
+    // T1000: `translate(..., lang, ...)` reads the subscribed language
+    // explicitly, so `lang` is a real dependency of this memo.
   }, [trigger, atMenu, lang]);
 
   /** Reaching the last row appends one more page of ranked skills. */

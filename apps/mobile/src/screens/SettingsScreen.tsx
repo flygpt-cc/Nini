@@ -241,6 +241,9 @@ export function SettingsScreen({
   // T909 — refresh callback for a `403 admin_required` (kept on its own line so
   // the existing single-line destructuring contract stays untouched).
   const { refreshActorRole } = useStore();
+  // T777 — read-only estimate shown in the cache-clear confirm (own line for
+  // the same reason as `refreshActorRole`).
+  const { previewEvictLocalBodies } = useStore();
   const { colors, pref, setPref } = useTheme();
   const langChoice = useLangChoice();
   const styles = useThemedStyles(makeStyles);
@@ -1012,7 +1015,10 @@ export function SettingsScreen({
   }, [tab, api, loadServers, loadConfig, loadStatus, loadIdentity, loadPairings]);
 
   // ------------------------------------------------------------- danger ops
-  /** 清缓存：按当前策略立刻清算一次（只删超期 / 超量的正文，设置不变）。 */
+  /**
+   * 清缓存（T777）：按当前保留期 / 容量策略立刻清算一次 —— **不是清空全部正文**。
+   * 只删超期或超量的会话正文，设置不变，重开时重新同步。
+   */
   const sweepCache = () =>
     run(async () => {
       const report = await evictLocalBodies();
@@ -1030,15 +1036,33 @@ export function SettingsScreen({
       });
     });
 
-  const confirmCacheSweep = () =>
-    confirmDanger(
-      {
-        title: t('settings.danger.cacheClearTitle'),
-        message: t('settings.danger.cacheClearMessage'),
-        confirm: t('action.confirm'),
-      },
-      () => void sweepCache(),
-    );
+  /**
+   * T777 — estimate first (read-only, same planner), then one confirm whose
+   * copy says 「按当前策略」/「不是清空全部正文」 and 「重新同步」.
+   */
+  const confirmCacheSweep = () => {
+    void (async () => {
+      const estimate = await previewEvictLocalBodies().catch(() => null);
+      const message =
+        estimate === null
+          ? t('settings.danger.cacheClearMessage')
+          : `${t('settings.danger.cacheClearMessage')}\n\n${t(
+              'settings.danger.cacheClearEstimate',
+              {
+                sessions: estimate.sessions,
+                size: formatBytes(estimate.bytesFreed),
+              },
+            )}`;
+      confirmDanger(
+        {
+          title: t('settings.danger.cacheClearTitle'),
+          message,
+          confirm: t('action.confirm'),
+        },
+        () => void sweepCache(),
+      );
+    })();
+  };
 
   /** 永久保留 = 不再按时间清理；开启是单向的「不再回收」，所以要确认。 */
   const togglePermanent = () => {

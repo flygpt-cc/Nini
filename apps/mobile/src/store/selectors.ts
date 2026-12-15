@@ -17,7 +17,7 @@ function timestamp(session: Session): number {
   return Number.isNaN(value) ? 0 : value;
 }
 
-export function sortedSessions(state: ChatState): Session[] {
+export function sortedSessions(state: Pick<ChatState, 'sessions'>): Session[] {
   return Object.values(state.sessions).sort((a, b) => timestamp(b) - timestamp(a));
 }
 

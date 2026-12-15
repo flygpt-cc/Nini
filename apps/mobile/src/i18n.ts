@@ -262,22 +262,26 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '以下操作会中断服务或删除本机数据，均需二次确认',
     en: 'These interrupt the service or delete local data; each asks twice',
   },
-  'settings.danger.cacheClear': { zh: '立即清理本地缓存', en: 'Clean local cache now' },
+  'settings.danger.cacheClear': { zh: '立即按当前策略清理', en: 'Clean by current policy now' },
   'settings.danger.cacheClearTitle': {
-    zh: '立即清理本地缓存？',
-    en: 'Clean the local cache now?',
+    zh: '按当前策略清理本地缓存？',
+    en: 'Clean the local cache by current policy?',
   },
   'settings.danger.cacheClearMessage': {
-    zh: '按当前保留期与容量重新清算一次：超期或超量的会话正文会从本机删除，重开时重新同步。设置本身不变。',
-    en: 'Runs one sweep with the current retention and cap: transcripts over the age or size limit are deleted from this device and resync when reopened. The settings themselves do not change.',
+    zh: '按当前保留期与容量重新清算一次：只删除超期或超量的会话正文（不是清空全部正文），重开时重新同步。设置本身不变。',
+    en: 'Runs one sweep with the current retention and cap: only transcripts over the age or size limit are deleted (this does not clear all transcripts), and they resync when reopened. The settings themselves do not change.',
+  },
+  'settings.danger.cacheClearEstimate': {
+    zh: '预计清理 {sessions} 个会话，释放约 {size}',
+    en: 'Estimated: clean {sessions} sessions and free about {size}',
   },
   'settings.danger.cacheCleared': {
     zh: '已清理 {sessions} 个会话（释放 {size}）',
     en: 'Cleaned {sessions} sessions (freed {size})',
   },
   'settings.danger.cacheClearEmpty': {
-    zh: '没有需要清理的会话正文',
-    en: 'Nothing to clean — no transcript is over the limit',
+    zh: '当前策略下没有需要清理的会话正文',
+    en: 'Nothing to clean — no transcript is over the current policy limit',
   },
   'settings.danger.permanentTitle': { zh: '开启永久保留？', en: 'Keep transcripts permanently?' },
   'settings.danger.permanentMessage': {

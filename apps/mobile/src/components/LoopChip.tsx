@@ -10,7 +10,7 @@
  * 手机不新增键位：全部从 chip 进入。停止确认走原生 `Alert`，只发一次 DELETE。
  */
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Alert, Modal, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { t } from '../i18n';
@@ -60,7 +60,13 @@ export function LoopChip({ capabilities, sessionId, api, loop, narrow = false, o
     };
   }, [api, capable, onChange, sessionId]);
 
-  const client: LoopClient | null = api ? { request: (m, p, b) => api.transport.request(m, p, b) } : null;
+  // T1000: stable client object per `api` — a fresh object each render would
+  // rebuild `act` / `askStop` on every render (the old eslint warning was a
+  // real churn, not an intentional omission).
+  const client: LoopClient | null = useMemo(
+    () => (api ? { request: (m, p, b) => api.transport.request(m, p, b) } : null),
+    [api],
+  );
 
   const act = useCallback(
     async (action: 'pause' | 'resume' | 'done') => {
