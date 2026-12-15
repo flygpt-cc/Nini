@@ -179,8 +179,20 @@ import {
 } from '../sessions/rename';
 import type { PromptAttachment } from '../uploads/attachment';
 import { bootMobileLocal, type MobileLocalRuntime, type MobileLocalStatus } from '../local/boot';
-import { nextPersistedAnchor, planLocalBoot } from '../local/bootAnchor';
-import { readLocalBootAnchor, writeLocalBootAnchor } from '../local/bootAnchorRuntime';
+import {
+  localSeedAllowed,
+  nextPersistedAnchor,
+  planLocalBoot,
+  sameConnectionTarget,
+  shouldResetSessionListForServer,
+  type ConnectionTarget,
+} from '../local/bootAnchor';
+import {
+  readLocalBootAnchor,
+  readLocalBootAnchorTarget,
+  writeLocalBootAnchor,
+  writeLocalBootAnchorTarget,
+} from '../local/bootAnchorRuntime';
 import type {
   MobileRetentionPreview,
   MobileRetentionReport,
@@ -454,6 +466,8 @@ export interface ConnectResult {
  */
 export interface LocalDataState {
   status: MobileLocalStatus;
+  /** T1298 — `server_id` of the open runtime (which host this database belongs to). */
+  serverId: string | null;
   /** `PRAGMA cipher_version`; `null` until opened. */
   cipherVersion: string | null;
   /** `meta.schema_version`; must be 5 (same number as Web/desktop/Node). */
@@ -466,6 +480,7 @@ export interface LocalDataState {
 
 const LOCAL_DATA_OFF: LocalDataState = {
   status: 'off',
+  serverId: null,
   cipherVersion: null,
   schemaVersion: null,
   searchCapability: 'none',
@@ -1000,6 +1015,45 @@ export function StoreProvider({ children }: PropsWithChildren) {
   const [bootAnchor, setBootAnchor] = useState<string | null>(null);
   /** Synchronous mirror of `bootAnchor` so effects never read a stale state. */
   const bootAnchorRef = useRef<string | null>(null);
+  /**
+   * T1298 — the connection target `bootAnchor` was recorded for (`undefined` =
+   * not read yet, `null` = legacy install with no target stored).
+   *
+   * `connect()` compares the next dial against this: a different target is an
+   * address-book host switch and must wait for `server.hello` instead of
+   * opening the previous host's database. Same target (or legacy) keeps the
+   * offline cold-start / same-host reconnect path.
+   */
+  const anchorTargetRef = useRef<ConnectionTarget | null | undefined>(undefined);
+  /** T1298 — the config of the current dial (what the anchor target is written as). */
+  const dialTargetRef = useRef<ConnectionConfig | null>(null);
+  /**
+   * T1298 — may `planLocalBoot` use the persisted anchor right now?
+   *
+   * Starts `false` until the boot effect decides (cold start / no dial sets it
+   * `true`, a dial sets it from the target comparison). `disconnect()` sets it
+   * `false` so the old database is not reopened while sitting on the connect
+   * screen; a same-host reconnect sets it back to `true`.
+   */
+  const [anchorUsable, setAnchorUsable] = useState(false);
+  /** Synchronous mirror of `anchorUsable` for async guards after `await`. */
+  const anchorUsableRef = useRef(false);
+  const applyAnchorUsable = useCallback((value: boolean) => {
+    anchorUsableRef.current = value;
+    setAnchorUsable(value);
+  }, []);
+  /**
+   * T1298 — which `server_id` the session rows in `state.sessions` belong to.
+   *
+   * Set when a local seed / authoritative server identity arrives; when a
+   * different `server_id` is observed the old host's rows are dropped with
+   * `sessions-reset` before the new host's first page/seed can merge in.
+   */
+  const listServerRef = useRef<string | null>(null);
+  /** T1298 — the last authoritative server id (hello or `/api/info`). */
+  const authoritativeServerRef = useRef<string | null>(null);
+  /** T1298 — `/api/info.server_id`, so the boot/seed plan knows the host before `hello`. */
+  const [infoServerId, setInfoServerId] = useState<string | null>(null);
   /**
    * T997 — the persisted anchor **as it was at launch**, frozen once before any
    * `server.hello` of this run can move `bootAnchorRef`.
@@ -1784,6 +1838,31 @@ export function StoreProvider({ children }: PropsWithChildren) {
   }, [handlePhase, startEvents]);
 
   /**
+   * T1298 — adopt the authoritative host for the session list.
+   *
+   * Called as soon as a `server_id` is known (`/api/info` and `server.hello`)
+   * and when the local boot targets a server. If the list was painted for a
+   * different machine, the reducer cannot remove those rows by merging pages
+   * (it folds by id), so dispatch the one reset here — before the new host's
+   * first page or local seed lands — and mark the first paint as loading again.
+   */
+  const adoptListServer = useCallback((rawServerId: string | null | undefined) => {
+    const next = typeof rawServerId === 'string' ? rawServerId.trim() : '';
+    if (!next) return;
+    if (
+      shouldResetSessionListForServer({
+        listServerId: listServerRef.current,
+        nextServerId: next,
+      })
+    ) {
+      dispatch({ type: 'sessions-reset' });
+      setSessionsHydrated(false);
+      setSessionLoadMoreError(null);
+    }
+    listServerRef.current = next;
+  }, []);
+
+  /**
    * T700 — close the local runtime and reset everything that is per-database.
    *
    * Extracted from `tearDown` so the boot effect can close on its own (machine
@@ -1842,6 +1921,10 @@ export function StoreProvider({ children }: PropsWithChildren) {
     // T756: no connection, no machine — a filter written from here would be
     // attributed to the wrong daemon (and `null` is what makes it write nothing).
     serverIdRef.current = null;
+    // T1298: the next connection is a new list scope until a host proves itself.
+    authoritativeServerRef.current = null;
+    listServerRef.current = null;
+    setInfoServerId(null);
     // A new connection starts from the built-in engine (the next `/api/agents`
     // decides), never from the previous daemon's filter.
     setSessionAgentFilterValue(null);
@@ -1986,6 +2069,17 @@ export function StoreProvider({ children }: PropsWithChildren) {
         // it has *answered* here — the frame may still be in flight. Stamped
         // before the catalogue/project reads below, which key by it.
         serverIdRef.current = typeof info.server_id === 'string' ? info.server_id.trim() : '';
+        // T1298: info is authoritative too — adopt the host *before* the first
+        // scoped page (and before the catalogue read) so old-host rows are
+        // dropped and the local database switches even if hello is late.
+        const infoHost = serverIdRef.current;
+        setInfoServerId(infoHost || null);
+        if (infoHost) {
+          authoritativeServerRef.current = infoHost;
+          adoptListServer(infoHost);
+          anchorTargetRef.current = dialTargetRef.current;
+          applyAnchorUsable(true);
+        }
         // T996: the daemon can come back under a new `server_id` (the
         // `$NINI_HOME/server_id` file was regenerated). If `user_id` +
         // `workspace` prove it is the same daemon, move its per-machine picks
@@ -2039,7 +2133,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
         setActorRole(null);
       }
     },
-    [applyRestart, loadAgents, loadFavorites, loadJobs, refreshQuestions],
+    [adoptListServer, applyAnchorUsable, applyRestart, loadAgents, loadFavorites, loadJobs, refreshQuestions],
   );
 
   /**
@@ -2270,6 +2364,16 @@ export function StoreProvider({ children }: PropsWithChildren) {
 
   const connect = useCallback(
     async (nextConfig: ConnectionConfig, options?: ConnectOptions) => {
+      // T1298: an address-book switch reuses the persisted anchor from host A.
+      // If this dial's target differs from the target the anchor was recorded
+      // for, do not open A's database before `server.hello` names the new host.
+      const previousTarget = anchorTargetRef.current;
+      const anchorTrusted =
+        previousTarget === undefined ||
+        previousTarget === null ||
+        sameConnectionTarget(previousTarget, nextConfig);
+      dialTargetRef.current = nextConfig;
+      applyAnchorUsable(anchorTrusted);
       // T700: keep the local library open across the reconnect so the anchor
       // boot (below) is not immediately undone; a different `server_id` at
       // hello re-opens the right database.
@@ -2449,7 +2553,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
       const result: ConnectResult = { ok: true, issuedToken: issued };
       return result;
     },
-    [loadModelInfo, startEvents, tearDown, handlePhase],
+    [applyAnchorUsable, loadModelInfo, startEvents, tearDown, handlePhase],
   );
 
   const disconnect = useCallback(async () => {
@@ -2462,9 +2566,14 @@ export function StoreProvider({ children }: PropsWithChildren) {
     setPhase('idle');
     setPhaseDetail('');
     dispatch({ type: 'reset-all' });
+    // T1298: explicit disconnect — do not reopen the old host's local database
+    // while sitting on the connect screen. The persisted anchor stays for the
+    // next cold start; a reconnect to the same target re-enables it.
+    dialTargetRef.current = null;
+    applyAnchorUsable(false);
     applyRestart(IDLE_RESTART);
     await clearConnection();
-  }, [applyRestart, tearDown, config]);
+  }, [applyAnchorUsable, applyRestart, tearDown, config]);
 
   /**
    * One session page for the scope controller.
@@ -3473,6 +3582,9 @@ export function StoreProvider({ children }: PropsWithChildren) {
           const desired = localBootTargetRef.current;
           if (!desired) return;
           if (localRef.current && localServerRef.current === desired) return;
+          // T1298: the list follows the host we are opening — drop rows that
+          // belonged to the previous machine before any seed/page can merge.
+          adoptListServer(desired);
           // A switch: close the previous database and reset its per-db refs.
           if (localRef.current) closeLocal();
           const runtime = await bootMobileLocal({
@@ -3489,6 +3601,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
           localServerRef.current = desired;
           setLocalData({
             status: runtime.status,
+            serverId: desired,
             cipherVersion: runtime.cipherVersion,
             schemaVersion: runtime.schemaVersion,
             searchCapability: runtime.searchCapability === 'fts5' ? 'fts5' : 'none',
@@ -3544,7 +3657,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
           localBootRef.current = null;
         });
     },
-    [closeLocal, localWarn, rebuildLocalProjection, runLocalReplay, settleReplayedIntent],
+    [adoptListServer, closeLocal, localWarn, rebuildLocalProjection, runLocalReplay, settleReplayedIntent],
   );
 
   /**
@@ -3557,6 +3670,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
     let cancelled = false;
     void (async () => {
       const stored = await readLocalBootAnchor();
+      const storedTarget = await readLocalBootAnchorTarget();
       if (cancelled) return;
       // T997: capture the launch snapshot before the hello-won-race return below
       // — the migration target must not follow a `hello` that moved the live
@@ -3564,6 +3678,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
       launchAnchorRef.current = stored;
       if (bootAnchorRef.current) return;
       bootAnchorRef.current = stored;
+      if (anchorTargetRef.current === undefined) anchorTargetRef.current = storedTarget;
       setBootAnchor(stored);
     })();
     return () => {
@@ -3577,27 +3692,41 @@ export function StoreProvider({ children }: PropsWithChildren) {
    * This is the one write: first install, and every address-book switch. A
    * same-machine reconnect writes nothing. Offline never reaches this effect,
    * which is exactly why the previous anchor survives an offline launch.
+   *
+   * T1298: the target fingerprint is written alongside (and adopted as the new
+   * list owner) — plus the same handling for `/api/info.server_id` (it carries
+   * the same id and may answer before the hello frame).
    */
-  const helloServerId = state.hello?.server_id ?? null;
+  const helloServerId = infoServerId ?? state.hello?.server_id ?? null;
   useEffect(() => {
     if (!helloServerId) return;
+    authoritativeServerRef.current = helloServerId;
+    adoptListServer(helloServerId);
+    anchorTargetRef.current = dialTargetRef.current;
+    if (dialTargetRef.current) void writeLocalBootAnchorTarget(dialTargetRef.current);
+    applyAnchorUsable(true);
     const next = nextPersistedAnchor(bootAnchorRef.current, helloServerId);
     if (!next || next === bootAnchorRef.current) return;
     bootAnchorRef.current = next;
     setBootAnchor(next);
     void writeLocalBootAnchor(next);
-  }, [helloServerId]);
+  }, [adoptListServer, applyAnchorUsable, helloServerId]);
 
   /**
    * T700 — the boot decision (pure `planLocalBoot`): hello wins when present,
    * the persisted anchor is the offline fallback, and a runtime that already
    * belongs to the target is left alone. With no anchor and no hello this is
    * `wait` — the untouched first-install path.
+   *
+   * T1298: the anchor fallback only applies when its target matches this dial
+   * (offline cold start / same-host reconnect). During a host switch
+   * `anchorTrusted` is false until hello/info names the new machine.
    */
   const localBootPlan = planLocalBoot({
     helloServerId,
     anchorServerId: bootAnchor,
     currentServerId: localServerRef.current,
+    anchorTrusted: anchorUsable,
   });
   const localBootTarget = localBootPlan.action === 'boot' ? localBootPlan.serverId : null;
   useEffect(() => {
@@ -3624,7 +3753,10 @@ export function StoreProvider({ children }: PropsWithChildren) {
    *     service's answer — out of scope for this card;
    *   - the list must still be empty: these rows are only a first paint, and the
    *     network page merges over them by id (`updated_at` / `pinned_at` stay the
-   *     service's).
+   *     service's);
+   *   - T1298: the anchor must be usable for this dial and the runtime the read
+   *     started on must still be the open one with the same host (a switch in
+   *     flight must not paint the old host's rows).
    *
    * The catalogue gate: while **online and multi-agent**, wait for `/api/agents`
    * to settle (`agents !== null` or `agentsError` set) before reading — that is
@@ -3634,7 +3766,9 @@ export function StoreProvider({ children }: PropsWithChildren) {
    */
   useEffect(() => {
     const local = localRef.current;
+    const runtimeServer = localServerRef.current;
     if (!local || local.status !== 'open' || !local.layer) return;
+    if (!anchorUsableRef.current) return;
     if (selectedProjectId !== null) return;
     if (Object.keys(state.sessions).length > 0) return;
     const catalogueSettled = agents !== null || agentsError !== undefined;
@@ -3647,12 +3781,28 @@ export function StoreProvider({ children }: PropsWithChildren) {
         { agentId },
       );
       if (cancelled) return;
+      // T1298: the host can switch while this read is in flight. Only paint if
+      // the same runtime is still open, the authoritative host did not move,
+      // and the list is not already owned by another server.
+      if (!anchorUsableRef.current) return;
+      if (localRef.current !== local || localServerRef.current !== runtimeServer) return;
+      if (
+        !localSeedAllowed({
+          seededServerId: runtimeServer,
+          runtimeServerId: localServerRef.current,
+          listServerId: listServerRef.current,
+          knownServerId: authoritativeServerRef.current,
+        })
+      ) {
+        return;
+      }
       const sessions = sessionsFromLocalRows(rows).filter(
         (session) => !deletedRef.current.has(session.id),
       );
       if (sessions.length > 0) {
         animateLayoutFor(stateRef.current, { type: 'sessions', sessions });
         dispatch({ type: 'sessions', sessions });
+        listServerRef.current = runtimeServer;
       }
     })();
     return () => {
@@ -3660,6 +3810,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
     };
   }, [
     localData.status,
+    localData.serverId,
     selectedProjectId,
     sessionAgentFilter,
     state.sessions,
@@ -3667,6 +3818,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
     agents,
     agentsError,
     capabilities,
+    helloServerId,
   ]);
 
   /**
@@ -4321,8 +4473,10 @@ export function StoreProvider({ children }: PropsWithChildren) {
       // can answer (and the legacy migration run) before this render's async
       // anchor read lands, so the boot path reads it itself here.
       const storedAnchor = await readLocalBootAnchor();
+      const storedAnchorTarget = await readLocalBootAnchorTarget();
       if (cancelled) return;
       launchAnchorRef.current = storedAnchor;
+      if (anchorTargetRef.current === undefined) anchorTargetRef.current = storedAnchorTarget;
       // The address book must be readable before a relay route touches it,
       // otherwise the first `touch` would persist an empty list over yesterday's.
       await hydratePairings();
@@ -4343,6 +4497,10 @@ export function StoreProvider({ children }: PropsWithChildren) {
           setPhaseDetail(errorMessage(error));
           reportError('connect', error);
         }
+      } else if (!cancelled) {
+        // T1298: no dial this launch (no stored connection / revoked row) —
+        // the persisted anchor still opens the offline library as before.
+        applyAnchorUsable(true);
       }
       if (!cancelled) setReady(true);
     })();
@@ -4351,7 +4509,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
       streamRef.current?.abort();
       apiRef.current?.close();
     };
-  }, [connect, reportError]);
+  }, [applyAnchorUsable, connect, reportError]);
 
   /* resync.required: pull a fresh snapshot instead of replaying. */
   useEffect(() => {
