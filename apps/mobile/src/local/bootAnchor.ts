@@ -23,6 +23,27 @@
 /** The AsyncStorage key. Versioned so a future shape change never misreads v1. */
 export const LOCAL_BOOT_ANCHOR_KEY = 'nini.local.boot.v1';
 
+/**
+ * T1298 — the connection target the anchor was recorded for (a secret-free
+ * fingerprint: mode + relay URL + pairing code, or direct base URL).
+ *
+ * The anchor alone (`server_id`) cannot tell whether a dial goes to the same
+ * machine: a host switch reuses the persisted anchor before the new hello
+ * arrives. Storing the target next to it lets the store stop booting the old
+ * database while dialling a different host, yet keep offline cold start and
+ * same-host reconnect working. Old installs have no target key (`null`) and
+ * keep the original trust behaviour.
+ */
+export const LOCAL_BOOT_TARGET_KEY = 'nini.local.boot.target.v1';
+
+/** The minimal connection shape `ConnectionTarget` compares (no credentials). */
+export interface ConnectionTarget {
+  mode?: string | null;
+  baseUrl?: string | null;
+  relayUrl?: string | null;
+  code?: string | null;
+}
+
 /** The slice of AsyncStorage this module needs (injected, so tests stay pure). */
 export interface BootAnchorStorage {
   getItem(key: string): Promise<string | null>;
@@ -31,6 +52,112 @@ export interface BootAnchorStorage {
 
 function clean(value: unknown): string {
   return typeof value === 'string' ? value.trim() : '';
+}
+
+function normalizeUrl(value: unknown): string {
+  return clean(value).toLowerCase().replace(/\/+$/, '');
+}
+
+function normalizeCode(value: unknown): string {
+  // Crockford codes are compared without the display dash or case.
+  return clean(value).toUpperCase().replace(/[^0-9A-Z]/g, '');
+}
+
+function targetKey(target: ConnectionTarget | null | undefined): string | null {
+  if (!target) return null;
+  const mode = clean(target.mode);
+  if (mode === 'direct') {
+    const url = normalizeUrl(target.baseUrl);
+    return url ? `direct|${url}` : null;
+  }
+  if (mode === 'relay') {
+    const url = normalizeUrl(target.relayUrl);
+    const code = normalizeCode(target.code);
+    return url && code ? `relay|${url}|${code}` : null;
+  }
+  return mode === 'demo' ? 'demo' : null;
+}
+
+/**
+ * Whether two dial targets name the same machine (pure).
+ *
+ * Tokens are deliberately ignored: a rotated token is still the same host.
+ * A relay row is `relayUrl + code` — two machines behind one relay differ in
+ * the code, so the pair is the identity. An unparseable target never proves
+ * "same".
+ */
+export function sameConnectionTarget(
+  a: ConnectionTarget | null | undefined,
+  b: ConnectionTarget | null | undefined,
+): boolean {
+  const left = targetKey(a);
+  const right = targetKey(b);
+  return left !== null && right !== null && left === right;
+}
+
+/** JSON string for the persisted target key, or `null` when unparseable. */
+export function serializeConnectionTarget(
+  target: ConnectionTarget | null | undefined,
+): string | null {
+  if (!target) return null;
+  const mode = clean(target.mode);
+  if (mode === 'direct') {
+    const baseUrl = clean(target.baseUrl);
+    return baseUrl ? JSON.stringify({ mode, baseUrl }) : null;
+  }
+  if (mode === 'relay') {
+    const relayUrl = clean(target.relayUrl);
+    const code = clean(target.code);
+    return relayUrl && code ? JSON.stringify({ mode, relayUrl, code }) : null;
+  }
+  return mode === 'demo' ? JSON.stringify({ mode }) : null;
+}
+
+/** Parse the persisted target; a corrupt value reads as `null` (legacy). */
+export function parseConnectionTarget(raw: string | null | undefined): ConnectionTarget | null {
+  const value = clean(raw);
+  if (!value) return null;
+  try {
+    const parsed = JSON.parse(value) as Record<string, unknown>;
+    const mode = clean(parsed.mode);
+    if (mode === 'direct') {
+      const baseUrl = clean(parsed.baseUrl);
+      return baseUrl ? { mode, baseUrl } : null;
+    }
+    if (mode === 'relay') {
+      const relayUrl = clean(parsed.relayUrl);
+      const code = clean(parsed.code);
+      return relayUrl && code ? { mode, relayUrl, code } : null;
+    }
+    return mode === 'demo' ? { mode } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Best-effort read of the persisted target; storage failure ⇒ legacy `null`. */
+export async function readBootAnchorTarget(
+  storage: BootAnchorStorage,
+): Promise<ConnectionTarget | null> {
+  try {
+    return parseConnectionTarget(await storage.getItem(LOCAL_BOOT_TARGET_KEY));
+  } catch {
+    return null;
+  }
+}
+
+/** Best-effort write of the persisted target (never carries credentials). */
+export async function writeBootAnchorTarget(
+  storage: BootAnchorStorage,
+  target: ConnectionTarget | null | undefined,
+): Promise<void> {
+  const raw = serializeConnectionTarget(target);
+  if (!raw) return;
+  try {
+    await storage.setItem(LOCAL_BOOT_TARGET_KEY, raw);
+  } catch {
+    // Best-effort like the anchor itself; the current process still knows it.
+  }
 }
 
 /**
@@ -93,9 +220,17 @@ export async function writeBootAnchor(
 export function resolveLocalBootTarget(input: {
   helloServerId?: string | null;
   anchorServerId?: string | null;
+  /**
+   * T1298 — `false` when this dial's target is known to differ from the target
+   * the anchor was recorded for (an address-book host switch): the old anchor
+   * must not open the previous host's database before `hello` names the new
+   * one. Defaults to `true` (offline cold start / same-host reconnect).
+   */
+  anchorTrusted?: boolean;
 }): string | null {
   const hello = clean(input.helloServerId);
   if (hello) return hello;
+  if (input.anchorTrusted === false) return null;
   return parseBootAnchor(input.anchorServerId);
 }
 
@@ -120,6 +255,7 @@ export function planLocalBoot(input: {
   helloServerId?: string | null;
   anchorServerId?: string | null;
   currentServerId?: string | null;
+  anchorTrusted?: boolean;
 }): LocalBootPlan {
   const target = resolveLocalBootTarget(input);
   if (!target) return { action: 'wait' };
@@ -142,4 +278,51 @@ export function nextPersistedAnchor(
   const hello = clean(helloServerId);
   if (hello) return hello;
   return parseBootAnchor(previous);
+}
+
+/**
+ * T1298 — must the rows already on screen be dropped because the list now
+ * belongs to another machine?
+ *
+ * The reducer's `sessions` action merges by id, so a page from host B can
+ * never remove a row seeded from host A. Calling this when an authoritative
+ * `server_id` arrives (`/api/info` or `server.hello`) yields the one reset
+ * needed before B's first page / local seed; a first paint (`listServerId`
+ * null) and a same-host resync return `false` (no 「内容 → 空」 flash).
+ */
+export function shouldResetSessionListForServer(input: {
+  listServerId?: string | null;
+  nextServerId?: string | null;
+}): boolean {
+  const next = clean(input.nextServerId);
+  if (!next) return false;
+  const current = clean(input.listServerId);
+  if (!current) return false;
+  return current !== next;
+}
+
+/**
+ * T1298 — may a local seed read started for one runtime paint into the list?
+ *
+ * A local read is async; the host can switch while it is in flight. The seed
+ * must be dropped unless (a) `seededServerId` is a real id, (b) the runtime
+ * that started the read is still the open one, (c) no authoritative
+ * hello/info named another server, and (d) the list is not already owned by
+ * another server. `listServerId` / `knownServerId` may be null before the first
+ * host signal (offline cold start), which allows the seed.
+ */
+export function localSeedAllowed(input: {
+  seededServerId?: string | null;
+  runtimeServerId?: string | null;
+  listServerId?: string | null;
+  knownServerId?: string | null;
+}): boolean {
+  const seeded = clean(input.seededServerId);
+  if (!seeded) return false;
+  if (clean(input.runtimeServerId) !== seeded) return false;
+  const known = clean(input.knownServerId);
+  if (known && known !== seeded) return false;
+  const list = clean(input.listServerId);
+  if (list && list !== seeded) return false;
+  return true;
 }

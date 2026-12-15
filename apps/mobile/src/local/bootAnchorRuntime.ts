@@ -11,8 +11,11 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
   LOCAL_BOOT_ANCHOR_KEY,
   readBootAnchor,
+  readBootAnchorTarget,
   writeBootAnchor,
+  writeBootAnchorTarget,
   type BootAnchorStorage,
+  type ConnectionTarget,
 } from './bootAnchor';
 
 export const bootAnchorStorage: BootAnchorStorage = {
@@ -28,6 +31,16 @@ export function readLocalBootAnchor(): Promise<string | null> {
 /** Persist the anchor after a hello (and on a machine switch). Best-effort. */
 export function writeLocalBootAnchor(serverId: string): Promise<void> {
   return writeBootAnchor(bootAnchorStorage, serverId);
+}
+
+/** T1298 — read the connection target the persisted anchor belongs to. */
+export function readLocalBootAnchorTarget(): Promise<ConnectionTarget | null> {
+  return readBootAnchorTarget(bootAnchorStorage);
+}
+
+/** T1298 — remember which connection target the anchor was recorded for. */
+export function writeLocalBootAnchorTarget(target: ConnectionTarget): Promise<void> {
+  return writeBootAnchorTarget(bootAnchorStorage, target);
 }
 
 export { LOCAL_BOOT_ANCHOR_KEY };
