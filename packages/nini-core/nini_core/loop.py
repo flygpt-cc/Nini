@@ -368,9 +368,23 @@ class LoopController:
         if elapsed_ms >= float(budgets.get("max_wall_s", 0)) * 1000:
             return await self._finish(state, "budget_wall")
         state["status"] = RUNNING
+        previous_no_progress = int(state["spent"].get("no_progress") or 0)
         state["spent"]["no_progress"] = 0
         self.permissions.begin_bypass(session_id)
         state["round"] = int(state["round"]) + 1
+        # T932: write before announce, the same order as `pause`/`start`/`stop`.
+        # `loop.resumed` must never tell a client the run is running while the
+        # stored row still says `paused` (a restart would read it back paused).
+        if not await self._persist(state):
+            state["status"] = PAUSED
+            state["round"] = int(state["round"]) - 1
+            state["spent"]["no_progress"] = previous_no_progress
+            self.permissions.end_bypass(session_id)
+            log.warning(
+                "could not persist resumed loop state for %s; loop.resumed not published",
+                session_id,
+            )
+            raise NiniError("could not persist loop state", code="loop_persist_failed")
         await self._publish(
             "loop.resumed", session_id, {"round": int(state["round"]), "phase": state["phase"]}
         )
@@ -756,13 +770,18 @@ class LoopController:
             "checks": [],
         }
 
-    async def _persist(self, state: dict[str, Any]) -> None:
-        """Write the loop state under ``sessions.metadata.loop`` (best effort)."""
+    async def _persist(self, state: dict[str, Any]) -> bool:
+        """Write the loop state under ``sessions.metadata.loop`` (best effort).
+
+        Returns whether the row actually landed. Callers that announce a state
+        transition first (T932 ``resume``) need the answer; existing callers may
+        ignore it — a failed persist still never breaks a round.
+        """
         session_id = state["session"]
         try:
             row = await self.store.get_session(session_id)
             if row is None:
-                return
+                return False
             meta = _metadata_dict(row.get("metadata"))
             meta[LOOP_METADATA_KEY] = {
                 "goal": state["goal"],
@@ -777,8 +796,10 @@ class LoopController:
                 "rounds": [dict(row) for row in state.get("rounds") or []],
             }
             await self.store.update_session(session_id, metadata=meta)
-        except Exception:  # noqa: BLE001 - persistence must never break a round
+            return True
+        except Exception:  # persistence must never break a round
             log.warning("could not persist loop state for %s", session_id, exc_info=True)
+            return False
 
     async def _load(self, session_id: str) -> dict[str, Any] | None:
         """Read the loop state back from the session row, as ``paused``.
