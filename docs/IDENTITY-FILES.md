@@ -13,6 +13,11 @@ touching the code or the database.
 > This is a different "identity" from the machine `user_id` in
 > [`docs/IDENTITY.md`](./IDENTITY.md). That one is a hash used for relay
 > routing; these files are prose sent to the model.
+>
+> Project instruction files (`AGENTS.md`) are a separate, per-session layer:
+> see [`docs/AGENTS.md`](./AGENTS.md). They are discovered from the session
+> `cwd` and are **not** listed in `/api/info.identity` (they have their own
+> `/api/info.instructions` object).
 
 ## The four files
 
