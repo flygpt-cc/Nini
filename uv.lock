@@ -464,7 +464,7 @@ wheels = [
 
 [[package]]
 name = "nini"
-version = "0.6.1"
+version = "0.7.0"
 source = { editable = "apps/nini" }
 dependencies = [
     { name = "nini-cli" },
@@ -481,7 +481,7 @@ requires-dist = [
 
 [[package]]
 name = "nini-acp-bridge"
-version = "0.6.1"
+version = "0.7.0"
 source = { editable = "packages/nini-acp-bridge" }
 dependencies = [
     { name = "httpx" },
@@ -498,7 +498,7 @@ requires-dist = [
 
 [[package]]
 name = "nini-adapter"
-version = "0.6.1"
+version = "0.7.0"
 source = { editable = "packages/nini-adapter" }
 dependencies = [
     { name = "nini-protocol" },
@@ -520,7 +520,7 @@ provides-extras = ["core"]
 
 [[package]]
 name = "nini-cli"
-version = "0.6.1"
+version = "0.7.0"
 source = { editable = "apps/nini-cli" }
 dependencies = [
     { name = "httpx" },
@@ -551,11 +551,12 @@ requires-dist = [
 
 [[package]]
 name = "nini-client"
-version = "0.6.1"
+version = "0.7.0"
 source = { editable = "packages/nini-client" }
 dependencies = [
     { name = "httpx" },
     { name = "nini-protocol" },
+    { name = "python-socks" },
     { name = "websockets" },
 ]
 
@@ -563,17 +564,18 @@ dependencies = [
 requires-dist = [
     { name = "httpx", specifier = ">=0.28" },
     { name = "nini-protocol", editable = "packages/nini-protocol" },
+    { name = "python-socks", extras = ["asyncio"], specifier = ">=2.5" },
     { name = "websockets", specifier = ">=13" },
 ]
 
 [[package]]
 name = "nini-computer-use"
-version = "0.6.1"
+version = "0.7.0"
 source = { editable = "apps/nini-computer-use" }
 
 [[package]]
 name = "nini-core"
-version = "0.6.1"
+version = "0.7.0"
 source = { editable = "packages/nini-core" }
 dependencies = [
     { name = "aiosqlite" },
@@ -594,7 +596,7 @@ requires-dist = [
 
 [[package]]
 name = "nini-protocol"
-version = "0.6.1"
+version = "0.7.0"
 source = { editable = "packages/nini-protocol" }
 dependencies = [
     { name = "pydantic" },
@@ -609,7 +611,7 @@ requires-dist = [
 
 [[package]]
 name = "nini-relay"
-version = "0.6.1"
+version = "0.7.0"
 source = { editable = "apps/nini-relay" }
 dependencies = [
     { name = "fastapi" },
@@ -628,7 +630,7 @@ requires-dist = [
 
 [[package]]
 name = "nini-service"
-version = "0.6.1"
+version = "0.7.0"
 source = { editable = "apps/nini-service" }
 dependencies = [
     { name = "aiosqlite" },
@@ -638,6 +640,7 @@ dependencies = [
     { name = "nini-client" },
     { name = "nini-core" },
     { name = "nini-protocol" },
+    { name = "python-socks" },
     { name = "uvicorn", extra = ["standard"] },
     { name = "watchfiles" },
     { name = "websockets" },
@@ -652,6 +655,7 @@ requires-dist = [
     { name = "nini-client", editable = "packages/nini-client" },
     { name = "nini-core", editable = "packages/nini-core" },
     { name = "nini-protocol", editable = "packages/nini-protocol" },
+    { name = "python-socks", extras = ["asyncio"], specifier = ">=2.5" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.32" },
     { name = "watchfiles", specifier = ">=1.0" },
     { name = "websockets", specifier = ">=13" },
@@ -659,7 +663,7 @@ requires-dist = [
 
 [[package]]
 name = "nini-workspace"
-version = "0.6.1"
+version = "0.7.0"
 source = { virtual = "." }
 dependencies = [
     { name = "echo-agent" },
@@ -944,6 +948,15 @@ source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" }
 sdist = { url = "https://pypi.tuna.tsinghua.edu.cn/packages/74/26/2fbeedb218a787a5eea551c7532cac4e009f83d689dd2faa0d0353473f86/python_dotenv-1.2.4.tar.gz", hash = "sha256:f0d53e69935a851c0dcc78f3ab7aaccd8cabef0b92382b576b824212902873c0", size = 60824, upload-time = "2026-10-01T05:36:10Z" }
 wheels = [
     { url = "https://pypi.tuna.tsinghua.edu.cn/packages/60/d1/38f3a3405989a89ac18390803e70c6ad7c7760da4f9b83cbeca0c44a0c72/python_dotenv-1.2.4-py3-none-any.whl", hash = "sha256:42269a8a5b3fd54ffa6f3d84b18abed50064717576b4ecf03dc4a55d8aa04fdc", size = 23266, upload-time = "2026-10-01T05:36:08.633Z" },
+]
+
+[[package]]
+name = "python-socks"
+version = "3.2.2"
+source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" }
+sdist = { url = "https://pypi.tuna.tsinghua.edu.cn/packages/95/c6/4036f0b1bbcbd2bb863dbc82bc1b48c304553f070cc067cdeb797268af6c/python_socks-3.2.2.tar.gz", hash = "sha256:307cca18f0b464cdc48341578e521832c4878690a6f87b82dfad7bad7474b78f", size = 42017, upload-time = "2026-11-18T14:27:07.352Z" }
+wheels = [
+    { url = "https://pypi.tuna.tsinghua.edu.cn/packages/74/8a/992a5afb92ceec69d29b6b04016e5cad1b119cbe9284b2ffbf42cd4a748d/python_socks-3.2.2-py3-none-any.whl", hash = "sha256:e0d464617bc24fb9511cf668ce67ea87efdcfec19d60ac149ad301065058f443", size = 49613, upload-time = "2026-11-18T14:27:06.069Z" },
 ]
 
 [[package]]

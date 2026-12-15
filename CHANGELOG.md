@@ -1,6 +1,64 @@
 # Changelog
 
-## [Unreleased]
+## [0.7.0] - 2026-12-15
+
+### Added
+
+- **Token usage statistics by project / agent / pairing code / user**:
+  `GET /api/usage/stats` aggregates model calls (`console_calls`) with
+  `group_by=project|agent|code|user` (two dimensions allowed), explicit
+  timezone windows, an `unattributed` bucket that never guesses old rows, and
+  `coverage` metadata. Web/desktop settings and the mobile settings screen show
+  the same four dimensions, time range and unattributed notice; the API and UI
+  report token counts only (input / output / cached / reasoning / total), never
+  money. Schema v20 adds an index on `console_calls.started_at`; contract §55.
+
+- **Decision cards (`question` tool) on CLI, Web and mobile**: agents can ask
+  single- or multi-select questions with optional own text. Clients render
+  inline cards, support keyboard/touch submit and Esc/collapse without
+  submitting, and show “answered on another device” when another client
+  resolves. Unattended / subagent asks return `no_channel`; timeouts close as
+  Unanswered without failing the turn; aborts converge pending tool parts to
+  `error/interrupted` and emit `tool.result`. Contract §40, §40.10.
+
+- **Entertainment v1**: eight built-in game packs sharing one runtime on Web
+  and mobile, local saves, a daily game with pre-run estimate, real token usage
+  and fallback packs, replay hash-chain verification (tampering shows
+  「回放已损坏」), and Web copy/download plus mobile system share. No gambling,
+  no rankings.
+
+- **Creation v1**: work directory contract (`work.json` / `meta.json` /
+  `CONTRACT.md`), one chapter per turn, export, media fields through
+  `files.raw`, and no monetization. Chapter writes use temp file + fsync +
+  rename; new chapters require an explicit end marker and incomplete non-empty
+  files are marked `partial` and rewritten.
+
+- **Open skill system**: project / nini / remote skills with
+  `project > nini > remote` source ordering and source badges, progressive
+  disclosure, a `skill` tool with permissions/events, service API, CLI
+  toolchain and refreshed docs; Web and mobile surface the same ordering.
+
+- **Guest policy, approvals and pairing controls**: guest policy read/update
+  with `applies`/`reason` visibility, host-only approval queue and waiting
+  states on CLI/Web/mobile, `GET /api/policy/guest/audit` audit ring,
+  `GET /api/relay/channels` plus single-channel close, pairing rename /
+  revoke-all, pairing activity metadata and per-device channel controls.
+
+- **Desktop screen preview window**: read-only `last.png` preview with
+  pause/stop polling and tray/i18n hooks.
+
+### Changed
+
+- **Permission and approval contract**: `DecidedBy` adds `external`; host-only
+  approvals carry `host_only` on the wire and in CLI TUI waiting states;
+  session event streams honour the list's `(project, agent)` scope; Web and
+  mobile share the `store_busy` retry policy; `GET /api/sessions/{id}/turn`
+  replaces forced-idle probes; `WriteTool` / `EditTool` writes are atomic.
+
+- **Clients**: Web settings IA aligned to the App, pairing admin parity
+  (rename / revoke-all), cache/local-state fixes and invitation/guest copy;
+  mobile multi-code bubbles, QR pairing, settings IA, swipe-back and relay
+  reconnect fixes; desktop screen preview.
 
 ### Upgrade notes
 
@@ -88,6 +146,29 @@
   answered idempotently instead of posting an expired reply that opencode
   rejects (`404 PermissionNotFoundError`), and the adapter's own reply echo is
   not broadcast twice
+
+- **Schema drift and protocol gaps closed**: schema sync reports every stale
+  generated file at once; `PermissionRequestedData` declares `host_only` and
+  regenerates `permission_requested_data.json`; `nini-sdk-ts` mirrors all
+  event types (`EVENT_TYPES` 22 → 32) with payload interfaces and drift tests;
+  `docs/API.md` agent-directory behaviour is guarded by a machine-read test.
+
+- **Question cards after the first end-to-end pass**: `tool.call` carries an
+  optional `call_id`, Web/mobile match `call_id` scoped to the session, the
+  mobile own-input submit button no longer submits a whole multi-question card,
+  and the CLI renders “已在其它设备回答” instead of a system “unanswered” row.
+
+- **Full-suite stability and release tooling**: wall-clock and settle windows
+  hardened across service/adapter/core tests; the 5,000-write burst is judged
+  structurally; `gate-selftest` pins `GIT_SSH_COMMAND` for `--install` cases;
+  `ios-build-stamp.sh --verify` trims commit ids at Hermes string-table
+  boundaries; `deploy/prod.env.example` defaults pairing TTL to 7 days.
+
+- **Relay WebSockets work behind a system SOCKS proxy**: `nini-service` and
+  `nini-client` now depend on `python-socks[asyncio]`, matching `websockets>=13`'s
+  system-proxy support. A fresh install on a machine with a system SOCKS proxy
+  no longer fails every relay reconnect with `connecting through a SOCKS proxy
+  requires python-socks`.
 
 ## [0.6.1] - 2026-12-12
 

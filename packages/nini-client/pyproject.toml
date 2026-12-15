@@ -1,6 +1,6 @@
 [project]
 name = "nini-client"
-version = "0.6.1"
+version = "0.7.0"
 description = "Python client SDK for nini-service (skeleton)"
 readme = "README.md"
 license = { text = "MIT" }
@@ -16,6 +16,7 @@ dependencies = [
     "nini-protocol",
     "httpx>=0.28",
     "websockets>=13",
+    "python-socks[asyncio]>=2.5",
 ]
 
 [project.urls]
