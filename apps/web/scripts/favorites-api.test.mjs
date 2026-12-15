@@ -453,20 +453,16 @@ test('a replayed frame (seq already applied) does not touch the list', async () 
   assert.deepEqual(useStore.getState().favorites, []);
 
   // Same frame again (a reconnect replay): `seq <= lastSeq` ⇒ ignored.
-  useStore
-    .getState()
-    .handleEvent({
-      type: 'favorites.changed',
-      seq,
-      data: { action: 'added', id: 'msg_a', count: 1 },
-    });
-  useStore
-    .getState()
-    .handleEvent({
-      type: 'favorites.changed',
-      seq: seq - 1,
-      data: { action: 'cleared', id: null, count: 0 },
-    });
+  useStore.getState().handleEvent({
+    type: 'favorites.changed',
+    seq,
+    data: { action: 'added', id: 'msg_a', count: 1 },
+  });
+  useStore.getState().handleEvent({
+    type: 'favorites.changed',
+    seq: seq - 1,
+    data: { action: 'cleared', id: null, count: 0 },
+  });
   await flush();
   assert.deepEqual(useStore.getState().favorites, [], 'the stale replay is dropped');
 });

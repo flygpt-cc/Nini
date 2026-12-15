@@ -52,17 +52,20 @@ function walk(dir) {
 /** Module specifiers a file really imports / re-exports (AST, not grep). */
 function specifiersOf(file) {
   const source = readFileSync(file, 'utf8');
-  const sourceFile = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+  const sourceFile = ts.createSourceFile(
+    file,
+    source,
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.JS,
+  );
   const specs = [];
   const literal = (node) => (node && ts.isStringLiteral(node) ? node.text : null);
   const visit = (node) => {
     if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
       const spec = literal(node.moduleSpecifier);
       if (spec) specs.push(spec);
-    } else if (
-      ts.isCallExpression(node) &&
-      node.expression.kind === ts.SyntaxKind.ImportKeyword
-    ) {
+    } else if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
       const spec = literal(node.arguments[0]);
       if (spec) specs.push(spec);
     }

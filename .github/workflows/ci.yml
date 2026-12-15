@@ -3,8 +3,9 @@
 # Jobs
 #   style    uv sync --frozen, ruff check + ruff format --check
 #   python   uv sync --frozen, pytest            <- the test signal, always runs
-#   web      pnpm install --frozen-lockfile, pnpm -r test, eslint, web + sdk build
-#            (prettier --check: TODO, see the note at the end of the web job)
+#   web      pnpm install --frozen-lockfile, pnpm -r test, eslint, web + sdk build,
+#            prettier --check apps/web/scripts (T1119; still 94 other apps/web files
+#            + the rest of the repo unformatted — see the note at the end of the job)
 #   desktop  cargo check for the Tauri shell + cargo test for nini-client-db (macOS only)
 #   e2e      real relay + real service + 3 relay clients (main / PR / tag)
 #   web-e2e  the console's browser E2E scripts, tier `pr` (main / PR / tag/dispatch)
@@ -67,8 +68,10 @@
 #   * pytest reports pass/fail even when `style` is red;
 #   * `style` is never held hostage by pytest either — the two signals are
 #     independent and produced in parallel.
-# (prettier --check is not in CI yet: 177 files on HEAD fail it, see the note at the
-#  end of the `web` job. When it lands it must also go after the test step.)
+# (prettier --check is scoped to `apps/web/scripts` since T1119 — 119 files formatted,
+#  the step sits after the test and build steps in the `web` job. A whole-repo
+#  `prettier --check .` is still red outside that scope, see the note at the end of
+#  the `web` job.)
 # Do not move `ruff check` / `ruff format --check` back in front of a test step;
 # if you must, that is the regression this header exists to prevent.
 #
@@ -266,12 +269,15 @@ jobs:
       - name: Build web console
         run: pnpm -C apps/web build
 
-      # TODO(2026-12-07): repo-wide prettier pass (177 pre-existing files) before re-enabling
-      #   - name: Prettier check
-      #     run: pnpm exec prettier --check .
-      # `make lint` runs `eslint . && prettier --check .`; prettier is deliberately not
-      # in CI yet: 177 files on HEAD fail it today and this change must not land red.
-      # When the formatting PR merges, restore the step here (last, after the builds).
+      - name: Prettier check (apps/web/scripts)
+        # T1119 — the 119 scripts under `apps/web/scripts` are formatted; this
+        # step runs last (after tests and builds), so a formatting nit never
+        # suppresses the test signal (the ruff ordering lesson at the top).
+        # Scoped on purpose: `prettier --check apps/web` still reports 94 files
+        # under `apps/web/src` and other workspaces (repo-wide 461 files on
+        # HEAD, plus a non-JS/TS fixture under apps/mobile/screenshots that
+        # prettier cannot parse). Those are not in this step's scope yet.
+        run: pnpm exec prettier --check apps/web/scripts
 
   web-e2e:
     name: web e2e (browser, tier pr)
