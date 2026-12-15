@@ -613,7 +613,9 @@ async function runRelayScenario({ runner, page, service, relayWorkspace }) {
 // ---------------------------------------------------------------------------
 
 async function main() {
-  const runner = createRunner();
+  /** T1181: assertions this script prints on a clean pass; summary() fails on drift. */
+  const EXPECTED_CHECKS = 44;
+  const runner = createRunner().expect(EXPECTED_CHECKS);
   const state = {
     model: null,
     direct: null,

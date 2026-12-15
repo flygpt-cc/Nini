@@ -53,7 +53,9 @@ const REPO_ROOT = path.resolve(WEB_DIR, '../..');
 const DIST = path.join(WEB_DIR, 'dist');
 const OUT = screenshots(WEB_DIR);
 
-const runner = createRunner();
+/** T1181: assertions this script prints on a clean pass; summary() fails on drift. */
+const EXPECTED_CHECKS = 27;
+const runner = createRunner().expect(EXPECTED_CHECKS);
 
 const htmlLang = `document.documentElement.lang`;
 const storedLang = `localStorage.getItem('nini.web.lang')`;

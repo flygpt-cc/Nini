@@ -40,6 +40,7 @@ import {
   createRunner,
   freePort,
   log,
+  ON_NARROW_CHAT_SCREEN,
   openPage,
   sleep,
   startChrome,
@@ -56,7 +57,9 @@ const REPLICA = 'ses_demo_replica';
 const LIVE = 'ses_demo_auth';
 const DROPPED = 'ses_demo_replay';
 
-const runner = createRunner();
+/** T1181: assertions this script prints on a clean pass; summary() fails on drift. */
+const EXPECTED_CHECKS = 16;
+const runner = createRunner().expect(EXPECTED_CHECKS);
 
 /* ------------------------------------------------------------- page helpers */
 
@@ -403,7 +406,7 @@ const main = async () => {
     await sleep(400);
     // 窄屏落地在列表屏（T822 ①），宽 → 窄重排也是一次重新落地；只有停在对话屏时才
     // 需要点会话头上的 `‹ 会话` 回列表（已在列表时这个点击是空转）。
-    if (await page.evaluate(`!!document.querySelector('[data-testid="chat-back"]')`)) {
+    if (await page.evaluate(ON_NARROW_CHAT_SCREEN)) {
       await page.evaluate(`document.querySelector('[data-testid="chat-back"]').click(); true`);
     }
     await page.waitFor(

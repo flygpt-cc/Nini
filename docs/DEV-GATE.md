@@ -496,6 +496,53 @@ honest count is **0 real-device touch scripts**, and nothing in this repo runs
 a real-device touch pass today. A future `manual` entry must name how often it
 runs, who runs it and where the result is recorded (T1092's rule).
 
+## E2E skip allowlist and assertion counts (T1150 / T1181 / T1182)
+
+Two different green-looking holes, closed by two different mechanisms:
+
+* **`SKIP_ALLOW` — a check that called `runner.skip()` (T1150).** A skip is a
+  failure unless an entry names it, with reason + proof + unexpired review date.
+  Since T1182 an entry is `{ script, assertion, reason, proof, review }`:
+  `script` is an exact filename, `assertion` is the exact skip name (the part
+  before `  — `), or a trailing `*` prefix of at least 12 characters. The old
+  `match` substring field is rejected by `--check-coverage`; every matching
+  entry is printed in the suite summary (visible is the constraint). Measured
+  on `e2e-drawer.mjs`'s five skip names: `match: '390'` would have released 4
+  assertions, `match: 'hover'` 4 (including the 1024 one), and `match: '0'`
+  **all 5** (both `390` and `1024` contain `0`) — so yes, before T1182 one
+  wide match could silently turn the allowlist into a blank check for that
+  script. Now a single entry releases at most its exact assertion (or a long
+  prefix), and every match is listed. The rule lives next to the list in `apps/web/scripts/lib/e2e-suite.mjs`:
+  「白名单要当代码审。加一条前先问：这个 `match` 会不会放行不止一条？」
+* **Assertion counts — a check that was deleted or made conditional (T1181).**
+  Every `e2e-*.mjs` / `*.e2e.mjs` declares `const EXPECTED_CHECKS = N` and calls
+  `runner.expect(EXPECTED_CHECKS)`; `runner.summary()` fails when the number of
+  assertions that ran differs from N, and the suite spawns scripts with
+  `NINI_E2E_EXPECT_CHECKS=1` so a missing declaration is a failure too. So
+  `0 assertions skipped` in the suite summary only means "no `runner.skip()` ran
+  and every script's declared count matched" — not "every check printed what it
+  used to": a conditional `if` that still prints the expected number is a
+  narrower gap, named in the suite header.
+
+### Linux empirical check of the mouse-capability pin (T1182 concern ②)
+
+macOS cannot reproduce Linux's default `(hover: none)`; the pin is
+`MOUSE_CAPABLE_FLAGS` (`--blink-settings=primaryHoverType=2,...`). This was
+measured for real in a Debian container (`nod-local-browser`: `/usr/bin/chromium`,
+Node 24), repo mounted read-only, `/tmp/work` copy, CHROME_BIN wrapper adding
+`--no-sandbox`:
+
+* With the pin: `node apps/web/scripts/e2e-drawer.mjs` → `55 passed, 0 failed,
+  0 skipped, 55 total`, exit 0.
+* With `...MOUSE_CAPABLE_FLAGS,` removed from the copy and
+  `e2e-suite.mjs --tier pr`: **exit 1** — `e2e-drawer.mjs` prints `SKIP 5`
+  (390 hover/hover-only/focus + 1024 row action) and the suite reports
+  `5 NOT allowlisted (T1150: a skip must fail)` / `SKIP NOT ALLOWLISTED`. The
+  same run's 3 other failures (`e2e-first-frame` localStorage SecurityError,
+  `e2e-sqlite-wasm` native binding, `e2e-touch-targets` wide hover:none) are
+  container-environment artefacts, not part of the pin proof; the drawer leg is
+  55/0/0 in the same image with the pin.
+
 ## Escape hatches
 
 | how | logged where | who sees it |

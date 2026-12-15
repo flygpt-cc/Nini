@@ -398,7 +398,9 @@ const KEYS = `(() => ({
 let chrome = null;
 const servers = [];
 const current = new CurrentDaemon();
-const runner = createRunner();
+/** T1181: assertions this script prints on a clean pass; summary() fails on drift. */
+const EXPECTED_CHECKS = 40;
+const runner = createRunner().expect(EXPECTED_CHECKS);
 
 try {
   await mkdir(OUT, { recursive: true });

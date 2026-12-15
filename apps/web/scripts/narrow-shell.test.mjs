@@ -299,6 +299,37 @@ test('list → chat is a local screen switch; the list is hidden, never unmounte
   assert.match(layoutSrc, /\}, \[activeSessionId\]\);/);
 });
 
+test('T986 — backToList is not a no-op; conditional e2e clicks guard on the visible chat screen', () => {
+  // The docstring states the real side effects (clears drawer + closes panel).
+  assert.match(
+    layoutSrc,
+    /T986 — \*\*not a pure no-op\*\*[\s\S]*?closePanel\(\)/,
+    'backToList must document that it closes an open panel',
+  );
+  assert.match(
+    layoutSrc,
+    /const backToList = useCallback\(\(\) => \{\s*setNarrowScreen\('list'\);\s*setDrawerOpen\(false\);\s*closePanel\(\);/,
+    'backToList keeps its real side effects (no early-return masking)',
+  );
+  const harness = readFileSync(path.join(here, 'lib/e2e-harness.mjs'), 'utf8');
+  assert.match(harness, /export const ON_NARROW_CHAT_SCREEN/);
+  assert.match(harness, /data-narrow'\) !== 'chat'/);
+  assert.match(harness, /style\.visibility === 'hidden'/);
+  for (const script of [
+    'capture-narrow-content.mjs',
+    'e2e-local-state.mjs',
+    'capture-favorites-shots.mjs',
+  ]) {
+    const body = readFileSync(path.join(here, script), 'utf8');
+    assert.match(body, /ON_NARROW_CHAT_SCREEN/, `${script} must guard on visibility + screen`);
+    assert.doesNotMatch(
+      body,
+      /!!document\.querySelector\('\[data-testid="chat-back"\]'\)/,
+      `${script} must not guard chat-back by existence alone`,
+    );
+  }
+});
+
 test('the desktop markup is untouched: `.main` is the same literal element', () => {
   // 这条 regex 也是 bottom-tabs.test.mjs 的零改动断言：两处都钉住同一行。
   // T772：娱乐页也是一个「盖住控制台」的前景层，所以隐藏条件从 `blank` 扩成

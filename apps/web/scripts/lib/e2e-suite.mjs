@@ -92,12 +92,18 @@
  * both macOS and Linux CI the launch pin works, so every skip in the tree is a
  * harness regression, not a platform gap, and it should be red.
  *
- * Boundary (important): this catches a check that *called* `runner.skip()`. It
- * does **not** catch a check that silently narrowed its own coverage without
- * calling `skip()` — e.g. `e2e-touch-targets.mjs`'s `hoverNone` only logs and
- * never asserts (T1176). A suite cannot see an assertion that never prints
- * anything; that class needs a per-assertion capability probe in the script
- * itself. Named here so the gap is not mistaken for coverage.
+ * Boundary (important): `SKIP_ALLOW` catches a check that *called*
+ * `runner.skip()`. It does **not** catch a check that was deleted or made
+ * conditional — a script that prints 12 assertions instead of 13 is green.
+ * T1181 closes that side: every script declares `const EXPECTED_CHECKS = N`
+ * and calls `runner.expect(EXPECTED_CHECKS)`; this suite spawns scripts with
+ * `NINI_E2E_EXPECT_CHECKS=1`, so `summary()` also fails when a script has no
+ * declaration or the number of assertions that ran differs from N. The
+ * `0 assertions skipped` line therefore means "no `runner.skip()` ran and every
+ * script's declared assertion count matched" — not "nothing was skipped" in a
+ * broader sense (conditional `if` around a check is caught only by the count).
+ * T890 additionally turned `e2e-touch-targets.mjs`'s `hoverNone` probe from
+ * log-only into an assertion (narrow true / wide false).
  *
  * Usage
  *   node apps/web/scripts/lib/e2e-suite.mjs --tier pr
@@ -129,6 +135,8 @@ import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+import { resolveSkip, skipAllowed, validateSkipAllow } from './skip-allow.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const WEB_DIR = path.resolve(HERE, '..', '..');
@@ -245,19 +253,26 @@ const RED = {
 };
 
 /**
- * skip — the only skipped assertions allowed to stay green (T1150).
+ * skip — the only skipped assertions allowed to stay green (T1150 / T1182).
  *
  * A `runner.skip()` is a check that did not run (lib/e2e-harness.mjs). T1118
- * made the count *visible*; this map makes it a *failure*. A skip not matched
- * here — or matched by an entry whose `review` date has passed — exits non-zero.
+ * made the count *visible*; this list makes it a *failure*. A skip not matched
+ * here — or matched only by stale entries — exits non-zero.
+ *
+ * **白名单要当代码审。加一条前先问：这个 `match` 会不会放行不止一条？**
+ * T1150's `match` was a substring (`name.includes(match)`), so `'390'` would
+ * release a whole batch. T1182 removed it: every entry names an exact `script`
+ * and an exact `assertion` (trailing `*` = prefix, ≥12 chars), and every
+ * matching entry is printed in the summary (visible is the constraint).
  *
  * Each entry MUST carry:
- *   match   substring of the SKIP name the script prints (the name before `  —`)
- *   reason  why this assertion genuinely cannot run on the CI platform
- *   proof   the measurement that shows it (a report path, a probe, a Chromium
- *           bug id) — not "it's flaky"
- *   review  YYYY-MM-DD; once passed the entry is stale and fails the run until
- *           someone re-justifies it (T1053: every allowlist item carries proof)
+ *   script     exact script filename (e.g. 'e2e-drawer.mjs')
+ *   assertion  exact SKIP name (the part before `  —`); trailing `*` = prefix
+ *   reason     why this assertion genuinely cannot run on the CI platform
+ *   proof      the measurement that shows it (a report path, a probe, a Chromium
+ *              bug id) — not "it's flaky"
+ *   review     YYYY-MM-DD; once passed the entry is stale and fails the run until
+ *              someone re-justifies it (T1053: every allowlist item carries proof)
  *
  * Empty today, on purpose. On macOS and on the Linux CI runner the launch pin
  * (`MOUSE_CAPABLE_FLAGS`) makes `(hover: hover)` true, so `e2e-drawer` skips
@@ -266,11 +281,17 @@ const RED = {
  * unavoidable platform gap — and give it a review date you will actually honour.
  *
  * Shape:
- *   'e2e-example.mjs': [
- *     { match: 'some assertion name', reason: '…', proof: '…', review: '2027-03-01' },
- *   ],
+ *   [
+ *     {
+ *       script: 'e2e-example.mjs',
+ *       assertion: 'some assertion name',
+ *       reason: '…',
+ *       proof: '…',
+ *       review: '2027-03-01',
+ *     },
+ *   ]
  */
-const SKIP_ALLOW = {};
+const SKIP_ALLOW = [];
 
 const TIERS = { pr: PR, main: MAIN, manual: MANUAL };
 const ALL = [...new Set([...PR, ...MAIN, ...MANUAL, ...Object.keys(FLAKY), ...Object.keys(RED)])];
@@ -293,14 +314,11 @@ function todayISO() {
 }
 
 /**
- * Resolve a skipped assertion to an allowlist entry.
- * Returns `{ entry, stale }` or `null` when nothing in the allowlist matches.
+ * Resolve a skipped assertion to **all** matching allowlist entries (T1182:
+ * exact script + exact/prefix assertion; every match is listed in the summary).
  */
-function skipAllowance(script, name, today) {
-  const entries = SKIP_ALLOW[script] || [];
-  const entry = entries.find((candidate) => candidate.match && name.includes(candidate.match));
-  if (!entry) return null;
-  return { entry, stale: entry.review < today };
+function skipMatches(script, name) {
+  return resolveSkip(SKIP_ALLOW, script, name);
 }
 
 function usage(code = 0) {
@@ -385,35 +403,18 @@ function checkCoverage() {
   // reason, a proof and an unexpired review date. An exception you can add
   // without justification is not an exception, it is a way to turn the gate off.
   const today = todayISO();
-  const allowProblems = [];
-  for (const [script, entries] of Object.entries(SKIP_ALLOW)) {
-    if (!ALL.includes(script)) {
-      allowProblems.push(`${script}: SKIP_ALLOW names a script in no tier`);
-      continue;
-    }
-    for (const entry of entries) {
-      const where = `${script} / ${JSON.stringify(entry.match ?? '')}`;
-      if (!entry.match) allowProblems.push(`${where}: missing \`match\``);
-      if (!entry.reason) allowProblems.push(`${where}: missing \`reason\``);
-      if (!entry.proof) allowProblems.push(`${where}: missing \`proof\``);
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(entry.review || '')) {
-        allowProblems.push(`${where}: \`review\` must be YYYY-MM-DD`);
-      } else if (entry.review < today) {
-        allowProblems.push(`${where}: stale — review date ${entry.review} has passed`);
-      }
-    }
-  }
+  const allowProblems = validateSkipAllow(SKIP_ALLOW, ALL, today);
   if (allowProblems.length) {
     bad += 1;
     process.stdout.write(
       `✖ ${allowProblems.length} SKIP_ALLOW problem(s) — every exception needs a\n` +
-        `  reason, a proof, and an unexpired review date (T1150):\n` +
+        `  reason, a proof, and an unexpired review date (T1150/T1182):\n` +
         allowProblems.map((line) => `    ${line}`).join('\n') +
         '\n',
     );
   }
   if (bad === 0) {
-    const allowCount = Object.values(SKIP_ALLOW).reduce((sum, list) => sum + list.length, 0);
+    const allowCount = SKIP_ALLOW.length;
     process.stdout.write(
       `✓ coverage: ${disk.length} scripts on disk, all classified ` +
         `(${PR.length} pr / ${MAIN.length} main / ${MANUAL.length} manual / ` +
@@ -486,6 +487,9 @@ for (const name of selected) {
     env: {
       ...process.env,
       E2E_SKIP_BUILD: '1',
+      // T1181 — every tier script must declare EXPECTED_CHECKS; a missing
+      // declaration is a failure (runner.summary()).
+      NINI_E2E_EXPECT_CHECKS: '1',
       // A fake service and a headless Chrome per script: keep them off the
       // developer's port range assumptions.
       CHROME_BIN: process.env.CHROME_BIN || '',
@@ -519,11 +523,11 @@ for (const name of selected) {
   const today = todayISO();
   const skipLines = skipped.map((line) => {
     const label = skipName(line);
-    const allowance = skipAllowance(name, label, today);
-    // blocked = nothing allows it, or the allowance is stale. Either way it is a
-    // real coverage loss, and either way it must turn the run red.
-    const blocked = !allowance || allowance.stale;
-    return { label, allowance, blocked };
+    const matches = skipMatches(name, label);
+    // blocked = nothing allows it, or every matching entry is stale. Either way
+    // it is a real coverage loss, and either way it must turn the run red.
+    const blocked = !skipAllowed(matches, today);
+    return { label, matches, blocked };
   });
   const blockedSkips = skipLines.filter((item) => item.blocked).length;
   const allowedSkips = skipLines.length - blockedSkips;
@@ -531,13 +535,19 @@ for (const name of selected) {
   process.stdout.write(`${ok ? 'PASS' : 'FAIL'}  ${name}  ${(ms / 1000).toFixed(1)}s\n`);
   if (skipped.length) {
     process.stdout.write(`SKIP  ${skipped.length}  ${name} — these assertions did NOT run:\n`);
-    for (const { label, allowance, blocked } of skipLines) {
-      let tag;
-      if (!allowance) tag = 'NOT in SKIP_ALLOW → FAIL (T1150)';
-      else if (allowance.stale)
-        tag = `allowlist entry STALE (review passed ${allowance.entry.review}) → FAIL`;
-      else tag = `allowlisted until ${allowance.entry.review}`;
-      process.stdout.write(`      ${blocked ? '✖' : '✓'} ${label}   [${tag}]\n`);
+    for (const { label, matches, blocked } of skipLines) {
+      if (matches.length === 0) {
+        process.stdout.write(`      ✖ ${label}   [NOT in SKIP_ALLOW → FAIL (T1150/T1182)]\n`);
+        continue;
+      }
+      // T1182 — print **every** matching entry, not just the first.
+      for (const entry of matches) {
+        const stale = entry.review < today;
+        const tag = stale
+          ? `allowlist entry STALE (review passed ${entry.review}) → FAIL`
+          : `allowlisted until ${entry.review} (${entry.script} / ${entry.assertion})`;
+        process.stdout.write(`      ${blocked ? '✖' : '✓'} ${label}   [${tag}]\n`);
+      }
     }
   }
   if (!ok) {
@@ -579,8 +589,8 @@ if (totalBlockedSkips) {
     `  SKIP NOT ALLOWLISTED: ${bad
       .map((item) => `${item.name} (${item.blockedSkips})`)
       .join(', ')}\n` +
-      `  a skipped assertion did not run — add {match,reason,proof,review} to SKIP_ALLOW\n` +
-      `  in apps/web/scripts/lib/e2e-suite.mjs, or fix the capability (T1150)\n`,
+      `  a skipped assertion did not run — add {script,assertion,reason,proof,review} to SKIP_ALLOW\n` +
+      `  in apps/web/scripts/lib/e2e-suite.mjs, or fix the capability (T1150/T1182)\n`,
   );
 }
 if (failed.length || totalBlockedSkips) {

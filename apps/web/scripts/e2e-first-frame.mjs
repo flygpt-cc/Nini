@@ -274,7 +274,9 @@ async function openConsole({ cdp, base, width, height, theme, dataLayer }) {
 }
 
 async function main() {
-  const runner = createRunner();
+  /** T1181: assertions this script prints on a clean pass; summary() fails on drift. */
+  const EXPECTED_CHECKS = 12;
+  const runner = createRunner().expect(EXPECTED_CHECKS);
   const results = [];
   const check = (name, ok, detail) => {
     results.push({ name, ok });

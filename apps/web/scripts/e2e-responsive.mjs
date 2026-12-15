@@ -56,6 +56,7 @@ import {
   validateAllowlist,
 } from './lib/responsive-allowlist.mjs';
 import { screenshots } from './screenshot-out.mjs';
+import { recordScreenshot } from './screenshot-provenance.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const WEB_DIR = path.resolve(HERE, '..');
@@ -303,6 +304,10 @@ async function shoot(page, name) {
   const { data } = await page.send('Page.captureScreenshot', { format: 'png' });
   const file = path.join(OUT, name);
   await writeFile(file, Buffer.from(data, 'base64'));
+  // T995 — provenance for evidence shots; skipped for the tracked baseline dir.
+  if (path.resolve(OUT) !== path.resolve(path.join(WEB_DIR, 'screenshots'))) {
+    recordScreenshot(OUT, name, { cwd: REPO_ROOT });
+  }
   log(`· 截图：screenshots/${name}`);
   return file;
 }
@@ -1063,6 +1068,16 @@ async function whitelistSelfTest({ runner, cdp, base }) {
   await sleep(400);
   const broken = await page.evaluate(overflowExpr());
   const brokenPage = (broken.scrollers ?? []).filter((row) => row.sel.includes('settings-page'));
+  const brokenOverflow = Math.max(
+    0,
+    ...brokenPage.map((row) => Number(row.scroll) - Number(row.client)),
+  );
+  // T1066 — the negative controls rest on a fixture precondition: the injected
+  // old CSS must actually make `.settings-page` overflow (`over > 0`). If a
+  // future `overflow:hidden` makes the injected page stop overflowing, the
+  // controls must fail loudly with `fixture-did-not-overflow`, not silently
+  // degrade into "nothing to report" while only the CSS assertion stays red.
+  const fixtureValid = brokenPage.length > 0 && brokenOverflow > 0;
   log(
     `· 旧 CSS 实测：${
       brokenPage
@@ -1074,9 +1089,18 @@ async function whitelistSelfTest({ runner, cdp, base }) {
     }`,
   );
   runner.check(
+    '白名单自检 fixture 有效：注入旧 CSS 后 .settings-page 必须真的溢出（over > 0）',
+    fixtureValid,
+    fixtureValid
+      ? `over=${brokenOverflow} ${JSON.stringify(brokenPage)}`
+      : `fixture-did-not-overflow: ${JSON.stringify(brokenPage)}`,
+  );
+  runner.check(
     '白名单自检：旧 CSS 必抓到（.settings-page 横向滚，overflow 数字进报告）',
-    !probeOk(broken) && brokenPage.length > 0,
-    JSON.stringify(broken),
+    fixtureValid && !probeOk(broken) && brokenPage.length > 0,
+    fixtureValid
+      ? JSON.stringify(broken)
+      : `fixture-did-not-overflow: ${JSON.stringify(brokenPage)}`,
   );
 
   // 反证 ①：把已知 bug 容器塞进白名单，但不给证明。
@@ -1086,11 +1110,12 @@ async function whitelistSelfTest({ runner, cdp, base }) {
   log(`· 反证①（无证明）：${JSON.stringify(noProof.scrollers?.[0] ?? null)}`);
   runner.check(
     '反证①：白名单里塞 .settings-page（无证明）仍然红（unknown-proof）',
-    !probeOk(noProof) &&
+    fixtureValid &&
+      !probeOk(noProof) &&
       noProof.scrollers.some(
         (row) => row.unproven === '.settings-page' && String(row.why).startsWith('unknown-proof'),
       ),
-    JSON.stringify(noProof.scrollers),
+    fixtureValid ? JSON.stringify(noProof.scrollers) : 'fixture-did-not-overflow',
   );
 
   // 反证 ②：借一条**真实存在**的证明（textarea 那条），证明在设置页上不成立。
@@ -1100,11 +1125,12 @@ async function whitelistSelfTest({ runner, cdp, base }) {
   log(`· 反证②（借证明）：${JSON.stringify(borrowed.scrollers?.[0] ?? null)}`);
   runner.check(
     '反证②：借 textarea 的证明给 .settings-page 仍然红（not-textarea）',
-    !probeOk(borrowed) &&
+    fixtureValid &&
+      !probeOk(borrowed) &&
       borrowed.scrollers.some(
         (row) => row.unproven === '.settings-page' && String(row.why).includes('not-textarea'),
       ),
-    JSON.stringify(borrowed.scrollers),
+    fixtureValid ? JSON.stringify(borrowed.scrollers) : 'fixture-did-not-overflow',
   );
 
   // 反证 ③：白名单条目的 selector 写错了（打错 class）→ 命中不到元素本身的
@@ -1114,9 +1140,10 @@ async function whitelistSelfTest({ runner, cdp, base }) {
   );
   runner.check(
     '反证③：白名单 selector 打错 → 溢出照旧被报（不是按名字放行）',
-    !probeOk(typo) &&
+    fixtureValid &&
+      !probeOk(typo) &&
       typo.scrollers.some((row) => row.sel.includes('settings-page') && !row.unproven),
-    JSON.stringify(typo.scrollers),
+    fixtureValid ? JSON.stringify(typo.scrollers) : 'fixture-did-not-overflow',
   );
 
   await page.evaluate(`(() => {
@@ -1130,6 +1157,90 @@ async function whitelistSelfTest({ runner, cdp, base }) {
     probeOk(restored) && (restored.scrollers?.length ?? -1) === 0,
     JSON.stringify(restored),
   );
+
+  // T1064 (option B — DOM-injected positive controls). The two allowlist proofs
+  // that the normal mock never exercised at runtime (`.md table` on a narrow
+  // viewport and `.git-diff-body`) are run *for real* here: inject one small
+  // overflowing fixture of each, assert the probe hides it **via its runtime
+  // proof**, and assert the element really scrolls (`scrollWidth > clientWidth`).
+  // Removed immediately afterwards; the product mock is not touched.
+  await page.evaluate(`(() => {
+    const old = document.getElementById('t1064-fixture');
+    if (old) old.remove();
+    const wrap = document.createElement('div');
+    wrap.id = 't1064-fixture';
+    wrap.style.cssText = 'position:absolute;left:0;top:0;width:240px;opacity:0;pointer-events:none;';
+    wrap.innerHTML =
+      '<div class="md" style="width:240px">' +
+        '<table id="t1064-table"><thead><tr>' +
+          '<th style="white-space:nowrap">' + 'col-a-' + 'x'.repeat(200) + '</th>' +
+          '<th style="white-space:nowrap">' + 'col-b-' + 'y'.repeat(200) + '</th>' +
+        '</tr></thead><tbody><tr>' +
+          '<td style="white-space:nowrap">' + 'cell-a-' + 'x'.repeat(200) + '</td>' +
+          '<td style="white-space:nowrap">' + 'cell-b-' + 'y'.repeat(200) + '</td>' +
+        '</tr></tbody></table>' +
+      '</div>' +
+      '<div class="git-diff-window" style="width:240px">' +
+        '<div class="git-diff-body" id="t1064-diff" style="height:80px;overflow:auto">' +
+          '<div class="diff-lines"><div class="diff-line">' +
+            'const veryLongLine = "' + 'x'.repeat(400) + '";' +
+          '</div></div>' +
+        '</div>' +
+      '</div>';
+    document.body.append(wrap);
+    return true;
+  })()`);
+  await sleep(150);
+  const injected = await page.evaluate(overflowExpr());
+  const fixtureScroll = await page.evaluate(`(() => {
+    const table = document.getElementById('t1064-table');
+    const diff = document.getElementById('t1064-diff');
+    return {
+      table: table ? { scroll: table.scrollWidth, client: table.clientWidth } : null,
+      diff: diff ? { scroll: diff.scrollWidth, client: diff.clientWidth } : null,
+    };
+  })()`);
+  const tableHidden = (injected.hidden ?? []).find(
+    (row) => row.via === '.md table' && row.proof === 'table-scroll-on-narrow',
+  );
+  const diffHidden = (injected.hidden ?? []).find(
+    (row) => row.via === '.git-diff-body' && row.proof === 'diff-preformatted',
+  );
+  runner.check(
+    'T1064 运行期正控：注入的 .md table 被 table-scroll-on-narrow 证明藏起（真的能横滚）',
+    probeOk(injected) &&
+      Boolean(tableHidden) &&
+      Boolean(fixtureScroll.table) &&
+      fixtureScroll.table.scroll > fixtureScroll.table.client,
+    JSON.stringify({
+      hidden: tableHidden ?? null,
+      fixture: fixtureScroll.table,
+      scrollers: injected.scrollers,
+    }),
+  );
+  runner.check(
+    'T1064 运行期正控：注入的 .git-diff-body 被 diff-preformatted 证明藏起（真的能横滚）',
+    probeOk(injected) &&
+      Boolean(diffHidden) &&
+      Boolean(fixtureScroll.diff) &&
+      fixtureScroll.diff.scroll > fixtureScroll.diff.client,
+    JSON.stringify({
+      hidden: diffHidden ?? null,
+      fixture: fixtureScroll.diff,
+      scrollers: injected.scrollers,
+    }),
+  );
+  await page.evaluate(`(() => {
+    document.getElementById('t1064-fixture')?.remove();
+    return true;
+  })()`);
+  await sleep(100);
+  const afterFixture = await page.evaluate(overflowExpr());
+  runner.check(
+    'T1064 正控 fixture 已移除（没有污染后续断言）',
+    probeOk(afterFixture) && (afterFixture.scrollers?.length ?? -1) === 0,
+    JSON.stringify(afterFixture),
+  );
   return page;
 }
 
@@ -1138,7 +1249,9 @@ async function whitelistSelfTest({ runner, cdp, base }) {
 // ---------------------------------------------------------------------------
 
 async function main() {
-  const runner = createRunner();
+  /** T1181: assertions this script prints on a clean pass; summary() fails on drift. */
+  const EXPECTED_CHECKS = 182;
+  const runner = createRunner().expect(EXPECTED_CHECKS);
   const state = { server: null, chrome: null, cdp: null };
 
   const cleanup = async () => {

@@ -43,6 +43,7 @@ import {
   stopChrome,
 } from './lib/e2e-harness.mjs';
 import { screenshots } from './screenshot-out.mjs';
+import { recordScreenshot } from './screenshot-provenance.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const WEB_DIR = path.resolve(HERE, '..');
@@ -50,7 +51,9 @@ const REPO_ROOT = path.resolve(WEB_DIR, '../..');
 const DIST = path.join(WEB_DIR, 'dist');
 const OUT = screenshots(WEB_DIR);
 
-const runner = createRunner();
+/** T1181: assertions this script prints on a clean pass; summary() fails on drift. */
+const EXPECTED_CHECKS = 35;
+const runner = createRunner().expect(EXPECTED_CHECKS);
 
 const COUNT_BACKDROPS = `document.querySelectorAll('.modal-backdrop').length`;
 const COUNT_DIALOGS = `document.querySelectorAll('[role="dialog"]').length`;
@@ -79,6 +82,12 @@ async function shot(page, name, width, height) {
   const { data } = await page.send('Page.captureScreenshot', { format: 'png' });
   const file = path.join(OUT, name);
   await writeFile(file, Buffer.from(data, 'base64'));
+  // T995 — evidence shots (temp dir / report assets) carry commit + dirty +
+  // time; the tracked visual baseline directory is skipped so a timestamped
+  // manifest cannot dirty it on every run.
+  if (path.resolve(OUT) !== path.resolve(path.join(WEB_DIR, 'screenshots'))) {
+    recordScreenshot(OUT, name, { cwd: REPO_ROOT });
+  }
   log(`· 截图：${file} (${width}×${height} @2x)`);
   return file;
 }

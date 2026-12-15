@@ -259,6 +259,12 @@ more than one accent.
   touch laptop no longer lands on a 32px target).
 - The copy button on messages / code blocks is a **38×19** pill inside a
   **44×44** box: the visible chip never grows to hit the minimum.
+  Single-line code-block exception (T890 option A, a11y record): at ≥1024 a
+  one-line `.md pre` is **42.92px** tall (padding 10+10, border 1+1, line
+  22.92), so its clamped copy hit area is **44×42.92**. The 1.08px shortfall is
+  the code block's own height — **not** an overflowing target (the box stays
+  inside the block). `e2e-touch-targets.mjs` pins the explicit threshold
+  `CODE_COPY_MIN_HEIGHT = 42.9` instead of hiding it behind `<= block`.
 - The send button has `aria-label` (`发送` / `停止`), and the composer is a
   labelled region.
 

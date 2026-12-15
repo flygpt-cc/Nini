@@ -295,7 +295,9 @@ function checkPersistence(runner, writeReport, verifyReport) {
 
 async function main() {
   const distDir = await mkdtemp(path.join(os.tmpdir(), 'nini-sqlite-wasm-dist-'));
-  const runner = createRunner();
+  /** T1181: assertions this script prints on a clean pass; summary() fails on drift. */
+  const EXPECTED_CHECKS = 21;
+  const runner = createRunner().expect(EXPECTED_CHECKS);
   let chrome;
   let cdp;
   let page;

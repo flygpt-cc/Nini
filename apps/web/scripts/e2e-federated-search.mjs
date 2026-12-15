@@ -227,7 +227,9 @@ const nodesOf = (page, selector, map) =>
 let chrome = null;
 let server = null;
 let cdp = null;
-const runner = createRunner();
+/** T1181: assertions this script prints on a clean pass; summary() fails on drift. */
+const EXPECTED_CHECKS = 20;
+const runner = createRunner().expect(EXPECTED_CHECKS);
 
 try {
   await mkdir(OUT, { recursive: true });

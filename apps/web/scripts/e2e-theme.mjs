@@ -53,7 +53,9 @@ const WEB_DIR = path.resolve(HERE, '..');
 const REPO_ROOT = path.resolve(WEB_DIR, '../..');
 const DIST = path.join(WEB_DIR, 'dist');
 
-const runner = createRunner();
+/** T1181: assertions this script prints on a clean pass; summary() fails on drift. */
+const EXPECTED_CHECKS = 39;
+const runner = createRunner().expect(EXPECTED_CHECKS);
 
 const themeOf = `document.documentElement.getAttribute('data-theme')`;
 const prefOf = `document.querySelector('.theme-toggle')?.getAttribute('data-theme-pref')`;

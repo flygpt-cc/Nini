@@ -789,7 +789,9 @@ async function runScenario({ runner, page, service, real, webBase, token }) {
 
 async function main() {
   const real = process.argv.includes('--real');
-  const runner = createRunner();
+  /** T1181: assertions this script prints on a clean pass; summary() fails on drift. */
+  const EXPECTED_CHECKS = 34;
+  const runner = createRunner().expect(EXPECTED_CHECKS);
   const tmp = await mkdtemp(path.join(os.tmpdir(), 'nini-hygiene-e2e-'));
   let chrome = null;
   let service = null;

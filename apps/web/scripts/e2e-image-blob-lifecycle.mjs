@@ -409,7 +409,9 @@ async function loadEveryImage(page, expected) {
 }
 
 async function main() {
-  const runner = createRunner();
+  /** T1181: assertions this script prints on a clean pass; summary() fails on drift. */
+  const EXPECTED_CHECKS = 28;
+  const runner = createRunner().expect(EXPECTED_CHECKS);
   buildWeb({ webDir: WEB_DIR, repoRoot: REPO_ROOT });
 
   const service = new FakeBlobService();

@@ -113,7 +113,8 @@ export function chapterPath(index: number): string {
  *
  * `contentOf` 的约定（不传 = 没有正文信息）：
  *   - 读到正文 → 给 `string`；
- *   - 只有目录列举（`files/tree` 的 `size`）→ 给 `number`（字节数，`> 0` 算有正文）；
+ *   - 只有目录列举（`files/tree` 的 `size`）→ 给 `number`（字节数，`> 0` 算有正文；
+ *     T912：只有空白字符的文件在这里算写完、在包层按正文 `trim()` 算没写完，差异见 `load.ts#chapterBytesOf`）；
  *   - 读不到 / 不知道 → 给 `null`（`status` 兜底，不能把每章都算成待写）。
  *
  * 不传就是首页那条路（只读 work.json）：行为与以前一致，按 `status` 判断。

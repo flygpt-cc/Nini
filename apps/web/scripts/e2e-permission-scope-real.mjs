@@ -205,7 +205,9 @@ async function waitUntil(check, timeout = 30000, interval = 100) {
 }
 
 async function main() {
-  const runner = createRunner();
+  /** T1181: assertions this script prints on a clean pass; summary() fails on drift. */
+  const EXPECTED_CHECKS = 5;
+  const runner = createRunner().expect(EXPECTED_CHECKS);
   const home = await mkdtemp(path.join(os.tmpdir(), 'nini-scope-home-'));
   const workspace = await mkdtemp(path.join(os.tmpdir(), 'nini-scope-ws-'));
   const model = await new FakeModel().start();
