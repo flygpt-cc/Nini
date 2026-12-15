@@ -22,8 +22,9 @@ truth for **what a guest may do**:
   one only when the user that holds their code carries `role == "admin"`.
 * `ADMIN_ONLY_RULES` / `is_admin_only` — the second, *role*-based gate (T799
   §49): `/api/relay/pair*` and `rotate-key` are admitted by `is_super_admin`
-  alone, not by a capability bit. The map above stays the truth for everything
-  else, including the `/api/relay/**` capability those routes also carry.
+  alone, not by a capability bit. T1301 extends the same gate to restart,
+  identity and import (host or admin guest only). The map above stays the truth
+  for everything else, including the capabilities those routes also carry.
 
 Identity never comes from a peer address or a header: `server_handshake`
 already learns which pairing digest matched, and `ws.serve_stream` turns that
@@ -320,6 +321,12 @@ ADMIN_ONLY_RULES: tuple[AdminRule, ...] = (
     # T1247 appendix-1: channel presence/close is pairing administration too.
     _admin_rule("GET", r"/api/relay/channels"),
     _admin_rule("POST", r"/api/relay/channels/[^/]+/close"),
+    # T1301: restarting the daemon, importing opencode history and editing the
+    # workspace identity are super-admin settings. Role alone decides (host or
+    # admin guest); a member is refused even when a capability bit is granted.
+    _admin_rule("GET|POST|PUT|PATCH|DELETE", r"/api/service(?:/.*)?"),
+    _admin_rule("GET|POST|PUT|PATCH|DELETE", r"/api/import(?:/.*)?"),
+    _admin_rule("GET|POST|PUT|PATCH|DELETE", r"/api/identity(?:/.*)?"),
 )
 
 
@@ -380,11 +387,22 @@ def check_route_rule_coverage(routes: Any) -> None:
         raise RuntimeError(f"T1211: guest allow rule(s) match no live route: {'; '.join(dead)}")
 
 
+#: Path families whose routes admit on role alone. T897 started with relay;
+#: T1301 added the super-admin settings families so a new route there cannot
+#: silently fall back to the capability map.
+ADMIN_ONLY_PREFIXES: tuple[str, ...] = (
+    "/api/relay",
+    "/api/service",
+    "/api/import",
+    "/api/identity",
+)
+
+
 def check_admin_rule_coverage(routes: Any) -> None:
-    """T897: fail at startup when a `/api/relay/*` route escapes `ADMIN_ONLY_RULES`.
+    """T897/T1301: fail at startup when an admin-only route escapes the table.
 
     The old shape kept two lists in sync by hand: the routes that call the
-    admin check and the `ADMIN_ONLY_RULES` regex table. A new relay route added
+    admin check and the `ADMIN_ONLY_RULES` regex table. A new route added
     without the latter was let through by the RPC gate on its capability bit
     and only refused later by the route — right answer, wrong layer, and a
     second table nobody could prove was in sync. Both layers now read this one
@@ -394,9 +412,9 @@ def check_admin_rule_coverage(routes: Any) -> None:
 
     for route in routes:
         path = str(getattr(route, "path", "") or "")
-        if not path.startswith("/api/relay"):
+        if not path.startswith(ADMIN_ONLY_PREFIXES):
             continue
-        for verb in sorted(str(m) for m in (getattr(route, "methods", None) or ())):
+        for verb in sorted(str(m).upper() for m in (getattr(route, "methods", None) or ())):
             if verb in {"HEAD", "OPTIONS"}:
                 continue
             sample = re.sub(r"\{[^/}]+\}", "x", path)
@@ -404,7 +422,7 @@ def check_admin_rule_coverage(routes: Any) -> None:
                 continue
             if not is_admin_only(verb, sample):
                 raise RuntimeError(
-                    f"T897: relay route {verb} {path} is not covered by ADMIN_ONLY_RULES"
+                    f"T897: admin route {verb} {path} is not covered by ADMIN_ONLY_RULES"
                 )
 
 

@@ -45,10 +45,50 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionLink[] = [
   { key: 'service', labelKey: 'settings.tab.service' },
 ];
 
-/** The section `?tab=` names, or the first section for anything unknown. */
-export function sectionFrom(value: string | null | undefined): SettingsSection {
+/**
+ * T1301 — restart / identity / import are super-admin settings. The two
+ * sections below carry that requirement; `service` stays visible because it
+ * holds the logs / cache controls, and only its restart row is gated.
+ */
+export const SUPER_ADMIN_SECTIONS: readonly SettingsSection[] = ['import', 'identity'];
+
+/**
+ * The one client-side rule for "is this caller a super admin": host or admin.
+ * A missing `actor_role` (old daemon / not yet answered) fails closed, matching
+ * `canManagePairings` (§49.5). The server is the real gate (`403 admin_required`);
+ * this only keeps a member from seeing controls that would refuse them.
+ */
+export function isSuperAdminRole(actorRole: unknown): boolean {
+  return actorRole === 'host' || actorRole === 'admin';
+}
+
+export function canAccessSection(section: SettingsSection, actorRole: unknown): boolean {
+  return isSuperAdminRole(actorRole) || !SUPER_ADMIN_SECTIONS.includes(section);
+}
+
+/** The sections this caller may see, in the same order as SETTINGS_SECTIONS. */
+export function visibleSettingsSections(actorRole: unknown): readonly SettingsSectionLink[] {
+  if (isSuperAdminRole(actorRole)) return SETTINGS_SECTIONS;
+  return SETTINGS_SECTIONS.filter((section) => !SUPER_ADMIN_SECTIONS.includes(section.key));
+}
+
+/**
+ * The section `?tab=` names, or the first section for anything unknown.
+ * With an explicit `actorRole`, a hidden section falls back to the first
+ * legal one instead of painting a tab the caller cannot see.
+ */
+export function sectionFrom(
+  value: string | null | undefined,
+  actorRole?: unknown,
+): SettingsSection {
   const found = SETTINGS_SECTIONS.find((section) => section.key === value);
-  return found ? found.key : SETTINGS_SECTIONS[0].key;
+  const key = found ? found.key : SETTINGS_SECTIONS[0].key;
+  // `arguments.length > 1` distinguishes an explicit role (even `undefined`,
+  // which fails closed) from the legacy one-argument call.
+  if (arguments.length > 1 && !canAccessSection(key, actorRole)) {
+    return SETTINGS_SECTIONS[0].key;
+  }
+  return key;
 }
 
 /** Does this tab render the 存储类 settings? (`appearance` must answer false.) */

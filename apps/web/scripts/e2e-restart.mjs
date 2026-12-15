@@ -83,14 +83,16 @@ const EMPTY_INSIGHTS = {
 class FakeService {
   constructor() {
     this.mode = 'ok';
+    this.role = 'host';
     this.posts = 0;
     this.downProbes = 0;
     this.down = false;
     this.afterVersion = '0.4.12';
   }
 
-  reset(mode) {
+  reset(mode, role = 'host') {
     this.mode = mode;
+    this.role = role;
     this.posts = 0;
     this.downProbes = 0;
     this.down = false;
@@ -135,6 +137,7 @@ class FakeService {
         protocol: 1,
         workspace: '/tmp/nini-restart',
         capabilities: this.capabilities(),
+        actor_role: this.role,
         model: 'demo/model',
         model_source: 'file',
         provider_id: 'demo',
@@ -269,7 +272,7 @@ try {
   buildWeb({ webDir: WEB_DIR, repoRoot: REPO_ROOT });
 
   /** T1181: assertions this script prints on a clean pass; summary() fails on drift. */
-  const EXPECTED_CHECKS = 19;
+  const EXPECTED_CHECKS = 22;
   const runner = createRunner().expect(EXPECTED_CHECKS);
   const service = new FakeService();
   const port = await freePort();
@@ -299,6 +302,26 @@ try {
   const absent = await page.evaluate(exists('[data-testid="restart-panel"]'));
   runner.check('E. 无 service.restart → 不渲染卡片', absent === false);
   runner.check('E. 无能力位 → 一次 POST 都没有', service.posts === 0, String(service.posts));
+
+  // T1301: role gate — a member with service.restart still gets no card, and
+  // an admin guest gets it like the host (role alone, no extra capability).
+  service.reset('ok', 'member');
+  const bootedMember = await boot(page, webBase);
+  runner.check('T1301 成员 + /insights → 页面可用', bootedMember);
+  const memberPanel = await page.evaluate(exists('[data-testid="restart-panel"]'));
+  runner.check(
+    'T1301 成员：有 service.restart 也不渲染重启卡片',
+    memberPanel === false && service.posts === 0,
+    JSON.stringify({ memberPanel, posts: service.posts }),
+  );
+
+  service.reset('ok', 'admin');
+  await boot(page, webBase);
+  const adminPanel = await page.waitFor(
+    `document.querySelector('[data-testid="restart-panel"]') !== null`,
+    5000,
+  );
+  runner.check('T1301 管理员访客：照常渲染重启卡片', adminPanel === true);
 
   // A. healthy daemon: card + button.
   service.reset('ok');

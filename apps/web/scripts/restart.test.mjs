@@ -75,9 +75,19 @@ const flush = () => new Promise((resolve) => setImmediate(resolve));
 test('1. no `service.restart` capability → no panel, no request', () => {
   for (const caps of [undefined, null, [], ['sessions', 'relay'], {}]) {
     assert.equal(restart.hasRestartCapability(caps), false);
-    assert.equal(restart.restartPanelVisible(caps), false);
+    assert.equal(restart.restartPanelVisible(caps, 'host'), false);
   }
-  assert.equal(restart.restartPanelVisible(['service.restart']), true);
+  assert.equal(restart.restartPanelVisible(['service.restart'], 'host'), true);
+
+  // T1301: super-admin only (host or admin guest) — a member never sees it,
+  // and a role-less old daemon fails closed like every other role gate.
+  assert.equal(restart.restartPanelVisible(['service.restart'], 'admin'), true);
+  assert.equal(restart.restartPanelVisible(['service.restart'], 'member'), false);
+  assert.equal(restart.restartPanelVisible(['service.restart'], undefined), false);
+  assert.equal(restart.restartPanelVisible(['service.restart'], null), false);
+  assert.equal(restart.restartPanelVisible(['service.restart'], 'owner'), false);
+  assert.match(PANEL, /useStore\(\(state\) => state\.server\?\.actor_role\)/);
+  assert.match(PANEL, /restartPanelVisible\(capabilities, actorRole\)/);
 
   // The component gates before it renders and before the notice request runs.
   assert.match(PANEL, /if \(!supported \|\| !transport\) return null;/);

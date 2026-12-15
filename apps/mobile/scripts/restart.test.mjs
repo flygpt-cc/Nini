@@ -133,7 +133,13 @@ test('capability missing → no entry, and no request can be started', () => {
   assert.match(sheet, /testID="details-restart"/);
   const provider = source('src/store/StoreProvider.tsx');
   assert.match(provider, /canStartRestart\(capabilitiesRef\.current, restartRef\.current\.phase\)/);
-  assert.match(provider, /canRestart: hasRestartCapability\(capabilities\)/);
+  assert.match(
+    provider,
+    /canRestart: hasRestartCapability\(capabilities\) && isSuperAdminRole\(actorRole\)/,
+  );
+  // T1301: a member never sees the DetailsSheet row or can start the flow.
+  assert.match(provider, /isSuperAdminRole\(actorRoleRef\.current\)/);
+  assert.match(provider, /from '\.\.\/pairings\/admin'/);
 
   // An old daemon also means the flow is never constructed; `start` is what
   // posts, so "no request" is structural.

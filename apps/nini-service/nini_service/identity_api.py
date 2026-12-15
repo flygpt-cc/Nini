@@ -33,13 +33,20 @@ def _home(request: Request) -> Path:
 
 
 def _require_host(request: Request) -> None:
-    """T829: deleting the workspace identity is host-only (like the policy API)."""
+    """T829/T1301: deleting identity is super-admin only (host or admin guest).
+
+    The route-level admin gate (T1301) already answers `403 admin_required` for
+    a member; this handler check stays as the second lock and keeps the legacy
+    `guest_forbidden / host_only` shape for a raw un-resolved guest caller.
+    """
     actor = getattr(request.state, "actor", None)
-    if isinstance(actor, dict) and gp.is_guest(actor):
+    state = getattr(getattr(request, "app", None), "state", None)
+    resolved = gp.resolve_actor(state, actor) if state is not None else actor
+    if not gp.is_super_admin(resolved):
         raise ApiError(
             403,
             "guest_forbidden",
-            "only the host may delete the workspace identity files",
+            "only the host or an admin guest may delete the workspace identity files",
             extra={"reason": "host_only"},
         )
 

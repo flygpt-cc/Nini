@@ -148,10 +148,46 @@ test('6 sections in one ordered list (same order as the App); ?tab= falls back t
   // 页面读的是 `lib/settingsSections.ts` 那一份清单（`?tab=` 的解析也在这里）。
   assert.match(
     page,
-    /import \{[^}]*sectionFrom[^}]*SETTINGS_SECTIONS[^}]*\} from '\.\.\/lib\/settingsSections'/,
+    /import \{[^}]*sectionFrom[^}]*visibleSettingsSections[^}]*\} from '\.\.\/lib\/settingsSections'/,
   );
   assert.doesNotMatch(page, /const SECTIONS: readonly SectionLink\[\] = \[/, 'no second list');
   assert.doesNotMatch(page, /type Section = 'appearance'/, 'no second section type');
+});
+
+test('T1301 super-admin gate: host/admin see import+identity; member and unknown hide them', () => {
+  assert.equal(sections.isSuperAdminRole('host'), true);
+  assert.equal(sections.isSuperAdminRole('admin'), true);
+  assert.equal(sections.isSuperAdminRole('member'), false);
+  // Fail closed on an old daemon / missing actor_role / unknown role.
+  assert.equal(sections.isSuperAdminRole(undefined), false);
+  assert.equal(sections.isSuperAdminRole(null), false);
+  assert.equal(sections.isSuperAdminRole('owner'), false);
+
+  const all = ['appearance', 'storage', 'connectors', 'import', 'identity', 'service'];
+  const keys = (role) => sections.visibleSettingsSections(role).map((item) => item.key);
+  assert.deepEqual(keys('host'), all);
+  assert.deepEqual(keys('admin'), all);
+  assert.deepEqual(keys('member'), ['appearance', 'storage', 'connectors', 'service']);
+  assert.deepEqual(keys(undefined), ['appearance', 'storage', 'connectors', 'service']);
+
+  // Deep links to a hidden section fall back to the first legal section.
+  assert.equal(sections.sectionFrom('import', 'host'), 'import');
+  assert.equal(sections.sectionFrom('identity', 'admin'), 'identity');
+  assert.equal(sections.sectionFrom('import', 'member'), 'appearance');
+  assert.equal(sections.sectionFrom('identity', 'member'), 'appearance');
+  assert.equal(sections.sectionFrom('service', 'member'), 'service');
+  assert.equal(sections.sectionFrom('import', undefined), 'appearance');
+
+  // The page derives the rendered section from the role instead of painting a
+  // hidden deep link, drops hidden tabs, hides the restart row and filters search.
+  assert.match(page, /const actorRole = useStore\(\(state\) => state\.server\?\.actor_role\)/);
+  assert.match(page, /isSuperAdminRole\(actorRole\)/);
+  assert.match(page, /visibleSettingsSections\(actorRole\)/);
+  assert.match(page, /const section = visibleSections\.some/);
+  assert.match(page, /visibleSections\.map\(\(item\) => \{/);
+  assert.match(page, /searchSettings\(searchQuery, \{ superAdmin \}\)/);
+  assert.match(page, /\{superAdmin && \(\s*<div[^>]*data-testid="settings-restart"/);
+  assert.match(page, /if \(superAdmin\) \{\s*void loadStatus/);
 });
 
 test('the left rail is gone (T762): theme / language live only in 外观', () => {
@@ -471,6 +507,18 @@ test('T780 search: zh / en / pinyin initials all hit the same item', () => {
   // 空查询不渲染任何结果（不是「全部」）。
   assert.deepEqual(search.searchSettings('   '), []);
   assert.equal(search.hasSearchQuery('   '), false);
+
+  // T1301: a non-super admin never gets hidden-section / restart entries back.
+  const nonAdmin = { superAdmin: false };
+  for (const query of ['导入', 'import', '身份', 'identity', '重启', 'restart']) {
+    const hidden = search.searchSettings(query, nonAdmin).map((hit) => hit.id);
+    assert.equal(hidden.includes('import.sessions'), false, `${query}: ${hidden.join(',')}`);
+    assert.equal(hidden.includes('identity.files'), false, `${query}: ${hidden.join(',')}`);
+    assert.equal(hidden.includes('service.restart'), false, `${query}: ${hidden.join(',')}`);
+  }
+  assert.ok(idsOf('导入').includes('import.sessions'));
+  assert.ok(idsOf('身份').includes('identity.files'));
+  assert.ok(idsOf('重启').includes('service.restart'));
 });
 
 test('T780 search: unknown query has no hit and the empty copy says so in both languages', () => {
@@ -536,7 +584,7 @@ test('T780 search: index is derived from declared keys/targets, not a second cop
 
 test('T780 search: page wires input, Enter jump, highlight, and not-blank empty state', () => {
   assert.match(page, /data-testid="settings-search"/);
-  assert.match(page, /searchSettings\(searchQuery\)/);
+  assert.match(page, /searchSettings\(searchQuery, \{ superAdmin \}\)/);
   assert.match(page, /data-testid="settings-search-results"/);
   assert.match(page, /data-testid="settings-search-empty"/);
   assert.match(page, /t\('settings\.search\.empty'\)/);

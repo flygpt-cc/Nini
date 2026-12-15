@@ -33,6 +33,8 @@ export interface SettingsSearchItem {
   keywords: readonly string[];
   /** Selector of the row/block the jump highlights. */
   target: string;
+  /** T1301: super-admin-only control inside a visible section (e.g. restart). */
+  superAdminOnly?: boolean;
 }
 
 export const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
@@ -302,6 +304,7 @@ export const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     hintKey: 'settings.danger.restartHint',
     keywords: ['服务', '重启服务', '重启', 'restart', 'service', 'cq'],
     target: '[data-testid="settings-restart"]',
+    superAdminOnly: true,
   },
 ];
 
@@ -345,12 +348,22 @@ function haystackOf(item: SettingsSearchItem): string {
   return normalize(parts.join(' '));
 }
 
+/** A hidden section or super-admin-only row: never listed for a non-super admin. */
+function superAdminOnly(item: SettingsSearchItem): boolean {
+  return item.superAdminOnly === true || item.section === 'import' || item.section === 'identity';
+}
+
 /** Every token must appear somewhere (so `pairing code` narrows to 配对). */
-export function searchSettings(query: string): SettingsSearchResult[] {
+export function searchSettings(
+  query: string,
+  options: { superAdmin?: boolean } = {},
+): SettingsSearchResult[] {
   const text = normalize(query);
   if (!text) return [];
   const tokens = text.split(' ').filter(Boolean);
+  const superAdmin = options.superAdmin !== false;
   return SETTINGS_SEARCH_ITEMS.filter((item) => {
+    if (!superAdmin && superAdminOnly(item)) return false;
     const haystack = haystackOf(item);
     return tokens.every((token) => haystack.includes(token));
   }).map((item) => ({
@@ -364,8 +377,11 @@ export function searchSettings(query: string): SettingsSearchResult[] {
 }
 
 /** What Enter does: jump to the first result, if any. */
-export function firstSearchHit(query: string): SettingsSearchResult | null {
-  return searchSettings(query)[0] ?? null;
+export function firstSearchHit(
+  query: string,
+  options: { superAdmin?: boolean } = {},
+): SettingsSearchResult | null {
+  return searchSettings(query, options)[0] ?? null;
 }
 
 /** Does the input hold a query at all? (Empty input renders no list/empty line.) */

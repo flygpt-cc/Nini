@@ -53,6 +53,7 @@ import {
   PAIRING_FAILURE_COPY,
   PAIRING_RETRY_DELAY_MS,
   canManagePairings,
+  isSuperAdminRole,
   liveCodeCount,
   pairingFailure,
   pairingPollDelay,
@@ -273,7 +274,13 @@ export function SettingsScreen({
    * has no bit and therefore no entry — its `rotate-key` never had this gate.
    */
   const pairingAllowed = canManagePairings(capabilities, actorRole);
-  const tabs = visibleSettingsTabs(TABS, pairingAllowed);
+  // T1301 — import / identity / service-restart are super-admin only; a member
+  // (or an old daemon with no actor_role) gets no tab / button at all.
+  const superAdminAllowed = isSuperAdminRole(actorRole);
+  const tabs = visibleSettingsTabs(TABS, {
+    canManagePairings: pairingAllowed,
+    superAdmin: superAdminAllowed,
+  });
 
   // A notice belongs to the section that produced it *and* to the copy that was
   // on screen at that moment. Switching section or language must drop it —
@@ -289,7 +296,10 @@ export function SettingsScreen({
   // moment ago may not be any more. Fall back instead of painting a 403 page.
   useEffect(() => {
     if (!pairingAllowed && tab === 'pairing') setTab('appearance');
-  }, [pairingAllowed, tab]);
+    else if (!superAdminAllowed && (tab === 'import' || tab === 'identity')) {
+      setTab('appearance');
+    }
+  }, [pairingAllowed, superAdminAllowed, tab]);
 
   const toggleNote = useCallback((id: string) => {
     setOpenNotes((current) => ({ ...current, [id]: current[id] !== true }));
@@ -989,6 +999,8 @@ export function SettingsScreen({
   };
 
   const selectTab = (next: Tab) => {
+    // Hidden tabs are not selectable (deep link / initial intent / demotion).
+    if (!tabs.some((item) => item.key === next)) return;
     const target = identityTabTarget({ currentTab: tab, nextTab: next, dirty: identityDirty });
     if (target.kind === 'stay') return;
     if (target.kind === 'confirm') {
@@ -1021,13 +1033,24 @@ export function SettingsScreen({
       void loadServers().catch(() => undefined);
       void loadConfig().catch(() => undefined);
     } else if (tab === 'import') {
+      if (!superAdminAllowed) return;
       void loadStatus().catch(() => undefined);
     } else if (tab === 'identity') {
+      if (!superAdminAllowed) return;
       void loadIdentity().catch(() => undefined);
     } else if (tab === 'pairing') {
       void loadPairings();
     }
-  }, [tab, api, loadServers, loadConfig, loadStatus, loadIdentity, loadPairings]);
+  }, [
+    tab,
+    api,
+    superAdminAllowed,
+    loadServers,
+    loadConfig,
+    loadStatus,
+    loadIdentity,
+    loadPairings,
+  ]);
 
   // ------------------------------------------------------------- danger ops
   /**
@@ -1690,7 +1713,7 @@ export function SettingsScreen({
             </View>
           ) : null}
 
-          {tab === 'import' ? (
+          {tab === 'import' && superAdminAllowed ? (
             <View style={styles.section}>
               <Text style={styles.sectionTitle}>{t('settings.import.status')}</Text>
               <Text style={styles.muted}>
@@ -1733,7 +1756,7 @@ export function SettingsScreen({
             </View>
           ) : null}
 
-          {tab === 'identity' ? (
+          {tab === 'identity' && superAdminAllowed ? (
             <View style={styles.section}>
               <Text style={styles.sectionTitle}>{t('settings.identity.files')}</Text>
               <Text style={styles.hintText}>{t('settings.identity.hint')}</Text>
@@ -2194,18 +2217,21 @@ export function SettingsScreen({
                   >
                     <Text style={styles.smallButtonText}>{t('settings.danger.cacheClear')}</Text>
                   </Pressable>
-                  <Pressable
-                    onPress={confirmRestart}
-                    disabled={busy}
-                    accessibilityRole="button"
-                    style={({ pressed }) => [
-                      styles.smallButton,
-                      busy ? styles.disabled : null,
-                      pressed ? styles.pressed : null,
-                    ]}
-                  >
-                    <Text style={styles.smallButtonText}>{t('settings.service.restart')}</Text>
-                  </Pressable>
+                  {superAdminAllowed ? (
+                    <Pressable
+                      onPress={confirmRestart}
+                      disabled={busy}
+                      accessibilityRole="button"
+                      style={({ pressed }) => [
+                        styles.smallButton,
+                        busy ? styles.disabled : null,
+                        pressed ? styles.pressed : null,
+                      ]}
+                      testID="settings-service-restart"
+                    >
+                      <Text style={styles.smallButtonText}>{t('settings.service.restart')}</Text>
+                    </Pressable>
+                  ) : null}
                   <Pressable
                     onPress={confirmDisconnect}
                     accessibilityRole="button"

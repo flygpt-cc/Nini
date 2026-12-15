@@ -4140,6 +4140,13 @@ export const useStore = create<WebStore>()((set, get) => {
       const guestPolicyParam = search?.get('guestPolicy');
       const guestPolicy =
         guestPolicyParam === 'on' || guestPolicyParam === 'empty' ? guestPolicyParam : undefined;
+      // T1301 — `?mock=1&role=member|admin` exercises the super-admin gate in
+      // the real settings page (default host, mirroring the live daemon).
+      const roleParam = search?.get('role');
+      const role =
+        roleParam === 'host' || roleParam === 'admin' || roleParam === 'member'
+          ? roleParam
+          : undefined;
       const client = NiniClient.fromTransport(
         new MockTransport({
           agents: !single,
@@ -4150,6 +4157,7 @@ export const useStore = create<WebStore>()((set, get) => {
           relay,
           guestPolicy,
           authors,
+          role,
         }),
         'web',
       );

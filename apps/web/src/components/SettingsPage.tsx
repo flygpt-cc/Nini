@@ -81,7 +81,12 @@ import {
   type HostOnlyApproval,
   type PolicyState,
 } from '../lib/guestPolicy';
-import { sectionFrom, SETTINGS_SECTIONS, type SettingsSection } from '../lib/settingsSections';
+import {
+  isSuperAdminRole,
+  sectionFrom,
+  visibleSettingsSections,
+  type SettingsSection,
+} from '../lib/settingsSections';
 import { hasSearchQuery, searchSettings, type SettingsSearchResult } from '../lib/settingsSearch';
 import { useLang } from '../lib/useLang';
 import { browserCaches, clearWebCaches, probeFavoritesServerOwned } from '../lib/webCache';
@@ -136,13 +141,28 @@ export function SettingsPage({ onOpenPairing }: { onOpenPairing?: () => void }) 
   const [params] = useSearchParams();
   const mode = useStore((state) => state.mode);
   const transport = useStore((state) => state.transport);
-  const [section, setSection] = useState<SettingsSection>(() => sectionFrom(params.get('tab')));
+  const actorRole = useStore((state) => state.server?.actor_role);
+  // T1301: host/admin see import + identity + the restart entry; a member (and
+  // an old daemon without actor_role) does not — fail closed like pairing.
+  const superAdmin = isSuperAdminRole(actorRole);
+  const visibleSections = useMemo(() => visibleSettingsSections(actorRole), [actorRole]);
+  const [requestedSection, setSection] = useState<SettingsSection>(() =>
+    sectionFrom(params.get('tab')),
+  );
+  // The rendered section falls back to the first legal one when a deep link
+  // (or a demotion) leaves us on a section this caller may not see.
+  const section = visibleSections.some((item) => item.key === requestedSection)
+    ? requestedSection
+    : 'appearance';
   /* T780 — settings search: the index derives every title/hint from the i18n
      keys the page already renders (no second copy); Enter / a click switches
      to the result's section and highlights its row. */
   const [searchQuery, setSearchQuery] = useState('');
   const [pendingHit, setPendingHit] = useState<{ target: string } | null>(null);
-  const searchResults = useMemo(() => searchSettings(searchQuery), [searchQuery]);
+  const searchResults = useMemo(
+    () => searchSettings(searchQuery, { superAdmin }),
+    [searchQuery, superAdmin],
+  );
   const searching = hasSearchQuery(searchQuery);
   const jumpToHit = useCallback((hit: SettingsSearchResult) => {
     setSection(hit.section);
@@ -620,11 +640,14 @@ export function SettingsPage({ onOpenPairing }: { onOpenPairing?: () => void }) 
   useEffect(() => {
     void loadServers().catch(() => undefined);
     void loadConfig().catch(() => undefined);
-    void loadStatus().catch(() => undefined);
-    void loadIdentity().catch(() => undefined);
     void loadLogs('service').catch(() => undefined);
     void loadWorkspaces().catch(() => undefined);
-  }, [loadServers, loadConfig, loadStatus, loadIdentity, loadLogs, loadWorkspaces]);
+    // A member's settings page must not fire requests it is refused (T1301).
+    if (superAdmin) {
+      void loadStatus().catch(() => undefined);
+      void loadIdentity().catch(() => undefined);
+    }
+  }, [loadServers, loadConfig, loadStatus, loadIdentity, loadLogs, loadWorkspaces, superAdmin]);
 
   useEffect(
     () => () => {
@@ -959,7 +982,7 @@ export function SettingsPage({ onOpenPairing }: { onOpenPairing?: () => void }) 
             )}
           </div>
           <div className="settings-sections" role="tablist">
-            {SETTINGS_SECTIONS.map((item) => {
+            {visibleSections.map((item) => {
               const active = item.key === section;
               return (
                 <button
@@ -1785,22 +1808,27 @@ export function SettingsPage({ onOpenPairing }: { onOpenPairing?: () => void }) 
                     confirmQuestion={`${t('settings.danger.cacheConfirm')} ${t('settings.danger.cacheConfirmKeepFavorites')}`}
                     onConfirm={clearWebCache}
                   />
-                  <div className="settings-row settings-danger-row" data-testid="settings-restart">
-                    <div className="settings-row-text">
-                      <span className="settings-row-label">{t('settings.danger.restart')}</span>
-                      <span className="settings-danger-hint muted small">
-                        {t('settings.danger.restartHint')}
-                      </span>
-                    </div>
-                    <button
-                      type="button"
-                      className="btn small ghost"
-                      data-testid="settings-restart-jump"
-                      onClick={() => navigate(insightsPath)}
+                  {superAdmin && (
+                    <div
+                      className="settings-row settings-danger-row"
+                      data-testid="settings-restart"
                     >
-                      {t('settings.danger.restart')} →
-                    </button>
-                  </div>
+                      <div className="settings-row-text">
+                        <span className="settings-row-label">{t('settings.danger.restart')}</span>
+                        <span className="settings-danger-hint muted small">
+                          {t('settings.danger.restartHint')}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        className="btn small ghost"
+                        data-testid="settings-restart-jump"
+                        onClick={() => navigate(insightsPath)}
+                      >
+                        {t('settings.danger.restart')} →
+                      </button>
+                    </div>
+                  )}
                 </div>
               </div>
             )}

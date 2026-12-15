@@ -516,6 +516,12 @@ export class MockTransport implements Transport {
    * states). Absent ⇒ no `guest.policy` bit at all (old daemon).
    */
   private readonly guestPolicyMode?: 'on' | 'empty';
+  /**
+   * T1301 — `/api/info.actor_role`. The current daemon answers with this field
+   * on every connection; the mock defaults to `host` (the owner) and accepts
+   * `?mock=1&role=member|admin` to exercise the hidden super-admin settings.
+   */
+  private readonly actorRole: 'host' | 'admin' | 'member';
   private guestPolicyDefault: Record<string, string> = {};
   private guestPolicyApproval: { mode: 'ask-host' | 'deny'; timeout_s: number } = {
     mode: 'ask-host',
@@ -545,6 +551,8 @@ export class MockTransport implements Transport {
       relay?: 'on' | 'empty' | 'off';
       /** `?guestPolicy=on|empty` — the T805 访客权限 demo states. */
       guestPolicy?: 'on' | 'empty';
+      /** `?role=host|admin|member` — caller role (defaults to host). */
+      role?: 'host' | 'admin' | 'member';
     } = {},
   ) {
     this.multiAgents = options.agents !== false;
@@ -555,6 +563,7 @@ export class MockTransport implements Transport {
     this.withAuthors = options.authors === true;
     this.relayMode = options.relay;
     this.guestPolicyMode = options.guestPolicy;
+    this.actorRole = options.role ?? 'host';
     if (this.guestPolicyMode) {
       for (const capability of MOCK_GUEST_CAPABILITIES) {
         this.guestPolicyDefault[capability] = MOCK_GUEST_ALLOW.has(capability) ? 'allow' : 'deny';
@@ -1758,8 +1767,8 @@ export class MockTransport implements Transport {
           // T805 — `?mock=1&guestPolicy=on|empty` advertises the §43 policy bit.
           ...(this.guestPolicyMode ? [GUEST_POLICY_CAPABILITY] : []),
         ],
-        // §49.5 — the pairing console needs the caller's role as well.
-        ...(this.relayMode || this.guestPolicyMode ? { actor_role: 'host' } : {}),
+        // §49.5 / T1301 — every current daemon answers the caller's role.
+        actor_role: this.actorRole,
         model: 'echo',
         model_source: 'echo',
         provider_id: null,

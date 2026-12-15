@@ -31,11 +31,16 @@ export function hasRestartCapability(capabilities: unknown): boolean {
 }
 
 /**
- * The panel is rendered only when the daemon advertises the route; an older
- * daemon must not see a button that would 404 at click time.
+ * The panel is rendered only when the daemon advertises the route **and** the
+ * caller is a super admin (host / admin guest, T1301). An older daemon or a
+ * member must not see a button whose click would be refused; a missing
+ * `actor_role` fails closed like every other role gate.
  */
-export function restartPanelVisible(capabilities: unknown): boolean {
-  return hasRestartCapability(capabilities);
+export function restartPanelVisible(capabilities: unknown, actorRole?: unknown): boolean {
+  // Same predicate as `settingsSections.isSuperAdminRole` (kept inline so this
+  // module stays import-free for the node test that loads the TS file directly).
+  const superAdmin = actorRole === 'host' || actorRole === 'admin';
+  return hasRestartCapability(capabilities) && superAdmin;
 }
 
 /** `{requested_at,last_error}` of `/api/info.restart`, tolerant of any shape. */
