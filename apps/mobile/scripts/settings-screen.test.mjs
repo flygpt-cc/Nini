@@ -31,6 +31,7 @@ execFileSync(
   [
     path.join(appRoot, 'src/i18n.ts'),
     path.join(appRoot, 'src/format/time.ts'),
+    path.join(appRoot, 'src/settings/identity-guard.ts'),
     '--outDir',
     outDir,
     '--rootDir',
@@ -54,6 +55,14 @@ const { MESSAGES, setLang, t } = await import(pathToFileURL(path.join(outDir, 'i
 const { formatElapsed } = await import(
   pathToFileURL(path.join(outDir, 'format', 'time.js')).href
 );
+const {
+  identityAfterSaveResult,
+  identityLeaveOutcome,
+  identitySavedContent,
+  identitySwitchTarget,
+  identityTabTarget,
+  isIdentityDirty,
+} = await import(pathToFileURL(path.join(outDir, 'settings', 'identity-guard.js')).href);
 
 const settings = readFileSync(path.resolve(here, '../src/screens/SettingsScreen.tsx'), 'utf8');
 const app = readFileSync(path.resolve(here, '../App.tsx'), 'utf8');
@@ -416,4 +425,150 @@ test('T665: the retention copy exists in both languages, and the module is teste
   const pkg = readFileSync(path.resolve(here, '../package.json'), 'utf8');
   assert.match(pkg, /node scripts\/retention-mobile\.test\.mjs/);
   assert.match(pkg, /node scripts\/settings-screen\.test\.mjs/);
+});
+
+// ------------------------------------- T779: identity dirty guard (dirty state)
+test('T779: dirty 判定与离开决策（纯函数：改内容/放弃/保存/未改动）', () => {
+  const files = { 'SOUL.md': 'soul-a', 'USER.md': 'user-a' };
+  assert.equal(identitySavedContent(files, 'SOUL.md'), 'soul-a');
+  assert.equal(identitySavedContent(files, 'NOPE.md'), '');
+  assert.equal(isIdentityDirty('soul-a', files, 'SOUL.md'), false);
+  assert.equal(isIdentityDirty('soul-b', files, 'SOUL.md'), true);
+  assert.equal(isIdentityDirty('  ', files, 'NOPE.md'), true);
+
+  // Tab switch: dirty on identity → confirm; clean → switch without prompt;
+  // same tab / other tabs never prompt.
+  assert.deepEqual(
+    identityTabTarget({ currentTab: 'identity', nextTab: 'storage', dirty: true }),
+    { kind: 'confirm', tab: 'storage' },
+  );
+  assert.deepEqual(
+    identityTabTarget({ currentTab: 'identity', nextTab: 'storage', dirty: false }),
+    { kind: 'switch', tab: 'storage' },
+  );
+  assert.deepEqual(
+    identityTabTarget({ currentTab: 'identity', nextTab: 'identity', dirty: true }),
+    { kind: 'stay' },
+  );
+  assert.deepEqual(
+    identityTabTarget({ currentTab: 'appearance', nextTab: 'storage', dirty: true }),
+    { kind: 'switch', tab: 'storage' },
+  );
+
+  // File chip switch: dirty → confirm; clean → switch and load that file; same
+  // file → stay (never discards).
+  assert.deepEqual(
+    identitySwitchTarget({ files, currentFile: 'SOUL.md', nextFile: 'USER.md', draft: 'soul-b' }),
+    { kind: 'confirm', file: 'USER.md' },
+  );
+  assert.deepEqual(
+    identitySwitchTarget({ files, currentFile: 'SOUL.md', nextFile: 'USER.md', draft: 'soul-a' }),
+    { kind: 'switch', file: 'USER.md', draft: 'user-a' },
+  );
+  assert.deepEqual(
+    identitySwitchTarget({ files, currentFile: 'SOUL.md', nextFile: 'SOUL.md', draft: 'soul-b' }),
+    { kind: 'stay' },
+  );
+
+  // Choices: save waits for the PUT; discard rolls back and leaves; cancel keeps
+  // the dirty draft and stays.
+  assert.deepEqual(identityLeaveOutcome('save'), { save: true, leave: false, draft: 'keep' });
+  assert.deepEqual(identityLeaveOutcome('discard'), {
+    save: false,
+    leave: true,
+    draft: 'rollback',
+  });
+  assert.deepEqual(identityLeaveOutcome('cancel'), {
+    save: false,
+    leave: false,
+    draft: 'keep',
+  });
+
+  // Save success clears dirty and stores the draft; failure keeps both so the
+  // user can retry without retyping.
+  const ok = identityAfterSaveResult({ files, file: 'SOUL.md', draft: 'soul-b', ok: true });
+  assert.equal(ok.files['SOUL.md'], 'soul-b');
+  assert.equal(ok.dirty, false);
+  const failed = identityAfterSaveResult({ files, file: 'SOUL.md', draft: 'soul-b', ok: false });
+  assert.equal(failed.files['SOUL.md'], 'soul-a');
+  assert.equal(failed.draft, 'soul-b');
+  assert.equal(failed.dirty, true);
+});
+
+test('T779: 接线——切 tab / 返回 / 换文件都拦，三选一弹窗走同一个 Alert', () => {
+  for (const key of [
+    'settings.identity.unsavedTitle',
+    'settings.identity.unsavedMessage',
+    'settings.identity.saveAndLeave',
+    'settings.identity.discard',
+  ]) {
+    const entry = MESSAGES[key];
+    assert.ok(entry, `missing ${key}`);
+    assert.ok(entry.zh.trim().length > 0, `${key} missing zh`);
+    assert.ok(entry.en.trim().length > 0, `${key} missing en`);
+    assert.doesNotMatch(entry.en, /[\u4e00-\u9fff]/, `${key} has Chinese in en`);
+  }
+  setLang('zh');
+  assert.match(t('settings.identity.unsavedMessage', { file: 'SOUL.md' }), /SOUL\.md/);
+  assert.match(t('settings.identity.unsavedMessage', { file: 'SOUL.md' }), /未保存/);
+  setLang('en');
+  assert.match(t('settings.identity.unsavedMessage', { file: 'SOUL.md' }), /unsaved/);
+  assert.match(t('settings.identity.unsavedMessage', { file: 'SOUL.md' }), /SOUL\.md/);
+  setLang(null);
+
+  // Dirty is derived from the saved server copy, not a separate boolean that can drift.
+  assert.match(
+    settings,
+    /const identityDirty = isIdentityDirty\(identityDraft, identityFiles, identityFile\);/,
+  );
+  // Tabs, header back and file chips all go through the guard.
+  assert.match(settings, /onPress=\{\(\) => selectTab\(item\.key\)\}/);
+  assert.match(settings, /onPress=\{\(\) => requestIdentityLeave\(\{ kind: 'back' \}\)\}/);
+  assert.match(settings, /const selectTab = \(next: Tab\) => \{/);
+  assert.match(
+    settings,
+    /identityTabTarget\(\{ currentTab: tab, nextTab: next, dirty: identityDirty \}\)/,
+  );
+  assert.match(settings, /const selectIdentityFile = \(next: string\) => \{/);
+  assert.match(settings, /identitySwitchTarget\(\{/);
+  assert.match(settings, /onPress=\{\(\) => selectIdentityFile\(file\)\}/);
+  assert.match(settings, /requestIdentityLeave\(\{ kind: 'tab', tab: target\.tab \}\)/);
+  assert.match(settings, /requestIdentityLeave\(\{ kind: 'file', file: target\.file \}\)/);
+  // Clean switch is immediate; only `identityDirty` opens the prompt.
+  assert.match(settings, /if \(identityDirty\) \{\s*promptIdentityLeave\(intent\);\s*return;\s*\}/);
+
+  // The prompt reuses the single Alert helper with three choices (保存 / 放弃 / 取消).
+  const promptAt = settings.indexOf('const promptIdentityLeave =');
+  assert.ok(promptAt > 0, 'missing promptIdentityLeave');
+  const prompt = settings.slice(promptAt, settings.indexOf('const requestIdentityLeave =', promptAt));
+  assert.ok(prompt.length > 0, 'missing requestIdentityLeave after promptIdentityLeave');
+  assert.match(prompt, /settings\.identity\.unsavedTitle/);
+  assert.match(prompt, /settings\.identity\.unsavedMessage/);
+  assert.match(prompt, /settings\.identity\.saveAndLeave/);
+  assert.match(prompt, /settings\.identity\.discard/);
+  assert.match(prompt, /choose\('save'\)/);
+  assert.match(prompt, /choose\('discard'\)/);
+  assert.match(prompt, /choose\('cancel'\)/);
+  assert.match(prompt, /buttons: \[/);
+  assert.match(prompt, /if \(outcome\.draft === 'rollback'\)/);
+  assert.match(prompt, /setIdentityDraft\(identitySavedContent\(identityFiles, identityFile\)\)/);
+  assert.match(prompt, /if \(outcome\.save\)/);
+  assert.match(prompt, /void saveIdentity\(\)\.then\(\(ok\) => \{\s*if \(ok\) applyIdentityLeave\(intent\);/);
+
+  // Save only reports success after the PUT *and* the reload: a failed save
+  // leaves `saved` false, the notice shows `run`'s readable error, and the
+  // draft is not rolled back.
+  const saveAt = settings.indexOf('const saveIdentity =');
+  assert.ok(saveAt > 0);
+  const save = settings.slice(saveAt, settings.indexOf('const clearIdentity =', saveAt));
+  assert.match(
+    save,
+    /await request\('PUT', '\/api\/identity', \{ file: identityFile, content: identityDraft \}\)/,
+  );
+  assert.match(save, /await loadIdentity\(\)/);
+  assert.match(save, /saved = true/);
+  assert.match(save, /return saved;/);
+  assert.doesNotMatch(save, /setIdentityDraft\(/);
+  // The single Alert.alert rule is preserved (one literal, inside confirmDanger).
+  assert.equal((settings.match(/Alert\.alert\(/g) ?? []).length, 1);
 });

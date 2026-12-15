@@ -240,6 +240,17 @@ export const MESSAGES: Record<string, Entry> = {
   },
   'settings.identity.files': { zh: '身份文件', en: 'Identity files' },
   'settings.identity.save': { zh: '保存', en: 'Save' },
+  // T779 — leaving the identity tab with unsaved text asks first.
+  'settings.identity.unsavedTitle': {
+    zh: '身份文件有未保存的改动',
+    en: 'Unsaved identity changes',
+  },
+  'settings.identity.unsavedMessage': {
+    zh: '{file} 有未保存的改动，离开前要先保存吗？',
+    en: '{file} has unsaved changes. Save before leaving?',
+  },
+  'settings.identity.saveAndLeave': { zh: '保存并离开', en: 'Save and leave' },
+  'settings.identity.discard': { zh: '放弃改动', en: 'Discard changes' },
   // T761 — 一行说明；清空是危险操作，见下面 settings.danger.*。
   'settings.identity.hint': {
     zh: '保存后写入工作区，下一次会话生效',
