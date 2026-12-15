@@ -245,8 +245,14 @@ jobs:
         run: pnpm test
 
       - name: ESLint
-        # Scope matches the job: the web console and the TS SDK it consumes.
-        run: pnpm exec eslint apps/web packages/nini-sdk-ts
+        # T982 — lint the **whole repo**, not just the web console + TS SDK.
+        # The root `eslint.config.mjs` covers every workspace member (TS and
+        # `.mjs` scripts alike); the old two-directory scope left
+        # `packages/nini-client-data` with 4 errors nobody ever ran. Those 4 are
+        # fixed in the same change, so `eslint .` is 0 errors today and any new
+        # error in any package fails this step. Existing warnings (13, none in
+        # errors) do not fail the step; a new error does.
+        run: pnpm exec eslint .
 
       - name: Build SDK
         run: pnpm -C packages/nini-sdk-ts build
