@@ -689,18 +689,20 @@ async def _history_page(
     raw = await runtime.list_messages(session_id, limit=HISTORY_READ_LIMIT)
     if isinstance(raw, Mapping):  # a paged-shape answer from a runtime with no cursor
         raw = raw.get("items") or []
+    unproven = not _runtime_proves_complete(runtime)
     window, dropped = _message_window(_as_messages(raw))
+    truncated = dropped > 0 or unproven
+    base = dropped if dropped > 0 else (1 if unproven else 0)
     page, has_more, oldest_seq, start = _paged(
-        window, page_limit, before, base=dropped, truncated=dropped > 0
+        window, page_limit, before, base=base, truncated=truncated
     )
     return {
         "items": [
-            _dump_page_item(message, dropped + start + index + 1)
-            for index, message in enumerate(page)
+            _dump_page_item(message, base + start + index + 1) for index, message in enumerate(page)
         ],
         "has_more": has_more,
         "oldest_seq": oldest_seq,
-        "truncated": dropped > 0,
+        "truncated": truncated,
     }
 
 
@@ -1348,7 +1350,26 @@ def _coerce_snapshot(raw: Any) -> tuple[Any, list[Any]] | None:
     return session, messages
 
 
-async def _snapshot_state(request: Request, session_id: str) -> tuple[Any, list[Any]]:
+def _runtime_proves_complete(runtime: Any) -> bool:
+    """T1231: can this runtime's unpaged read be trusted as the whole session?
+
+    In-process runtimes (`MemoryRuntime`, a direct `SqliteRuntime`) own their
+    transcript, and `CoreAgentRuntime` wraps the daemon's own store (``.runtime``).
+    A runtime exposing a ``capabilities`` mapping is adapter-facing: unless its
+    handshake declares ``messages.paging`` (and the code already prefers the
+    `history_page` / `before` cursor paths above it), a short unpaged read proves
+    nothing — an adapter can silently clamp its transcript (a bridge-like
+    1000-row cap, `RemoteRuntime.snapshot`'s 200-row default) without saying so.
+    """
+    caps = getattr(runtime, "capabilities", None)
+    if not isinstance(caps, dict):
+        return True
+    if caps.get("messages.paging"):
+        return True
+    return hasattr(runtime, "runtime")
+
+
+async def _snapshot_state(request: Request, session_id: str) -> tuple[Any, list[Any], bool]:
     """Prefer `runtime.snapshot()`; degrade to `list_messages` when absent (v1.1).
 
     A snapshot that comes back as large as the serving window proves nothing: the
@@ -1359,12 +1380,20 @@ async def _snapshot_state(request: Request, session_id: str) -> tuple[Any, list[
     a guess. Sessions that fit the window keep their snapshot list and pay
     nothing extra.
 
+    T1231: the same proof is required of an adapter-facing runtime. When
+    `_runtime_proves_complete` is false, the read is re-taken through
+    `list_messages(HISTORY_READ_LIMIT)` and the third return value is `True`
+    ("unproven") — the caller must answer `truncated: true` instead of claiming
+    a complete history from a short page. In-process runtimes keep the old fast
+    path and pay nothing extra.
+
     T803: the scope gate runs **first**, before `runtime.snapshot()` — a guest
     must not reach a snapshot of a session it cannot see through the shortcut
     that skips the plain `get_session` read.
     """
     runtime = runtime_of(request)
     session = await _session_or_404(request, session_id)
+    provable = _runtime_proves_complete(runtime)
     snapshot = getattr(runtime, "snapshot", None)
     if callable(snapshot):
         try:
@@ -1377,11 +1406,12 @@ async def _snapshot_state(request: Request, session_id: str) -> tuple[Any, list[
         coerced = _coerce_snapshot(raw) if raw is not None else None
         if coerced is not None:
             session, messages = coerced
-            if len(messages) < SNAPSHOT_LIMIT:
-                return session, messages
-            return session, await runtime.list_messages(session_id, limit=HISTORY_READ_LIMIT)
+            if provable and len(messages) < SNAPSHOT_LIMIT:
+                return session, messages, False
+            read = await runtime.list_messages(session_id, limit=HISTORY_READ_LIMIT)
+            return session, read, not provable
     messages = await runtime.list_messages(session_id, limit=HISTORY_READ_LIMIT)
-    return session, messages
+    return session, messages, not provable
 
 
 # --------------------------------------------------------------------- meta
@@ -3385,18 +3415,16 @@ async def session_snapshot(
             "oldest_seq": sliced["oldest_seq"],
             "truncated": sliced["truncated"],
         }
-    session, messages = await _snapshot_state(request, session_id)
+    session, messages, unproven = await _snapshot_state(request, session_id)
     window, dropped = _message_window(_as_messages(messages))
-    truncated = dropped > 0
+    truncated = dropped > 0 or unproven
+    base = dropped if dropped > 0 else (1 if unproven else 0)
     page_limit = len(window) if limit is None else max(1, min(int(limit), MESSAGE_PAGE_MAX))
-    page, has_more, oldest_seq, start = _paged(
-        window, page_limit, base=dropped, truncated=truncated
-    )
+    page, has_more, oldest_seq, start = _paged(window, page_limit, base=base, truncated=truncated)
     return {
         "session": _dump_session(state.runtime, session),
         "messages": [
-            _dump_page_item(message, dropped + start + index + 1)
-            for index, message in enumerate(page)
+            _dump_page_item(message, base + start + index + 1) for index, message in enumerate(page)
         ],
         "last_seq": last_seq,
         "has_more": has_more,

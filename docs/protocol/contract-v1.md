@@ -1889,6 +1889,11 @@ daemon（没有这四个路由），客户端保持自己的本地列表，不�
   继续往前翻即可。
 - 它是**读路径**的事实，与事件流无关：`last_seq`、`?since=` 重连、`session.deleted` 墓碑的
   语义都不受它影响。
+- **完整性的证明（T1231）**：只有自带游标的读（`messages.paging` 握手能力位 /
+  `history_page` / 声明了 `before` 的 `list_messages`）或本机自持的消息存储，才能让短页
+  证明「整个会话就这些」。**不声明 `messages.paging` 的 adapter 短页不算证明**：service
+  会改读 `HISTORY_READ_LIMIT`（窗口 + 1 行），仍无法证明完整时回答 `truncated: true`，
+  绝不从截断的短页报 `truncated: false`。
 
 ### 39.2 缺省与向后兼容
 
@@ -1904,6 +1909,9 @@ daemon（没有这四个路由），客户端保持自己的本地列表，不�
   - `truncated: true`：`oldest_seq` 指向**服务端本次能给出的最旧一行**；比它更早的行这次
     取不到。它仍可原样作为 `before` 游标回传，只是再往前翻会得到空页（`has_more: false`），
     不会假装已经翻到 `1`。
+  - **无法证明完整（T1231）**：adapter 未声明 `messages.paging` 时本地短读同样报
+    `truncated: true`，且序号从 `2` 起（`oldest_seq: 2`），不声称自己拿到了第 1 条；
+    与本机窗口截断的序号刻度一致（`base = 1`）。
 - `has_more` 与 `truncated` 一起读：
   - `has_more: true` + `truncated: false`：还有更早的，继续用 `before` 翻；
   - `has_more: true` + `truncated: true`：还有更早的，但更早的历史本次取不到；翻到窗口头
