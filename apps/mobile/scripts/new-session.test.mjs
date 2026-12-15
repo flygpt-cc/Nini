@@ -80,7 +80,7 @@ const {
   sessionRowMeta,
   sessionShowsProject,
 } = await import(pathToFileURL(path.join(outDir, 'sessions', 'engine.js')).href);
-const { canCreateSession, canSelectProject, effectiveSourceNote } = await import(
+const { canCreateSession, canSelectProject, effectiveSourceNote, canUseAgentFilter } = await import(
   pathToFileURL(path.join(outDir, 'sessions', 'policy.js')).href
 );
 const { contextBarChips } = await import(
@@ -519,4 +519,94 @@ test('T998 (B): 新建会话的 agent 是有意不持久化的——冷启动回
   );
   // No separate new-session agent storage key exists anywhere.
   assert.doesNotMatch(store, /nini\.newSessionAgent|newSessionAgentKey/);
+});
+
+/* -------------------------------------------------------------------------- */
+/* 13. T1300 — echo-only hides agent filter; no create permission hides `+`    */
+/* -------------------------------------------------------------------------- */
+
+test('13. T1300: effective 无 agents.use/agents.select 时隐藏 agent 过滤入口', () => {
+  const screen = source('src/screens/SessionsScreen.tsx');
+  assert.match(
+    screen,
+    /const showAgentFilter = canUseAgentFilter\(effective\);/,
+    'agent-chip 判定读取 effective',
+  );
+  assert.match(
+    screen,
+    /const multi =\s*\n\s*showAgentFilter && isMultiAgent\(capabilities\)/,
+    '多 agent 过滤器同时受权限与 daemon 能力门控',
+  );
+  assert.match(
+    screen,
+    /agents=\{showAgentFilter \? \(agents\?\.items \?\? \[\]\) : \[\]\}/,
+    'ProjectFilterSheet 的 agent 段同样隐藏',
+  );
+
+  const echoOnly = { capabilities: ['sessions.list', 'info.read'], source: 'default' };
+  const withUse = { capabilities: ['sessions.list', 'agents.use'], source: 'default' };
+  const withSelect = { capabilities: ['sessions.list', 'agents.select'], source: 'host' };
+  assert.equal(typeof canUseAgentFilter, 'function', 'canUseAgentFilter 必须导出');
+  assert.equal(canUseAgentFilter(echoOnly), false);
+  assert.equal(canUseAgentFilter(withUse), true);
+  assert.equal(canUseAgentFilter(withSelect), true);
+  assert.equal(canUseAgentFilter(undefined), true, '老 daemon 无 effective 保持原行为');
+  assert.equal(canUseAgentFilter(null), true);
+  assert.equal(canUseAgentFilter({}), true);
+});
+
+test('14. T1300: 无 sessions.create 时 Mobile 新建按钮不渲染（不是仅禁用）', () => {
+  const screen = source('src/screens/SessionsScreen.tsx');
+  assert.match(
+    screen,
+    /\{canCreateSession \? \(\s*<Pressable\s+onPress=\{onCreate\}/,
+    'SessionsScreen `+ New` 在 !canCreateSession 时不渲染',
+  );
+  assert.doesNotMatch(screen, /disabled=\{!writable \|\| !canCreateSession\}/);
+  // The string still lives in the conditional branch (chat-tools.test pins it).
+  assert.ok(screen.includes("t('mobile.sessions.new')"));
+
+  const sidebar = source('src/components/SessionsSidebar.tsx');
+  assert.match(
+    sidebar,
+    /\{canCreateSession \? \(\s*<RailButton[\s\S]{0,160}mobile\.sessions\.new/,
+    '折叠 rail 的 `+` 在 !canCreateSession 时不渲染',
+  );
+  assert.match(
+    sidebar,
+    /\{canCreateSession \? \(\s*<Pressable[\s\S]{0,500}testID="sidebar-new-session"/,
+    '展开态的 sidebar-new-session 在 !canCreateSession 时不渲染',
+  );
+  assert.doesNotMatch(sidebar, /disabled=\{!writable \|\| !canCreateSession\}/);
+  assert.match(
+    sidebar,
+    /agents=\{showAgentFilter \? \(agents\?\.items \?\? \[\]\) : \[\]\}/,
+  );
+
+  const app = source('App.tsx');
+  assert.match(app, /canCreateSession,/, 'App 订阅 canCreateSession');
+  assert.match(
+    app,
+    /\.\.\.\(canCreateSession\s*\n\s*\? \[/,
+    'palette 的 new 动作仅在可建会话时存在',
+  );
+  assert.match(
+    app,
+    /if \(action === 'newSession'\) \{\s*\n(?:\s*\/\/[^\n]*\n)*\s*if \(!canCreateSession\) return;/,
+  );
+
+  const store = source('src/store/StoreProvider.tsx');
+  assert.match(
+    store,
+    /agentFilterVisible: agents !== null && canUseAgentFilter\(effective\)/,
+    'store 的 visible 标记同样跟随 effective',
+  );
+  assert.match(
+    store,
+    /agentId: \(\) =>\s*\n\s*canUseAgentFilter\(effectiveRef\.current\) \? sessionAgentFilterRef\.current : null/,
+    'echo-only 请求不带 ?agent=',
+  );
+  assert.match(store, /const permitted = canUseAgentFilter\(effectiveRef\.current\);/);
+  assert.match(store, /const current = permitted \? sessionAgentFilterRef\.current : null;/);
+  assert.match(store, /: permitted\s*\n\s*\? coreAgentId\(catalogue\)\s*\n\s*: null;/);
 });

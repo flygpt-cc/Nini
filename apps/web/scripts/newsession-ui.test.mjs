@@ -73,6 +73,7 @@ const { canCreateSession, hasPolicySnapshot, effectiveSourceNote } =
   await pure.load('lib/sessionCreate.js');
 const { canSelectProject, sessionProjectLabel } = await pure.load('lib/projects.js');
 const { parseAgents } = await pure.load('lib/agents.js');
+const sessionAgentFilterLib = await pure.load('lib/sessionAgentFilter.js');
 const { setLang } = await pure.load('lib/i18n.js');
 
 /* -------------------------------------------------------------------------- */
@@ -625,4 +626,78 @@ test('11. effective 驱动真实组件：入口出现/消失、项目标记跟�
   assert.match(render(createElement(AgentLaunch)), /agent-launch/);
   const legacyDetail = render(createElement(ContextBar));
   assert.doesNotMatch(legacyDetail, /context-project/);
+});
+
+/* -------------------------------------------------------------------------- */
+/* 12. T1300 — echo-only effective hides the agent filter                      */
+/* -------------------------------------------------------------------------- */
+
+const EFF_ECHO_ONLY = {
+  capabilities: ['sessions.list', 'info.read', 'projects.list', 'projects.select'],
+  source: 'default',
+};
+const EFF_AGENTS_USE = { capabilities: ['sessions.list', 'agents.use'], source: 'default' };
+const EFF_AGENTS_SELECT = { capabilities: ['sessions.list', 'agents.select'], source: 'host' };
+
+test('12. T1300: effective 无 agents.use/agents.select → agent 过滤器不渲染；legacy 保持', () => {
+  setLang('zh');
+  // Behaviour first (fails on the old DOM even before the shared helper exists).
+  seed({ capabilities: CAPS_FULL, effective: EFF_ECHO_ONLY });
+  const hidden = render(createElement(SessionFilters));
+  assert.doesNotMatch(hidden, /agent-filter-trigger/, 'echo-only：agent 过滤器不渲染');
+  assert.match(hidden, /project-filter-trigger/, '项目过滤器仍在');
+
+  seed({ capabilities: CAPS_FULL, effective: EFF_AGENTS_USE });
+  assert.match(render(createElement(SessionFilters)), /agent-filter-trigger/, 'agents.use 可见');
+  seed({ capabilities: CAPS_FULL, effective: EFF_AGENTS_SELECT });
+  assert.match(render(createElement(SessionFilters)), /agent-filter-trigger/, 'agents.select 可见');
+  seed({ capabilities: CAPS_FULL });
+  assert.match(render(createElement(SessionFilters)), /agent-filter-trigger/, 'legacy 可见');
+
+  assert.equal(
+    typeof sessionAgentFilterLib.canUseAgentFilter,
+    'function',
+    'canUseAgentFilter 必须存在于共享判定',
+  );
+  assert.equal(sessionAgentFilterLib.canUseAgentFilter(EFF_ECHO_ONLY), false);
+  assert.equal(sessionAgentFilterLib.canUseAgentFilter(EFF_AGENTS_USE), true);
+  assert.equal(sessionAgentFilterLib.canUseAgentFilter(EFF_AGENTS_SELECT), true);
+  assert.equal(sessionAgentFilterLib.canUseAgentFilter(undefined), true, 'legacy 无 effective 不变');
+  assert.equal(sessionAgentFilterLib.canUseAgentFilter(null), true);
+  assert.equal(sessionAgentFilterLib.canUseAgentFilter({}), true, 'malformed ⇒ 当 absent');
+});
+
+/* -------------------------------------------------------------------------- */
+/* 13. T1300 — sessions.create deny: every visible new-session entry hidden    */
+/* -------------------------------------------------------------------------- */
+
+test('13. T1300: 无 sessions.create 时侧栏/空态/启动行都没有新建入口', () => {
+  setLang('zh');
+  const list = readFileSync(path.join(SRC, 'components/SessionList.tsx'), 'utf8');
+  assert.match(
+    list,
+    /const canCreate = canCreateSession\(server\?\.capabilities, server\?\.effective, connectionMode\);/,
+  );
+  assert.match(list, /\{canCreate && \(\s*<button[\s\S]{0,500}data-testid="session-new"/);
+  assert.match(list, /\{creating && canCreate && \(/);
+  assert.match(list, /\{canCreate && <AgentSelect id="session-empty-agent" \/>\}/);
+  assert.match(
+    list,
+    /\{canCreate && \(\s*<button[\s\S]{0,300}\{t\('action\.newSession'\)\}/,
+  );
+  assert.equal(
+    (list.match(/data-testid="session-new"/g) ?? []).length,
+    1,
+    '只有一个 `+` 入口，且在 canCreate 内',
+  );
+
+  const picker = readFileSync(path.join(SRC, 'components/AgentPicker.tsx'), 'utf8');
+  assert.match(picker, /if \(!canCreate\) return null;/);
+
+  seed({
+    capabilities: CAPS_FULL,
+    effective: { capabilities: ['sessions.list'], source: 'default' },
+  });
+  const denied = render(createElement(AgentLaunch));
+  assert.equal(denied, '', 'sessions.create deny → AgentLaunch 不渲染');
 });

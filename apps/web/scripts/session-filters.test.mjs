@@ -168,6 +168,8 @@ const STOCK_AGENTS = { items: AGENTS, default: 'nini' };
 let capabilities = CAPS;
 let agentsPayload = STOCK_AGENTS;
 let agentsStatus = 200;
+/** T1300 — optional `/api/info.effective` snapshot for the connected caller. */
+let effectivePayload = null;
 
 const storage = new Map();
 const fakeStorage = {
@@ -231,6 +233,7 @@ async function fakeFetch(url, init) {
       workspace: '/work/nini',
       capabilities,
       ...(capabilities.includes('agents.multi') ? { agents: agentsPayload } : {}),
+      ...(effectivePayload ? { effective: effectivePayload } : {}),
     });
   }
   if (pathname === '/api/agents') {
@@ -299,11 +302,18 @@ const projectsLib = await import(
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 40));
 
-function reset({ caps = CAPS, agents = STOCK_AGENTS, status = 200, stored = {} } = {}) {
+function reset({
+  caps = CAPS,
+  agents = STOCK_AGENTS,
+  status = 200,
+  stored = {},
+  effective = null,
+} = {}) {
   useStore.getState().disconnect();
   capabilities = caps;
   agentsPayload = agents;
   agentsStatus = status;
+  effectivePayload = effective;
   storage.clear();
   for (const [key, value] of Object.entries(stored)) storage.set(key, value);
   calls.length = 0;
@@ -526,4 +536,46 @@ test('「＋ 新建项目…」 belongs to the project dropdown, gated on worksp
   // And the sidebar has no second add-project entry of its own.
   const list = readFileSync(path.join(webDir, 'src/components/SessionList.tsx'), 'utf8');
   assert.equal(/ProjectAddDialog/.test(list), false);
+});
+
+/* -------------------------------------------------------------------------- */
+/* 7. T1300 — echo-only effective: no agent filter / no ?agent= on the wire    */
+/* -------------------------------------------------------------------------- */
+
+test('T1300: echo-only effective 不发 ?agent=，也不把旧的持久化偏好带上请求', async () => {
+  reset({
+    effective: { capabilities: ['sessions.list', 'sessions.create'], source: 'default' },
+    stored: { 'nini.web.agentFilter': 'nini' },
+  });
+  await connect();
+  await flush();
+
+  const lists = listCalls();
+  assert.equal(lists.length, 1);
+  assert.equal(lists[0].search, '?limit=30', 'echo-only 不带 agent 参数');
+  assert.equal(useStore.getState().agentFilter, null, '过滤器归一为所有 agent');
+  assert.ok(useStore.getState().agents, 'catalogue 仍然加载（过滤入口隐藏靠判定）');
+  assert.equal(
+    storage.get('nini.web.agentFilter'),
+    'nini',
+    '旧偏好保留，不因当前无权限而改写成用户选择',
+  );
+});
+
+test('T1300: effective 允许 agents.use 或 agents.select 时保持内置引擎默认过滤', async () => {
+  for (const bit of ['agents.use', 'agents.select']) {
+    reset({ effective: { capabilities: ['sessions.list', bit], source: 'default' } });
+    await connect();
+    await flush();
+    assert.equal(listCalls()[0].search, '?limit=30&agent=nini', `${bit} 保持默认 agent`);
+    assert.equal(useStore.getState().agentFilter, 'nini');
+  }
+});
+
+test('T1300: 无 effective 的老 daemon 保持原默认（nini）', async () => {
+  reset();
+  await connect();
+  await flush();
+  assert.equal(listCalls()[0].search, '?limit=30&agent=nini');
+  assert.equal(useStore.getState().agentFilter, 'nini');
 });

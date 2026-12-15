@@ -40,6 +40,12 @@ export const CREATE_CAPABILITY = 'sessions.create';
 /** The project picker / every project mark is gated on `projects.select`. */
 export const PROJECT_SELECT_CAPABILITY = 'projects.select';
 
+/** T1300 — the caller may drive/bind the built-in engine (echo fallback otherwise). */
+export const AGENTS_USE_CAPABILITY = 'agents.use';
+
+/** T1300 — the caller may pick any agent other than the built-in engine. */
+export const AGENTS_SELECT_CAPABILITY = 'agents.select';
+
 /** The daemon can answer `/api/projects` at all. */
 export const PROJECTS_LIST_CAPABILITY = 'projects.list';
 
@@ -131,6 +137,26 @@ export function parseEffectivePolicy(value: unknown): EffectivePolicy | null {
 /** The tier word of a valid snapshot, else `null`. */
 export function effectiveSourceOf(value: unknown): EffectivePolicySource | null {
   return parseEffectivePolicy(value)?.source ?? null;
+}
+
+/**
+ * T1300 — may this caller see/use the session-list agent filter?
+ *
+ * When `/api/info.effective` is present, a caller with neither `agents.use` nor
+ * `agents.select` lands every new session on the virtual `echo` engine and has
+ * no other agent permission: the filter is hidden and no `?agent=` is sent
+ * (otherwise the built-in-engine default would empty the list). With either bit
+ * the existing multi-agent / catalogue gates apply unchanged; an old daemon
+ * without `effective` keeps its old behaviour (true here, then the caller's
+ * daemon-capability + catalogue checks decide).
+ */
+export function agentFilterAllowed(effective?: unknown): boolean {
+  const effectiveCapabilities = effectiveCapabilitiesOf(effective);
+  if (effectiveCapabilities === null) return true;
+  return (
+    effectiveCapabilities.includes(AGENTS_USE_CAPABILITY) ||
+    effectiveCapabilities.includes(AGENTS_SELECT_CAPABILITY)
+  );
 }
 
 /**

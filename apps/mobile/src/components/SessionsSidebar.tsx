@@ -13,6 +13,7 @@ import { useStore } from '../store/StoreProvider';
 import { sortedSessions, pinnedSessions } from '../store/selectors';
 import { useSessionActions } from '../sessions/useSessionActions';
 import { projectById } from '../sessions/projects';
+import { canUseAgentFilter } from '../sessions/policy';
 import { projectScopeApplies } from '../agents/agents';
 import type { SubagentChild, SubagentSummary } from '../sessions/subagents';
 import { mono, radius, spacing, useThemedStyles, type Palette } from '../theme';
@@ -71,9 +72,9 @@ export function SessionsSidebar({
     sessionLoadMoreError,
     sessionsHydrated,
     canCreateSession,
-    createBlockedReason,
     clearError,
     storeBusy,
+    effective,
     projects,
     projectFilterVisible,
     selectedProjectId,
@@ -111,6 +112,8 @@ export function SessionsSidebar({
 
   const scopeLabel =
     projectById(projects, selectedProjectId)?.name ?? t('mobile.projects.filter.all');
+  // T1300: echo-only callers get no agent filter section in the sheet.
+  const showAgentFilter = canUseAgentFilter(effective);
   // T749: this agent's sessions are not archived per project (adopted OpenCode);
   // same predicate as the request layer, unknown directory ⇒ `true`.
   const projectsApply = projectScopeApplies(agents, sessionAgentFilter);
@@ -131,13 +134,15 @@ export function SessionsSidebar({
     return (
       <View style={[styles.sidebar, styles.rail, { width }]} testID="sessions-sidebar-collapsed">
         <RailButton label={t('mobile.sidebar.expand')} glyph="⟩" onPress={onToggleCollapse} />
-        <RailButton
-          label={t('mobile.sessions.new')}
-          glyph="+"
-          onPress={onCreate}
-          disabled={!writable || !canCreateSession}
-          primary
-        />
+        {canCreateSession ? (
+          <RailButton
+            label={t('mobile.sessions.new')}
+            glyph="+"
+            onPress={onCreate}
+            disabled={!writable}
+            primary
+          />
+        ) : null}
         <RailButton label={t('mobile.sidebar.palette')} glyph="⌘" onPress={onOpenPalette} />
       </View>
     );
@@ -170,23 +175,26 @@ export function SessionsSidebar({
         </View>
       </View>
 
+      {/* T1300: `sessions.create` deny hides the entry (offline-with-permission
+          keeps the old disabled state). */}
       <View style={styles.actions}>
-        <Pressable
-          onPress={onCreate}
-          disabled={!writable || !canCreateSession}
-          accessibilityRole="button"
-          accessibilityLabel={t('mobile.sessions.new')}
-          accessibilityHint={createBlockedReason ? t(createBlockedReason) : undefined}
-          accessibilityState={{ disabled: !writable || !canCreateSession }}
-          style={({ pressed }) => [
-            styles.newButton,
-            !writable || !canCreateSession ? styles.disabled : null,
-            pressed ? styles.pressed : null,
-          ]}
-          testID="sidebar-new-session"
-        >
-          <Text style={styles.newButtonText}>{t('mobile.sessions.new')}</Text>
-        </Pressable>
+        {canCreateSession ? (
+          <Pressable
+            onPress={onCreate}
+            disabled={!writable}
+            accessibilityRole="button"
+            accessibilityLabel={t('mobile.sessions.new')}
+            accessibilityState={{ disabled: !writable }}
+            style={({ pressed }) => [
+              styles.newButton,
+              !writable ? styles.disabled : null,
+              pressed ? styles.pressed : null,
+            ]}
+            testID="sidebar-new-session"
+          >
+            <Text style={styles.newButtonText}>{t('mobile.sessions.new')}</Text>
+          </Pressable>
+        ) : null}
       </View>
 
       <Text style={styles.sectionLabel}>{t('session.title')}</Text>
@@ -292,7 +300,7 @@ export function SessionsSidebar({
           projects={projects}
           selected={selectedProjectId}
           onSelect={(projectId) => void selectProject(projectId)}
-          agents={agents?.items ?? []}
+          agents={showAgentFilter ? (agents?.items ?? []) : []}
           selectedAgent={sessionAgentFilter}
           onSelectAgent={(agentId) => void selectSessionAgentFilter(agentId)}
           projectsApply={projectsApply}

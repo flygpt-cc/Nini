@@ -94,6 +94,7 @@ import { hasShellBackground, parseShellJobs } from '../lib/shellJobs';
 import { canCreateSession } from '../lib/sessionCreate';
 import {
   agentFilterChosenAll,
+  canUseAgentFilter,
   clearAgentFilter,
   defaultAgentFilter,
   effectiveAgentFilter,
@@ -724,7 +725,7 @@ export interface WebStore extends DataState {
    * `agents.multi` answer there decides whether the built-in engine may become
    * the default list filter (T840).
    */
-  loadAgents(options?: { capabilities?: unknown }): Promise<void>;
+  loadAgents(options?: { capabilities?: unknown; effective?: unknown }): Promise<void>;
   /** Read `/api/agents/presets` (capability-gated; 404 ⇒ `null`). */
   loadAgentPresets(): Promise<void>;
   /**
@@ -2151,8 +2152,13 @@ export const useStore = create<WebStore>()((set, get) => {
    * therefore never sees the parameter — the list stays unfiltered instead of
    * emptying itself against an id the service would `404 unknown_agent`.
    */
-  const scopedAgent = (state: WebStore): string | null =>
-    effectiveAgentFilter(state.agents, state.agentFilter);
+  const scopedAgent = (
+    state: WebStore,
+    effective: unknown = state.server?.effective,
+  ): string | null =>
+    canUseAgentFilter(effective)
+      ? effectiveAgentFilter(state.agents, state.agentFilter)
+      : null;
 
   /**
    * T758 — the list's whole scope: the `(project, agent)` pair the next
@@ -2168,7 +2174,7 @@ export const useStore = create<WebStore>()((set, get) => {
     effective?: unknown,
   ): SessionListScope => ({
     project: scopedProject(state, capabilities, effective),
-    agent: scopedAgent(state),
+    agent: scopedAgent(state, effective ?? state.server?.effective),
   });
 
   /** {@link listScope} as one comparable key (see `scopeKeyOf`). */
@@ -2228,7 +2234,7 @@ export const useStore = create<WebStore>()((set, get) => {
     const transport = get().transport;
     if (!transport) throw new NiniApiError(0, 'offline', '未连接');
     const project = scopedProject(get(), capabilities, effective);
-    const agent = scopedAgent(get());
+    const agent = scopedAgent(get(), effective);
     const note = (scope: SessionListScope): void => {
       if (answered) {
         answered.project = scope.project;
@@ -3762,8 +3768,12 @@ export const useStore = create<WebStore>()((set, get) => {
       // catalogue as well — once, cached, in the same batch as the first page.
       // A built-in-only daemon (`nini_core` / `stub`) still sends nothing, and
       // the history-only daemon keeps its own reason to ask (`agents.history`).
+      // T1300: an echo-only caller (effective without agents.use / agents.select)
+      // never sends `?agent=`; drop the in-memory preference (the stored one is
+      // kept for a later permission grant).
+      if (!canUseAgentFilter(info.effective)) set({ agentFilter: null });
       if (isMultiAgent(info.capabilities)) {
-        await get().loadAgents({ capabilities: info.capabilities });
+        await get().loadAgents({ capabilities: info.capabilities, effective: info.effective });
         if (get().transport !== transport) return;
       } else if (
         needsAgentCatalogue(info) ||
@@ -3771,7 +3781,7 @@ export const useStore = create<WebStore>()((set, get) => {
       ) {
         // Not awaited: on this path no `?agent=` depends on the answer (see
         // `loadAgents`), so the first page must not wait for it.
-        void get().loadAgents({ capabilities: info.capabilities });
+        void get().loadAgents({ capabilities: info.capabilities, effective: info.effective });
       }
       // The capabilities just read decide the scope for this very first page
       // (`server` is only committed below), so an older daemon asks exactly the
@@ -4341,7 +4351,12 @@ export const useStore = create<WebStore>()((set, get) => {
         // daemon `?agent=<core>` can 404 (`unknown_agent`) and empty the sidebar,
         // which is why the filter stays 所有 agent there — the pre-T840 wire.
         const capabilities = options?.capabilities ?? get().server?.capabilities;
+        const effective =
+          options && 'effective' in options
+            ? options.effective
+            : get().server?.effective;
         const multi = isMultiAgent(capabilities);
+        const allowed = canUseAgentFilter(effective);
         // Keep the user's pick if it still exists; otherwise start on the
         // daemon's default (never an empty selection while a catalogue exists).
         const current = get().agentSelection;
@@ -4350,11 +4365,15 @@ export const useStore = create<WebStore>()((set, get) => {
         // is still in the catalogue (see `lib/sessionAgentFilter.ts`) — and
         // T758 ⑤: not when the user **picked** 所有 agent themselves, or a
         // reconnect (every `loadAgents`) would put the core engine back.
-        const filter = multi
-          ? defaultAgentFilter(catalogue, get().agentFilter, {
-              explicitAll: agentFilterChosenAll(),
-            })
-          : null;
+        // T1300: an echo-only caller (effective without agents.use /
+        // agents.select) has no agent filter: normalize to 所有 agent (`null`)
+        // without rewriting the stored preference.
+        const filter =
+          multi && allowed
+            ? defaultAgentFilter(catalogue, get().agentFilter, {
+                explicitAll: agentFilterChosenAll(),
+              })
+            : null;
         const filterChanged = filter !== get().agentFilter;
         set({
           agents: catalogue,
@@ -4363,9 +4382,9 @@ export const useStore = create<WebStore>()((set, get) => {
           agentFilter: filter,
         });
         // Only a `?agent=` this path can actually send is persisted: writing the
-        // 「所有 agent」 sentinel for a single-agent daemon would record a user
-        // decision nobody made.
-        if (multi && filterChanged) writeAgentFilter(filter);
+        // 「所有 agent」 sentinel for a single-agent daemon (or an echo-only
+        // caller) would record a user decision nobody made.
+        if (multi && allowed && filterChanged) writeAgentFilter(filter);
       } catch (error) {
         if (isAbortError(error)) return;
         // A 404/old bridge is not fatal: no selector, same UI as single-agent.
@@ -4382,6 +4401,9 @@ export const useStore = create<WebStore>()((set, get) => {
 
     selectAgentFilter: async (id) => {
       if (!get().transport) return;
+      // T1300: echo-only callers have no agent filter entry; a stale caller
+      // must not start sending `?agent=` either.
+      if (!canUseAgentFilter(get().server?.effective)) return;
       // The control is not rendered without a catalogue; this also stops a
       // stale caller from filtering with an id the daemon cannot resolve.
       const catalogue = get().agents;

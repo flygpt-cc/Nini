@@ -15,7 +15,7 @@ import {
   menuKeyIntent,
   nextMenuItemIndex,
 } from '../lib/sessionActionsMenu';
-import { effectiveAgentFilter } from '../lib/sessionAgentFilter';
+import { canUseAgentFilter, effectiveAgentFilter } from '../lib/sessionAgentFilter';
 import { countStoredHosts, currentHostsStorageKey } from '../lib/hostsStorage';
 import { showsFederatedSidebarEntry } from '../lib/federatedOpen';
 import {
@@ -393,13 +393,15 @@ export function SessionList({
   // **select** a project (`projects.select`; T818), and the agent pick only when
   // the catalogue can vouch for the id; otherwise nothing was filtered and
   // 「还没有会话」 is right.
+  const agentFilterActive =
+    canUseAgentFilter(server?.effective) && Boolean(effectiveAgentFilter(agents, agentFilter));
   const filtersActive =
     (Boolean(selectedProject) &&
       canSelectProject(server?.capabilities, server?.effective, connectionMode)) ||
-    Boolean(effectiveAgentFilter(agents, agentFilter));
+    agentFilterActive;
   const clearFilters = async () => {
     if (selectedProject) await selectProject(null);
-    if (effectiveAgentFilter(agents, agentFilter)) await selectAgentFilter(null);
+    if (agentFilterActive) await selectAgentFilter(null);
   };
   // Search filters both halves; the group builder then removes any id that the
   // service listed twice and lifts >50 overflow pins into the pin group.
