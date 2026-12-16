@@ -2195,6 +2195,7 @@ export function ChatScreen({
               flash={permissionFlash}
               actorRole={actorRole}
               transport={transport}
+              effectiveSource={effective?.source ?? null}
             />
 
             {transport === 'relay' ? (

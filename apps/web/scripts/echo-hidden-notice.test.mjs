@@ -278,6 +278,33 @@ test('5. visitor echo notice: hint before / sent after; host and real engines ge
   );
 });
 
+test('T1304: host-level paired guest (effective.source === host) gets no echo notice', () => {
+  const echoSession = { engine: 'echo', project_id: null, cwd: ECHO_CWD };
+  assert.equal(
+    notice.echoNoticeKey({
+      session: echoSession,
+      actorRole: 'admin',
+      effectiveSource: 'host',
+      hasUserMessage: true,
+    }),
+    null,
+    'host-level guest is the host, not a visitor',
+  );
+  assert.equal(
+    notice.echoNoticeKey({
+      session: echoSession,
+      actorRole: 'member',
+      effectiveSource: 'code',
+      hasUserMessage: true,
+    }),
+    'chat.echoSent',
+    'a non-host source keeps the visitor notice',
+  );
+  const chat = read('components/ChatView.tsx');
+  assert.match(chat, /state\.server\?\.effective\?\.source/);
+  assert.match(chat, /echoNoticeKey\(\{ session, actorRole, connectionMode, effectiveSource, hasUserMessage \}\)/);
+});
+
 test('6. i18n copy is readable in zh/en, matches the App wording and never says echo', () => {
   i18n.setLang('zh');
   const zhHint = i18n.t('chat.echoHint');

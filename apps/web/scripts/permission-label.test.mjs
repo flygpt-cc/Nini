@@ -136,9 +136,21 @@ test('T1143 guest connection matches the echo-notice role rule', () => {
   assert.equal(isGuestConnection(null, null), false);
 });
 
+test('T1304: a host-level paired guest (effective.source === host) is not a guest', () => {
+  // nini pair --host keeps actor_role=admin; effective.source=host is the signal.
+  assert.equal(isGuestConnection('admin', 'relay', 'host'), false);
+  assert.equal(isGuestConnection('member', 'relay', 'host'), false);
+  // Non-host sources keep the existing guest classification.
+  assert.equal(isGuestConnection('admin', 'relay', 'code'), true);
+  assert.equal(isGuestConnection('admin', 'relay', null), true);
+  assert.equal(isGuestConnection('admin', 'relay', 'HOST'), true);
+});
+
 test('T1143: the permission dialog shows a waiting state instead of guest buttons', () => {
   const modal = readFileSync(path.join(webDir, 'src/components/PermissionModal.tsx'), 'utf8');
   assert.match(modal, /entry\?\.hostOnly === true && isGuestConnection/);
+  assert.match(modal, /state\.server\?\.effective\?\.source/);
+  assert.match(modal, /isGuestConnection\(actorRole, connectionMode, effectiveSource\)/);
   assert.match(modal, /approval\.hostOnly\.waiting/);
   assert.match(modal, /waitingHost \?/);
   assert.match(modal, /if \(waitingHost && action !== 'close'\) return;/);

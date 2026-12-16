@@ -30,6 +30,7 @@ export function PermissionModal() {
   const resolvePermission = useStore((state) => state.resolvePermission);
   const actorRole = useStore((state) => state.server?.actor_role);
   const connectionMode = useStore((state) => state.connectionMode);
+  const effectiveSource = useStore((state) => state.server?.effective?.source);
   const turnCount = useStore((state) =>
     entry ? (state.turnPermissionCount[entry.request.session] ?? 1) : 1,
   );
@@ -49,7 +50,7 @@ export function PermissionModal() {
   // T1143: a guest cannot settle a host-only ask — the modal must not offer a
   // button that can only answer 403. The host still gets the full action set.
   const waitingHost =
-    entry?.hostOnly === true && isGuestConnection(actorRole, connectionMode);
+    entry?.hostOnly === true && isGuestConnection(actorRole, connectionMode, effectiveSource);
 
   const decide = useCallback(
     (decision: 'allow' | 'deny', scope: PermissionScope, tool?: string) => {

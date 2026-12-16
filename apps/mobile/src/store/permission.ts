@@ -75,7 +75,14 @@ export function retryPermissionText(): string {
  * T1143: is this connection a paired visitor? `member` / `admin` are guests; a
  * pre-`actor_role` relay connection is one too; the host is not.
  */
-export function isGuestConnection(actorRole: unknown, transport?: string | null): boolean {
+export function isGuestConnection(
+  actorRole: unknown,
+  transport?: string | null,
+  effectiveSource?: unknown,
+): boolean {
+  // T1304: a host-level paired guest (`nini pair --host`) keeps actor_role
+  // "admin" but has `effective.source = "host"`, so it is the host.
+  if (effectiveSource === 'host') return false;
   if (actorRole === 'member' || actorRole === 'admin') return true;
   const roleKnown = actorRole !== undefined && actorRole !== null && actorRole !== '';
   return !roleKnown && transport === 'relay';
@@ -89,8 +96,9 @@ export function waitsForHost(
   hostOnly: unknown,
   actorRole: unknown,
   transport?: string | null,
+  effectiveSource?: unknown,
 ): boolean {
-  return hostOnly === true && isGuestConnection(actorRole, transport);
+  return hostOnly === true && isGuestConnection(actorRole, transport, effectiveSource);
 }
 
 /**

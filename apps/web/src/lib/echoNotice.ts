@@ -44,11 +44,15 @@ export function echoNoticeKey(input: {
   session: EchoNoticeSessionLike | null | undefined;
   actorRole?: unknown;
   connectionMode?: string | null;
+  /** T1304: `/api/info.effective.source` — "host" marks a host-level pairing. */
+  effectiveSource?: unknown;
   hasUserMessage: boolean;
 }): EchoNoticeKey | null {
   if (!isEchoEngine(sessionEngine(input.session))) return null;
   const roleKnown = input.actorRole !== undefined && input.actorRole !== null;
-  const guest = isGuestRole(input.actorRole) || (!roleKnown && input.connectionMode === 'relay');
+  const guest =
+    input.effectiveSource !== 'host' &&
+    (isGuestRole(input.actorRole) || (!roleKnown && input.connectionMode === 'relay'));
   if (!guest) return null;
   return input.hasUserMessage ? 'chat.echoSent' : 'chat.echoHint';
 }

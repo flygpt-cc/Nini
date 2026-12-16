@@ -703,6 +703,7 @@ function Shell() {
     const plan = landingPlan({
       rows: Object.values(state.sessions),
       actorRole,
+      effectiveSource: effective?.source ?? null,
       hydrated: sessionsHydrated,
     });
     // `wait`: the role or the first page is not known yet. Staying put is the
@@ -715,7 +716,7 @@ function Shell() {
       setScreen({ name: 'sessions' });
     }
     // `host`: leave the session list exactly as it was.
-  }, [landingPending, state.sessions, actorRole, sessionsHydrated]);
+  }, [landingPending, state.sessions, actorRole, effective, sessionsHydrated]);
 
   const paletteSessions = useMemo(() => timelineSessionRows(sortedSessions(state)), [state]);
   const paletteLabel = shortcutLabel('palette', shortcuts.platform);

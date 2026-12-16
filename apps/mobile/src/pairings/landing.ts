@@ -84,7 +84,11 @@ export function pickLandingSession(rows: readonly unknown[] | null | undefined):
 /** Who is asking. `null` = `/api/info` has not answered yet (old daemon too). */
 export type PairingRole = 'host' | 'guest' | null;
 
-export function pairingRole(actorRole: unknown): PairingRole {
+export function pairingRole(actorRole: unknown, effectiveSource?: unknown): PairingRole {
+  // T1304: `nini pair --host` keeps `actor_role = "admin"` (so the client hides
+  // host-only management UI) but `effective.source = "host"` marks the actor as
+  // the host. Exact match only, before the role fallback.
+  if (effectiveSource === 'host') return 'host';
   const role = text(actorRole);
   if (!role) return null;
   if (role === HOST_ROLE) return 'host';
@@ -103,6 +107,8 @@ export interface LandingInput {
   rows: readonly unknown[] | null | undefined;
   /** `actor_role` from `/api/info`. */
   actorRole: unknown;
+  /** `effective.source` from `/api/info` — `"host"` marks a host-level pairing. */
+  effectiveSource?: unknown;
   /** `sessionsHydrated` — the first list page of this scope has landed. */
   hydrated: boolean;
 }
@@ -116,7 +122,7 @@ export interface LandingInput {
  * `sessionsHydrated` in `StoreProvider`).
  */
 export function landingPlan(input: LandingInput): LandingPlan {
-  const role = pairingRole(input.actorRole);
+  const role = pairingRole(input.actorRole, input.effectiveSource);
   if (role === 'host') return { kind: 'host' };
   if (role === null) return { kind: 'wait' };
   if (!input.hydrated) return { kind: 'wait' };
