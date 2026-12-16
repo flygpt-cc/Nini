@@ -81,6 +81,11 @@ _TITLE_MAX = 200
 #: by name, so this is only ever "dialogs nobody has answered".
 _PERM_ROW_CAPACITY = 200
 
+#: T1326: how many decision-card owners are remembered (learned from
+#: `question.requested` and dropped on `question.resolved`), bounded like the
+#: permission index above.
+_QUESTION_OWNER_CAPACITY = 200
+
 
 def _iso() -> str:
     return datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
@@ -264,6 +269,11 @@ class AgentRouter:
         #: for asks no local ledger owns. Bounded like the approval queue: only
         #: *pending* rows live here, and a settled one is dropped by name.
         self._perm_rows: dict[str, dict[str, Any]] = {}
+        #: T1326: ``request_id → agent id``, learned from `question.requested`
+        #: (contract §40) and dropped on `question.resolved`. The owning agent
+        #: is still asked first for `question_row` / `resolve_question`; this
+        #: is only a fast path, never the source of truth.
+        self._question_agent: dict[str, str] = {}
         #: ``agent id → pending login``. Set by an `adapter.auth_required` event
         #: and cleared by `adapter.auth_ok` (or any successful RPC). It survives
         #: a runtime restart: only the *agent's* process generation changes, and
@@ -527,6 +537,18 @@ class AgentRouter:
             if isinstance(request_id, str):
                 self._perm_agent.pop(request_id, None)
                 self._perm_rows.pop(request_id, None)
+        elif type_ == "question.requested":
+            request = data.get("request")
+            if isinstance(request, Mapping):
+                request_id = request.get("id")
+                if isinstance(request_id, str) and event.get("agent"):
+                    self._question_agent[request_id] = str(event["agent"])
+                    while len(self._question_agent) > _QUESTION_OWNER_CAPACITY:
+                        self._question_agent.pop(next(iter(self._question_agent)))
+        elif type_ == "question.resolved":
+            request_id = data.get("request_id")
+            if isinstance(request_id, str):
+                self._question_agent.pop(request_id, None)
 
     @staticmethod
     def _ask_row(request: Mapping[str, Any], session: Any) -> dict[str, Any]:
@@ -2125,3 +2147,181 @@ class AgentRouter:
         if cached is not None and "attributed" not in cached:
             return {**cached, "attributed": False}
         return cached
+
+    # -------------------------------------------- decision cards (contract §40)
+    @contextlib.asynccontextmanager
+    async def _question_roster(self) -> AsyncIterator[list[str]]:
+        """Agents able to answer decision cards right now.
+
+        Running agents first, plus the configured core profile even when it was
+        reaped: its pending cards live in the daemon's own store, and warming an
+        in-process profile is cheap (``start()`` is idempotent). External agents
+        are never cold-started for a read. Held core is released in ``finally``,
+        so idle reaping keeps working.
+        """
+        agents = list(self.registry.running())
+        held: list[str] = []
+        core = self.registry.core_spec()
+        if core is not None and core.id not in agents:
+            try:
+                runtime = await self.registry.acquire(core.id)
+                self._ensure_pump(core.id, runtime)
+                agents.append(core.id)
+                held.append(core.id)
+            except Exception as exc:  # noqa: BLE001 - a read must not 500 the list
+                log.warning("could not warm core profile %s for a question read: %s", core.id, exc)
+        try:
+            yield agents
+        finally:
+            for agent_id in held:
+                self.registry.release(agent_id)
+
+    async def list_questions(self, session_id: str | None = None) -> list[dict[str, Any]]:
+        """Pending decision cards (contract §40), across the agents behind the router.
+
+        With a session id the card set belongs to the agent that **owns** the
+        session (the binding rule, never the default agent), and an unknown /
+        unbound session is an empty list — the host route has no `_session_or_404`
+        for this read, so a missing id must not become a 500 or a default-agent
+        leak. Without one, every decision-card agent is asked and the merged
+        union is returned oldest first (``created_at``, ``id``) with duplicate
+        request ids kept once.
+        """
+        if session_id is not None:
+            try:
+                async with self._use(session_id) as runtime:
+                    lister = getattr(runtime, "list_questions", None)
+                    if not callable(lister):
+                        return []
+                    rows = await lister(session_id)
+                    return [dict(row) for row in rows or [] if isinstance(row, Mapping)]
+            except KeyError:
+                return []
+        rows: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        async with self._question_roster() as agents:
+            for agent_id in agents:
+                try:
+                    runtime = self.registry.runtime(agent_id)
+                except Exception:  # noqa: BLE001 - reaped between list and lookup
+                    continue
+                lister = getattr(runtime, "list_questions", None)
+                if not callable(lister):
+                    continue
+                try:
+                    items = await lister(None)
+                except Exception as exc:  # noqa: BLE001 - one broken agent must not blind the union
+                    log.warning("agent %s did not list questions: %s", agent_id, exc)
+                    continue
+                for row in items or []:
+                    if not isinstance(row, Mapping):
+                        continue
+                    card = dict(row)
+                    key = card.get("id")
+                    if isinstance(key, str):
+                        if key in seen:
+                            continue
+                        seen.add(key)
+                    rows.append(card)
+        rows.sort(key=lambda row: (str(row.get("created_at") or ""), str(row.get("id") or "")))
+        return rows
+
+    async def question_row(self, request_id: str) -> dict[str, Any] | None:
+        """The ledger row behind one decision card (T1124), across N agents.
+
+        The owning agent (learned from `question.requested`) is asked first, then
+        the other live decision-card agents in turn: a card's `author` lives in
+        the agent's ledger, and a runtime without one (an adapter with no card
+        feature) answers nothing. Any failure returns ``None`` — the service gate
+        is fail-closed ("nobody can name the asker" ⇒ host-only), so this read
+        must never explode the answer path.
+        """
+        owner = self._question_agent.get(request_id)
+        async with self._question_roster() as agents:
+            candidates = (
+                [owner, *agents]
+                if owner and owner not in agents
+                else ([owner] if owner else list(agents))
+            )
+            for agent_id in candidates:
+                try:
+                    runtime = self.registry.runtime(agent_id)
+                except Exception:  # noqa: BLE001 - a stopped agent has no row to read
+                    continue
+                reader = getattr(runtime, "question_row", None)
+                if not callable(reader):
+                    continue
+                try:
+                    row = reader(request_id)
+                    if inspect.isawaitable(row):
+                        row = await row
+                except LookupError:
+                    continue
+                except Exception:  # noqa: BLE001 - a ledger read must not 500 the answer
+                    log.warning(
+                        "agent %s could not read question %s", agent_id, request_id, exc_info=True
+                    )
+                    continue
+                if isinstance(row, Mapping):
+                    return dict(row)
+        return None
+
+    async def resolve_question(
+        self,
+        request_id: str,
+        answers: Any,
+        by: str = "cli",
+        *,
+        reason: str | None = None,
+    ) -> dict[str, Any]:
+        """Deliver a decision-card answer to the agent that asked it (§40).
+
+        The owner is learned from `question.requested`; if the router missed that
+        event each live decision-card agent is asked in turn (a wrong agent says
+        "no such card", which is free). `reason` (T806 / §40.4) is forwarded only
+        to a resolver whose signature names it; an unknown / unanswerable card is
+        a ``KeyError`` (the adapter not-found sentinel every other router RPC
+        uses), never a silent success.
+        """
+        owner = self._question_agent.get(request_id)
+        async with self._question_roster() as agents:
+            candidates = (
+                [owner, *agents]
+                if owner and owner not in agents
+                else ([owner] if owner else list(agents))
+            )
+            for agent_id in candidates:
+                try:
+                    runtime = self.registry.runtime(agent_id)
+                except Exception:  # noqa: BLE001 - a stopped agent has no card to answer
+                    continue
+                resolver = getattr(runtime, "resolve_question", None)
+                if not callable(resolver):
+                    continue
+                kwargs: dict[str, Any] = {}
+                if can_pass(resolver, "by"):
+                    kwargs["by"] = by
+                if reason is not None:
+                    # T1026: commitment — a reason the target cannot name is not
+                    # forwarded (it would be a TypeError or a silent drop).
+                    if will_handle(resolver, "reason"):
+                        kwargs["reason"] = reason
+                    else:
+                        note_drop(
+                            log,
+                            runtime,
+                            "router.resolve_question",
+                            "reason",
+                            "agent %s does not name 'reason' on resolve_question: dropping "
+                            "reason=%r for card %s",
+                            agent_id,
+                            reason,
+                            request_id,
+                        )
+                try:
+                    if "by" in kwargs:
+                        return await resolver(request_id, answers, **kwargs)
+                    return await resolver(request_id, answers, by, **kwargs)
+                except LookupError:
+                    continue
+        raise KeyError(request_id)

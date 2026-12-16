@@ -259,19 +259,26 @@ agent 主动推送，`seq` **由 agent 持久化**：
 - 完整原文留在 agent/主机侧，主机审批界面若需要完整信息，由 service 侧按 host-only
   通道提供（不在广播的 `permission.requested` 里）。
 
-### 4.2 adapter 拓扑下的 `question.requested`（T1138）
+### 4.2 adapter 拓扑下的 `question.requested`（T1138 / T1326）
 
-- **当前 adapter 拓扑不上报 `question.requested`**：`RemoteRuntime` 没有
-  `list_questions` / `question_row`，路由对访客先 404，`nini-service` 对 adapter 的卡
-  一律按 host-only / fail-closed 处理（今天没有可观察回归 —— 因为没有卡）。
+- **adapter / bridge agent 不上报 `question.requested`**：`RemoteRuntime` 没有
+  `list_questions` / `question_row`，路由对访客先 404，`nini-service` 对纯 adapter
+  拓扑的卡一律按 host-only / fail-closed 处理（今天没有可观察回归 —— 因为没有卡）。
+- **多 agent 路由器委派 core（T1326）**：`AgentRouter` 现在有
+  `list_questions` / `question_row` / `resolve_question`，但它只做会话归属路由，
+  把调用与 `question.requested` / `question.resolved` 事件透传给拥有该卡的内置 core
+  profile（决策卡是 core 能力）；外部 adapter/bridge 仍然既不发事件也没有 card hook。
+  这样 `transport = "core"` + ACP 的多 agent 配置会正确上报 `/api/info` 的 `questions`
+  能力位，而不是被 router 吞掉。
 - **显式契约**：任何 adapter 开始上报 `question.requested` 之前，必须让
   `QuestionRequest` 带上 `author`（与 §4.1 的 `PermissionRequest.author` 同形，回显
   发起该回合的 `prompt.author`），并由新卡同步改 `nini-protocol`（字段 +
   `export_schema` 生成物）与 service 判定。没有 `author` 的卡在 daemon 侧没有归因，
   按 §4.1 同款 fail-closed：访客答不了自己的卡，只有主机能答。
 - 守卫：`packages/nini-acp-bridge/tests/test_t1138_adapter_questions_contract.py` 扫描
-  adapter/bridge 源码没有 `question.requested` 发射，且 `RemoteRuntime` 不提供
-  `list_questions` / `question_row`；有人加上时这条测试会红，提醒先补 `author` 契约。
+  adapter/bridge agent 源码没有 `question.requested` 发射（T1326 起排除 host 侧的
+  `router.py` 透传），且 `RemoteRuntime` 不提供 `list_questions` / `question_row`；
+  有人加上时这条测试会红，提醒先补 `author` 契约。
 
 ## 5. 职责边界
 

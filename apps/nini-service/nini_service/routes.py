@@ -4128,6 +4128,15 @@ async def answer_question(
         row = await _answer_question(runtime, request_id, body.answers, body.by, body.reason)
     except QuestionNotFound:
         raise ApiError(404, "unknown_question", f"unknown question {request_id}") from None
+    except KeyError:
+        # T1326: the adapter router reports "no such card" with the adapter
+        # boundary's KeyError sentinel (every other adapter-backed route maps
+        # it to 404). A plain KeyError from an internal store stays a 500
+        # (T901); only `kind == "adapter"` gets the translation here.
+        if getattr(runtime, "kind", None) == "adapter":
+            raise ApiError(404, "unknown_question", f"unknown question {request_id}") from None
+        log.exception("answering question %s failed", request_id)
+        raise
     except Exception:
         # T901: only `QuestionNotFound` is a 404. Anything else (an unexpected
         # `KeyError` in the store, a programming bug) is a 500 and must be logged
