@@ -74,7 +74,11 @@ def read_file(
 
 class ReadTool(Tool):
     name = "read"
-    description = "Read a text file from the workspace. Supports line offset/limit."
+    description = (
+        "Read a text file inside the workspace; supports offset/limit (0-based lines). "
+        "Output: file text (meta: path, bytes, lines). Fails with not_found, "
+        "binary_file, is_directory, path_escape — pass a workspace-relative path."
+    )
     schema: dict[str, Any] = {
         "type": "object",
         "properties": {

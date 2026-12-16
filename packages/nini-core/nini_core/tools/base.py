@@ -27,6 +27,65 @@ from ..permission import EXTERNAL_PATH_DENIED
 
 DEFAULT_MAX_OUTPUT = 100_000  # 100 KB, contract default
 DEFAULT_BASH_TIMEOUT = 30.0
+
+#: Actionable hints for the structured failure codes tools return. The hint is
+#: additive (``ToolResult.hint``, tool part ``state.hint``, the error text the
+#: model sees); ``error``/``code`` and the protocol shape stay unchanged.
+ERROR_HINTS: dict[str, str] = {
+    "path_escape": (
+        "Use a path inside the workspace (relative paths resolve from the workspace "
+        "root); use glob or grep to locate the file first."
+    ),
+    "external_path_denied": (
+        "The outside-workspace path was not approved; stay inside the workspace or "
+        "ask the user to approve that path."
+    ),
+    "not_found": (
+        "Check the path/spelling with glob; for edit, copy old_string exactly from "
+        "the current file."
+    ),
+    "bad_arguments": (
+        "Check the tool schema: provide all required arguments with the right types "
+        "and non-empty values."
+    ),
+    "binary_file": (
+        "This is not a text file; inspect it with bash (file, xxd/hexdump) instead of read."
+    ),
+    "timeout": (
+        "Narrow the command or output, raise timeout_s for bash, or split the work "
+        "into smaller steps."
+    ),
+    "ambiguous_match": (
+        "old_string matches more than once; add surrounding context or pass replace_all=true."
+    ),
+    "is_directory": "This path is a directory; use glob or bash ls and read a file inside it.",
+    "not_a_directory": "The path is not a directory; point cwd/path at a real directory.",
+    "bad_pattern": "Fix the regular expression (or pass literal=true for plain text) and retry.",
+    "exit_code": (
+        "Read the command output/stderr, fix the failing command, then rerun; do not "
+        "repeat it unchanged."
+    ),
+    "unknown_tool": "Use one of the tool names from the provided tool list.",
+    "internal_error": "Check the arguments; if it persists, report the error instead of retrying.",
+    "workstate_unavailable": (
+        "The working-state ledger is unavailable in this session; keep going without note."
+    ),
+    "question_unavailable": "No user channel is attached; decide yourself or explain the blocker.",
+    "skill_unavailable": "Skills are unavailable in this session; work from the project files.",
+    "skill_not_found": "Use a skill name exactly as listed in the Skills index.",
+    "skill_denied": "The skill permission refused loading its body; do not retry the same call.",
+    "subagent_unavailable": "Subagents are unavailable in this session; do the work directly.",
+}
+
+
+def error_hint(code: str | None) -> str | None:
+    """Actionable hint for a structured tool failure code, or ``None``."""
+
+    if not code:
+        return None
+    return ERROR_HINTS.get(str(code))
+
+
 #: Loose wall-clock ceiling for a single ``Tool.run`` (seconds). Deliberately far
 #: above any honest call: its job is to keep one wedged tool from holding the
 #: turn open forever, not to police slow-but-working operations.
@@ -85,15 +144,21 @@ class ToolResult:
     duration_ms: int = 0
     code: str | None = None
     meta: dict[str, Any] = field(default_factory=dict)
+    #: Optional actionable hint for a failed call (see :data:`ERROR_HINTS`).
+    #: Additive: existing fields and the v1 wire shape are unchanged.
+    hint: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "ok": self.ok,
             "output": self.output,
             "error": self.error,
             "duration_ms": self.duration_ms,
             "code": self.code,
         }
+        if self.hint is not None:
+            payload["hint"] = self.hint
+        return payload
 
 
 @dataclass(slots=True)
@@ -348,11 +413,18 @@ class Tool(ABC):
             if not isinstance(result, ToolResult):  # pragma: no cover - defensive
                 result = ToolResult(ok=True, output=str(result))
         except ToolError as exc:
-            result = ToolResult(ok=False, error=exc.message, code=exc.code)
+            result = ToolResult(
+                ok=False, error=exc.message, code=exc.code, hint=error_hint(exc.code)
+            )
         except Exception as exc:  # noqa: BLE001 - tools must never crash a turn
             result = ToolResult(
-                ok=False, error=f"{type(exc).__name__}: {exc}", code="internal_error"
+                ok=False,
+                error=f"{type(exc).__name__}: {exc}",
+                code="internal_error",
+                hint=error_hint("internal_error"),
             )
+        if not result.ok and result.hint is None:
+            result.hint = error_hint(result.code)
         result.duration_ms = int((time.perf_counter() - started) * 1000)
         return result
 
@@ -415,6 +487,10 @@ class ToolRegistry:
         tool = self._tools.get(name)
         if tool is None:
             return ToolResult(
-                ok=False, error=f"unknown tool: {name}", code="unknown_tool", meta={"tool": name}
+                ok=False,
+                error=f"unknown tool: {name}",
+                code="unknown_tool",
+                meta={"tool": name},
+                hint=error_hint("unknown_tool"),
             )
         return await tool.run(args or {}, ctx)

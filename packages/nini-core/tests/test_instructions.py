@@ -110,7 +110,11 @@ async def test_discovery_order_global_outer_inner_with_metadata_only(tmp_path: P
         assert "GLOBAL-RULE  " not in system
 
         info = runtime.info()["instructions"]
-        assert info["chars"] == len(system) - len(DEFAULT_SYSTEM_PROMPT)
+        # The prompt now carries tool guidance + environment between the base
+        # prompt and the instructions section (docs/PROMPT.md); `chars` still
+        # measures exactly the appended instructions section (+ its separator).
+        instructions_at = system.index(INSTRUCTIONS_SECTION_HEADER)
+        assert info["chars"] == len(system) - instructions_at + 2
         assert info["chars"] > 0
         files = info["files"]
         assert [item["status"] for item in files] == ["loaded"] * 4
@@ -337,7 +341,10 @@ async def test_outside_symlink_and_bad_files_are_skipped_without_blocking(
             session = await runtime.create_session(name, cwd=str(workspace / name))
             await _prompt(runtime, session.id, f"ask {name}")
             system = _call_system(provider)
-            assert system == DEFAULT_SYSTEM_PROMPT
+            assert system.startswith(DEFAULT_SYSTEM_PROMPT + "\n\n")
+            assert "# Tool guidance" in system
+            assert "# Environment" in system
+            assert INSTRUCTIONS_SECTION_HEADER not in system
             for secret in ("OUTSIDE-SECRET", "PARENT-SECRET", "LOCKED-SECRET"):
                 assert secret not in system
             files = runtime.info()["instructions"]["files"]
@@ -466,7 +473,10 @@ async def test_explicit_disable_and_explicit_enable_switches(tmp_path: Path) -> 
     try:
         session = await disabled.create_session("off")
         await _prompt(disabled, session.id)
-        assert _call_system(provider) == DEFAULT_SYSTEM_PROMPT
+        disabled_system = _call_system(provider)
+        assert disabled_system.startswith(DEFAULT_SYSTEM_PROMPT + "\n\n")
+        assert INSTRUCTIONS_SECTION_HEADER not in disabled_system
+        assert "PROJECT-RULE-1286" not in disabled_system
         assert disabled.info()["instructions"] == {"files": [], "chars": 0}
     finally:
         await disabled.stop()

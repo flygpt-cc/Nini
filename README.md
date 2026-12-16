@@ -305,6 +305,8 @@ A workspace profile is a directory under `~/.nini/workspaces/<name>` with its ow
 sqlite database and identity files (`IDENTITY.md`, `SOUL.md`, `USER.md`, `MEMORY.md`).
 Each project can also carry `AGENTS.md` instruction files (global home, project root,
 subdirectories up to the session cwd); see [`docs/AGENTS.md`](./docs/AGENTS.md).
+The layered system prompt, model-family variants, tool contracts/hints and compaction
+rules are described in [`docs/PROMPT.md`](./docs/PROMPT.md).
 Open skills live in the project's `.nini/skills/<name>/SKILL.md` or
 `<NINI_HOME>/skills/<name>/SKILL.md` (priority `project > nini > remote`, no opencode
 import); `@skill:<name>` only guides the model to load the body through the `skill`

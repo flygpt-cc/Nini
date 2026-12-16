@@ -33,11 +33,10 @@ class TaskTool(Tool):
     # its own limits, so the generic tool deadline must not cut a delegation.
     deadline_s = None
     description = (
-        "Delegate a self-contained question to a subagent and get a short summary "
-        "back. The subagent has the same workspace and tools but its transcript "
-        "never enters this conversation — only a ≤500-token summary does. Use it for "
-        "broad search/exploration whose intermediate steps you do not need. Pass "
-        "`tasks` to run several in parallel (at most 3 run at a time)."
+        "Delegate self-contained work to a subagent; only a short summary returns. "
+        "Pass tasks[] for parallel subagents (max 3 at once) or detach=true to keep "
+        "working. Output: JSON summaries/handles with status. Fails bad_arguments or "
+        "subagent_unavailable."
     )
     schema: dict[str, Any] = {
         "type": "object",

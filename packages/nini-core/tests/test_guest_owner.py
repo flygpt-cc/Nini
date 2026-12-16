@@ -65,8 +65,13 @@ async def test_owner_code_id_never_reaches_the_model(tmp_path: Path) -> None:
             break
         await asyncio.sleep(0.01)
     assert provider.calls, "the provider was never called"
+    # The environment block legitimately names the workspace path, and pytest's
+    # tmp_path includes the test function name (`owner_code_id`). Normalise that
+    # one path before asserting the field/digest never reaches the model.
     for request in provider.calls:
         serialized = json.dumps(request, ensure_ascii=False)
+        for prefix in (str(tmp_path), str(tmp_path.resolve())):
+            serialized = serialized.replace(prefix, "<tmp>")
         assert CODE not in serialized
         assert "owner_code_id" not in serialized
 

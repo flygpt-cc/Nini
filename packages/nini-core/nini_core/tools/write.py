@@ -18,7 +18,11 @@ from .base import (
 
 class WriteTool(Tool):
     name = "write"
-    description = "Write a file inside the workspace (creates parent directories)."
+    description = (
+        "Create or overwrite a whole workspace file (parent dirs created). Output: "
+        "`wrote N bytes to <path>`. Prefer edit for small changes. Fails with "
+        "path_escape, is_directory."
+    )
     schema: dict[str, Any] = {
         "type": "object",
         "properties": {

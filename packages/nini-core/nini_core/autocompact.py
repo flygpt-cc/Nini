@@ -73,6 +73,12 @@ SUMMARY_SECTIONS = ("目标", "已完成", "关键事实", "死路", "未决", "
 #: Keep only the newest N completed items when two notes are merged.
 COMPLETED_KEEP = 20
 
+#: Version of the summarisation rules below (R6 preservation rules). Bump when
+#: the rules or the six-section template change; exposed as
+#: ``runtime.info()["prompt"]["compaction_prompt_version"]`` so a summary can
+#: be traced to the prompt that produced it.
+COMPACTION_PROMPT_VERSION = 2
+
 SUMMARY_SYSTEM = (
     "You compress part of a long coding session into a hand-over note for the "
     "same agent, which continues the work with only this note plus the newest "
@@ -96,7 +102,21 @@ SUMMARY_SYSTEM = (
     "- 未决 / 下一步: concrete and short.\n"
     "- No greetings, apologies or filler. Keep the note under 1200 tokens.\n"
     "- Write in the language the conversation is in; keep code, paths and "
-    "numbers verbatim."
+    "numbers verbatim.\n"
+    "- Preservation rules (R6):\n"
+    "  1. Keep every file path, symbol name (function/class/variable), command, "
+    "error string and URL verbatim — never abbreviate or paraphrase them.\n"
+    "  2. Keep unanswered user requests and open questions in the user's exact "
+    "wording under 未决.\n"
+    "  3. Record workflow state with its status and id: uncommitted / committed / "
+    "pushed / in review / merged, plus the commit or PR id (e.g. `committed "
+    "abc123`, `PR #42`).\n"
+    "  4. A new checkpoint supersedes older facts: restate the current fact and "
+    "drop an old item only when it is refuted or resolved.\n"
+    "  5. Over budget, progressively shorten old items to a single `id + status` "
+    "line and mark it `OMITTED` — never let an item vanish silently.\n"
+    "  6. Never invent facts; label any inference or uncertainty as `推测:` and "
+    "use it only when necessary."
 )
 """Fixed prompt for the summarisation call (manual ``/compact`` and auto)."""
 
@@ -342,6 +362,7 @@ def summary_sections_of(text: str | None) -> dict[str, Any] | None:
 __all__ = [
     "AUTO_COMPACT_DEBOUNCE_SECONDS",
     "COMPACT_MAX_UNITS_PER_CALL",
+    "COMPACTION_PROMPT_VERSION",
     "COMPLETED_KEEP",
     "DEFAULT_AUTOCONTEXT",
     "DEFAULT_COMPACT_TRIGGER_RATIO",

@@ -96,7 +96,11 @@ def search(
 
 class GrepTool(Tool):
     name = "grep"
-    description = "Search workspace files with a Python regular expression."
+    description = (
+        "Search workspace files with a Python regex (optional path, glob filter, "
+        "literal=true). Output: `path:line:text` matches. Fails bad_pattern for invalid "
+        "regex or path_escape; narrow with path/glob if there are too many hits."
+    )
     schema: dict[str, Any] = {
         "type": "object",
         "properties": {
