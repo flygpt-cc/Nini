@@ -674,14 +674,27 @@ class CoreAgentRuntime:
             return None
 
     async def resolve_question(
-        self, request_id: str, answers: list[list[str]], by: str = "cli"
+        self,
+        request_id: str,
+        answers: list[list[str]],
+        by: str = "cli",
+        *,
+        reason: str | None = None,
     ) -> dict[str, Any]:
-        """Same 404 translation as :meth:`resolve_permission` (KeyError ⇒ 404)."""
+        """Same 404 translation as :meth:`resolve_permission` (KeyError ⇒ 404).
+
+        ``reason`` (T806 / contract §40.4) is forwarded only when the inner core
+        names it, so an older core keeps the plain three-argument call while a
+        current one records ``no_channel`` / ``expired``.
+        """
         resolver = getattr(self.runtime, "resolve_question", None)
         if not callable(resolver):
             raise KeyError(request_id)
+        kwargs: dict[str, Any] = {}
+        if reason is not None and will_handle(resolver, "reason"):
+            kwargs["reason"] = reason
         try:
-            return await resolver(request_id, answers, by)
+            return await resolver(request_id, answers, by, **kwargs)
         except LookupError:
             raise KeyError(request_id) from None
 

@@ -22,9 +22,16 @@ DOC = Path(__file__).resolve().parents[3] / "docs" / "ADAPTER.md"
 
 def test_no_adapter_or_bridge_source_emits_question_requested() -> None:
     offenders: list[str] = []
+    # T1326: `router.py` is the host-side multi-agent router, not an adapter
+    # agent. It only tracks/passes through the **core profile's** question
+    # events (``list_questions`` / ``question_row`` / ``resolve_question``
+    # delegate to the owning runtime); it never emits one itself and does not
+    # give `RemoteRuntime` a question hook. The emitter guard stays on every
+    # adapter/bridge agent source.
+    router = ADAPTER / "router.py"
     for root in (BRIDGE / "nini_acp_bridge", ADAPTER):
         for path in sorted(root.rglob("*.py")):
-            if "__pycache__" in path.parts:
+            if "__pycache__" in path.parts or path == router:
                 continue
             text = path.read_text(encoding="utf-8")
             if "question.requested" in text:
