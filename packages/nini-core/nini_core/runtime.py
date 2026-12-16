@@ -552,6 +552,10 @@ class RuntimeBase:
         self._identity_home: Path | None = None
         self._identity: IdentityPrompt | None = None
         self._identity_stamps: tuple[tuple[str, int, int], ...] | None = None
+        # Explicit `system_prompt` keeps full control (docs/PROMPT.md): the auto
+        # prompt layers (model variant, tool guidance, environment) are only
+        # composed for a caller that passed none.
+        prompt_auto = system_prompt is None
         identity_prompt = system_prompt
         if system_prompt is None and identity_home and str(identity_home).strip():
             self._identity_home = Path(identity_home).expanduser()
@@ -594,6 +598,7 @@ class RuntimeBase:
             tools=self.tools,
             model=self.default_model,
             system_prompt=identity_prompt,
+            auto_prompt=prompt_auto,
             max_iterations=self.max_iterations,
             max_auto_continues=self.max_auto_continues,
             turn_budget_seconds=self.turn_budget_seconds,
@@ -1189,6 +1194,9 @@ class RuntimeBase:
             # Bounded-context observability: stats of the last transcript
             # assembly plus the configured limits (`nini_core.context`).
             "context": self.agent.context_info(),
+            # Prompt-engineering metadata (docs/PROMPT.md): version/profile/sizes
+            # only — never the prompt text or identity file contents.
+            "prompt": self.agent.prompt_info(),
             # Contract §24/§34: the checkpoint interval (`NINI_MAX_ITERATIONS`).
             "max_iterations": self.max_iterations,
             # Contract §34: automatic continuation + hard budgets, so a client

@@ -1757,6 +1757,12 @@ async def info(request: Request) -> dict[str, Any]:
         # Bounded-context stats of the last transcript assembly + configured
         # limits (null with the stub runtime, which never calls a model).
         "context": runtime_info.get("context"),
+        # Prompt-engineering metadata (docs/PROMPT.md): version/profile/sizes
+        # only, never prompt text or identity contents. Null for a runtime that
+        # does not compose prompts (stub/adapter).
+        "prompt": (
+            runtime_info.get("prompt") if isinstance(runtime_info.get("prompt"), dict) else None
+        ),
         # Contract §34: the checkpoint interval is `max_iterations` (it used to be
         # one turn's hard limit, so the key keeps its name for old clients), plus
         # the automatic-continuation ceiling and the hard budgets. Every field is

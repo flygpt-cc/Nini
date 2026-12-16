@@ -18,12 +18,10 @@ from .base import Tool, ToolContext, ToolError, ToolResult, require_str
 class NoteTool(Tool):
     name = "note"
     description = (
-        "Record one durable conclusion for later turns. It survives context trimming "
-        "and appears in your system prompt under 工作台状态. Write only the conclusion "
-        "and the reason — never the process: 'auth 用的是 HS256，密钥在 config/jwt.py' "
-        "not 'I read files and found…'. kinds: facts = a decided/verified fact; "
-        "dead_ends = something tried that failed, so do not retry it; "
-        f"next = the concrete next step. One line, at most {NOTE_MAX_CHARS} chars."
+        "Record one durable conclusion for later turns (survives trimming; shown under "
+        "工作台状态). kind: facts | dead_ends | next. Write one line (max "
+        f"{NOTE_MAX_CHARS} chars) with exact paths/numbers. Output: stored note; Fails "
+        "bad_arguments or workstate_unavailable."
     )
     schema: dict[str, Any] = {
         "type": "object",

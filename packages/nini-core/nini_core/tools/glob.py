@@ -29,7 +29,11 @@ def match_paths(base: Path, pattern: str, workspace: Path) -> tuple[list[str], i
 
 class GlobTool(Tool):
     name = "glob"
-    description = "List files/directories in the workspace matching a glob pattern."
+    description = (
+        "List workspace paths matching a glob pattern (e.g. `**/*.py`), optional base "
+        "`path`. Output: newline-separated relative paths (capped at 1000). Fails "
+        "bad_arguments for absolute/`..` patterns, not_a_directory, path_escape."
+    )
     schema: dict[str, Any] = {
         "type": "object",
         "properties": {

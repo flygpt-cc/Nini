@@ -34,8 +34,9 @@ def _kill_tree(proc: asyncio.subprocess.Process) -> None:
 class BashTool(Tool):
     name = "bash"
     description = (
-        "Run a shell command inside the workspace. Returns combined stdout/stderr, "
-        "times out after 30s by default and truncates output at 100KB."
+        "Run a shell command in the workspace (optional cwd, timeout_s; default 30s). "
+        "Output: combined stdout/stderr; meta has exit_code/cwd. Fails timeout (killed) "
+        "or exit_code on non-zero exit; read output before retrying."
     )
     # The tool already owns a deadline (`timeout_s`, handed to the process and
     # enforced by killing the process group); a second, coarser one on top would

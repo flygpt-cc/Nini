@@ -65,14 +65,10 @@ class QuestionTool(Tool):
     # guard would otherwise cut every honest "think about it" short.
     deadline_s = None
     description = (
-        "Ask the user to decide something only they can decide: which of several "
-        "approaches to take, a name, a preference, missing information. Do NOT use "
-        "it to ask permission to run an operation (the permission system already "
-        "does that). `header` is a very short label (≤30 chars). Give 1–5 words per "
-        '`label` and put the option you recommend first, with "(Recommended)" in '
-        'its label. The client adds a "type your own" entry automatically — never '
-        "add an Other/custom option yourself. The answer arrives as a normal tool "
-        "result; if the user does not answer, the turn simply continues."
+        "Ask the user a decision only they can make (not permission). Provide 1-5 "
+        "questions and 1-5 options each, recommended first with (Recommended); never "
+        "add an Other option. Output: selected labels/answers. Fails bad_arguments or "
+        "question_unavailable."
     )
     schema = _SCHEMA
 

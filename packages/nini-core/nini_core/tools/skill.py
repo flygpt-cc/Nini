@@ -44,8 +44,9 @@ SKILL_SCHEMA: dict[str, Any] = {
 class SkillTool(Tool):
     name = "skill"
     description = (
-        "Load a skill's full instructions by name (see the Skills index in the "
-        "system prompt). Subject to the skill's allow/ask/deny permission."
+        "Load a skill's full instructions by name from the Skills index in the system "
+        "prompt. Output: skill body plus base dir. Fails skill_not_found, "
+        "skill_unavailable, or skill_denied when permission refuses."
     )
     schema: dict[str, Any] = SKILL_SCHEMA
 

@@ -49,6 +49,7 @@ from .authors import GUEST, author_fields, author_view
 from .autocompact import (
     AUTO_COMPACT_DEBOUNCE_SECONDS,
     COMPACT_MAX_UNITS_PER_CALL,
+    COMPACTION_PROMPT_VERSION,
     SKIP_ALREADY_RUNNING,
     SKIP_DISABLED,
     SKIP_FAILED,
@@ -100,6 +101,13 @@ from .project_workstate import (
     state_signature,
     write_archive,
 )
+from .prompts import (
+    BASE_PROMPT,
+    PROMPT_VERSION,
+    compose_auto_prompt,
+    prompt_metadata,
+    resolve_profile,
+)
 from .provider.base import (
     Done,
     ErrorEvent,
@@ -132,14 +140,10 @@ from .workstate import (
 
 log = logging.getLogger("nini_core.agent")
 
-DEFAULT_SYSTEM_PROMPT = (
-    "You are Nini, an autonomous coding agent.\n"
-    "You work inside a single workspace directory; every path you pass to a tool is "
-    "resolved inside it and traversal outside is refused.\n"
-    "Use the tools to inspect and modify files, run commands and search code. "
-    "Prefer small, verifiable changes. When the task is done, answer with a short summary "
-    "and no further tool calls."
-)
+#: The default base prompt (``prompts.BASE_PROMPT``). Runtime layers (identity
+#: files, tool guidance, environment, AGENTS.md, skills, workstate) are appended
+#: by :class:`Agent` / :class:`RuntimeBase`; see docs/PROMPT.md.
+DEFAULT_SYSTEM_PROMPT = BASE_PROMPT
 
 FILE_TOOLS = frozenset({"write", "edit"})
 
@@ -719,6 +723,7 @@ class Agent:
         model: str | None = None,
         provider_router: Any = None,
         system_prompt: str | None = None,
+        auto_prompt: bool | None = None,
         max_iterations: int = DEFAULT_MAX_ITERATIONS,
         max_auto_continues: int = DEFAULT_MAX_AUTO_CONTINUES,
         turn_budget_seconds: float = DEFAULT_TURN_BUDGET_SECONDS,
@@ -778,7 +783,19 @@ class Agent:
         self.questions = questions
         self.tools = tools
         self.model = model
+        # Auto prompt assembly (docs/PROMPT.md): a runtime that did not pass an
+        # explicit `system_prompt` gets the layered prompt (base variant + tool
+        # guidance + environment). An explicit `system_prompt` keeps full
+        # control and suppresses every auto layer; a direct Agent caller can
+        # override only by passing `auto_prompt=True`.
+        self.auto_prompt = (system_prompt is None) if auto_prompt is None else bool(auto_prompt)
         self.system_prompt = system_prompt or DEFAULT_SYSTEM_PROMPT
+        # Per-session per-turn prompt snapshot (profile + composed base layer),
+        # frozen at turn start like AGENTS.md/skills so every provider request
+        # inside a turn carries identical system prompt bytes.
+        self._session_prompt: dict[str, str] = {}
+        self._session_prompt_profile: dict[str, str] = {}
+        self._last_prompt_meta: dict[str, Any] = {}
         self.max_iterations = max(int(max_iterations), 1)
         # Contract §34: `max_iterations` is the checkpoint interval; this is how
         # many times a turn may continue itself past one (0 = pre-§34 behaviour).
@@ -1058,8 +1075,77 @@ class Agent:
         else:
             self._turn_directive.pop(session_id, None)
 
+    def _identity_suffix(self) -> str:
+        """The part of :attr:`system_prompt` after the default base prompt.
+
+        Runtime identity files are rendered as ``DEFAULT_SYSTEM_PROMPT + suffix``
+        (docs/IDENTITY-FILES.md), so replacing the base with a model-family
+        variant keeps the identity section byte-for-byte in place. Any extra
+        text a caller/test appended to ``system_prompt`` travels the same way.
+        """
+
+        if self.system_prompt == DEFAULT_SYSTEM_PROMPT:
+            return ""
+        if self.system_prompt.startswith(DEFAULT_SYSTEM_PROMPT):
+            return self.system_prompt[len(DEFAULT_SYSTEM_PROMPT) :]
+        return f"\n\n{self.system_prompt}"
+
+    def _build_turn_prompt(self, session: Mapping[str, Any] | None, profile: str) -> str:
+        """Compose and snapshot the auto prompt layers for one turn.
+
+        Order: model-family base + identity suffix → tool guidance (only tools
+        registered this turn) → environment block (workspace/cwd/platform).
+        Later layers are appended by :meth:`_effective_system`.
+        """
+
+        if not self.auto_prompt:
+            return self.system_prompt
+        tool_names = self.tools.names
+        cwd = self.session_workspace(session)
+        prompt = compose_auto_prompt(
+            profile=profile,
+            identity_suffix=self._identity_suffix(),
+            tool_names=tool_names,
+            workspace=self.workspace,
+            cwd=cwd,
+        )
+        meta = prompt_metadata(
+            profile=profile,
+            tool_names=tool_names,
+            workspace=self.workspace,
+            cwd=cwd,
+        )
+        meta["prompt_version"] = PROMPT_VERSION
+        self._last_prompt_meta = meta
+        return prompt
+
+    def prompt_info(self) -> dict[str, Any]:
+        """Prompt metadata for ``runtime.info()['prompt']`` (never the text).
+
+        Reports the last resolved turn profile/sizes, or the default model's
+        profile before the first turn, plus the compaction prompt version.
+        """
+
+        if self._last_prompt_meta:
+            info = dict(self._last_prompt_meta)
+        else:
+            profile = resolve_profile(self.model)
+            tool_names = self.tools.names
+            info = prompt_metadata(
+                profile=profile,
+                tool_names=tool_names,
+                workspace=self.workspace,
+                cwd=self.workspace,
+            )
+        info.setdefault("compaction_prompt_version", COMPACTION_PROMPT_VERSION)
+        info["auto"] = self.auto_prompt
+        return info
+
     def _effective_system(self, session_id: str) -> str:
-        parts = [self.system_prompt]
+        # Auto layers are snapshotted at turn start (`_build_turn_prompt`), so
+        # cwd/profile/tool changes apply on the next turn and never mid-turn.
+        # Explicit `system_prompt` callers get exactly their string here.
+        parts = [self._session_prompt.get(session_id, self.system_prompt)]
         # T1286: AGENTS.md instructions follow the workspace identity files and
         # stay fixed for the whole turn (snapshotted in `_turn`), so the
         # provider prefix cache keeps hitting inside a turn.
@@ -1464,6 +1550,8 @@ class Agent:
         self._session_system.pop(session_id, None)
         self._session_instructions.pop(session_id, None)
         self._session_skills.pop(session_id, None)
+        self._session_prompt.pop(session_id, None)
+        self._session_prompt_profile.pop(session_id, None)
         self._last_turns.pop(session_id, None)
         self._last_window_start.pop(session_id, None)
         self._state.pop(session_id, None)
@@ -2090,6 +2178,8 @@ class Agent:
         self._turn_readable.clear()
         self._turn_directive.clear()
         self._session_skills.clear()
+        self._session_prompt.clear()
+        self._session_prompt_profile.clear()
         self._turn_ctx.clear()
         self._pending_user_message.clear()
         self._pending_enqueued_at.clear()
@@ -2169,6 +2259,28 @@ class Agent:
         )
         turn_id = turn["id"]
         self._turns[session_id] = turn_id
+        # Prompt engineering (docs/PROMPT.md): resolve the model-family profile
+        # from this turn's routed provider/session model and snapshot the auto
+        # prompt layers once. A model switch or cwd change is picked up on the
+        # next turn; every request inside this turn is byte-identical.
+        provider_for_prompt = turn.get("provider") or self.provider
+        model_ref = self._wire_model_for_session(
+            session.get("model") if session is not None else None, provider_for_prompt
+        )
+        profile = resolve_profile(model_ref)
+        if profile == "default":
+            for candidate in (
+                session.get("model") if session is not None else None,
+                getattr(provider_for_prompt, "model", None),
+                getattr(self.provider, "model", None),
+                self.model,
+            ):
+                resolved_profile = resolve_profile(candidate)
+                if resolved_profile != "default":
+                    profile = resolved_profile
+                    break
+        self._session_prompt_profile[session_id] = profile
+        self._session_prompt[session_id] = self._build_turn_prompt(session, profile)
         # Pin the oldest history message this turn may keep. The count window
         # used to slide on *every* step, which dropped a message from the front
         # of the request each time and invalidated the provider's prompt cache
@@ -4099,6 +4211,9 @@ class Agent:
                                 content = _denied_message(state)
                             elif state.get("status") == "error":
                                 content = self._as_text(state.get("error")) or "Tool failed."
+                                hint = self._as_text(state.get("hint"))
+                                if hint:
+                                    content = f"{content}\nHint: {hint}"
                             wire.append(
                                 {
                                     "role": "tool",
@@ -4622,6 +4737,7 @@ class Agent:
             "at": state.get("at"),
             "floor": state.get("floor"),
             "summary_chars": len(summary),
+            "prompt_version": COMPACTION_PROMPT_VERSION,
         }
 
     # -- `/compact` (2026-12-08) -------------------------------------------
@@ -5169,6 +5285,10 @@ class Agent:
         # failed" for a refusal the user actually made.
         if result.code:
             state["code"] = result.code
+        # Additive hint for the model/UI: how to adjust a failed call. Existing
+        # `error`/`code` stay untouched, so protocol readers keep working.
+        if result.hint:
+            state["hint"] = result.hint
         if result.code == EXTERNAL_PATH_DENIED:
             status = "denied"
             state["status"] = "denied"
@@ -5226,6 +5346,9 @@ class Agent:
         }
         if error:
             payload["error"] = error
+        hint = state.get("hint")
+        if hint:
+            payload["hint"] = hint
         await self.bus.publish("tool.result", part["session"], payload)
         await self.bus.publish(
             "part.updated",
@@ -5646,6 +5769,8 @@ class Agent:
         self._turn_system.pop(session_id, None)
         self._turn_readable.pop(session_id, None)
         self._session_skills.pop(session_id, None)
+        self._session_prompt.pop(session_id, None)
+        self._session_prompt_profile.pop(session_id, None)
         self._turn_ctx.pop(session_id, None)
         self._pending_user_message.pop(session_id, None)
         self._pending_enqueued_at.pop(session_id, None)

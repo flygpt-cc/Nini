@@ -340,12 +340,21 @@ async def test_client_no_channel_reaches_the_model_only_as_the_whitelisted_fact(
         #    result) carries the whitelisted phrase; the enum spelling never
         #    leaks onto the wire.
         assert provider.calls, "the provider was never called"
+        # The environment block legitimately names the workspace path, and
+        # pytest's tmp_path includes the test function name (`no_channel`).
+        # Normalise that one path before asserting the enum spelling never leaks.
+        workspace_path = str((tmp_path / "ws").resolve())
         for messages in provider.calls:
-            body = json.dumps(messages, ensure_ascii=False)
+            body = json.dumps(messages, ensure_ascii=False).replace(workspace_path, "<workspace>")
+            for prefix in (str(tmp_path), str(tmp_path.resolve())):
+                body = body.replace(prefix, "<tmp>")
             assert "no_channel" not in body
             system = next((m for m in messages if m.get("role") == "system"), {})
-            assert "no_channel" not in str(system.get("content") or "")
-            assert "Unanswered (no channel)" not in str(system.get("content") or "")
+            system_text = str(system.get("content") or "").replace(workspace_path, "<workspace>")
+            for prefix in (str(tmp_path), str(tmp_path.resolve())):
+                system_text = system_text.replace(prefix, "<tmp>")
+            assert "no_channel" not in system_text
+            assert "Unanswered (no channel)" not in system_text
         body = json.dumps(provider.calls, ensure_ascii=False)
         assert "Unanswered (no channel)" in body
         assert "Unanswered (timeout)" not in body

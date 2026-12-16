@@ -18,7 +18,11 @@ from .base import (
 
 class EditTool(Tool):
     name = "edit"
-    description = "Replace an exact string in a workspace file (replace_all optional)."
+    description = (
+        "Replace exact `old_string` with `new_string` in a workspace file. Output: "
+        "`replaced N occurrence(s) in <path>`. Fails not_found when absent; "
+        "ambiguous_match if repeated (add context or replace_all=true)."
+    )
     schema: dict[str, Any] = {
         "type": "object",
         "properties": {

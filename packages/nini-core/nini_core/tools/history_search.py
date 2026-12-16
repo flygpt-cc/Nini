@@ -22,11 +22,10 @@ DEFAULT_LIMIT = 10
 class HistorySearchTool(Tool):
     name = "history_search"
     description = (
-        "Search this session's earlier messages when compaction or the context "
-        "window dropped them. Use it to recover an exact path, number, command or "
-        "error you saw before the summary — do not guess and do not re-read the "
-        "whole file. Returns [{message_id, at, role, snippet}], newest/best first; "
-        "an empty array means no match."
+        "Search this session's earlier messages, including ones dropped by compaction, "
+        "for an exact path, number, command or error. Output: JSON "
+        "[{message_id, at, role, snippet}], best first; [] means no match. Fails "
+        "bad_arguments."
     )
     schema: dict[str, Any] = {
         "type": "object",
