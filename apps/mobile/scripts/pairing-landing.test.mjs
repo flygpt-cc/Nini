@@ -19,7 +19,7 @@
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -154,4 +154,39 @@ test('an unrecognised role string is treated as a guest, never as host', () => {
   assert.equal(landing.pairingRole(undefined), null);
   assert.equal(landing.pairingRole('HOST'), 'guest', 'exact match only, no fuzzy promotion');
   assert.equal(landing.pairingRole('host'), 'host');
+});
+
+test('T1304: a host-level paired guest (effective.source === host) is the host, not a guest', () => {
+  // nini pair --host keeps actor_role=admin (so management UI stays hidden) but
+  // /api/info.effective.source is "host". The phone must not run T826 landing.
+  assert.equal(landing.pairingRole('admin', 'host'), 'host');
+  const plan = landing.landingPlan({
+    rows: [echoRow('ses_area', '2026-12-13T09:00:00Z')],
+    actorRole: 'admin',
+    effectiveSource: 'host',
+    hydrated: true,
+  });
+  assert.deepEqual(plan, { kind: 'host' });
+  // Any non-host source (or a missing one) keeps the existing guest behaviour.
+  assert.equal(landing.pairingRole('admin', 'code'), 'guest');
+  assert.equal(landing.pairingRole('admin', 'default'), 'guest');
+  assert.equal(landing.pairingRole('admin', null), 'guest');
+  assert.deepEqual(
+    landing.landingPlan({
+      rows: [echoRow('ses_area', '2026-12-13T09:00:00Z')],
+      actorRole: 'admin',
+      effectiveSource: 'code',
+      hydrated: true,
+    }),
+    { kind: 'open', sessionId: 'ses_area' },
+  );
+  // Exact match only: no fuzzy promotion, and the role fallback still applies.
+  assert.equal(landing.pairingRole('admin', 'HOST'), 'guest');
+  assert.equal(landing.pairingRole(null, 'host'), 'host');
+});
+
+test('T1304: App.tsx passes effective.source into landingPlan', () => {
+  const app = readFileSync(path.join(appRoot, 'App.tsx'), 'utf8');
+  assert.match(app, /const plan = landingPlan\(\{/);
+  assert.match(app, /effectiveSource: effective\?\.source \?\? null/);
 });

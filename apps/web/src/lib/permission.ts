@@ -98,7 +98,14 @@ export function retryApprovalText(): string {
  * (T1284): `member` / `admin` are guests, and a pre-`actor_role` relay
  * connection is one too; the host is not.
  */
-export function isGuestConnection(actorRole: unknown, connectionMode?: string | null): boolean {
+export function isGuestConnection(
+  actorRole: unknown,
+  connectionMode?: string | null,
+  effectiveSource?: unknown,
+): boolean {
+  // T1304: a host-level paired guest (`nini pair --host`) keeps actor_role
+  // "admin" but has `effective.source = "host"`, so it is the host.
+  if (effectiveSource === 'host') return false;
   if (actorRole === 'member' || actorRole === 'admin') return true;
   const roleKnown = actorRole !== undefined && actorRole !== null;
   return !roleKnown && connectionMode === 'relay';

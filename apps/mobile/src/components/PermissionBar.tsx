@@ -29,6 +29,8 @@ export interface PermissionBarProps {
   /** T1143: this connection's role + transport; a guest cannot settle host-only. */
   actorRole?: string | null;
   transport?: string | null;
+  /** T1304: `/api/info.effective.source` — "host" marks a host-level pairing. */
+  effectiveSource?: string | null;
 }
 
 /**
@@ -49,6 +51,7 @@ export function PermissionBar({
   flash = 0,
   actorRole = null,
   transport = null,
+  effectiveSource = null,
 }: PermissionBarProps) {
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
@@ -74,7 +77,7 @@ export function PermissionBar({
 
   // T1143: a guest cannot settle a host-only ask (403) — show the waiting
   // state instead of buttons that can only fail.
-  const waitingHost = waitsForHost(request.host_only, actorRole, transport);
+  const waitingHost = waitsForHost(request.host_only, actorRole, transport, effectiveSource);
 
   const resolve = async (decision: PermissionDecision, scope: PermissionScope = 'once') => {
     setBusy(decision);

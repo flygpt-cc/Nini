@@ -1080,13 +1080,15 @@ export function ChatView({
   // on model replies. Hooks live above the empty-state early return.
   const actorRole = useStore((state) => state.server?.actor_role);
   const connectionMode = useStore((state) => state.connectionMode);
+  // T1304: `nini pair --host` keeps actor_role "admin" but effective.source "host".
+  const effectiveSource = useStore((state) => state.server?.effective?.source);
   const hasUserMessage = useMemo(
     () => messageIds.some((id) => messageById[id]?.role === 'user'),
     [messageIds, messageById],
   );
   const echoNotice = useMemo(
-    () => echoNoticeKey({ session, actorRole, connectionMode, hasUserMessage }),
-    [session, actorRole, connectionMode, hasUserMessage],
+    () => echoNoticeKey({ session, actorRole, connectionMode, effectiveSource, hasUserMessage }),
+    [session, actorRole, connectionMode, effectiveSource, hasUserMessage],
   );
 
   // 「文件 / 终端」只属于一个真实会话；空态页（下面提前 return）没有它们。

@@ -309,12 +309,31 @@ test('T1143: a host-only ask waits for the host only on a guest connection', () 
   assert.equal(waitsForHost(undefined, 'member', 'relay'), false);
 });
 
+test('T1304: a host-level paired guest (effective.source === host) is not a guest', () => {
+  // nini pair --host keeps actor_role=admin; effective.source=host is the signal.
+  assert.equal(isGuestConnection('admin', 'relay', 'host'), false);
+  assert.equal(isGuestConnection('member', 'relay', 'host'), false);
+  assert.equal(waitsForHost(true, 'admin', 'relay', 'host'), false);
+  assert.equal(waitsForHost(true, 'member', 'relay', 'host'), false);
+  // Non-host sources keep the existing guest classification.
+  assert.equal(isGuestConnection('admin', 'relay', 'code'), true);
+  assert.equal(isGuestConnection('admin', 'relay', null), true);
+  assert.equal(waitsForHost(true, 'admin', 'relay', 'code'), true);
+  // Exact match only.
+  assert.equal(isGuestConnection('admin', 'relay', 'HOST'), true);
+});
+
 test('T1143: the approval bar renders the waiting state and ChatScreen passes the role', () => {
   const bar = readFileSync(path.join(mobileDir, 'src/components/PermissionBar.tsx'), 'utf8');
-  assert.match(bar, /const waitingHost = waitsForHost\(request\.host_only, actorRole, transport\);/);
+  assert.match(bar, /effectiveSource\?: string \| null;/);
+  assert.match(
+    bar,
+    /const waitingHost = waitsForHost\(request\.host_only, actorRole, transport, effectiveSource\);/,
+  );
   assert.match(bar, /mobile\.permission\.hostOnly\.waiting/);
   assert.match(bar, /waitingHost \?/);
   const screen = readFileSync(path.join(mobileDir, 'src/screens/ChatScreen.tsx'), 'utf8');
   assert.match(screen, /actorRole=\{actorRole\}/);
   assert.match(screen, /transport=\{transport\}/);
+  assert.match(screen, /effectiveSource=\{effective\?\.source \?\? null\}/);
 });
