@@ -1,6 +1,6 @@
 [project]
 name = "nini-protocol"
-version = "0.7.0"
+version = "0.8.0"
 description = "Nini wire protocol models (single source of truth)"
 readme = "README.md"
 license = { text = "MIT" }

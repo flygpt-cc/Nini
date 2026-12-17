@@ -52,7 +52,7 @@ from .router import AgentRouter, SessionBindings
 from .server import AdapterServer
 from .session_cache import SessionMetaCache, SessionRowCache
 
-__version__ = "0.7.0"
+__version__ = "0.8.0"
 
 __all__ = [
     "ADAPTER_FAILED",

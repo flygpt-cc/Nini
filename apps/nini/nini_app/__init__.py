@@ -5,4 +5,4 @@ CLI (`nini-cli`) and the local daemon (`nini-service`). This module exists only
 so the wheel has a package; there is no runtime code here.
 """
 
-__version__ = "0.7.0"
+__version__ = "0.8.0"
