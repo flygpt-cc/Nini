@@ -117,17 +117,58 @@ def eviction_rank(kind: str) -> int:
     return EVICTION_RANKS.get(kind, max(EVICTION_RANKS.values(), default=0))
 
 
-def drop_to_limit(entries: list[tuple[str, str]], limit: int) -> tuple[list[str], int]:
-    """Drop ``(kind, line)`` entries until their joined text fits ``limit``.
+#: Degradation ladder before anything is dropped (opencode's transcript tiers,
+#: CLIP=2000): a single huge tool output is first cut to this many characters,
+#: then long assistant / tool-call lines, then user lines; only when the
+#: clipped transcript still overflows does :func:`drop_to_limit` evict whole
+#: entries by :data:`EVICTION_RANKS`.
+COMPACT_CLIP_CHARS = 2000
+CLIP_MARKER = " …[clipped {count} chars]"
 
-    The fixed order is :data:`EVICTION_RANKS` (raw tool output first, assistant
-    text next, user text last); within one rank the oldest entry is dropped
-    first. Returns ``(kept_lines, dropped_count)`` preserving the original
-    order. ``limit <= 0`` drops everything, which is the degenerate "no room"
-    case (facts/dead ends are not passed here and are therefore never lost).
+
+def _clip_line(text: str, clip: int) -> str:
+    """``text`` cut to ``clip`` chars plus a marker naming what was cut."""
+
+    if clip <= 0:
+        return text
+    if len(text) <= clip:
+        return text
+    return text[:clip] + CLIP_MARKER.format(count=len(text) - clip)
+
+
+def _clip_rank(kept: list[tuple[str, str]], rank: int, clip: int) -> None:
+    for index, (kind, text) in enumerate(kept):
+        if eviction_rank(kind) == rank and len(text) > clip:
+            kept[index] = (kind, _clip_line(text, clip))
+
+
+def drop_to_limit(
+    entries: list[tuple[str, str]], limit: int, *, clip: int = COMPACT_CLIP_CHARS
+) -> tuple[list[str], int]:
+    """Fit ``(kind, line)`` entries into ``limit`` chars, degrading by tier.
+
+    Tiers, in order (opencode's transcript tiers with ``CLIP = 2000``):
+
+    1. the transcript already fits — nothing changes;
+    2. clip the raw tool output (rank 0) to ``clip`` chars;
+    3. clip the assistant text (rank 1) and tool-call lines (rank 2);
+    4. clip the user's own text (rank 3);
+    5. still over budget → drop whole entries, in :data:`EVICTION_RANKS` order
+       (tool output first, user text last) and, inside one rank, oldest first.
+
+    Returns ``(kept_lines, dropped_count)`` preserving the original order;
+    ``dropped_count`` counts whole entries only (a clipped line is not a drop).
+    ``limit <= 0`` drops everything, which is the degenerate "no room" case
+    (facts/dead ends are not passed here and are therefore never lost).
     """
     kept = list(entries)
     total = sum(len(text) for _, text in kept) + max(len(kept) - 1, 0)
+    if total > limit:
+        for rank in sorted(set(EVICTION_RANKS.values())):
+            _clip_rank(kept, rank, clip)
+            total = sum(len(text) for _, text in kept) + max(len(kept) - 1, 0)
+            if total <= limit:
+                break
     dropped = 0
     while kept and total > limit:
         index = min(range(len(kept)), key=lambda i: (eviction_rank(kept[i][0]), i))
@@ -516,6 +557,8 @@ __all__ = [
     "COMMANDS_RENDER_LIMIT",
     "ENTRY_MAX_CHARS",
     "ENV_WORKSTATE_MAX_CHARS",
+    "CLIP_MARKER",
+    "COMPACT_CLIP_CHARS",
     "EVICTION_RANKS",
     "FACTS_STORAGE_LIMIT",
     "FILES_RENDER_LIMIT",

@@ -81,6 +81,17 @@ def _call_system(provider: EchoProvider, index: int = -1) -> str:
     return _system(provider.calls[index])
 
 
+def _instruction_updates(messages: list[dict[str, Any]]) -> list[str]:
+    """P1: the persisted ``<system-update key="instructions">`` rows on the wire."""
+
+    return [
+        str(message.get("content") or "")
+        for message in messages
+        if message.get("role") == "user"
+        and '<system-update key="instructions">' in str(message.get("content") or "")
+    ]
+
+
 async def test_discovery_order_global_outer_inner_with_metadata_only(tmp_path: Path) -> None:
     workspace = _ws(tmp_path)
     home = _home(tmp_path)
@@ -207,18 +218,29 @@ async def test_sessions_use_their_own_cwd_and_switch_next_turn(tmp_path: Path) -
         assert "WORKSPACE-ONLY" not in proj_systems[0]
         assert proj_systems[0].index("PROJECT-ONLY") < proj_systems[0].index("PROJECT-SRC-ONLY")
 
-        # Moving the session cwd takes effect on the next turn.
+        # Moving the session cwd takes effect on the next turn — as a
+        # `<system-update>` delta (P1), never by rewriting the system prompt:
+        # the frozen section stays this session's first one, so the cached
+        # prefix keeps hitting.
         await runtime.update_session(workspace_session.id, cwd=str(project))
         await _prompt(runtime, workspace_session.id, "moved question")
         moved_system = _call_system(provider)
-        assert "PROJECT-ONLY" in moved_system
-        assert "WORKSPACE-ONLY" not in moved_system
+        assert "WORKSPACE-ONLY" in moved_system
+        assert "PROJECT-ONLY" not in moved_system
         assert "PROJECT-SRC-ONLY" not in moved_system
+        updates = _instruction_updates(provider.calls[-1])
+        assert len(updates) == 1
+        assert "PROJECT-ONLY" in updates[0]
+        assert "PROJECT-SRC-ONLY" not in updates[0]
+        assert str(workspace / "AGENTS.md") in updates[0]  # the old source…
+        assert "removed" in updates[0]  # …is announced as removed
     finally:
         await runtime.stop()
 
 
-async def test_hot_reload_on_next_turn_without_restart(tmp_path: Path) -> None:
+async def test_edited_file_is_delivered_as_a_system_update_on_the_next_turn(
+    tmp_path: Path,
+) -> None:
     workspace = _ws(tmp_path)
     path = _write(workspace / "AGENTS.md", "v1-first rule\n")
     provider = EchoProvider()
@@ -229,27 +251,41 @@ async def test_hot_reload_on_next_turn_without_restart(tmp_path: Path) -> None:
         await _prompt(runtime, session.id, "one")
         first = _call_system(provider)
         assert "v1-first rule" in first
+        assert _instruction_updates(provider.calls[0]) == []
 
-        # Nothing changed: byte-identical system prompt (prefix cache).
+        # Nothing changed: byte-identical system prompt, no delta message.
         await _prompt(runtime, session.id, "two")
         assert _call_system(provider) == first
+        assert _instruction_updates(provider.calls[1]) == []
 
-        # Size + mtime change: next turn reloads, no restart.
+        # Size + mtime change: the system prompt stays frozen, the edit arrives
+        # as a persisted <system-update> on the next turn (no restart).
         path.write_text("v2-second rule, noticeably longer\n", encoding="utf-8")
         await _prompt(runtime, session.id, "three")
-        second = _call_system(provider)
-        assert "v2-second rule, noticeably longer" in second
-        assert "v1-first rule" not in second
+        assert _call_system(provider) == first
+        updates = _instruction_updates(provider.calls[2])
+        assert len(updates) == 1
+        assert "v2-second rule, noticeably longer" in updates[0]
+        assert "v1-first rule" not in updates[0]
         assert runtime.info()["instructions"]["files"][0]["bytes"] == len(path.read_bytes())
 
-        # Same size, only mtime changes: still reloaded next turn.
+        # Same size, only mtime changes: still a new delta next turn, and only
+        # the changed text is sent (no repeat of the previous update).
         path.write_text("v3-second rule, noticeably longer\n", encoding="utf-8")
         stat = path.stat()
         os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000_000))
         await _prompt(runtime, session.id, "four")
-        third = _call_system(provider)
-        assert "v3-second rule, noticeably longer" in third
-        assert "v2-second rule" not in third
+        assert _call_system(provider) == first
+        updates = _instruction_updates(provider.calls[3])
+        assert "v3-second rule, noticeably longer" in updates[-1]
+        assert "v2-second rule" not in updates[-1]
+        # Nothing changes when re-read unchanged: no third delta is appended
+        # (the wire still replays the two earlier ones, which is expected).
+        await _prompt(runtime, session.id, "five")
+        assert _call_system(provider) == first
+        assert _instruction_updates(provider.calls[4]) == updates
+        stored = await runtime.list_messages(session.id)
+        assert sum(1 for row in stored if row.role == "synthetic") == 2
     finally:
         await runtime.stop()
 
@@ -423,11 +459,16 @@ async def test_system_prompt_is_byte_stable_inside_a_turn_even_if_file_changes(
         # The prompt prefix stays byte-identical within the turn.
         assert second[: len(first)] == first
 
-        # Next turn picks up the edit made mid-turn.
+        # Next turn delivers the mid-turn edit as a delta; the system prompt
+        # (frozen at the session's first turn) is still the V1 text.
         await _prompt(runtime, session.id, "next turn")
         latest = _call_system(provider)
-        assert "V2-MID-TURN" in latest
-        assert "V1-INSTRUCTION" not in latest
+        assert "V1-INSTRUCTION" in latest
+        assert "V2-MID-TURN" not in latest
+        updates = _instruction_updates(provider.calls[-1])
+        assert len(updates) == 1
+        assert "V2-MID-TURN" in updates[0]
+        assert "V1-INSTRUCTION" not in updates[0]
     finally:
         await runtime.stop()
 
@@ -532,3 +573,119 @@ async def test_load_instructions_unit_reports_missing_and_keeps_order(tmp_path: 
     empty = load_instructions(workspace, root_set=root_set)
     assert empty.render("BASE") == "BASE"
     assert empty.chars == 0
+
+
+# ---------------------------------------------------------------- P1 (2026-12-17)
+async def test_claude_md_is_used_only_when_agents_md_is_absent(tmp_path: Path) -> None:
+    workspace = _ws(tmp_path)
+    _write(workspace / "CLAUDE.md", "CLAUDE-RULE\n")
+    provider = EchoProvider()
+    runtime = _runtime(tmp_path, workspace, provider=provider)
+    await runtime.start()
+    try:
+        session = await runtime.create_session("claude")
+        await _prompt(runtime, session.id, "one")
+        first = _call_system(provider)
+        assert "CLAUDE-RULE" in first
+        files = runtime.info()["instructions"]["files"]
+        assert files[-1]["name"] == "CLAUDE.md"
+        assert files[-1]["status"] == "loaded"
+
+        # An AGENTS.md in the same directory wins: it becomes the source of
+        # that directory and CLAUDE.md stops applying (a delta, not a rewrite).
+        _write(workspace / "AGENTS.md", "AGENTS-RULE\n")
+        await _prompt(runtime, session.id, "two")
+        assert _call_system(provider) == first
+        assert runtime.info()["instructions"]["files"][-1]["name"] == "AGENTS.md"
+        updates = _instruction_updates(provider.calls[-1])
+        assert len(updates) == 1
+        assert "AGENTS-RULE" in updates[0]
+        assert "CLAUDE.md" in updates[0] and "removed" in updates[0]
+    finally:
+        await runtime.stop()
+
+
+async def test_the_frozen_section_survives_a_restart(tmp_path: Path) -> None:
+    workspace = _ws(tmp_path)
+    path = _write(workspace / "AGENTS.md", "R1-RULE\n")
+    provider = EchoProvider()
+    runtime = _runtime(tmp_path, workspace, provider=provider)
+    await runtime.start()
+    session = await runtime.create_session("restart")
+    await _prompt(runtime, session.id, "one")
+    first = _call_system(provider)
+    assert "R1-RULE" in first
+    await runtime.stop()
+
+    # Edit while the daemon is down: the restarted runtime must serve the
+    # frozen section from the store (not re-read the disk into the system
+    # prompt) and deliver the edit as one delta.
+    path.write_text("R2-RULE\n", encoding="utf-8")
+    provider2 = EchoProvider()
+    runtime2 = _runtime(tmp_path, workspace, provider=provider2)
+    await runtime2.start()
+    try:
+        await _prompt(runtime2, session.id, "two")
+        assert _call_system(provider2) == first
+        updates = _instruction_updates(provider2.calls[-1])
+        assert len(updates) == 1
+        assert "R2-RULE" in updates[0]
+        assert "R1-RULE" not in updates[0]
+    finally:
+        await runtime2.stop()
+
+
+async def test_a_compaction_re_freezes_the_section_to_disk(tmp_path: Path) -> None:
+    workspace = _ws(tmp_path)
+    path = _write(workspace / "AGENTS.md", "C1-RULE\n")
+    provider = EchoProvider()
+    runtime = _runtime(tmp_path, workspace, provider=provider)
+    await runtime.start()
+    try:
+        session = await runtime.create_session("compact")
+        await _prompt(runtime, session.id, "one")
+        assert "C1-RULE" in _call_system(provider)
+        rows = await runtime.store.list_messages(session.id)
+        floor = rows[-1]["id"]
+        # A compaction happened (summary + floor), and the file changed. The
+        # summary replaces the transcript the deltas lived in, so the section
+        # is rebuilt from disk and no delta is appended on top.
+        path.write_text("C2-RULE-after-compaction\n", encoding="utf-8")
+        await runtime.store.update_session(
+            session.id,
+            metadata={"compaction": {"summary": "SUMMARY-1", "floor": floor, "count": 1}},
+        )
+        await _prompt(runtime, session.id, "two")
+        latest = _call_system(provider)
+        assert "C2-RULE-after-compaction" in latest
+        assert "C1-RULE" not in latest
+        assert "SUMMARY-1" in latest
+        assert _instruction_updates(provider.calls[-1]) == []
+    finally:
+        await runtime.stop()
+
+
+async def test_render_update_is_sorted_and_skips_unchanged_sources() -> None:
+    from nini_core.instructions import InstructionSource, render_update
+
+    def source(key: str, text: str, label: str | None = None) -> InstructionSource:
+        from nini_core.instructions import text_sha256
+
+        return InstructionSource(key=key, label=label or key, sha256=text_sha256(text), text=text)
+
+    a = source("agents:/p/a/AGENTS.md", "A1", label="/p/a/AGENTS.md")
+    b = source("agents:/p/b/AGENTS.md", "B1", label="/p/b/AGENTS.md")
+    # Unchanged: no update at all.
+    assert render_update({a.key: a.sha256, b.key: b.sha256}, {a.key: a, b.key: b}) == ""
+    # Only the changed key is rendered, and keys come out sorted.
+    b2 = source("agents:/p/b/AGENTS.md", "B2", label="/p/b/AGENTS.md")
+    update = render_update({a.key: a.sha256, b.key: b.sha256}, {b.key: b2})
+    assert update.startswith('<system-update key="instructions">')
+    assert update.endswith("</system-update>")
+    assert "B2" in update and "A1" not in update
+    # A removed source is announced by its path (the label the model saw),
+    # never by the internal key prefix.
+    assert "/p/a/AGENTS.md" in update and "removed" in update
+    assert "agents:" not in update
+    # Determinism: identical inputs → identical bytes.
+    assert update == render_update({a.key: a.sha256, b.key: b.sha256}, {b.key: b2})

@@ -115,7 +115,7 @@ BUSY_WRITE_TOTALS: dict[str, int] = {
 # Migrations are additive only: an existing older database opens, gains the
 # new tables/columns and is stamped with the current ``SCHEMA_VERSION`` (below)
 # without touching a single row (see `_migrate`).
-SCHEMA_VERSION = 20
+SCHEMA_VERSION = 21
 
 #: Provenance recorded in ``sessions``/``messages``/``parts``. Local rows keep
 #: ``source = NULL`` and are invisible to the partial unique index, so nothing
@@ -556,6 +556,28 @@ _DDL_V20: list[str] = [
     "CREATE INDEX IF NOT EXISTS idx_console_calls_started ON console_calls(started_at, session)",
 ]
 
+_DDL_V21: list[str] = [
+    # P1 (2026-12-17): the instruction state. `session_instruction_state`
+    # is "what this session's model was last told" — one row per source key
+    # (`agents:<abs path>`, `core/date`) plus the special `section` row that
+    # hashes the frozen AGENTS.md section kept in the system prompt.
+    # `instruction_blob` is the text behind a hash (the frozen section and any
+    # source text worth re-rendering); content-addressed, so writing the same
+    # text twice is a no-op. Additive: no existing row changes.
+    "CREATE TABLE IF NOT EXISTS session_instruction_state ("
+    " session_id TEXT NOT NULL,"
+    " key TEXT NOT NULL,"
+    " hash TEXT NOT NULL,"
+    " updated_at TEXT NOT NULL,"
+    " PRIMARY KEY (session_id, key)"
+    ")",
+    "CREATE TABLE IF NOT EXISTS instruction_blob ("
+    " hash TEXT PRIMARY KEY,"
+    " text TEXT NOT NULL,"
+    " created_at TEXT NOT NULL"
+    ")",
+]
+
 _DDL_V17: list[str] = [
     # T1124 — the same fact on the decision card. `questions` records what the
     # model asked a person; without an initiator a visitor sharing the session
@@ -589,6 +611,7 @@ MIGRATIONS: dict[int, list[str]] = {
     18: _DDL_V18,
     19: _DDL_V19,
     20: _DDL_V20,
+    21: _DDL_V21,
 }
 
 #: Indexes that must exist on any store this build opens, independent of the
@@ -2178,6 +2201,18 @@ class Store(Protocol):
     async def get_workstate(self, session_id: str) -> dict[str, Any] | None: ...
 
     async def save_workstate(self, session_id: str, state: dict[str, Any]) -> None: ...
+
+    # instruction state (P1): per-session source key -> hash the model was told
+    # about; `None` in `put_instruction_state` deletes that key's row.
+    async def get_instruction_state(self, session_id: str) -> dict[str, str]: ...
+
+    async def put_instruction_state(
+        self, session_id: str, updates: Mapping[str, str | None]
+    ) -> None: ...
+
+    async def put_instruction_blob(self, sha256: str, text: str) -> None: ...
+
+    async def get_instruction_blob(self, sha256: str) -> str | None: ...
 
     # subagents (contract §33)
     async def descendant_ids(self, session_id: str) -> list[str]: ...
@@ -4227,6 +4262,9 @@ class SqliteStore:
         # with the message id of a row that no longer exists.
         await self.db.execute("DELETE FROM prompt_keys WHERE session=?", (session_id,))
         await self.db.execute("DELETE FROM session_workstate WHERE session=?", (session_id,))
+        await self.db.execute(
+            "DELETE FROM session_instruction_state WHERE session_id=?", (session_id,)
+        )
         await self.db.execute("DELETE FROM sessions WHERE id=?", (session_id,))
 
     # -- working-state ledger (T807) ---------------------------------------
@@ -4258,6 +4296,53 @@ class SqliteStore:
             """,
             (session_id, json.dumps(state, ensure_ascii=False, default=str), iso_now()),
         )
+
+    # -- instruction state (P1) ---------------------------------------------
+    async def get_instruction_state(self, session_id: str) -> dict[str, str]:
+        """Every source key of *session_id* mapped to the hash last announced."""
+
+        cursor = await self.db.execute(
+            "SELECT key, hash FROM session_instruction_state WHERE session_id=?",
+            (session_id,),
+        )
+        return {str(row[0]): str(row[1]) for row in await cursor.fetchall()}
+
+    async def put_instruction_state(
+        self, session_id: str, updates: Mapping[str, str | None]
+    ) -> None:
+        """Upsert (or delete, for a ``None`` value) several keys of one session."""
+
+        if not updates:
+            return
+        now = iso_now()
+        for key, value in updates.items():
+            if value is None:
+                await self.db.execute(
+                    "DELETE FROM session_instruction_state WHERE session_id=? AND key=?",
+                    (session_id, key),
+                )
+            else:
+                await self.db.execute(
+                    "INSERT INTO session_instruction_state(session_id, key, hash, updated_at)"
+                    " VALUES(?, ?, ?, ?) ON CONFLICT(session_id, key) DO UPDATE SET"
+                    " hash=excluded.hash, updated_at=excluded.updated_at",
+                    (session_id, key, value, now),
+                )
+
+    async def put_instruction_blob(self, sha256: str, text: str) -> None:
+        """Store the text behind a hash (content-addressed, idempotent)."""
+
+        await self.db.execute(
+            "INSERT OR IGNORE INTO instruction_blob(hash, text, created_at) VALUES(?, ?, ?)",
+            (sha256, text, iso_now()),
+        )
+
+    async def get_instruction_blob(self, sha256: str) -> str | None:
+        """The text stored for *sha256*, or ``None`` when the blob is gone."""
+
+        cursor = await self.db.execute("SELECT text FROM instruction_blob WHERE hash=?", (sha256,))
+        row = await cursor.fetchone()
+        return None if row is None else str(row[0])
 
     # -- subagents (contract §33) -----------------------------------------
     async def descendant_ids(self, session_id: str) -> list[str]:
@@ -5830,6 +5915,9 @@ class MemoryStore:
         self._console_order: list[str] = []
         # Working-state ledger (T807), same row shape as `session_workstate`.
         self.workstates: dict[str, dict[str, Any]] = {}
+        # Instruction state (P1): session -> {key: hash}, and hash -> text.
+        self.instruction_states: dict[str, dict[str, str]] = {}
+        self.instruction_blobs: dict[str, str] = {}
         self.opened = False
 
     async def open(self) -> None:
@@ -5997,6 +6085,26 @@ class MemoryStore:
     async def save_workstate(self, session_id: str, state: dict[str, Any]) -> None:
         self.workstates[session_id] = json.loads(json.dumps(state, ensure_ascii=False, default=str))
 
+    # -- instruction state (P1) ---------------------------------------------
+    async def get_instruction_state(self, session_id: str) -> dict[str, str]:
+        return dict(self.instruction_states.get(session_id) or {})
+
+    async def put_instruction_state(
+        self, session_id: str, updates: Mapping[str, str | None]
+    ) -> None:
+        bucket = self.instruction_states.setdefault(session_id, {})
+        for key, value in updates.items():
+            if value is None:
+                bucket.pop(key, None)
+            else:
+                bucket[key] = value
+
+    async def put_instruction_blob(self, sha256: str, text: str) -> None:
+        self.instruction_blobs.setdefault(sha256, text)
+
+    async def get_instruction_blob(self, sha256: str) -> str | None:
+        return self.instruction_blobs.get(sha256)
+
     def descendant_ids_sync(self, session_id: str) -> list[str]:
         found: list[str] = []
         frontier = [session_id]
@@ -6017,6 +6125,7 @@ class MemoryStore:
         imported = self.sessions.get(session_id) or {}
         self.sessions.pop(session_id, None)
         self.workstates.pop(session_id, None)
+        self.instruction_states.pop(session_id, None)
         # T816: identity rows go with their session (same rule as sqlite).
         for mid in [
             mid for mid, row in self.author_rows.items() if row.get("session") == session_id

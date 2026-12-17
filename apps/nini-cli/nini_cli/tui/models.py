@@ -14,6 +14,10 @@ from dataclasses import dataclass, field
 from typing import Any
 
 TEXT_PART_TYPES = frozenset({"text", "reasoning"})
+#: Roles drawn as transcript *chrome* (dim; no time stamp, no markdown, no
+#: run ownership): `system` rows and the P0-2b `synthetic` rows that carry a
+#: persisted `<system-update>` guide (protocol `MessageRole.SYNTHETIC`).
+CHROME_ROLES = frozenset({"system", "synthetic"})
 TOOL_PART_TYPES = frozenset({"tool"})
 COLLAPSIBLE_TYPES = frozenset({"tool", "reasoning"})
 

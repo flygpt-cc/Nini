@@ -47,6 +47,7 @@ from .agent import (
     DEFAULT_SYSTEM_PROMPT,
     DEFAULT_TURN_BUDGET_SECONDS,
     DEFAULT_TURN_BUDGET_TOKENS,
+    SYNTHETIC_ROLE,
     Agent,
 )
 from .authors import author_fields, author_view
@@ -634,6 +635,9 @@ class RuntimeBase:
         self._queue_keys: dict[tuple[str, str], str] = {}
         self._draining: set[str] = set()
         self._aborting: set[str] = set()
+        # P0-2b: (session, opener message id) pairs whose `@skill` guide row was
+        # already persisted, so a re-promoted steer cannot append it twice.
+        self._skill_guide_rows: set[tuple[str, str]] = set()
         self._queue_tasks: set[asyncio.Task[None]] = set()
         # Design §6.5.5: retire watchers of a 202 break, kept referenced so they
         # are not GC'd mid-wait (they only *observe* — the drain stays the queue's).
@@ -762,19 +766,25 @@ class RuntimeBase:
         self.instructions_files = prompt.as_files()
         self.instructions_chars = prompt.chars
 
-    async def _resolve_instructions(self, session: dict[str, Any] | None) -> str:
-        """Render one session's AGENTS.md section at turn start.
+    async def _resolve_instructions(
+        self, session: dict[str, Any] | None
+    ) -> InstructionsPrompt | None:
+        """Discover one session's AGENTS.md files at turn start (P1).
 
-        Called by the agent once per turn (never mid-turn), which is what keeps
-        the system prompt byte-stable inside a turn and makes cwd edits / file
-        mtime-size changes visible on the *next* turn without a restart.
+        Called by the agent once per turn (never mid-turn). The agent turns
+        the prompt into: the **frozen** section it keeps in the system prompt
+        (the initial one) and a ``<system-update>`` delta for any file that
+        changed since the model was last told — so the system prefix stays
+        byte-stable across turns, not only inside a turn. ``None`` means the
+        switch is off (``NINI_INSTRUCTIONS=0``); a loader failure inside
+        ``load_instructions`` is already a per-file status, never an exception.
         """
 
         if not self._instructions_enabled:
-            return ""
+            return None
         prompt = self._load_instructions(str((session or {}).get("cwd") or "") or None)
         self._record_instructions(prompt)
-        return prompt.section()
+        return prompt
 
     # -- subagent orchestration (ADR-0014/0020/0021) -----------------------
     async def _subagent_depth(self, session_id: str) -> int:
@@ -3030,6 +3040,45 @@ class RuntimeBase:
         )
         return message_id
 
+    async def _append_skill_guide(
+        self,
+        session_id: str,
+        skill_append: str | None,
+        message_id: str | None = None,
+    ) -> None:
+        """P0-2b: persist the `@skill` guide as a synthetic message after the opener.
+
+        The guide used to be appended to the system prompt for one turn
+        (``set_turn_system``), which rewrote the head of the request on that turn
+        and dropped the provider prefix cache for the whole history. A persisted
+        ``role="synthetic"`` row replays as a ``user`` message *at its position*
+        (see ``Agent._transcript_units``) and is never edited afterwards, so
+        later requests keep their prefix. Idempotent per opener message.
+        """
+        if not skill_append:
+            return
+        if message_id is None:
+            message_id = await self.agent._latest_user_message_id(session_id)
+        key = (session_id, str(message_id or ""))
+        if key in self._skill_guide_rows:
+            return
+        row = {
+            "id": new_id("msg"),
+            "session": session_id,
+            "role": SYNTHETIC_ROLE,
+            "content": f'<system-update key="skill-guide">{skill_append}</system-update>',
+            "data": {"synthetic": "skill_guide", "after": message_id},
+            "created_at": iso_now(),
+        }
+        await self.store.insert_message(row)
+        await self.bus.publish(
+            "message.created",
+            session_id,
+            {"message": _json(build_message(row))},
+        )
+        await self._add_part(row, 0, "text", text=row["content"])
+        self._skill_guide_rows.add(key)
+
     async def _insert_user_message(
         self,
         session_id: str,
@@ -3094,7 +3143,9 @@ class RuntimeBase:
             await self._add_part(message, index, "file", state=attachment)
         if apply_turn_scope:
             if skill_append:
-                self.agent.set_turn_system(session_id, skill_append)
+                # P0-2b: a persisted synthetic message right after the opener,
+                # not a system-prompt append.
+                await self._append_skill_guide(session_id, skill_append, message_id)
             # Set unconditionally beside the append: a turn that expands no skill
             # must clear whatever the previous turn declared, not inherit it.
             self.agent.set_turn_readable_roots(session_id, skill_roots)
@@ -3391,7 +3442,7 @@ class RuntimeBase:
         pre_persisted = item.get("message_id")
         if pre_persisted:
             await self._clear_steer_marks(session_id, str(pre_persisted))
-            self.agent.set_turn_system(session_id, item.get("skill_append"))
+            await self._append_skill_guide(session_id, item.get("skill_append"), str(pre_persisted))
             self.agent.set_turn_readable_roots(session_id, item.get("skill_roots") or ())
             return str(pre_persisted)
         text = item["text"]
@@ -3541,7 +3592,7 @@ class RuntimeBase:
             # already past its first `_transcript` it only reaches the following
             # turn (harmless, never stale).
             if skill_append:
-                self.agent.set_turn_system(session_id, skill_append)
+                await self._append_skill_guide(session_id, skill_append, message_id)
             if skill_roots:
                 self.agent.set_turn_readable_roots(session_id, skill_roots)
         return result
@@ -3840,7 +3891,7 @@ class RuntimeBase:
         if not live:
             # Nothing to break: the message simply opens the next turn.
             if skill_append:
-                self.agent.set_turn_system(session_id, skill_append)
+                await self._append_skill_guide(session_id, skill_append, message_id)
             self.agent.set_turn_readable_roots(session_id, skill_roots)
             self.agent.start(session_id, message_id=message_id)
             return {
@@ -3880,7 +3931,7 @@ class RuntimeBase:
                     },
                 )
                 if skill_append:
-                    self.agent.set_turn_system(session_id, skill_append)
+                    await self._append_skill_guide(session_id, skill_append, message_id)
                 self.agent.set_turn_readable_roots(session_id, skill_roots)
                 self.agent.start(session_id, message_id=message_id)
                 response: dict[str, Any] = {

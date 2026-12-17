@@ -379,14 +379,26 @@ async def test_prompt_guides_at_skill_without_injecting_the_body(tmp_path) -> No
         await wait_until(lambda: len(provider.calls) >= 1)
         first = provider.calls[0]
         assert first[0]["role"] == "system"
+        # P0-2b: the guide is a persisted synthetic message (replayed as a user
+        # message) right after the opener, never a system-prompt append.
+        assert 'skill(name="release-notes")' not in first[0]["content"]
+        guide = next(m for m in first[1:] if "<system-update" in str(m.get("content")))
+        assert guide["role"] == "user"
+        assert 'skill(name="release-notes")' in guide["content"]
         # Guided: the guide names the skill and the tool call, never the body.
-        assert 'skill(name="release-notes")' in first[0]["content"]
         assert "Group commits by area" not in first[0]["content"]
 
         await runtime.prompt(session.id, "plain follow-up")
         await wait_until(lambda: len(provider.calls) >= 2)
         second = provider.calls[1]
         assert 'skill(name="release-notes")' not in second[0]["content"]
+        # The persisted guide stays in history once — no second guide is added.
+        guides = [
+            m
+            for m in second
+            if m.get("role") == "user" and "<system-update" in str(m.get("content"))
+        ]
+        assert len(guides) == 1
         assert "Group commits by area" not in second[0]["content"]
         assert runtime.agent._turn_system == {}
     finally:

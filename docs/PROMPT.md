@@ -25,18 +25,47 @@ most stable to most specific:
 | 2 | **identity files** | `IDENTITY.md` / `SOUL.md` / `USER.md` / `MEMORY.md` | next turn after an edit (docs/IDENTITY-FILES.md) | appended to the base prompt exactly as before |
 | 3 | **tool guidance** | `prompts.render_tool_guidance(registry.names)` | when the tool registry changes (e.g. MCP) | one line per tool actually present; absent tools have no line |
 | 4 | **environment** | `prompts.render_environment(...)` | next turn (session `cwd` change) | `workspace`, `cwd`, `platform`; no clock/hostname/username |
-| 5 | **AGENTS.md** | `instructions.py` | next turn (docs/AGENTS.md) | runtime project instructions |
+| 5 | **AGENTS.md** | `instructions.py` | **frozen at session start**; edits arrive as layer 11 deltas (docs/AGENTS.md) | runtime project instructions: only the initial snapshot, re-frozen on compaction |
 | 6 | **skill index** | `skills.py` | next turn / skill install | ≤300-token index, bodies stay behind the `skill` tool |
 | 7 | **session role** | subagent identity | session-scoped | subagent sessions only |
-| 8 | **compaction summary** | `autocompact.py` | compaction boundary | structured six-section note |
+| 8 | **compaction summary** | `autocompact.py` | compaction boundary | structured nine-section note |
 | 9 | **working state** | `workstate.py` | next turn | inherited project conclusions + session ledger |
-| 10 | **turn append / directive** | `@skill:` guidance, checkpoint directive | per turn | never persisted; directive may ride as a trailing wire system message |
+| 10 | **turn append / directive** | checkpoint directive | per turn | never persisted; rides as a trailing wire system message |
+| 11 | **synthetic `<system-update>`** | `@skill:` guidance and `instructions` deltas, persisted as a `role="synthetic"` message | once, at its position | not a system-prompt append: the model reads it as a `user` message where it was created, so later requests keep the prefix (R6) |
 
 Steps 1–4 are snapshotted **once at turn start** by the agent. Every provider
 request inside one turn carries the same system-prompt bytes, so provider prefix
 caches keep hitting even if a tool edits `AGENTS.md`, the cwd changes or an MCP
 connector appears mid-turn. The next turn re-resolves the model profile, tool
-set, cwd and files.
+set, cwd and files — except layer 5, which is the session's frozen snapshot
+(below).
+
+## Prefix stability (R6)
+
+Two invariants keep the *middle* of the request stable too, so a turn only pays
+for the tokens it appends:
+
+- **History floor** (`Agent._pin_history_floor`, `sessions.metadata.context.floor`):
+  the count window (`context.messages`, default 60) drops from the front only
+  when the kept rows outgrow the budget, and then slides in one 70% chunk. A
+  turn that fits re-sends the same history prefix instead of shifting it.
+- **Synthetic rows instead of system-prompt appends**: the `@skill:` guide is a
+  persisted `role="synthetic"` message (`Agent.SYNTHETIC_ROLE`) written right
+  after the opener. It replays to the provider as a `user` message at its
+  position (never edited later), so it does not rewrite the system prompt for
+  one turn. Layer 10 (checkpoint directive) still rides as a trailing wire
+  system message because it is per-turn and never persisted. Base prompt tells
+  the model that `<system-update>` blocks are harness instructions.
+- **Instruction state** (`Agent._apply_instruction_state`,
+  `session_instruction_state` / `instruction_blob`, SCHEMA_VERSION 21): layer 5
+  is the section the session was **first** told (`instruction_blob` behind the
+  `section` state row), not the file on disk. `resolve_instructions` still runs
+  every turn, but an edited / created / removed `AGENTS.md` (or a cwd move) is
+  delivered as one `<system-update key="instructions">` synthetic row — the same
+  `agents:<absolute path>` keys are hashed (`session_instruction_state`), only
+  changed keys are rendered, and the state row advances so the delta is sent
+  once. A compaction summary re-freezes layer 5 to the files on disk (the old
+  deltas are gone from the transcript) and re-baselines every source hash.
 
 ## Base prompt
 
@@ -145,9 +174,12 @@ The hint is additive and backward compatible:
 
 ## Compaction summary prompt
 
-`SUMMARY_SYSTEM` keeps the six fixed Chinese sections (`目标 / 已完成 / 关键事实 /
-死路 / 未决 / 下一步`) and the existing merge/parse logic, and adds the six
-preservation rules:
+`SUMMARY_SYSTEM` keeps the fixed Chinese sections (`目标 / 需求 / 已完成 / 关键事实 /
+决策 / 死路 / 相关文件 / 未决 / 下一步` — `需求 / 决策 / 相关文件` were added in
+v3 from opencode's template; an older note simply leaves them empty) and the
+existing merge/parse logic, plus the exclusion rule: never restate what the
+system prompt or AGENTS.md says, never quote raw tool output. It also carries
+the six preservation rules:
 
 1. file paths, symbol names, commands, error strings and URLs are verbatim;
 2. unanswered user requests / open questions keep the user's exact wording;
@@ -159,14 +191,14 @@ preservation rules:
    mark it `OMITTED` — never drop silently;
 6. never invent facts; label inference/uncertainty as `推测:`.
 
-`COMPACTION_PROMPT_VERSION` (currently `2`) versions these rules.
+`COMPACTION_PROMPT_VERSION` (currently `3`) versions these rules.
 
 ## Versions
 
 | Constant | Location | Bump when |
 | --- | --- | --- |
-| `PROMPT_VERSION` | `nini_core.prompts` | base prompt, model-family addenda or tool guidance change |
-| `COMPACTION_PROMPT_VERSION` | `nini_core.autocompact` | summary rules / six-section template change |
+| `PROMPT_VERSION` | `nini_core.prompts` | base prompt, model-family addenda or tool guidance change (currently `2`: the `<system-update>` note) |
+| `COMPACTION_PROMPT_VERSION` | `nini_core.autocompact` | summary rules / section template change |
 
 ## Observability
 
@@ -176,12 +208,12 @@ never prompt text or identity file contents:
 ```json
 {
   "prompt": {
-    "prompt_version": 1,
+    "prompt_version": 2,
     "profile": "default",
     "base_chars": 1717,
     "tool_guidance_chars": 966,
     "environment_chars": 89,
-    "compaction_prompt_version": 2,
+    "compaction_prompt_version": 3,
     "auto": true
   }
 }

@@ -68,7 +68,11 @@ export function isKnownEventType(type: string): type is EventType {
 }
 
 export type SessionStatus = 'idle' | 'running' | 'error';
-export type MessageRole = 'user' | 'assistant' | 'system';
+/**
+ * `synthetic` is a harness-authored `<system-update>` row (e.g. the persisted
+ * `@skill:` guide); the model reads it as a `user` message.
+ */
+export type MessageRole = 'user' | 'assistant' | 'system' | 'synthetic';
 export type PartType = 'text' | 'tool' | 'reasoning' | 'file';
 export type FileChangeKind = 'created' | 'modified' | 'deleted';
 export type FileNodeType = 'file' | 'dir';

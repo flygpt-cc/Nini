@@ -1,7 +1,8 @@
 # Runtime project instructions (`AGENTS.md`)
 
 Status: implemented 2026-12-15 in core (`packages/nini-core/nini_core/instructions.py`,
-wired in `packages/nini-core/nini_core/runtime.py` and `agent.py`).
+wired in `packages/nini-core/nini_core/runtime.py` and `agent.py`); session-frozen
+sections + `<system-update>` deltas since 2026-12-17 (P1, docs/PROMPT.md R6).
 
 Nini's runtime natively loads `AGENTS.md` project instruction files and appends
 them to the engine's **system prompt** as plain text. They are how a repository
@@ -33,12 +34,18 @@ session's `cwd` (default: the daemon workspace):
   path from `.git`.
 - Duplicate paths (compared by real path) are loaded once. If the global home
   is the same directory as the project root, that `AGENTS.md` appears once.
+- `CLAUDE.md` fallback: a directory with no `AGENTS.md` of its own falls back to
+  `CLAUDE.md` (same limits, same statuses). With both files, only `AGENTS.md`
+  is read, and `InstructionFileStatus.name` / `path` record the filename that
+  was actually used.
 - Content is inserted **verbatim** as plain text (only surrounding whitespace
   is stripped). There is no templating, no variable interpolation and no code
   execution.
-- Instructions are part of the system prompt only. They are **never** written to
-  the message table or the event log, never counted against the transcript
-  budget, and never replayed as a message.
+- Only the session's **initial** section lives in the system prompt. The text
+  the model is first told is frozen in `instruction_blob`; later edits are
+  delivered as a persisted `role="synthetic"` `<system-update key="instructions">`
+  message (see "Refresh and per-turn stability"), which *is* part of the
+  transcript and its budget. The file body itself is never logged.
 
 ## Budgets and truncation
 
@@ -64,12 +71,26 @@ There is no watcher and no restart:
 1. At the start of each turn the runtime resolves the files for that session's
    current `cwd` (session `cwd` is re-read from the store, so a `PATCH
    /api/sessions/{id} {"cwd"}` applies to the next turn).
-2. Edits, creations, deletions and `mtime`/`size` changes on disk are picked up
-   on the next turn.
-3. The result is snapshotted for the whole turn: every provider request inside
+2. On the session's **first** turn the rendered section becomes system-prompt
+   layer 5 and is **frozen**: `session_instruction_state` keeps the `section`
+   hash (`instruction_blob` holds the text) plus one `agents:<absolute path>`
+   hash per source (`SCHEMA_VERSION 21`).
+3. Every later turn compares this turn's discovery with those hashes. Layer 5
+   stays the frozen section, so **the system prompt does not change when a file
+   is edited**. Edits, creations, deletions and `mtime`/`size` changes appear on
+   the next turn as one persisted `role="synthetic"` message
+   `Agent._append_system_update(…, kind="instructions")`:
+   `<system-update key="instructions">` carrying only the changed files (new
+   text under `## <absolute path>`, deleted files as `removed`), ordered by
+   path, deterministic bytes. The source hash advances so the same delta is
+   sent once; an unchanged turn appends nothing.
+4. The result is snapshotted for the whole turn: every provider request inside
    one turn carries the exact same system prompt bytes, so provider prefix
    caches keep hitting even if a tool edits `AGENTS.md` mid-turn.
-4. Instructions are keyed per session, so sessions in different projects (or
+5. When a compaction summary replaces the transcript (the earlier deltas are
+   gone with it), `section` is re-frozen to the files on disk and every source
+   hash is re-baselined; no delta is stacked on top of the summary.
+6. Instructions are keyed per session, so sessions in different projects (or
    parallel subagents) never see each other's files.
 
 ## Explicit `system_prompt` keeps full control
@@ -118,8 +139,10 @@ the file body is never returned by the API, logs, or events:
 
 `status ∈ loaded | truncated | skipped_missing | skipped_empty |
 skipped_not_file | skipped_unreadable | skipped_budget | skipped_outside`.
-`source ∈ global | project`. `bytes` counts the bytes of *that file* included
-in the prompt (0 when skipped, exactly 8192 when truncated). `chars` is the
+`source ∈ global | project`, and `name` is the file that was actually read
+(`AGENTS.md`, or `CLAUDE.md` where the fallback applied). `bytes` counts the
+bytes of *that file* included in the prompt (0 when skipped, exactly 8192 when
+truncated). `chars` is the
 rendered section size appended to the system prompt (`0` when nothing loaded).
 Because `runtime.info()` is a daemon-level view, `files`/`chars` reflect the
 most recently resolved session (or the workspace at construction); per-session

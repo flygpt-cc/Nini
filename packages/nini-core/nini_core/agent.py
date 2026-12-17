@@ -68,6 +68,7 @@ from .context import (
     DEFAULT_TOOL_OUTPUT_CHARS,
     ContextBudget,
     TranscriptUnit,
+    TRIM_TARGET_RATIO,
     assemble_context,
     context_payload,
     empty_stats,
@@ -82,6 +83,14 @@ from .errors import (
     NothingToCompact,
     SessionBusy,
     SessionNotFound,
+)
+from .instructions import (
+    COMPACTION_STATE_KEY,
+    SECTION_STATE_KEY,
+    SOURCE_KEY_PREFIX,
+    InstructionsPrompt,
+    render_update,
+    text_sha256,
 )
 from .loop import argv_digest
 from .permission import (
@@ -191,7 +200,7 @@ COMPACT_MAX_INPUT_CHARS = 60_000
 COMPACTION_HEADER = "## Session summary (earlier messages were compacted)"
 """System-prompt heading the summary is injected under (`_effective_system`)."""
 
-#: ``SUMMARY_SYSTEM`` (the six-section template) lives in
+#: ``SUMMARY_SYSTEM`` (the fixed section template) lives in
 #: :mod:`nini_core.autocompact` and is re-exported here for compatibility with
 #: the tests / callers that imported it from this module.
 
@@ -203,6 +212,12 @@ def _clamp_keep(keep: Any) -> int:
     except (TypeError, ValueError):
         return COMPACT_KEEP_DEFAULT
     return max(COMPACT_KEEP_MIN, min(COMPACT_KEEP_MAX, value))
+
+
+#: P0-2b: stored `messages.role` of a harness-authored `<system-update>` row. It
+#: reaches the provider as a `user` message (see `_transcript_units`), at the
+#: position it was created, and is never edited afterwards.
+SYNTHETIC_ROLE = "synthetic"
 
 
 def _session_metadata(row: dict[str, Any] | None) -> dict[str, Any]:
@@ -770,6 +785,9 @@ class Agent:
         # T1286: runtime AGENTS.md instructions, rendered once at turn start and
         # frozen for the whole turn (prefix cache + per-session cwd isolation).
         self._session_instructions: dict[str, str] = {}
+        # P1: this turn's discovery (sources + rendered section) — the input of
+        # the instruction-state diff and of the compaction re-freeze.
+        self._session_instruction_prompt: dict[str, InstructionsPrompt] = {}
         self.resolve_instructions = resolve_instructions
         # T1287: the turn's resolved skill state (index text + catalogue for the
         # `skill` tool). Resolved once per turn, keyed per session; a cwd change
@@ -1224,6 +1242,118 @@ class Agent:
             return None
         return {"role": "system", "content": directive, WIRE_ONLY: True}
 
+    # -- instruction state (P1, docs/PROMPT.md) ----------------------------
+    async def _apply_instruction_state(
+        self, session_id: str, prompt: InstructionsPrompt | None
+    ) -> None:
+        """Freeze the AGENTS.md section and deliver later edits as deltas.
+
+        The system prompt's instructions layer (layer 5) is whatever the model
+        was first told in this session — the frozen section kept in
+        ``instruction_blob`` behind the ``section`` state row — so the request
+        prefix never changes when a file is edited. An edit is delivered as a
+        persisted ``<system-update key="instructions">`` message appended at the
+        turn boundary (the same synthetic row ``@skill`` uses). ``None`` means
+        the instructions switch is off: nothing is frozen or announced.
+        """
+
+        if prompt is None:
+            self._session_instructions[session_id] = ""
+            return
+        sources = {source.key: source for source in prompt.sources}
+        state = await self.store.get_instruction_state(session_id)
+        if SECTION_STATE_KEY not in state:
+            # First turn of this session: the section IS the system layer.
+            section = prompt.section()
+            await self._freeze_instruction_section(session_id, section, sources)
+            self._session_instructions[session_id] = section
+            return
+        summary = str((self._turn_compaction.get(session_id) or {}).get("summary") or "").strip()
+        summary_hash = text_sha256(summary) if summary else ""
+        if summary_hash and state.get(COMPACTION_STATE_KEY) != summary_hash:
+            # A compaction summary replaced the transcript the earlier deltas
+            # lived in, so an instruction update would be lost. Re-freeze the
+            # section layer to this turn's discovery and re-announce every
+            # source hash as the new baseline.
+            section = prompt.section()
+            await self._freeze_instruction_section(session_id, section, sources)
+            await self.store.put_instruction_state(session_id, {COMPACTION_STATE_KEY: summary_hash})
+            self._session_instructions[session_id] = section
+            return
+        frozen = await self.store.get_instruction_blob(state[SECTION_STATE_KEY])
+        if frozen is None:
+            # The blob is gone (hand-edited store): re-freeze from disk rather
+            # than run with an instructions layer that has no text behind it.
+            section = prompt.section()
+            await self._freeze_instruction_section(session_id, section, sources)
+            self._session_instructions[session_id] = section
+            return
+        self._session_instructions[session_id] = frozen
+        previous = {key: value for key, value in state.items() if key.startswith(SOURCE_KEY_PREFIX)}
+        update = render_update(previous, sources)
+        if not update:
+            return
+        changes: dict[str, str | None] = {}
+        for key, source in sources.items():
+            if previous.get(key) != source.sha256:
+                changes[key] = source.sha256
+        for key in previous:
+            if key not in sources:
+                changes[key] = None
+        # Persist and announce together: the message is what the model reads,
+        # the state row is what keeps the same delta from being sent twice.
+        await self._append_system_update(session_id, update, kind="instructions")
+        await self.store.put_instruction_state(session_id, changes)
+
+    async def _freeze_instruction_section(
+        self,
+        session_id: str,
+        section: str,
+        sources: Mapping[str, Any],
+    ) -> None:
+        """Make *section* (and *sources*) what this session has been told."""
+
+        section_hash = text_sha256(section)
+        await self.store.put_instruction_blob(section_hash, section)
+        updates: dict[str, str | None] = {SECTION_STATE_KEY: section_hash}
+        for key, source in sources.items():
+            updates[key] = source.sha256
+            await self.store.put_instruction_blob(source.sha256, source.text)
+        old = await self.store.get_instruction_state(session_id)
+        for key in old:
+            if key.startswith(SOURCE_KEY_PREFIX) and key not in updates:
+                updates[key] = None
+        await self.store.put_instruction_state(session_id, updates)
+
+    async def _append_system_update(
+        self, session_id: str, text: str, *, kind: str
+    ) -> dict[str, Any]:
+        """Persist one ``<system-update>`` as a synthetic transcript row.
+
+        ``role="synthetic"`` replays as a ``user`` message at the exact position
+        it was created (``_transcript_units``), so every later request carries
+        it in the prefix it already cached. It is never rewritten or removed
+        except by compaction (which re-freezes the baseline, see
+        :meth:`_apply_instruction_state`).
+        """
+
+        message = {
+            "id": new_id("msg"),
+            "session": session_id,
+            "role": SYNTHETIC_ROLE,
+            "content": text,
+            "data": {"synthetic": kind},
+            "created_at": iso_now(),
+        }
+        await self.store.insert_message(message)
+        await self.bus.publish(
+            "message.created",
+            session_id,
+            {"message": build_message(message).model_dump(mode="json")},
+        )
+        await self._append_user_part(message, 0, "text", text=text)
+        return message
+
     # -- lifecycle ---------------------------------------------------------
     def is_running(self, session_id: str) -> bool:
         task = self._tasks.get(session_id)
@@ -1549,6 +1679,7 @@ class Agent:
         self._turn_budgets.pop(session_id, None)
         self._session_system.pop(session_id, None)
         self._session_instructions.pop(session_id, None)
+        self._session_instruction_prompt.pop(session_id, None)
         self._session_skills.pop(session_id, None)
         self._session_prompt.pop(session_id, None)
         self._session_prompt_profile.pop(session_id, None)
@@ -2233,15 +2364,20 @@ class Agent:
         # bytes. A loader failure must never stop the turn.
         if self.resolve_instructions is not None:
             try:
-                resolved = await self.resolve_instructions(session)
+                resolved_instructions = await self.resolve_instructions(session)
             except Exception:  # noqa: BLE001 - instructions are advisory, never fatal
                 log.warning(
                     "could not resolve AGENTS.md instructions for %s",
                     session_id,
                     exc_info=True,
                 )
-                resolved = ""
-            self._session_instructions[session_id] = str(resolved or "")
+                resolved_instructions = None
+            if resolved_instructions is not None:
+                self._session_instruction_prompt[session_id] = resolved_instructions
+            else:
+                # The switch is off this turn: forget a stale discovery too.
+                self._session_instruction_prompt.pop(session_id, None)
+                self._session_instructions[session_id] = ""
         # T1287: resolve this turn's skill catalogue + index once (per session /
         # cwd). A loader failure must never stop the turn.
         if self.resolve_skills is not None:
@@ -2259,6 +2395,36 @@ class Agent:
         )
         turn_id = turn["id"]
         self._turns[session_id] = turn_id
+        # `/compact`: refresh the persisted summary/floor once per turn, from the
+        # row this turn already read. The cache is what the *synchronous*
+        # `_effective_system` and `_transcript` read, so a compaction done by
+        # another process (or before a restart) is picked up here.
+        try:
+            await self._load_compaction(session_id, session)
+        except Exception:  # noqa: BLE001 - a bad metadata blob must not fail a turn
+            log.debug("could not load compaction state for %s", session_id, exc_info=True)
+        # T808: freeze the floor + summary for the whole turn. A background
+        # compaction may commit in the middle of this turn; `_effective_system`
+        # and `_apply_compaction_floor` read this snapshot, so the wire keeps the
+        # version the turn started with (prefix-cache / no waiting).
+        snapshot = self._compaction.get(session_id)
+        self._turn_compaction[session_id] = dict(snapshot) if snapshot else None
+        # P1: freeze the AGENTS.md section / announce its delta. Runs after the
+        # turn id exists so a steer landing during these store round-trips is
+        # accepted instead of seeing 「live task, no turn id」 (SessionBusy).
+        if self.resolve_instructions is not None:
+            resolved_instructions = self._session_instruction_prompt.get(session_id)
+            try:
+                await self._apply_instruction_state(session_id, resolved_instructions)
+            except Exception:  # noqa: BLE001 - a state hiccup must not fail the turn
+                log.warning(
+                    "could not apply the instruction state for %s",
+                    session_id,
+                    exc_info=True,
+                )
+                self._session_instructions[session_id] = (
+                    resolved_instructions.section() if resolved_instructions is not None else ""
+                )
         # Prompt engineering (docs/PROMPT.md): resolve the model-family profile
         # from this turn's routed provider/session model and snapshot the auto
         # prompt layers once. A model switch or cwd change is picked up on the
@@ -2289,20 +2455,6 @@ class Agent:
         # window may slide again at the next turn boundary, the one unavoidable
         # cache miss.
         await self._pin_history_floor(session_id, turn)
-        # `/compact`: refresh the persisted summary/floor once per turn, from the
-        # row this turn already read. The cache is what the *synchronous*
-        # `_effective_system` and `_transcript` read, so a compaction done by
-        # another process (or before a restart) is picked up here.
-        try:
-            await self._load_compaction(session_id, session)
-        except Exception:  # noqa: BLE001 - a bad metadata blob must not fail a turn
-            log.debug("could not load compaction state for %s", session_id, exc_info=True)
-        # T808: freeze the floor + summary for the whole turn. A background
-        # compaction may commit in the middle of this turn; `_effective_system`
-        # and `_apply_compaction_floor` read this snapshot, so the wire keeps the
-        # version the turn started with (prefix-cache / no waiting).
-        snapshot = self._compaction.get(session_id)
-        self._turn_compaction[session_id] = dict(snapshot) if snapshot else None
         # T807: refresh the ledger cache once per turn. A restart (or another
         # daemon) is picked up here, exactly like the compaction state above.
         try:
@@ -2461,15 +2613,70 @@ class Agent:
         turn["history_floor_lost"] = False
         turn["history_floor_refetched"] = False
         turn["history_fetch_limit"] = None
+        budget = max(1, int(self.budget.messages))
         try:
-            rows = await self.store.list_messages(
-                session_id, limit=max(200, self.budget.messages + 20)
-            )
+            rows = await self.store.list_messages(session_id, limit=max(200, budget + 20))
         except Exception:  # noqa: BLE001 - a floor is an optimisation, not a rule
             log.debug("could not read history for %s; window stays dynamic", session_id)
             return
-        if len(rows) > self.budget.messages:
-            turn["history_floor"] = rows[-self.budget.messages]["id"]
+        if len(rows) <= budget:
+            # Short history: keep everything. No floor is needed, and a stale
+            # persisted floor must not be reused after history shrank.
+            return
+        # P0-1 (2026-12-17): the floor is persisted across turns in
+        # `sessions.metadata.context.floor`. Recomputing `rows[-budget]` on every
+        # turn slid the window by the k messages the previous turn appended, so
+        # the next turn's first call was attributed `history_trimmed` every time
+        # (552 calls / 25.2M uncached tokens in the 2026-12-17 snapshot).
+        # The floor now sticks while the kept rows still fit the count budget and
+        # slides once, in a chunk, down to `TRIM_TARGET_RATIO` of it (60 → 42:
+        # one miss per 18 new messages instead of one per turn).
+        metadata = _session_metadata(await self._safe_get_session(session_id))
+        context = metadata.get("context")
+        persisted = context.get("floor") if isinstance(context, dict) else None
+        index: int | None = None
+        if isinstance(persisted, str) and persisted:
+            index = next((i for i, row in enumerate(rows) if row.get("id") == persisted), None)
+        if index is not None and len(rows) - index <= budget:
+            turn["history_floor"] = persisted
+            return
+        # One chunk = `TRIM_TARGET_RATIO` of the budget: the 30 % headroom lets
+        # the next ~18 stored rows accumulate before the floor has to move again
+        # (same rationale as the char trim in context.py).
+        target = max(1, min(budget, int(round(budget * TRIM_TARGET_RATIO))))
+        if index is not None:
+            # Overflow: slide in one chunk (60 → 42) so the next `target` rows
+            # are a cache hit.
+            floor_id = rows[-target]["id"]
+        else:
+            # First pin for this session (or the persisted row is gone): the
+            # same window as before P0-1 — one miss, then the floor sticks.
+            floor_id = rows[-budget]["id"]
+        turn["history_floor"] = floor_id
+        await self._persist_history_floor(session_id, metadata, floor_id)
+
+    async def _safe_get_session(self, session_id: str) -> dict[str, Any] | None:
+        """``get_session`` that never fails a turn (floor persistence is best-effort)."""
+        try:
+            return await self.store.get_session(session_id)
+        except Exception:  # noqa: BLE001
+            log.debug("could not read session %s", session_id, exc_info=True)
+            return None
+
+    async def _persist_history_floor(
+        self, session_id: str, metadata: dict[str, Any], floor_id: str
+    ) -> None:
+        """Write ``sessions.metadata.context.floor`` (P0-1, across-turn window)."""
+        context = metadata.get("context")
+        context = dict(context) if isinstance(context, dict) else {}
+        if context.get("floor") == floor_id:
+            return
+        context["floor"] = floor_id
+        metadata = {**metadata, "context": context}
+        try:
+            await self.store.update_session(session_id, metadata=metadata)
+        except Exception:  # noqa: BLE001 - a floor is an optimisation
+            log.debug("could not persist history floor for %s", session_id, exc_info=True)
 
     async def _publish_turn_started(self, session_id: str, turn: dict[str, Any]) -> None:
         if not turn.get("message_id"):
@@ -4174,7 +4381,14 @@ class Agent:
             else:
                 unit_steer_of = None
                 unit_turn_key = None
-                if role != "assistant":
+                if role == SYNTHETIC_ROLE:
+                    # P0-2b: a persisted harness-authored `<system-update>` row
+                    # replays as a `user` message at the position it was created.
+                    # It is never rewritten afterwards, so the request prefix
+                    # keeps hitting the provider cache (unlike a system-prompt
+                    # append that changes at the head on every turn).
+                    wire = [{"role": "user", "content": self._as_text(row.get("content"))}]
+                elif role != "assistant":
                     wire = [{"role": role, "content": self._as_text(row.get("content"))}]
                 else:
                     parts = await self.store.list_parts(row["id"])
@@ -4897,6 +5111,11 @@ class Agent:
         # the next request and on `GET /api/sessions/{id}`.
         metadata = _session_metadata(row)
         metadata["compaction"] = dict(state)
+        # P0-1: compaction rebuilt the transcript, so the persisted count floor
+        # is stale — drop it and let the next turn pin a fresh one.
+        context = metadata.get("context")
+        if isinstance(context, dict) and context.get("floor") is not None:
+            metadata["context"] = {**context, "floor": None}
         await self.store.update_session(session_id, metadata=metadata)
         self._compaction[session_id] = dict(state)
         self._compaction_floor_missing.discard(session_id)

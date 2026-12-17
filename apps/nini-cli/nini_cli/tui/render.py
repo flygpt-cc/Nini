@@ -35,7 +35,13 @@ from nini_cli.tui import blocks as tblocks
 from nini_cli.tui import palette as pal
 from nini_cli.tui import splash
 from nini_cli.tui.markdown import RENDERER
-from nini_cli.tui.models import MessageData, PartData, PolicyGroup, SteerChip
+from nini_cli.tui.models import (
+    CHROME_ROLES,
+    MessageData,
+    PartData,
+    PolicyGroup,
+    SteerChip,
+)
 from nini_cli.tui.status_line import clip, spinner_glyph
 
 INDENT = "  "
@@ -458,6 +464,10 @@ class _Lines:
         return lines
 
 
+def _is_chrome(role: str) -> bool:
+    return role in CHROME_ROLES
+
+
 def _role_header(message: MessageData, width: int) -> Text:
     """``❯ ───────────── 10:40`` for you, ``▏nini ──────── 10:40`` for Nini.
 
@@ -468,7 +478,7 @@ def _role_header(message: MessageData, width: int) -> Text:
     """
 
     header = Text()
-    if message.role == "system":
+    if _is_chrome(message.role):
         # A system line is chrome, not prose: plain weight, never italic, and
         # an explicit grey.  FAINT would be 3.0:1 on ink, under the 4.5:1 gate,
         # so the label uses the same readable grey as the body.
@@ -485,11 +495,11 @@ def _role_header(message: MessageData, width: int) -> Text:
         label = "nini"
     if label:
         header.append(label, style=pal.DIM)
-    stamp = "" if message.role == "system" else time_label(message.created_at)
-    used = (2 if message.role == "system" else 1) + _cells(label)
+    stamp = "" if _is_chrome(message.role) else time_label(message.created_at)
+    used = (2 if _is_chrome(message.role) else 1) + _cells(label)
     trail = (2 + _cells(stamp)) if stamp else 0
     fill = width - used - trail - 1
-    if fill >= 3 and message.role != "system":
+    if fill >= 3 and not _is_chrome(message.role):
         header.append(" ")
         header.append("─" * fill, style=pal.RULE)
         used += 1 + fill
@@ -830,7 +840,7 @@ def render_message(
             _append_file(lines, part)
         elif message.role == "assistant":
             _append_markdown(lines, part)
-        elif message.role == "system":
+        elif _is_chrome(message.role):
             _append_text(lines, part.text or "", pal.DIM, indent=INDENT)
         else:
             # A quote line, not another paragraph: the marker and the

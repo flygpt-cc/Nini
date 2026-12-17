@@ -17,7 +17,7 @@ This module holds the pure parts of the automatic layer:
 * the **bounded step** — at most :data:`COMPACT_MAX_UNITS_PER_CALL` request
   units are folded into one summary per background call, so a huge backlog is
   compacted over several turn boundaries instead of one giant request;
-* the **structured summary template** — six fixed sections, model-written; the
+* the **structured summary template** — fixed sections, model-written; the
   facts / dead-end sections are taken *verbatim* from the working-state ledger
   (:mod:`nini_core.workstate`) and merged by section, never rewritten as a
   whole.
@@ -68,38 +68,64 @@ SKIP_REASONS = (SKIP_TOO_SMALL, SKIP_DISABLED, SKIP_ALREADY_RUNNING, SKIP_FAILED
 
 #: Fixed section order of the hand-over note. The model is told to use these
 #: exact headings; :func:`merge_summary` relies on them to merge old and new
-#: notes by section instead of rewriting the whole text.
-SUMMARY_SECTIONS = ("目标", "已完成", "关键事实", "死路", "未决", "下一步")
+#: notes by section instead of rewriting the whole text. ``需求`` / ``决策`` /
+#: ``相关文件`` were added in R6 v3 (opencode's requirements / decisions /
+#: relevant-files sections); a note written by an older prompt simply has them
+#: empty.
+SUMMARY_SECTIONS = (
+    "目标",
+    "需求",
+    "已完成",
+    "关键事实",
+    "决策",
+    "死路",
+    "相关文件",
+    "未决",
+    "下一步",
+)
 #: Keep only the newest N completed items when two notes are merged.
 COMPLETED_KEEP = 20
 
 #: Version of the summarisation rules below (R6 preservation rules). Bump when
-#: the rules or the six-section template change; exposed as
+#: the rules or the section template change; exposed as
 #: ``runtime.info()["prompt"]["compaction_prompt_version"]`` so a summary can
 #: be traced to the prompt that produced it.
-COMPACTION_PROMPT_VERSION = 2
+COMPACTION_PROMPT_VERSION = 3
 
 SUMMARY_SYSTEM = (
     "You compress part of a long coding session into a hand-over note for the "
     "same agent, which continues the work with only this note plus the newest "
     "messages. Everything you leave out is lost to it.\n\n"
-    "Reply with exactly these six sections, in this order, using these exact "
+    "Reply with exactly these nine sections, in this order, using these exact "
     "headings (## followed by the heading on its own line):\n"
     "## 目标\n"
+    "## 需求\n"
     "## 已完成\n"
     "## 关键事实\n"
+    "## 决策\n"
     "## 死路\n"
+    "## 相关文件\n"
     "## 未决\n"
     "## 下一步\n\n"
     "Rules:\n"
     "- 目标: one or two sentences.\n"
+    "- 需求: what the user asked for, as constraints that still hold; write "
+    "`无` when nothing beyond the goal is known.\n"
     "- 已完成: one bullet per finished item, each with its evidence — file:line, "
     "the command that proved it, or the measured number.\n"
     "- 关键事实: copy the facts from the supplied 工作台状态 关键事实 block "
     "verbatim. Never paraphrase a path, a number or a value.\n"
+    "- 决策: one bullet per decision taken and its reason (what was chosen, "
+    "what was rejected and why); keep the user's exact wording for a binding "
+    "constraint.\n"
     "- 死路: what was tried and why it did not work; keep the supplied dead ends "
     "verbatim and add any new one you see.\n"
+    "- 相关文件: one bullet per file the work still depends on, path verbatim "
+    "plus one short note on its role (read / edited / created / test).\n"
     "- 未决 / 下一步: concrete and short.\n"
+    "- Exclusions: never restate what the system prompt or AGENTS.md already "
+    "says (rules, tool guidance, repository conventions), and never quote raw "
+    "tool output — record only the fact it proved.\n"
     "- No greetings, apologies or filler. Keep the note under 1200 tokens.\n"
     "- Write in the language the conversation is in; keep code, paths and "
     "numbers verbatim.\n"
@@ -120,7 +146,9 @@ SUMMARY_SYSTEM = (
 )
 """Fixed prompt for the summarisation call (manual ``/compact`` and auto)."""
 
-_HEADING_RE = re.compile(r"^\s*##\s*(目标|已完成|关键事实|死路|未决|下一步)\s*[：:]?\s*$")
+_HEADING_RE = re.compile(
+    r"^\s*##\s*(目标|需求|已完成|关键事实|决策|死路|相关文件|未决|下一步)\s*[：:]?\s*$"
+)
 
 
 def _environ() -> dict[str, str]:
@@ -281,8 +309,9 @@ def merge_summary(
     * ``关键事实`` is the union of the ledger facts (authoritative, verbatim),
       the previous note's facts and the new note's facts — de-duplicated;
     * ``死路`` is the same union (previous + new + ledger), de-duplicated;
-    * ``目标`` / ``未决`` / ``下一步`` take the new note, falling back to the old
-      one when the new section is empty.
+    * ``目标`` / ``需求`` / ``决策`` / ``未决`` / ``下一步`` take the new note,
+      falling back to the old one when the new section is empty;
+    * ``相关文件`` is the de-duplicated union (previous + new).
 
     A freeform new note (no fixed headings) replaces the old summary, which is
     exactly the pre-T808 behaviour and what an old model most likely returns.
@@ -319,18 +348,25 @@ def merge_summary(
     )
     merged: dict[str, list[str]] = {
         "目标": [new_sections.get("目标", "").strip() or old_sections.get("目标", "").strip()],
+        "需求": [new_sections.get("需求", "").strip() or old_sections.get("需求", "").strip()],
         "已完成": completed[-COMPLETED_KEEP:],
         "关键事实": fact_lines,
+        "决策": [new_sections.get("决策", "").strip() or old_sections.get("决策", "").strip()],
         "死路": dead_lines,
+        "相关文件": _dedupe(
+            [
+                *_content_lines(old_sections.get("相关文件")),
+                *_content_lines(new_sections.get("相关文件")),
+            ]
+        ),
         "未决": [new_sections.get("未决", "").strip() or old_sections.get("未决", "").strip()],
         "下一步": [
             new_sections.get("下一步", "").strip() or old_sections.get("下一步", "").strip()
         ],
     }
     # Drop the wrapper list around multi-line free text sections.
-    merged["目标"] = _content_lines(merged["目标"][0])
-    merged["未决"] = _content_lines(merged["未决"][0])
-    merged["下一步"] = _content_lines(merged["下一步"][0])
+    for name in ("目标", "需求", "决策", "未决", "下一步"):
+        merged[name] = _content_lines(merged[name][0])
     return _render_sections(merged)
 
 

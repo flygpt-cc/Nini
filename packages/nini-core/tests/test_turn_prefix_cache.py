@@ -29,7 +29,12 @@ import logging
 import pytest
 from core_helpers import wait_until
 from nini_core import EchoProvider, SqliteRuntime, call, text_turn, tool_turn
-from nini_core.context import DEFAULT_CONTEXT_CHARS, DEFAULT_CONTEXT_MESSAGES, message_chars
+from nini_core.context import (
+    DEFAULT_CONTEXT_CHARS,
+    DEFAULT_CONTEXT_MESSAGES,
+    TRIM_TARGET_RATIO,
+    message_chars,
+)
 
 pytestmark = pytest.mark.asyncio
 
@@ -128,8 +133,8 @@ async def test_history_prefix_is_stable_across_the_steps_of_one_turn(tmp_path):
     await runtime.stop()
 
 
-async def test_window_slides_at_the_turn_boundary_only(tmp_path):
-    """A new turn gets a fresh floor, so its first request is not the old prefix."""
+async def test_window_floor_is_persisted_and_reused_across_turns(tmp_path):
+    """P0-1: the pinned floor survives the turn boundary while it still fits."""
     runtime, provider = await make_runtime(tmp_path, tool_steps(3))
     session = await runtime.create_session("boundary")
     for index in range(120):
@@ -138,32 +143,57 @@ async def test_window_slides_at_the_turn_boundary_only(tmp_path):
 
     await runtime.prompt(session.id, "first question")
     await wait_idle(runtime, session.id)
-    first_turn_first_step = provider.calls[0]
+    first = provider.calls[0]
+    # Turn 1: no persisted floor yet → rows[-60] of 121 rows = "history 61".
+    assert first[1] == {"role": "assistant", "content": "history 61"}
+    meta = json.loads((await runtime.store.get_session(session.id))["metadata"])
+    assert meta["context"]["floor"] == "msg_hist_0061"
 
-    # Snapshot the store *before* turn 2: its floor is computed just after the
-    # new question row lands, i.e. windowed over `rows_before + question`.
-    rows_before = await runtime.store.list_messages(session.id, limit=300)
+    # Turn 2: turn 1 appended 4 rows; 126 − 61 = 65 > 60 → the floor slides in
+    # one chunk to rows[-42], i.e. "history 84" (user role).
     provider.queue(text_turn("second"))
     await runtime.prompt(session.id, "second question")
     await wait_idle(runtime, session.id)
-    second_turn_first_step = provider.calls[-1]
+    second = provider.calls[-1]
+    assert second[1] == {"role": "user", "content": "history 84"}
+    meta = json.loads((await runtime.store.get_session(session.id))["metadata"])
+    assert meta["context"]["floor"] == "msg_hist_0084"
 
-    # The old leading message is gone: the new request is a *suffix*, not a
-    # prefix of the previous turn's request (that is the allowed cache miss).
-    assert first_turn_first_step[1] == {"role": "assistant", "content": "history 61"}
-    at_floor = [*rows_before, {"role": "user", "content": "second question"}]
-    floor_row = at_floor[-DEFAULT_CONTEXT_MESSAGES]
-    assert second_turn_first_step[1] == {
-        "role": floor_row["role"],
-        "content": floor_row["content"],
-    }, "a new turn must start its window at the fresh floor"
-    assert second_turn_first_step[1] != first_turn_first_step[1]
-    assert {"role": "assistant", "content": "history 61"} not in second_turn_first_step
-    # Still bounded by the count window: 60 *stored* rows, and a tool-bearing
-    # assistant row yields two wire messages (itself + its result), so 2x is the
-    # exact wire ceiling for this fixture.
-    assert len(second_turn_first_step) - 1 <= DEFAULT_CONTEXT_MESSAGES * 2
-    assert second_turn_first_step[-1] == {"role": "user", "content": "second question"}
+    # Turn 3: 128 − 84 = 44 ≤ 60 → the same floor is reused (no slide).
+    provider.queue(text_turn("third"))
+    await runtime.prompt(session.id, "third question")
+    await wait_idle(runtime, session.id)
+    third = provider.calls[-1]
+    assert third[1] == second[1]
+    assert third[-1] == {"role": "user", "content": "third question"}
+    await runtime.stop()
+
+
+async def test_window_floor_slides_in_one_chunk_only_after_overflow(tmp_path):
+    """P0-1: when kept rows outgrow the budget the floor slides once to 42."""
+    runtime, provider = await make_runtime(tmp_path, [text_turn("ok")])
+    session = await runtime.create_session("slide")
+    for index in range(60):
+        role = "user" if index % 2 == 0 else "assistant"
+        await store_message(runtime.store, session.id, role, f"history {index}", index=index)
+
+    await runtime.prompt(session.id, "turn 0")
+    await wait_idle(runtime, session.id)
+    seen = [provider.calls[0][1]]
+    for turn in range(1, 12):
+        provider.queue(text_turn(f"ok {turn}"))
+        await runtime.prompt(session.id, f"turn {turn}")
+        await wait_idle(runtime, session.id)
+        seen.append(provider.calls[-1][1])
+
+    # Turn 0 pins rows[-60] = "history 1". Overflow at turn 1 (62 > 60) slides
+    # to rows[-42] = "history 21"; 42 + 2*9 = 60 fits until turn 11 slides to
+    # rows[-42] = "history 41" (18 new rows per slide, not one per turn).
+    assert seen[0] == {"role": "assistant", "content": "history 1"}
+    moves = [i for i in range(1, len(seen)) if seen[i] != seen[i - 1]]
+    assert moves == [1, 11], f"expected slides at turns 1 and 11, saw {moves}"
+    assert seen[1] == {"role": "assistant", "content": "history 21"}
+    assert seen[-1] == {"role": "assistant", "content": "history 41"}
     await runtime.stop()
 
 

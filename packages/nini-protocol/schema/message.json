@@ -46,7 +46,8 @@
       "enum": [
         "user",
         "assistant",
-        "system"
+        "system",
+        "synthetic"
       ],
       "title": "MessageRole",
       "type": "string"

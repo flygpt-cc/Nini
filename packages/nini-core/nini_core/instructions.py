@@ -27,9 +27,11 @@ Discovery is deliberately bounded (docs/AGENTS.md "Scope and boundaries"):
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import stat
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -40,15 +42,39 @@ __all__ = [
     "INSTRUCTIONS_SECTION_HEADER",
     "MAX_FILE_BYTES",
     "MAX_TOTAL_BYTES",
+    "CLAUDE_FILENAME",
+    "COMPACTION_STATE_KEY",
+    "INSTRUCTIONS_UPDATE_KEY",
+    "SECTION_STATE_KEY",
     "InstructionFileStatus",
+    "InstructionSource",
     "InstructionsPrompt",
     "load_instructions",
+    "render_update",
+    "source_key",
+    "SOURCE_KEY_PREFIX",
+    "text_sha256",
 ]
 
 log = logging.getLogger("nini_core.instructions")
 
 #: The one filename discovered in the global home and every project directory.
 AGENTS_FILENAME = "AGENTS.md"
+#: Fallback filename (docs/AGENTS.md "CLAUDE.md fallback"): consulted only in a
+#: directory that has no ``AGENTS.md`` of its own.
+CLAUDE_FILENAME = "CLAUDE.md"
+
+#: Key prefix of a file source (``agents:<absolute path>``); the key is stable
+#: for the life of the file and is what the instruction-state table stores.
+SOURCE_KEY_PREFIX = "agents:"
+#: ``<system-update>`` key of a rendered instruction delta.
+INSTRUCTIONS_UPDATE_KEY = "instructions"
+#: Instruction-state key of the frozen AGENTS.md section (system layer 5): its
+#: value is the hash of the text kept in ``instruction_blob``.
+SECTION_STATE_KEY = "section"
+#: Instruction-state key of the compaction summary the section was last
+#: re-frozen against (a new summary re-initialises the section to disk).
+COMPACTION_STATE_KEY = "compaction"
 
 #: Hard cap on one file's contribution to the system prompt (bytes, UTF-8).
 MAX_FILE_BYTES = 8192
@@ -99,6 +125,68 @@ class InstructionFileStatus:
         }
 
 
+def text_sha256(text: str) -> str:
+    """The hash of one instruction source's text (what the state table keeps)."""
+
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def source_key(path: Path | str) -> str:
+    """Stable instruction-state key of a file: ``agents:<absolute path>``."""
+
+    return f"{SOURCE_KEY_PREFIX}{path}"
+
+
+@dataclass(frozen=True, slots=True)
+class InstructionSource:
+    """One loaded instruction file as a hashable, diffable unit (P1).
+
+    ``text`` is the exact text that goes into the system prompt (stripped, with
+    the truncation marker when it was cut at ``MAX_FILE_BYTES``), so
+    ``sha256(text)`` identifies the version the model was told about.
+    """
+
+    key: str
+    label: str
+    sha256: str
+    text: str
+    status: str = STATUS_LOADED
+
+
+def render_update(
+    previous: Mapping[str, str],
+    current: Mapping[str, InstructionSource],
+) -> str:
+    """Render the ``<system-update>`` block for instruction files that changed.
+
+    ``previous`` maps a source key to the hash the model was last told about
+    (the persisted instruction state); ``current`` is this turn's discovery.
+    Only keys whose hash differs are rendered, plus the keys that disappeared
+    (``removed``). Sources are ordered by key, so the same inputs always produce
+    the same bytes (no clock, no file order dependency).
+    """
+
+    changed: list[InstructionSource] = []
+    for key in sorted(current):
+        source = current[key]
+        if previous.get(key) != source.sha256:
+            changed.append(source)
+    removed = sorted(key for key in previous if key not in current)
+    if not changed and not removed:
+        return ""
+    parts = [
+        f'<system-update key="{INSTRUCTIONS_UPDATE_KEY}">',
+        "Project instructions changed — the text below supersedes the earlier content:",
+    ]
+    for source in changed:
+        parts.append(f"\n## {source.label}\n{source.text}")
+    for key in removed:
+        label = key[len(SOURCE_KEY_PREFIX) :] if key.startswith(SOURCE_KEY_PREFIX) else key
+        parts.append(f"\n## {label}\nremoved")
+    parts.append("</system-update>")
+    return "".join(parts)
+
+
 @dataclass(frozen=True, slots=True)
 class InstructionsPrompt:
     """One session's discovered instruction files: statuses plus rendered text."""
@@ -108,6 +196,8 @@ class InstructionsPrompt:
     blocks: tuple[tuple[str, str], ...] = ()
     #: Full paths skipped because the total budget was already spent (ordered).
     not_loaded: tuple[str, ...] = ()
+    #: P1: the loaded files as diffable sources (key → hash → text).
+    sources: tuple[InstructionSource, ...] = ()
 
     def as_files(self) -> list[dict[str, object]]:
         return [item.as_dict() for item in self.files]
@@ -154,7 +244,12 @@ def _truncation_marker(path: Path, original_len: int) -> str:
 
 
 def _candidate_paths(base: Path, boundary: Path) -> list[Path]:
-    """``AGENTS.md`` candidates from the outermost directory to ``base``."""
+    """Instruction-file candidates from the outermost directory to ``base``.
+
+    One candidate per directory: ``AGENTS.md`` when it exists, else the
+    ``CLAUDE.md`` fallback; when neither exists the ``AGENTS.md`` path is
+    returned so the status list still reports it as ``skipped_missing``.
+    """
 
     directories: list[Path] = []
     current = base
@@ -166,7 +261,20 @@ def _candidate_paths(base: Path, boundary: Path) -> list[Path]:
             break
         current = current.parent
     directories.reverse()
-    return [directory / AGENTS_FILENAME for directory in directories]
+    candidates: list[Path] = []
+    for directory in directories:
+        primary = directory / AGENTS_FILENAME
+        fallback = directory / CLAUDE_FILENAME
+        try:
+            has_primary = os.path.lexists(primary)
+            has_fallback = os.path.lexists(fallback)
+        except OSError:  # pragma: no cover - defensive: lexists rarely raises
+            has_primary, has_fallback = False, False
+        if has_primary or not has_fallback:
+            candidates.append(primary)
+        else:
+            candidates.append(fallback)
+    return candidates
 
 
 def _outside_candidate(boundary: Path) -> Path | None:
@@ -266,6 +374,7 @@ def load_instructions(
 
     statuses: list[InstructionFileStatus] = []
     blocks: list[tuple[str, str]] = []
+    sources: list[InstructionSource] = []
     not_loaded: list[str] = []
     seen: set[str] = set()
     used = 0
@@ -277,26 +386,33 @@ def load_instructions(
             continue
         seen.add(key)
         if forced_status is not None:
-            statuses.append(
-                InstructionFileStatus(AGENTS_FILENAME, str(path), source, forced_status)
-            )
+            statuses.append(InstructionFileStatus(path.name, str(path), source, forced_status))
             continue
         status, included, text = _inspect_candidate(path, boundary)
         if status in (STATUS_LOADED, STATUS_TRUNCATED):
             if exhausted or used + included > MAX_TOTAL_BYTES:
                 exhausted = True
                 not_loaded.append(str(path))
-                statuses.append(
-                    InstructionFileStatus(AGENTS_FILENAME, str(path), source, STATUS_BUDGET)
-                )
+                statuses.append(InstructionFileStatus(path.name, str(path), source, STATUS_BUDGET))
                 continue
             used += included
-            blocks.append((str(path), str(text).strip()))
-        statuses.append(InstructionFileStatus(AGENTS_FILENAME, str(path), source, status, included))
+            body = str(text).strip()
+            blocks.append((str(path), body))
+            sources.append(
+                InstructionSource(
+                    key=source_key(real_path(path)),
+                    label=str(path),
+                    sha256=text_sha256(body),
+                    text=body,
+                    status=status,
+                )
+            )
+        statuses.append(InstructionFileStatus(path.name, str(path), source, status, included))
 
     return InstructionsPrompt(
         cwd=base,
         files=tuple(statuses),
         blocks=tuple(blocks),
         not_loaded=tuple(not_loaded),
+        sources=tuple(sources),
     )
