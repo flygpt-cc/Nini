@@ -167,6 +167,8 @@ const ROLE_KEY: Record<Message['role'], string> = {
   user: 'chat.role.user',
   assistant: 'chat.role.assistant',
   system: 'chat.role.system',
+  // A harness-authored `<system-update>` row (ADR-0008); read as a system note.
+  synthetic: 'chat.role.system',
 };
 
 const PART_FILE_FALLBACK = '';

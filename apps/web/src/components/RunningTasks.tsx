@@ -629,6 +629,7 @@ const ROLE_LABEL: Record<Message['role'], string> = {
   user: 'user',
   assistant: 'assistant',
   system: 'system',
+  synthetic: 'system',
 };
 
 function TranscriptMessage({ message }: { message: Message }) {
