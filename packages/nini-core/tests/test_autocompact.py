@@ -578,3 +578,39 @@ async def test_merge_summary_adds_nine_sections_and_accepts_an_old_note():
     ]
     assert section_lines(older_again, "决策") == ["chose PGlite over Postgres: zero install"]
     assert "GOAL-C" in older_again
+
+
+async def test_transcript_degrades_by_tier_before_dropping():
+    # opencode's tiers: clip tool output to CLIP=2000 first, then assistant and
+    # tool-call lines, then user lines; only then drop whole entries.
+    from nini_core.workstate import CLIP_MARKER, COMPACT_CLIP_CHARS, drop_to_limit
+
+    entries = [
+        ("tool_result", "t" * 9_000),
+        ("assistant_text", "a" * 9_000),
+        ("user_text", "USER-KEEP"),
+    ]
+    marker = CLIP_MARKER.format(count=7_000)
+
+    # Tier 2: only the tool output is clipped (to 2000 + marker); nothing drops.
+    lines, dropped = drop_to_limit(entries, 12_000)
+    assert dropped == 0
+    assert lines[0] == "t" * COMPACT_CLIP_CHARS + marker
+    assert lines[1] == "a" * 9_000, "assistant text waits for tier 3"
+    assert lines[2] == "USER-KEEP"
+
+    # Tier 3: still too big → the assistant line is clipped too.
+    lines, dropped = drop_to_limit(entries, 4_500)
+    assert dropped == 0
+    assert lines[0] == "t" * COMPACT_CLIP_CHARS + marker
+    assert lines[1] == "a" * COMPACT_CLIP_CHARS + marker
+    assert lines[2] == "USER-KEEP"
+
+    # Tier 5: a tiny limit falls through to dropping — tool output goes first,
+    # the user's own words keep their slot.
+    lines, dropped = drop_to_limit(entries, 20)
+    assert dropped == 2
+    assert lines == ["USER-KEEP"]
+
+    # Tier 1: a transcript that already fits is untouched.
+    assert drop_to_limit([("tool_result", "short")], 100) == (["short"], 0)
