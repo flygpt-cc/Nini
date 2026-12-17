@@ -191,6 +191,10 @@ class MessageRole(StrEnum):
     USER = "user"
     ASSISTANT = "assistant"
     SYSTEM = "system"
+    #: P0-2b: harness-authored `<system-update>` content, replayed to the model
+    #: as a `user` message. Clients render it as a system-update chip, not a
+    #: user bubble.
+    SYNTHETIC = "synthetic"
 
 
 class PartType(StrEnum):

@@ -76,6 +76,17 @@ def _system(messages) -> str:
     return str(messages[0]["content"])
 
 
+def _guide(messages) -> str:
+    """P0-2b: the newest persisted `<system-update>` guide on the wire."""
+    updates = [
+        str(m.get("content"))
+        for m in messages
+        if "<system-update" in str(m.get("content"))
+    ]
+    assert updates, "no <system-update> guide on the wire"
+    return updates[-1]
+
+
 def _tool_parts(messages) -> list:
     return [p for m in messages for p in (m.parts or []) if str(p.type) == "tool"]
 
@@ -570,12 +581,15 @@ async def test_at_skill_guide_unknown_and_deny_status_codes(tmp_path) -> None:
     try:
         session = await runtime.create_session("guided")
         system = _system(await _turn(runtime, provider, session.id, "use @skill:allowed"))
-        assert 'skill(name="allowed")' in system
+        messages = provider.calls[-1]
+        assert 'skill(name="allowed")' in _guide(messages)
+        assert 'skill(name="allowed")' not in system
         assert "ALLOWED-BODY" not in system
         # ask is also guided (no body injected), permission enforced at tool time.
-        asked_system = _system(await _turn(runtime, provider, session.id, "use @skill:asked"))
-        assert 'skill(name="asked")' in asked_system
-        assert "ASKED-BODY" not in asked_system
+        asked = await _turn(runtime, provider, session.id, "use @skill:asked")
+        assert 'skill(name="asked")' in _guide(asked)
+        assert 'skill(name="asked")' not in _system(asked)
+        assert "ASKED-BODY" not in _system(asked)
 
         before_messages = len(await runtime.list_messages(session.id))
         with pytest.raises(SkillNotFound) as not_found:

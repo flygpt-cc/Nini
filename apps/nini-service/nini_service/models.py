@@ -16,7 +16,9 @@ from nini_core import RESERVED_NAMES, is_reserved_name
 from nini_protocol import MessageAuthor, Participant, SessionCompaction
 from pydantic import BaseModel, Field, field_serializer
 
-Role = Literal["user", "assistant", "system"]
+#: P0-2b: `synthetic` is a harness-authored `<system-update>` row (see
+#: `nini_protocol.MessageRole`); the model reads it as a `user` message.
+Role = Literal["user", "assistant", "system", "synthetic"]
 PartType = Literal["text", "tool", "reasoning", "file"]
 SessionStatus = Literal["idle", "running", "error"]
 

@@ -38,7 +38,13 @@ from nini_cli.tui import blocks as tblocks
 from nini_cli.tui import motion, splash
 from nini_cli.tui import palette as pal
 from nini_cli.tui.keymap import ACTIONS, Keymap
-from nini_cli.tui.models import MessageData, PermissionEntry, SessionData, SubagentChild
+from nini_cli.tui.models import (
+    CHROME_ROLES,
+    MessageData,
+    PermissionEntry,
+    SessionData,
+    SubagentChild,
+)
 from nini_cli.tui.render import (
     arg_summary,
     compact,
@@ -1545,7 +1551,7 @@ class TranscriptView(ScrollView):
             return None
         for mid in reversed(store.messages.get(store.active_session, [])):
             message = store.message_by_id.get(mid)
-            if message is None or message.role == "system":
+            if message is None or message.role in CHROME_ROLES:
                 continue  # chrome rows never own a step
             if message.role == "user":
                 return None  # the prompt is in flight: no assistant step yet

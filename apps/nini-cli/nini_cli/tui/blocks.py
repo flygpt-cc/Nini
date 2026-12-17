@@ -445,9 +445,10 @@ def group(
     for raw in messages:
         message = _entry(raw)
 
-        if message.role == "system":
+        if message.role in ("system", "synthetic"):
             # A hidden system row is invisible, so it must not split a run; a
-            # visible one is a real boundary.
+            # visible one is a real boundary. P0-2b `synthetic` rows (a
+            # persisted `<system-update>` guide) are chrome too.
             if not show_system or not any(is_renderable_part(p) for p in message.parts):
                 continue
             blocks.append(SystemBlock(id=message.id))

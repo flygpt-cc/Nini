@@ -67,7 +67,7 @@
 
 ```jsonc
 Session { id, title, cwd, model, status: "idle|running|error", pinned_at, created_at, updated_at }
-Message { id, session, role: "user|assistant|system", created_at }
+Message { id, session, role: "user|assistant|system|synthetic", created_at }
 Part    { id, message_id, type: "text|tool|reasoning|file", text?, tool?, state? }
 PermissionRequest { id, session, message_id, tool, title, payload, created_at, expires_at? }
 ```

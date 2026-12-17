@@ -3463,7 +3463,9 @@ p95 在 load 12–27 的机器上抖动明显，所以判据取同轮 p50 比值
   项目根解析、session 间隔离、下一轮生效（`PATCH /api/sessions/{id} {"cwd":…}` 后新 cwd 的项目技能
   生效）。
 - **`@skill:<name>` 引导式**：`POST /api/sessions/{id}/prompt` 只校验名称/权限并注入短引导，
-  不注入正文。未知名称 → `400 {"code":"skill_not_found"}`；`permission: deny` →
+  不注入正文。引导是一条持久化的 `role: "synthetic"` 消息（`<system-update>` 块），落在用户
+  消息之后、模型按 `user` 读取，不再改系统提示词（P0-2b，见 docs/PROMPT.md「Prefix stability」）。
+  未知名称 → `400 {"code":"skill_not_found"}`；`permission: deny` →
   `400 {"code":"skill_denied"}`（均在消息落库前失败；core `SkillDenied` 映射到 400 已由
   service 错误处理器统一处理并在测试中钉住）。
 - **`skill` 工具**：模型调用 `skill(name="…")` 按需加载正文（≤4096 bytes，截断附 `read offset=…`

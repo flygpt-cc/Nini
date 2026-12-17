@@ -157,7 +157,13 @@ async def test_prompt_guides_and_the_skill_tool_loads_a_remote_body(tmp_path) ->
         await wait_until(lambda: not runtime.agent.is_running(session.id))
         await wait_until(lambda: len(provider.calls) >= 1)
         system = provider.calls[0][0]["content"]
-        assert 'skill(name="deploy")' in system
+        guide = next(
+            str(m.get("content"))
+            for m in provider.calls[0][1:]
+            if "<system-update" in str(m.get("content"))
+        )
+        assert 'skill(name="deploy")' in guide
+        assert 'skill(name="deploy")' not in system
         assert "Remote deploy: tag first, then push." not in system
 
         messages = await runtime.list_messages(session.id)

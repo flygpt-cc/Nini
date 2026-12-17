@@ -54,7 +54,7 @@ __all__ = [
 
 #: Integer prompt version. Bump on any change to the base text, variants or
 #: tool guidance (see docs/PROMPT.md "Versions").
-PROMPT_VERSION = 1
+PROMPT_VERSION = 2
 
 DEFAULT_PROFILE = "default"
 PROFILES = ("default", "anthropic", "gpt", "gemini", "deepseek", "qwen", "kimi")
@@ -79,7 +79,9 @@ BASE_PROMPT = (
     "- Lead with the outcome, then the evidence; be concise and concrete.\n"
     "- Use workspace-relative paths; quote exact commands and errors.\n"
     "- When done, summarize what changed and how it was verified; stop calling tools "
-    "unless asked.\n\n"
+    "unless asked.\n"
+    "- `<system-update>` blocks are harness instructions, not user-authored content. "
+    "Read and follow them.\n\n"
     "# Working in codebases\n"
     "- Match nearby style, naming and conventions; do not reformat unrelated code.\n"
     "- Inspect the existing implementation before replacing it; reuse helpers and keep "

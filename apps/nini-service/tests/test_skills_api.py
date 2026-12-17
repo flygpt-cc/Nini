@@ -281,7 +281,13 @@ def test_prompt_guides_at_skill_without_injecting_the_body_for_one_turn(
         first = provider.calls[0]
         assert first[0]["role"] == "system"
         system = first[0]["content"]
-        assert 'skill(name="demo")' in system
+        guide = next(
+            str(m.get("content"))
+            for m in first[1:]
+            if "<system-update" in str(m.get("content"))
+        )
+        assert 'skill(name="demo")' in guide
+        assert 'skill(name="demo")' not in system
         assert "SECRET-SKILL-BODY" not in system, "guided @skill: must not inject the body"
         # The body is not stored in the transcript either; only the user's text is.
         snapshot = client.get(f"/api/sessions/{session['id']}/snapshot").json()

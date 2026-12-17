@@ -30,13 +30,31 @@ most stable to most specific:
 | 7 | **session role** | subagent identity | session-scoped | subagent sessions only |
 | 8 | **compaction summary** | `autocompact.py` | compaction boundary | structured six-section note |
 | 9 | **working state** | `workstate.py` | next turn | inherited project conclusions + session ledger |
-| 10 | **turn append / directive** | `@skill:` guidance, checkpoint directive | per turn | never persisted; directive may ride as a trailing wire system message |
+| 10 | **turn append / directive** | checkpoint directive | per turn | never persisted; rides as a trailing wire system message |
+| 11 | **synthetic `<system-update>`** | `@skill:` guidance, persisted as a `role="synthetic"` message | once, at the guide's position | not a system-prompt append: the model reads it as a `user` message after the opener, so later requests keep the prefix (R6) |
 
 Steps 1–4 are snapshotted **once at turn start** by the agent. Every provider
 request inside one turn carries the same system-prompt bytes, so provider prefix
 caches keep hitting even if a tool edits `AGENTS.md`, the cwd changes or an MCP
 connector appears mid-turn. The next turn re-resolves the model profile, tool
 set, cwd and files.
+
+## Prefix stability (R6)
+
+Two invariants keep the *middle* of the request stable too, so a turn only pays
+for the tokens it appends:
+
+- **History floor** (`Agent._pin_history_floor`, `sessions.metadata.context.floor`):
+  the count window (`context.messages`, default 60) drops from the front only
+  when the kept rows outgrow the budget, and then slides in one 70% chunk. A
+  turn that fits re-sends the same history prefix instead of shifting it.
+- **Synthetic rows instead of system-prompt appends**: the `@skill:` guide is a
+  persisted `role="synthetic"` message (`Agent.SYNTHETIC_ROLE`) written right
+  after the opener. It replays to the provider as a `user` message at its
+  position (never edited later), so it does not rewrite the system prompt for
+  one turn. Layer 10 (checkpoint directive) still rides as a trailing wire
+  system message because it is per-turn and never persisted. Base prompt tells
+  the model that `<system-update>` blocks are harness instructions.
 
 ## Base prompt
 
@@ -165,7 +183,7 @@ preservation rules:
 
 | Constant | Location | Bump when |
 | --- | --- | --- |
-| `PROMPT_VERSION` | `nini_core.prompts` | base prompt, model-family addenda or tool guidance change |
+| `PROMPT_VERSION` | `nini_core.prompts` | base prompt, model-family addenda or tool guidance change (currently `2`: the `<system-update>` note) |
 | `COMPACTION_PROMPT_VERSION` | `nini_core.autocompact` | summary rules / six-section template change |
 
 ## Observability
@@ -176,7 +194,7 @@ never prompt text or identity file contents:
 ```json
 {
   "prompt": {
-    "prompt_version": 1,
+    "prompt_version": 2,
     "profile": "default",
     "base_chars": 1717,
     "tool_guidance_chars": 966,

@@ -206,6 +206,12 @@ def _clamp_keep(keep: Any) -> int:
     return max(COMPACT_KEEP_MIN, min(COMPACT_KEEP_MAX, value))
 
 
+#: P0-2b: stored `messages.role` of a harness-authored `<system-update>` row. It
+#: reaches the provider as a `user` message (see `_transcript_units`), at the
+#: position it was created, and is never edited afterwards.
+SYNTHETIC_ROLE = "synthetic"
+
+
 def _session_metadata(row: dict[str, Any] | None) -> dict[str, Any]:
     """``sessions.metadata`` as a dict.
 
@@ -4234,7 +4240,14 @@ class Agent:
             else:
                 unit_steer_of = None
                 unit_turn_key = None
-                if role != "assistant":
+                if role == SYNTHETIC_ROLE:
+                    # P0-2b: a persisted harness-authored `<system-update>` row
+                    # replays as a `user` message at the position it was created.
+                    # It is never rewritten afterwards, so the request prefix
+                    # keeps hitting the provider cache (unlike a system-prompt
+                    # append that changes at the head on every turn).
+                    wire = [{"role": "user", "content": self._as_text(row.get("content"))}]
+                elif role != "assistant":
                     wire = [{"role": role, "content": self._as_text(row.get("content"))}]
                 else:
                     parts = await self.store.list_parts(row["id"])
