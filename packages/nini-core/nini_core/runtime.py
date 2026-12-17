@@ -766,19 +766,25 @@ class RuntimeBase:
         self.instructions_files = prompt.as_files()
         self.instructions_chars = prompt.chars
 
-    async def _resolve_instructions(self, session: dict[str, Any] | None) -> str:
-        """Render one session's AGENTS.md section at turn start.
+    async def _resolve_instructions(
+        self, session: dict[str, Any] | None
+    ) -> InstructionsPrompt | None:
+        """Discover one session's AGENTS.md files at turn start (P1).
 
-        Called by the agent once per turn (never mid-turn), which is what keeps
-        the system prompt byte-stable inside a turn and makes cwd edits / file
-        mtime-size changes visible on the *next* turn without a restart.
+        Called by the agent once per turn (never mid-turn). The agent turns
+        the prompt into: the **frozen** section it keeps in the system prompt
+        (the initial one) and a ``<system-update>`` delta for any file that
+        changed since the model was last told — so the system prefix stays
+        byte-stable across turns, not only inside a turn. ``None`` means the
+        switch is off (``NINI_INSTRUCTIONS=0``); a loader failure inside
+        ``load_instructions`` is already a per-file status, never an exception.
         """
 
         if not self._instructions_enabled:
-            return ""
+            return None
         prompt = self._load_instructions(str((session or {}).get("cwd") or "") or None)
         self._record_instructions(prompt)
-        return prompt.section()
+        return prompt
 
     # -- subagent orchestration (ADR-0014/0020/0021) -----------------------
     async def _subagent_depth(self, session_id: str) -> int:
@@ -3065,6 +3071,11 @@ class RuntimeBase:
             "created_at": iso_now(),
         }
         await self.store.insert_message(row)
+        await self.bus.publish(
+            "message.created",
+            session_id,
+            {"message": _json(build_message(row))},
+        )
         await self._add_part(row, 0, "text", text=row["content"])
         self._skill_guide_rows.add(key)
 
@@ -3431,9 +3442,7 @@ class RuntimeBase:
         pre_persisted = item.get("message_id")
         if pre_persisted:
             await self._clear_steer_marks(session_id, str(pre_persisted))
-            await self._append_skill_guide(
-                session_id, item.get("skill_append"), str(pre_persisted)
-            )
+            await self._append_skill_guide(session_id, item.get("skill_append"), str(pre_persisted))
             self.agent.set_turn_readable_roots(session_id, item.get("skill_roots") or ())
             return str(pre_persisted)
         text = item["text"]

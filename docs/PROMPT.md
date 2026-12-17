@@ -25,19 +25,20 @@ most stable to most specific:
 | 2 | **identity files** | `IDENTITY.md` / `SOUL.md` / `USER.md` / `MEMORY.md` | next turn after an edit (docs/IDENTITY-FILES.md) | appended to the base prompt exactly as before |
 | 3 | **tool guidance** | `prompts.render_tool_guidance(registry.names)` | when the tool registry changes (e.g. MCP) | one line per tool actually present; absent tools have no line |
 | 4 | **environment** | `prompts.render_environment(...)` | next turn (session `cwd` change) | `workspace`, `cwd`, `platform`; no clock/hostname/username |
-| 5 | **AGENTS.md** | `instructions.py` | next turn (docs/AGENTS.md) | runtime project instructions |
+| 5 | **AGENTS.md** | `instructions.py` | **frozen at session start**; edits arrive as layer 11 deltas (docs/AGENTS.md) | runtime project instructions: only the initial snapshot, re-frozen on compaction |
 | 6 | **skill index** | `skills.py` | next turn / skill install | ≤300-token index, bodies stay behind the `skill` tool |
 | 7 | **session role** | subagent identity | session-scoped | subagent sessions only |
 | 8 | **compaction summary** | `autocompact.py` | compaction boundary | structured six-section note |
 | 9 | **working state** | `workstate.py` | next turn | inherited project conclusions + session ledger |
 | 10 | **turn append / directive** | checkpoint directive | per turn | never persisted; rides as a trailing wire system message |
-| 11 | **synthetic `<system-update>`** | `@skill:` guidance, persisted as a `role="synthetic"` message | once, at the guide's position | not a system-prompt append: the model reads it as a `user` message after the opener, so later requests keep the prefix (R6) |
+| 11 | **synthetic `<system-update>`** | `@skill:` guidance and `instructions` deltas, persisted as a `role="synthetic"` message | once, at its position | not a system-prompt append: the model reads it as a `user` message where it was created, so later requests keep the prefix (R6) |
 
 Steps 1–4 are snapshotted **once at turn start** by the agent. Every provider
 request inside one turn carries the same system-prompt bytes, so provider prefix
 caches keep hitting even if a tool edits `AGENTS.md`, the cwd changes or an MCP
 connector appears mid-turn. The next turn re-resolves the model profile, tool
-set, cwd and files.
+set, cwd and files — except layer 5, which is the session's frozen snapshot
+(below).
 
 ## Prefix stability (R6)
 
@@ -55,6 +56,16 @@ for the tokens it appends:
   one turn. Layer 10 (checkpoint directive) still rides as a trailing wire
   system message because it is per-turn and never persisted. Base prompt tells
   the model that `<system-update>` blocks are harness instructions.
+- **Instruction state** (`Agent._apply_instruction_state`,
+  `session_instruction_state` / `instruction_blob`, SCHEMA_VERSION 21): layer 5
+  is the section the session was **first** told (`instruction_blob` behind the
+  `section` state row), not the file on disk. `resolve_instructions` still runs
+  every turn, but an edited / created / removed `AGENTS.md` (or a cwd move) is
+  delivered as one `<system-update key="instructions">` synthetic row — the same
+  `agents:<absolute path>` keys are hashed (`session_instruction_state`), only
+  changed keys are rendered, and the state row advances so the delta is sent
+  once. A compaction summary re-freezes layer 5 to the files on disk (the old
+  deltas are gone from the transcript) and re-baselines every source hash.
 
 ## Base prompt
 

@@ -573,7 +573,8 @@ python scripts/migrate_v5.py --apply --yes --target /tmp/merged/nini.db
 
 `AGENTS.md` 运行时行为：全局 `<NINI_HOME>/AGENTS.md` + 项目根边界内到 session `cwd` 的各级文件，
 按「全局 → 最外层 → 最内层」合并进 system prompt；单文件 8192 bytes / 单会话 24576 bytes 预算；
-每回合重新解析、回合内字节稳定、不进入消息历史；详见 [`docs/AGENTS.md`](./AGENTS.md) 与契约 §55。
+首轮快照冻结进 system prompt，后续改动以 `<system-update key="instructions">` 合成消息追加；
+详见 [`docs/AGENTS.md`](./AGENTS.md) 与契约 §55。
 
 ### computer-use
 

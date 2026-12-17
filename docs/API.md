@@ -3490,8 +3490,11 @@ p95 在 load 12–27 的机器上抖动明显，所以判据取同轮 p50 比值
 
 - 来源：全局 `<NINI_HOME>/AGENTS.md` + 项目根边界内到 session `cwd` 的各级 `AGENTS.md`
   （全局 → 最外层 → 最内层合并进 system prompt；规范见 [`docs/AGENTS.md`](./AGENTS.md)）。
-- 预算：单文件 ≤8192 bytes（截断附原长度与路径），单会话总计 ≤24576 bytes；每回合重新解析、
-  回合内字节稳定（`prefix cache` 友好）；不进入消息历史/事件日志、不重放。
+- 预算：单文件 ≤8192 bytes（截断附原长度与路径），单会话总计 ≤24576 bytes；无 `AGENTS.md`
+  的目录回退 `CLAUDE.md`；每回合重新解析、回合内字节稳定（`prefix cache` 友好）。
+- 首轮的段落冻结进 system prompt（`session_instruction_state` / `instruction_blob`）；之后文件
+  改动以持久化的 `role="synthetic"` `<system-update key="instructions">` 消息追加（不进 system、
+  正文不上事件日志）；compaction 时重新冻结。详见 [`docs/AGENTS.md`](./AGENTS.md)。
 - 显式 `system_prompt` 时默认不加载（`instructions=True/False` 可覆盖）。
 - **`GET /api/info.instructions`** 恒为对象：`{"files": [{name, path, source, status, bytes}], "chars": N}`；
   `status ∈ loaded|truncated|skipped_missing|skipped_empty|skipped_not_file|skipped_unreadable|skipped_budget|skipped_outside`。
