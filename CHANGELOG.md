@@ -1,5 +1,78 @@
 # Changelog
 
+## [0.8.0] - 2026-12-17
+
+### Added
+
+- **Layered system prompt and tool hints (T1324)**: `nini_core.prompts` builds the
+  system prompt from sections (base prompt, model-family profile, environment)
+  instead of one string. Model families get a profile (default / anthropic / gpt /
+  gemini / deepseek / qwen / kimi); per-tool guidance is rendered only for the
+  tools the turn carries, with no placeholders. The auto prompt layers are
+  snapshotted per turn and the profile follows the routed model; an explicit
+  `system_prompt` keeps full control. Tool descriptions are capped at 400 chars
+  and state their output / failure contract, and tool failures carry a
+  structured hint. Prompt metadata (`prompt_version` / `profile` / `base_chars`
+  / compaction version) is in `runtime.info()` and `GET /api/info`, without the
+  prompt text.
+
+- **Context engineering aligned with opencode**: the provider prompt prefix now
+  stays stable across turns (ADR-0008).
+  - the history count window is a persisted floor (`sessions.metadata.context.floor`)
+    that only slides when the kept rows outgrow the message window, and then in
+    one 70% chunk (60 → 42) instead of on every turn;
+  - the `@skill:<name>` guide is a persisted `role="synthetic"` message written
+    after the opener instead of a system-prompt layer, so later requests keep
+    the prefix;
+  - instruction sources are keyed and hashed, the system layer keeps the
+    session's first snapshot (`session_instruction_state`, SCHEMA_VERSION
+    20 → 21) and edits to `AGENTS.md` arrive as one persisted `<system-update
+    key="instructions">` message carrying only the changed files;
+  - the compaction summary template grows to nine sections (adds 需求 / 决策 /
+    相关文件) with an exclusion rule, `COMPACTION_PROMPT_VERSION` 2 → 3; a v2
+    summary still parses;
+  - the compaction transcript degrades by tier (clip tool output, then
+    assistant / tool-call lines, then user lines) before evicting whole entries.
+
+- **Host-level and super-admin pairing**: `nini pair --host` mints a host-level
+  pairing code and `nini pair --admin` a super-admin one. Host-level paired
+  guests are treated as host in the web app. Service restart, identity and
+  import endpoints require a host or admin guest role alone (403
+  `admin_required` for members, even when the capability bits allow it), and
+  the matching settings tabs / controls / restart panel are hidden on web and
+  mobile.
+
+### Changed
+
+- **Session agent filter requires `agents.select`**: callers without the
+  permission (including echo-only callers) no longer see the agent filter, and
+  new-session buttons are hidden without permission.
+
+- **Protocol**: `MessageRole` gains `synthetic` (schema JSON and the TS SDK
+  types updated). `synthetic` is a harness-authored message; the model
+  transcript replays it as a `user` message at its position.
+
+### Upgrade notes
+
+- **Schema v20 → v21**: a new `session_instruction_state` table. Existing
+  sessions start with no snapshot; the next turn freezes the current
+  instructions and later edits arrive as `<system-update>` messages.
+- **Compaction prompt v3**: summaries written before this release parse fine;
+  the three new sections start empty and are filled on the next compaction.
+
+### Fixed
+
+- **Router decision cards (T1326)**: `AgentRouter` exposes `list` /
+  `question_row` / `resolve_question` for the `question` tool.
+- **Mobile host switch (T1298)**: switching hosts drops the old host's session
+  list instead of showing stale sessions.
+- **OTA stamp cleanup**: the stamp script path is kept intact so cleanup
+  restores the build identity.
+- **Event coalescer accounting**: `noted_total` is exact instead of assuming
+  5000 OS-delivered events.
+- **CLI sidebar section fixture**: anchored at local noon, removing a midnight
+  flake.
+
 ## [0.7.0] - 2026-12-15
 
 ### Added
