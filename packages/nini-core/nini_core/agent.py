@@ -68,6 +68,7 @@ from .context import (
     DEFAULT_TOOL_OUTPUT_CHARS,
     ContextBudget,
     TranscriptUnit,
+    TRIM_TARGET_RATIO,
     assemble_context,
     context_payload,
     empty_stats,
@@ -2461,15 +2462,74 @@ class Agent:
         turn["history_floor_lost"] = False
         turn["history_floor_refetched"] = False
         turn["history_fetch_limit"] = None
+        budget = max(1, int(self.budget.messages))
         try:
             rows = await self.store.list_messages(
-                session_id, limit=max(200, self.budget.messages + 20)
+                session_id, limit=max(200, budget + 20)
             )
         except Exception:  # noqa: BLE001 - a floor is an optimisation, not a rule
             log.debug("could not read history for %s; window stays dynamic", session_id)
             return
-        if len(rows) > self.budget.messages:
-            turn["history_floor"] = rows[-self.budget.messages]["id"]
+        if len(rows) <= budget:
+            # Short history: keep everything. No floor is needed, and a stale
+            # persisted floor must not be reused after history shrank.
+            return
+        # P0-1 (2026-12-17): the floor is persisted across turns in
+        # `sessions.metadata.context.floor`. Recomputing `rows[-budget]` on every
+        # turn slid the window by the k messages the previous turn appended, so
+        # the next turn's first call was attributed `history_trimmed` every time
+        # (552 calls / 25.2M uncached tokens in the 2026-12-17 snapshot).
+        # The floor now sticks while the kept rows still fit the count budget and
+        # slides once, in a chunk, down to `TRIM_TARGET_RATIO` of it (60 → 42:
+        # one miss per 18 new messages instead of one per turn).
+        metadata = _session_metadata(await self._safe_get_session(session_id))
+        context = metadata.get("context")
+        persisted = context.get("floor") if isinstance(context, dict) else None
+        index: int | None = None
+        if isinstance(persisted, str) and persisted:
+            index = next(
+                (i for i, row in enumerate(rows) if row.get("id") == persisted), None
+            )
+        if index is not None and len(rows) - index <= budget:
+            turn["history_floor"] = persisted
+            return
+        # One chunk = `TRIM_TARGET_RATIO` of the budget: the 30 % headroom lets
+        # the next ~18 stored rows accumulate before the floor has to move again
+        # (same rationale as the char trim in context.py).
+        target = max(1, min(budget, int(round(budget * TRIM_TARGET_RATIO))))
+        if index is not None:
+            # Overflow: slide in one chunk (60 → 42) so the next `target` rows
+            # are a cache hit.
+            floor_id = rows[-target]["id"]
+        else:
+            # First pin for this session (or the persisted row is gone): the
+            # same window as before P0-1 — one miss, then the floor sticks.
+            floor_id = rows[-budget]["id"]
+        turn["history_floor"] = floor_id
+        await self._persist_history_floor(session_id, metadata, floor_id)
+
+    async def _safe_get_session(self, session_id: str) -> dict[str, Any] | None:
+        """``get_session`` that never fails a turn (floor persistence is best-effort)."""
+        try:
+            return await self.store.get_session(session_id)
+        except Exception:  # noqa: BLE001
+            log.debug("could not read session %s", session_id, exc_info=True)
+            return None
+
+    async def _persist_history_floor(
+        self, session_id: str, metadata: dict[str, Any], floor_id: str
+    ) -> None:
+        """Write ``sessions.metadata.context.floor`` (P0-1, across-turn window)."""
+        context = metadata.get("context")
+        context = dict(context) if isinstance(context, dict) else {}
+        if context.get("floor") == floor_id:
+            return
+        context["floor"] = floor_id
+        metadata = {**metadata, "context": context}
+        try:
+            await self.store.update_session(session_id, metadata=metadata)
+        except Exception:  # noqa: BLE001 - a floor is an optimisation
+            log.debug("could not persist history floor for %s", session_id, exc_info=True)
 
     async def _publish_turn_started(self, session_id: str, turn: dict[str, Any]) -> None:
         if not turn.get("message_id"):
@@ -4897,6 +4957,11 @@ class Agent:
         # the next request and on `GET /api/sessions/{id}`.
         metadata = _session_metadata(row)
         metadata["compaction"] = dict(state)
+        # P0-1: compaction rebuilt the transcript, so the persisted count floor
+        # is stale — drop it and let the next turn pin a fresh one.
+        context = metadata.get("context")
+        if isinstance(context, dict) and context.get("floor") is not None:
+            metadata["context"] = {**context, "floor": None}
         await self.store.update_session(session_id, metadata=metadata)
         self._compaction[session_id] = dict(state)
         self._compaction_floor_missing.discard(session_id)
