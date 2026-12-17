@@ -78,11 +78,7 @@ def _system(messages) -> str:
 
 def _guide(messages) -> str:
     """P0-2b: the newest persisted `<system-update>` guide on the wire."""
-    updates = [
-        str(m.get("content"))
-        for m in messages
-        if "<system-update" in str(m.get("content"))
-    ]
+    updates = [str(m.get("content")) for m in messages if "<system-update" in str(m.get("content"))]
     assert updates, "no <system-update> guide on the wire"
     return updates[-1]
 

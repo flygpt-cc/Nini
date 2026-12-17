@@ -32,7 +32,6 @@ from nini_core import EchoProvider, SqliteRuntime, call, text_turn, tool_turn
 from nini_core.context import (
     DEFAULT_CONTEXT_CHARS,
     DEFAULT_CONTEXT_MESSAGES,
-    TRIM_TARGET_RATIO,
     message_chars,
 )
 

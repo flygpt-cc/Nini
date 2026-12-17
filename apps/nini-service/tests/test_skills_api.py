@@ -282,9 +282,7 @@ def test_prompt_guides_at_skill_without_injecting_the_body_for_one_turn(
         assert first[0]["role"] == "system"
         system = first[0]["content"]
         guide = next(
-            str(m.get("content"))
-            for m in first[1:]
-            if "<system-update" in str(m.get("content"))
+            str(m.get("content")) for m in first[1:] if "<system-update" in str(m.get("content"))
         )
         assert 'skill(name="demo")' in guide
         assert 'skill(name="demo")' not in system
