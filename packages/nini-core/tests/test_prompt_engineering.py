@@ -11,7 +11,7 @@ Covers docs/PROMPT.md end to end:
 * ``prompt_version``/metadata in ``runtime.info()`` without leaking prompt text;
 * every built-in tool description ≤400 chars with output/failure contract;
 * structured failure hints (ToolResult, tool part state, transcript, event);
-* the six-rule compaction prompt + ``COMPACTION_PROMPT_VERSION``.
+* the compaction prompt (nine sections + six preservation rules) + ``COMPACTION_PROMPT_VERSION``.
 """
 
 from __future__ import annotations
@@ -438,8 +438,18 @@ async def test_tool_hint_reaches_part_state_event_and_transcript(tmp_path: Path)
 
 
 # -- compaction prompt ----------------------------------------------------
-def test_summary_system_has_six_sections_and_r6_rules() -> None:
-    for heading in ("## 目标", "## 已完成", "## 关键事实", "## 死路", "## 未决", "## 下一步"):
+def test_summary_system_has_nine_sections_and_r6_rules() -> None:
+    for heading in (
+        "## 目标",
+        "## 需求",
+        "## 已完成",
+        "## 关键事实",
+        "## 决策",
+        "## 死路",
+        "## 相关文件",
+        "## 未决",
+        "## 下一步",
+    ):
         assert heading in SUMMARY_SYSTEM
     for phrase in (
         "verbatim",
@@ -452,9 +462,10 @@ def test_summary_system_has_six_sections_and_r6_rules() -> None:
         "OMITTED",
         "推测:",
         "supersedes",
+        "Exclusions",
     ):
         assert phrase in SUMMARY_SYSTEM, phrase
-    assert COMPACTION_PROMPT_VERSION == 2
+    assert COMPACTION_PROMPT_VERSION == 3
 
 
 @pytest.mark.asyncio

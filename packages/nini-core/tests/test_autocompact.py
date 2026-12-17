@@ -526,3 +526,55 @@ async def test_deleting_a_session_cancels_a_running_compaction(tmp_path):
 async def test_merge_summary_replaces_a_freeform_note():
     # A model that ignores the template keeps the pre-T808 replacement rule.
     assert merge_summary("OLD-FREEFORM", "NEW-FREEFORM") == "NEW-FREEFORM"
+
+
+async def test_merge_summary_adds_nine_sections_and_accepts_an_old_note():
+    # v3 (opencode alignment): 需求 / 决策 / 相关文件 join the template. A note
+    # written by the v2 six-section prompt still parses — the new sections are
+    # simply empty — and merging a v3 note onto it fills them in.
+    old = structured("GOAL-A", ["done A"], ["fact A"], ["dead A"], "open A", "next A")
+    new = "\n".join(
+        [
+            "## 目标",
+            "GOAL-B",
+            "## 需求",
+            "- must stay local",
+            "## 已完成",
+            "- done B",
+            "## 关键事实",
+            "- fact B",
+            "## 决策",
+            "- chose PGlite over Postgres: zero install",
+            "## 死路",
+            "- dead B",
+            "## 相关文件",
+            "- packages/nini-core/nini_core/autocompact.py — edited",
+            "- docs/PROMPT.md — edited",
+            "## 未决",
+            "open B",
+            "## 下一步",
+            "next B",
+        ]
+    )
+    merged = merge_summary(old, new)
+    assert section_lines(merged, "需求") == ["must stay local"]
+    assert section_lines(merged, "决策") == ["chose PGlite over Postgres: zero install"]
+    assert section_lines(merged, "相关文件") == [
+        "packages/nini-core/nini_core/autocompact.py — edited",
+        "docs/PROMPT.md — edited",
+    ]
+    # The old note's facts and dead ends are still unioned, not overwritten.
+    assert "fact A" in section_lines(merged, "关键事实")
+    assert "fact B" in section_lines(merged, "关键事实")
+    assert "dead A" in section_lines(merged, "死路") and "dead B" in section_lines(merged, "死路")
+
+    # Merging an old six-section note onto a v3 summary keeps the v3 sections.
+    older_again = merge_summary(
+        merged, structured("GOAL-C", ["done C"], ["fact C"], ["dead C"], "open C", "next C")
+    )
+    assert section_lines(older_again, "相关文件") == [
+        "packages/nini-core/nini_core/autocompact.py — edited",
+        "docs/PROMPT.md — edited",
+    ]
+    assert section_lines(older_again, "决策") == ["chose PGlite over Postgres: zero install"]
+    assert "GOAL-C" in older_again

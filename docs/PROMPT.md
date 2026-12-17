@@ -28,7 +28,7 @@ most stable to most specific:
 | 5 | **AGENTS.md** | `instructions.py` | **frozen at session start**; edits arrive as layer 11 deltas (docs/AGENTS.md) | runtime project instructions: only the initial snapshot, re-frozen on compaction |
 | 6 | **skill index** | `skills.py` | next turn / skill install | ≤300-token index, bodies stay behind the `skill` tool |
 | 7 | **session role** | subagent identity | session-scoped | subagent sessions only |
-| 8 | **compaction summary** | `autocompact.py` | compaction boundary | structured six-section note |
+| 8 | **compaction summary** | `autocompact.py` | compaction boundary | structured nine-section note |
 | 9 | **working state** | `workstate.py` | next turn | inherited project conclusions + session ledger |
 | 10 | **turn append / directive** | checkpoint directive | per turn | never persisted; rides as a trailing wire system message |
 | 11 | **synthetic `<system-update>`** | `@skill:` guidance and `instructions` deltas, persisted as a `role="synthetic"` message | once, at its position | not a system-prompt append: the model reads it as a `user` message where it was created, so later requests keep the prefix (R6) |
@@ -174,9 +174,12 @@ The hint is additive and backward compatible:
 
 ## Compaction summary prompt
 
-`SUMMARY_SYSTEM` keeps the six fixed Chinese sections (`目标 / 已完成 / 关键事实 /
-死路 / 未决 / 下一步`) and the existing merge/parse logic, and adds the six
-preservation rules:
+`SUMMARY_SYSTEM` keeps the fixed Chinese sections (`目标 / 需求 / 已完成 / 关键事实 /
+决策 / 死路 / 相关文件 / 未决 / 下一步` — `需求 / 决策 / 相关文件` were added in
+v3 from opencode's template; an older note simply leaves them empty) and the
+existing merge/parse logic, plus the exclusion rule: never restate what the
+system prompt or AGENTS.md says, never quote raw tool output. It also carries
+the six preservation rules:
 
 1. file paths, symbol names, commands, error strings and URLs are verbatim;
 2. unanswered user requests / open questions keep the user's exact wording;
@@ -188,14 +191,14 @@ preservation rules:
    mark it `OMITTED` — never drop silently;
 6. never invent facts; label inference/uncertainty as `推测:`.
 
-`COMPACTION_PROMPT_VERSION` (currently `2`) versions these rules.
+`COMPACTION_PROMPT_VERSION` (currently `3`) versions these rules.
 
 ## Versions
 
 | Constant | Location | Bump when |
 | --- | --- | --- |
 | `PROMPT_VERSION` | `nini_core.prompts` | base prompt, model-family addenda or tool guidance change (currently `2`: the `<system-update>` note) |
-| `COMPACTION_PROMPT_VERSION` | `nini_core.autocompact` | summary rules / six-section template change |
+| `COMPACTION_PROMPT_VERSION` | `nini_core.autocompact` | summary rules / section template change |
 
 ## Observability
 
@@ -210,7 +213,7 @@ never prompt text or identity file contents:
     "base_chars": 1717,
     "tool_guidance_chars": 966,
     "environment_chars": 89,
-    "compaction_prompt_version": 2,
+    "compaction_prompt_version": 3,
     "auto": true
   }
 }

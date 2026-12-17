@@ -200,7 +200,7 @@ COMPACT_MAX_INPUT_CHARS = 60_000
 COMPACTION_HEADER = "## Session summary (earlier messages were compacted)"
 """System-prompt heading the summary is injected under (`_effective_system`)."""
 
-#: ``SUMMARY_SYSTEM`` (the six-section template) lives in
+#: ``SUMMARY_SYSTEM`` (the fixed section template) lives in
 #: :mod:`nini_core.autocompact` and is re-exported here for compatibility with
 #: the tests / callers that imported it from this module.
 
