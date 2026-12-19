@@ -83,6 +83,14 @@ import { Composer } from './Composer';
 import { ComposerDock } from './ComposerDock';
 import { EchoNotice } from './EchoNotice';
 import { CopyButton } from './CopyButton';
+import { copyText as copyToClipboard } from '../lib/clipboard';
+import {
+  parseShareLink,
+  shareCreateRequest,
+  shareErrorMessage,
+  shareRevokeRequest,
+  type ShareLink,
+} from '../lib/shareLink';
 import { downloadTurn, messageTurnDocument } from '../lib/messageExport';
 import { ImageLightbox } from './ImageLightbox';
 import { Markdown } from './Markdown';
@@ -648,6 +656,8 @@ const MessageRow = memo(function MessageRow({
     return ids.some((partId) => isMediaPart(state.partById[partId] ?? null));
   });
   const capabilities = useStore((state) => state.server?.capabilities);
+  /** T1337: this message's share link (create / copy / revoke). */
+  const share = useMessageShare(sessionId ?? null, id);
   if (!message) return null;
   const streaming = message.status === 'streaming';
   // No usage means no label: an engine notice (checkpoint / empty / tool-only)
@@ -699,6 +709,19 @@ const MessageRow = memo(function MessageRow({
           )}
           {copyText && <CopyButton text={copyText} className="msg-copy" />}
           {copyText && (
+            <button
+              type="button"
+              className="copy-btn msg-share"
+              onClick={() => void share.create()}
+              disabled={share.busy !== null || share.link !== null}
+              aria-label={t('share.action')}
+              title={t('share.action')}
+              data-testid="msg-share"
+            >
+              <span className="copy-btn-visual">{t('share.action')}</span>
+            </button>
+          )}
+          {copyText && (
             <MessageTurnActions
               text={copyText}
               role={message.role}
@@ -737,6 +760,49 @@ const MessageRow = memo(function MessageRow({
             />
           )}
         </header>
+        {/* T1337: the share bar sits between the header and the body, so a link
+            / error never mixes into the message text. */}
+        {copyText && (share.link || share.error) && (
+          <div className="share-link-row">
+            {share.link && (
+              <div className="share-link-bar" data-testid="share-link-bar" role="status">
+                <span className="share-link-url" data-testid="share-link-url">
+                  {share.link.url}
+                </span>
+                <button
+                  type="button"
+                  className="share-link-btn"
+                  data-testid="share-link-copy"
+                  onClick={() => void share.copy()}
+                >
+                  {t('share.copy')}
+                </button>
+                <button
+                  type="button"
+                  className="share-link-btn"
+                  data-testid="share-link-revoke"
+                  onClick={() => void share.revoke()}
+                  disabled={share.busy !== null}
+                >
+                  {share.busy === 'revoke' ? t('share.revoking') : t('share.revoke')}
+                </button>
+                <button
+                  type="button"
+                  className="share-link-btn"
+                  data-testid="share-link-close"
+                  onClick={share.close}
+                >
+                  {t('action.close')}
+                </button>
+              </div>
+            )}
+            {share.error && (
+              <div className="share-link-error" data-testid="share-link-error" role="alert">
+                {share.error}
+              </div>
+            )}
+          </div>
+        )}
         <div className="msg-body">
           {steerIds.map((steerId) => (
             <SteerChipLine key={steerId} messageId={steerId} />
@@ -1999,6 +2065,91 @@ export function ChatView({
       )}
     </section>
   );
+}
+
+/**
+ * T1337 — one message's share-link state.
+ *
+ * `POST /api/share { session_id, message_id }` creates a public read-only link
+ * for this message only; `DELETE /api/share/{id}` revokes it. Requests ride the
+ * existing host transport (`client.transport.request`) — never TOS / relay
+ * directly — and every failure is both shown in the bar and toasted.
+ */
+function useMessageShare(sessionId: string | null, messageId: string) {
+  const client = useStore((state) => state.transport);
+  const notify = useStore((state) => state.notify);
+  const [link, setLink] = useState<ShareLink | null>(null);
+  const [busy, setBusy] = useState<'create' | 'revoke' | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const reportError = useCallback(
+    (text: string) => {
+      setError(text);
+      notify(text, 'error');
+    },
+    [notify],
+  );
+
+  const create = useCallback(async () => {
+    if (busy !== null || link !== null) return;
+    if (!sessionId) {
+      reportError(t('share.error.sessionNotFound'));
+      return;
+    }
+    if (!client) {
+      reportError(t('share.error.offline'));
+      return;
+    }
+    setBusy('create');
+    setError(null);
+    try {
+      const req = shareCreateRequest(sessionId, messageId);
+      const raw = await client.transport.request<unknown>(req.method, req.path, req.body);
+      const parsed = parseShareLink(raw);
+      if (!parsed) {
+        reportError(t('share.error.invalidResponse'));
+        return;
+      }
+      setLink(parsed);
+    } catch (err) {
+      reportError(shareErrorMessage(err));
+    } finally {
+      setBusy(null);
+    }
+  }, [busy, client, link, messageId, reportError, sessionId]);
+
+  const copy = useCallback(async () => {
+    if (!link) return;
+    const ok = await copyToClipboard(link.url);
+    notify(ok ? t('share.copied') : t('share.copyFailed'), ok ? 'success' : 'error');
+  }, [link, notify]);
+
+  const revoke = useCallback(async () => {
+    if (!link || busy !== null) return;
+    if (!client) {
+      reportError(t('share.error.offline'));
+      return;
+    }
+    setBusy('revoke');
+    setError(null);
+    try {
+      const req = shareRevokeRequest(link.id);
+      await client.transport.request<unknown>(req.method, req.path, req.body);
+      setLink(null);
+      notify(t('share.revoked'), 'success');
+    } catch (err) {
+      reportError(t('share.revokeFailed', { message: shareErrorMessage(err) }));
+    } finally {
+      setBusy(null);
+    }
+  }, [busy, client, link, notify, reportError]);
+
+  const close = useCallback(() => {
+    setLink(null);
+    setError(null);
+  }, []);
+
+  return { link, busy, error, create, copy, revoke, close };
 }
 
 /**

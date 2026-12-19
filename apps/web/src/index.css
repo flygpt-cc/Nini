@@ -12270,6 +12270,72 @@ button.context-chip[aria-expanded='true'] {
   line-height: 1;
 }
 
+/* T1337: the «分享链接» entry sits beside copy / save / download, and the
+   compact read-only bar renders between the message head and `.msg-body`:
+   link text + copy / revoke / close, then a readable error line on failure.
+   Nothing is written into the message body itself. */
+.msg-share {
+  margin-left: 4px;
+  flex-shrink: 0;
+}
+
+.share-link-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0 0 6px;
+}
+
+.share-link-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg-raised);
+  font-size: 11px;
+}
+
+.share-link-url {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--muted);
+  font-family: var(--mono);
+}
+
+.share-link-btn {
+  flex-shrink: 0;
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font-size: 11px;
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+.share-link-btn:hover:not(:disabled) {
+  border-color: var(--line-strong);
+  background: var(--bg-selected);
+}
+
+.share-link-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.share-link-error {
+  padding: 4px 8px;
+  border: 1px solid color-mix(in srgb, var(--err) 45%, var(--border));
+  border-radius: 8px;
+  color: var(--err);
+  font-size: 11px;
+}
+
 /* The saved-turns window (centered list, each row exports its own Markdown). */
 .favorites-backdrop {
   align-items: center;

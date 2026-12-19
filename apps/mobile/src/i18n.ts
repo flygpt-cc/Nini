@@ -6024,6 +6024,53 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '单选点一下即提交；多选选好后确认。收起不会提交。',
     en: 'A single choice submits on tap; tick several then confirm. Collapsing never submits.',
   },
+  // T1337 — message share links (POST/DELETE /api/share). The phone shows the
+  // link in a native Alert with copy / revoke / close; these strings cover the
+  // entry, the alert and every failure the daemon can answer with.
+  'mobile.share.action': { zh: '分享链接', en: 'Share link' },
+  'mobile.share.title': { zh: '分享链接', en: 'Share link' },
+  'mobile.share.copy': { zh: '复制链接', en: 'Copy link' },
+  'mobile.share.revoke': { zh: '撤销分享', en: 'Revoke share' },
+  'mobile.share.revoked': { zh: '已撤销分享', en: 'Share revoked' },
+  'mobile.share.failedTitle': { zh: '分享失败', en: 'Share failed' },
+  'mobile.share.revokeFailedTitle': { zh: '撤销分享失败', en: 'Revoke failed' },
+  'mobile.share.error.notConfigured': {
+    zh: '分享服务未配置（未配置 TOS），请联系管理员',
+    en: 'Sharing is not configured (TOS is not set up) — ask the host to configure it',
+  },
+  'mobile.share.error.uploadFailed': {
+    zh: '分享链接生成失败（上传到 TOS 失败），请稍后重试',
+    en: 'Could not create the share link (upload to TOS failed) — try again later',
+  },
+  'mobile.share.error.sessionNotFound': {
+    zh: '当前会话不存在，无法分享',
+    en: 'This conversation no longer exists, so it cannot be shared',
+  },
+  'mobile.share.error.messageNotFound': {
+    zh: '这条消息不存在或已被删除，无法分享',
+    en: 'This message no longer exists, so it cannot be shared',
+  },
+  'mobile.share.error.unauthorized': {
+    zh: '登录已失效，无法分享',
+    en: 'Session expired — cannot share',
+  },
+  'mobile.share.error.offline': {
+    zh: '还没有连上守护进程，无法分享',
+    en: 'Not connected to the daemon — cannot share',
+  },
+  'mobile.share.error.notFound': {
+    zh: '分享接口不可用（服务端不支持分享）',
+    en: 'Sharing is unavailable on this daemon',
+  },
+  'mobile.share.error.invalidResponse': {
+    zh: '分享服务返回了无法识别的结果',
+    en: 'The share service returned an unreadable response',
+  },
+  'mobile.share.error.failed': { zh: '分享失败：{message}', en: 'Share failed: {message}' },
+  'mobile.share.error.failedGeneric': {
+    zh: '分享失败，请稍后重试',
+    en: 'Share failed — try again later',
+  },
 };
 
 /**

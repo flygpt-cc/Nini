@@ -80,6 +80,13 @@ export interface MessageBubbleProps {
   /** Save / unsave this turn. Absent = no star (read-only sub-sessions). */
   onToggleFavorite?(): void;
   /**
+   * T1337: share this message as a public read-only link. Absent = no share
+   * entry (read-only child transcripts never get one).
+   */
+  onShare?(): void;
+  /** T1337: a share create request for this row is in flight (refuses re-taps). */
+  shareBusy?: boolean;
+  /**
    * T817 / contract §44: this session has at least one guest-authored user
    * message. Only an explicit `unknown` user row uses it (to show 「未知」);
    * legacy rows without `author` render nothing either way.
@@ -96,6 +103,8 @@ export function MessageBubble({
   reasoningSteps,
   favorited = false,
   onToggleFavorite,
+  onShare,
+  shareBusy = false,
   sessionHasGuest = false,
 }: MessageBubbleProps) {
   const styles = useThemedStyles(makeStyles);
@@ -176,6 +185,23 @@ export function MessageBubble({
               style={({ pressed }) => (pressed ? styles.copyPressed : null)}
             >
               <Text style={styles.copy}>{t('action.copy')}</Text>
+            </Pressable>
+          ) : null}
+          {copyable && onShare ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t('mobile.share.action')}
+              accessibilityState={{ disabled: shareBusy === true }}
+              disabled={shareBusy === true}
+              hitSlop={10}
+              testID={`message-share-${message.id}`}
+              onPress={onShare}
+              style={({ pressed }) => [
+                styles.shareButton,
+                pressed || shareBusy ? styles.copyPressed : null,
+              ]}
+            >
+              <Text style={styles.copy}>{t('mobile.share.action')}</Text>
             </Pressable>
           ) : null}
         </View>
@@ -279,6 +305,14 @@ const makeStyles = (colors: Palette) =>
       fontSize: 11,
       fontWeight: '600',
       color: colors.faint,
+    },
+    // T1337: 「分享链接」 keeps the same meta-row slot as copy, with a ≥44pt
+    // touch target so it is tappable without touching the copy button next to it.
+    shareButton: {
+      minWidth: 44,
+      minHeight: 44,
+      alignItems: 'center',
+      justifyContent: 'center',
     },
     star: {
       fontSize: 13,

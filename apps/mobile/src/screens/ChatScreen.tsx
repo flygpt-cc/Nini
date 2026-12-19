@@ -107,8 +107,15 @@ import { sessionHasGuestAuthor } from '../lib/messageAuthor';
 import { agentById, agentLabel, sessionAgentId } from '../agents/agents';
 import { useKeyboardInset } from '../keyboard/useKeyboardInset';
 import { useLang } from '../lang/useLang';
-import { setToastSink } from '../lib/toast';
+import { setToastSink, showToast } from '../lib/toast';
+import { copyWithToast } from '../lib/copy-actions';
 import { messageCopyText } from '../lib/copy';
+import {
+  parseShareLink,
+  shareCreateRequest,
+  shareErrorMessage,
+  shareRevokeRequest,
+} from '../share/link';
 import { replicaNoticeCopy } from '../lib/localStateUi';
 import type { FavoriteTurn } from '../favorites/api';
 import { queueLayout } from '../queue/layout';
@@ -1570,6 +1577,10 @@ export function ChatScreen({
   // prop chain through bubble → part → markdown. Same one-line, self-hiding slot
   // as the queue toast (§28); it lifts a row when both are on screen at once.
   const [copyNotice, setCopyNotice] = useState<string | null>(null);
+  // T1337: per-row share busy flag (disables duplicate taps) + one synchronous
+  // in-flight guard so two taps in the same frame cannot both hit /api/share.
+  const [shareBusyId, setShareBusyId] = useState<string | null>(null);
+  const shareInFlight = useRef(false);
   useEffect(() => {
     setToastSink(setCopyNotice);
     return () => setToastSink(null);
@@ -1764,6 +1775,74 @@ export function ChatScreen({
       })();
     },
     [addFavorite, isFavorited, removeFavorite, session, sessionId],
+  );
+
+  /**
+   * T1337: share one message as a public link.
+   *
+   * `POST /api/share { session_id, message_id }` rides `api.transport.request`
+   * (never TOS directly). On success the native Alert shows the link with three
+   * reachable actions — copy (same clipboard helper as copy), revoke
+   * (`DELETE /api/share/{id}` + toast) and close. Failures stay visible as
+   * readable copy in the composer notice and an alert; duplicates are refused
+   * while a create request is in flight.
+   */
+  const shareMessage = useCallback(
+    (message: MessageView) => {
+      if (shareInFlight.current) return;
+      if (!api) {
+        setComposerNotice(t('mobile.share.error.offline'));
+        return;
+      }
+      shareInFlight.current = true;
+      setShareBusyId(message.id);
+      void (async () => {
+        try {
+          const request = shareCreateRequest(sessionId, message.id);
+          const raw = await api.transport.request<unknown>(
+            request.method,
+            request.path,
+            request.body,
+          );
+          const link = parseShareLink(raw);
+          if (!link) {
+            const text = t('mobile.share.error.invalidResponse');
+            setComposerNotice(text);
+            Alert.alert(t('mobile.share.failedTitle'), text);
+            return;
+          }
+          const revoke = () => {
+            void (async () => {
+              try {
+                const req = shareRevokeRequest(link.id);
+                await api.transport.request<unknown>(req.method, req.path, req.body);
+                showToast(t('mobile.share.revoked'));
+              } catch (error) {
+                Alert.alert(t('mobile.share.revokeFailedTitle'), shareErrorMessage(error));
+              }
+            })();
+          };
+          Alert.alert(t('mobile.share.title'), link.url, [
+            {
+              text: t('mobile.share.copy'),
+              onPress: () => {
+                void copyWithToast(link.url);
+              },
+            },
+            { text: t('mobile.share.revoke'), style: 'destructive', onPress: revoke },
+            { text: t('action.close'), style: 'cancel' },
+          ]);
+        } catch (error) {
+          const text = shareErrorMessage(error);
+          setComposerNotice(text);
+          Alert.alert(t('mobile.share.failedTitle'), text);
+        } finally {
+          shareInFlight.current = false;
+          setShareBusyId(null);
+        }
+      })();
+    },
+    [api, sessionId],
   );
 
   return (
@@ -1962,6 +2041,8 @@ export function ChatScreen({
                     reasoningSteps={reasoningSteps}
                     favorited={isFavorited(message.id)}
                     onToggleFavorite={readOnly ? undefined : () => toggleFavorite(message)}
+                    onShare={readOnly ? undefined : () => shareMessage(message)}
+                    shareBusy={shareBusyId === message.id}
                     sessionHasGuest={sessionHasGuest}
                   />
                   <CheckpointMarker count={checkpointCounts.get(item.id) ?? 0} />
