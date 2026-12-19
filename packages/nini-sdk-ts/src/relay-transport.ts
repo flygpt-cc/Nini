@@ -136,8 +136,13 @@ export function relayClientUrl(relayUrl: string, code?: string, clientToken?: st
       `relay 地址必须是 ws:// 或 wss://（收到 ${url.protocol}）`,
     );
   }
-  // Accept both `wss://host` and `wss://host/v1/client` (what people copy around).
-  url.pathname = `${url.pathname.replace(/\/+$/, '').replace(/\/v1\/client$/, '')}/v1/client`;
+  // Accept `wss://host`, `…/v1/agent` (the daemon's pair response / agent URL)
+  // and `…/v1/client` — strip either suffix (and trailing slashes) before
+  // appending the one path a client dials (T1333).
+  url.pathname = `${url.pathname
+    .replace(/\/+$/, '')
+    .replace(/\/v1\/(?:agent|client)$/i, '')
+    .replace(/\/+$/, '')}/v1/client`;
   url.search = '';
   url.hash = '';
   // Contract v1.3 §22: an auto-reconnecting client prefers the token the relay
