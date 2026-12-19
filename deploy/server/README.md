@@ -14,6 +14,7 @@
 公网 443 (Caddy, host 网络)
  ├── api.flygpt.cc   → https://127.0.0.1:8443   另一服务（自有 TLS，非本栈托管）
  ├── nini.flygpt.cc  → /srv/nini                静态控制台（apps/web/dist）
+ │    └── /s/<22位id> → TOS 对象 shares/<id>.html（反向代理，不落 index.html）
  ├── relay.flygpt.cc → 127.0.0.1:4097           nini-relay（容器）
  └── demo.flygpt.cc  → 301 → nini.flygpt.cc/?mock=1
 ```
@@ -21,12 +22,38 @@
 - `nini-relay` 只发布到 `127.0.0.1:4097`，公网只能经 Caddy 访问。
 - Caddy 用 host 网络独占 80/443，按域名分流；其它服务一律只监听 `127.0.0.1`。
 
+### 公开分享页 `/s/<id>`
+
+- 链接形态：`https://nini.flygpt.cc/s/<22 位 id>`（id 字符集 `[A-Za-z0-9_-]`，固定 22 位）。
+  **不走 relay**，由 Caddy 直接反向代理到 TOS 公网 HTTPS：
+  `https://ark-auto-2106839359-cn-beijing-default-3203fef0ae0f0865.tos-cn-beijing.volces.com`，
+  Host 头固定为该桶域名，对象键 `shares/<id>.html`（路径 rewrite，查询串剥离）。
+- 对象存放在现有 skill-workstation 的 TOS **私有桶**里，仅分享对象本身设
+  `public-read`；桶本身保持私有（桶内 `kb/` 等文档不可匿名读）。
+  即：**能匿名读的前提是每个 `shares/<id>.html` 对象单独 public-read**，
+  Caddy 配置里不放任何 AK/SK。
+- 路由在 `nini.flygpt.cc` 的 `route` 里显式写在 `/dl/*` 与 SPA fallback 之前：
+  - `^/s/([A-Za-z0-9_-]{22})$` → `handle @share`：rewrite + reverse_proxy TOS，
+    缺失对象**透传 TOS 404**，绝不回落到 `/index.html`；
+  - `/s` 或其它不成形的 `/s/*` → `handle @share_bad` 返回 404（不当前端路由）。
+- `/s/<id>` 响应额外带只读安全头：`X-Robots-Tag: noindex, nofollow`、
+  `X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`、
+  `Referrer-Policy: no-referrer`、
+  `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; img-src https: data:`。
+  其它路径的头与缓存策略不变。
+- 改 Caddyfile 前先跑仓库内校验（静态 + `caddy validate` + `adapt` + 真实容器的路由回归）：
+
+  ```bash
+  node deploy/server/check-caddyfile.mjs            # 需要本机 docker（caddy:2.8-alpine 镜像）
+  node deploy/server/check-caddyfile.mjs --static-only  # 无 docker 时至少跑静态断言
+  ```
+
 ## 目录
 
 | 路径 | 内容 |
 |---|---|
 | `/opt/nini/docker-compose.yml` | caddy + relay 编排（relay 从 `./repo` 构建） |
-| `/opt/nini/Caddyfile` | 域名路由与证书 |
+| `/opt/nini/Caddyfile` | 域名路由与证书（含 `/s/<id>` 分享页 → TOS 反代） |
 | `/opt/nini/web/` | 控制台静态文件 |
 | `/opt/nini/certs/` | 另一服务域名的证书（acme.sh 签发，只读挂载） |
 | `/opt/nini/repo/` | `git clone` 的源码，用于构建 relay |
@@ -48,6 +75,33 @@ docker restart nini-caddy             # 改 Caddyfile 后（会自动重试证�
 curl -fsS http://127.0.0.1:4097/health        # relay：{"ok": true, ...}
 curl -fsSI https://nini.flygpt.cc/ | head -1  # 控制台：HTTP/2 200
 ```
+
+更新 Caddyfile（含 `/s/<id>` 分享路由时按此执行，先备份再校验后重启）：
+
+```bash
+# 本机：先跑校验脚本（静态 + caddy validate + 容器内路由回归）
+node deploy/server/check-caddyfile.mjs
+
+# 远端：备份 → 替换 → 校验 → 重启
+ssh deploy@nini-host 'cp /opt/nini/Caddyfile /opt/nini/Caddyfile.bak.$(date +%Y%m%d%H%M%S)'
+scp deploy/server/Caddyfile deploy@nini-host:/opt/nini/Caddyfile
+ssh deploy@nini-host 'docker exec nini-caddy caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile'
+ssh deploy@nini-host 'docker restart nini-caddy'
+# （或热加载：docker exec nini-caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile）
+
+# 验证（分享 200 / 缺失 404 / 控制台与 /dl 不受影响 / relay 仍正常）
+curl -fsSI https://nini.flygpt.cc/s/<22位id> | head -20   # 200 + noindex + CSP
+curl -sSI https://nini.flygpt.cc/s/<不存在的22位id> | head -1  # 404（不是 200 index.html）
+curl -sSI https://nini.flygpt.cc/s/test | head -1         # 404
+curl -fsSI https://nini.flygpt.cc/ | head -1              # 200
+curl -sSI https://nini.flygpt.cc/dl/__missing__ | head -1 # 404
+curl -fsS http://127.0.0.1:4097/health                    # relay 不变
+```
+
+> 分享页依赖每个 `shares/<id>.html` 对象单独 `public-read`（桶保持私有）。
+> 若 TOS 返回 403/404，先在 Caddy 之外确认该对象 ACL；Caddy 只是透传状态码，
+> 不会回落到 `/index.html`。回滚：把备份的 `Caddyfile.bak.*` 放回并
+> `docker restart nini-caddy`。
 
 更新静态控制台：
 
