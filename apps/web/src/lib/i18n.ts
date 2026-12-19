@@ -7737,6 +7737,57 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '关闭后访客不能批准任何权限请求（访客也不能批自己的 host-only 请求）。',
     en: 'When off, guests cannot approve permission requests (and never their own host-only ones).',
   },
+  // T1337 — message share links (POST/DELETE /api/share). The link is public
+  // read-only; these strings cover the action, the compact bar and every
+  // failure the daemon can answer with.
+  'share.action': { zh: '分享链接', en: 'Share link' },
+  'share.copy': { zh: '复制链接', en: 'Copy link' },
+  'share.revoke': { zh: '撤销分享', en: 'Revoke share' },
+  'share.revoking': { zh: '撤销中…', en: 'Revoking…' },
+  'share.copied': { zh: '已复制链接', en: 'Link copied' },
+  'share.copyFailed': {
+    zh: '复制失败，请手动复制链接',
+    en: 'Copy failed — copy the link manually',
+  },
+  'share.revoked': { zh: '已撤销分享', en: 'Share revoked' },
+  'share.revokeFailed': {
+    zh: '撤销分享失败：{message}',
+    en: 'Could not revoke the share: {message}',
+  },
+  'share.error.notConfigured': {
+    zh: '分享服务未配置（未配置 TOS），请联系管理员',
+    en: 'Sharing is not configured (TOS is not set up) — ask the host to configure it',
+  },
+  'share.error.uploadFailed': {
+    zh: '分享链接生成失败（上传到 TOS 失败），请稍后重试',
+    en: 'Could not create the share link (upload to TOS failed) — try again later',
+  },
+  'share.error.sessionNotFound': {
+    zh: '当前会话不存在，无法分享',
+    en: 'This conversation no longer exists, so it cannot be shared',
+  },
+  'share.error.messageNotFound': {
+    zh: '这条消息不存在或已被删除，无法分享',
+    en: 'This message no longer exists, so it cannot be shared',
+  },
+  'share.error.unauthorized': { zh: '登录已失效，无法分享', en: 'Session expired — cannot share' },
+  'share.error.offline': {
+    zh: '还没有连上守护进程，无法分享',
+    en: 'Not connected to the daemon — cannot share',
+  },
+  'share.error.notFound': {
+    zh: '分享接口不可用（服务端不支持分享）',
+    en: 'Sharing is unavailable on this daemon',
+  },
+  'share.error.invalidResponse': {
+    zh: '分享服务返回了无法识别的结果',
+    en: 'The share service returned an unreadable response',
+  },
+  'share.error.failed': { zh: '分享失败：{message}', en: 'Share failed: {message}' },
+  'share.error.failedGeneric': {
+    zh: '分享失败，请稍后重试',
+    en: 'Share failed — try again later',
+  },
 };
 
 /** `?lang=` and the stored choice both beat the browser language. */
