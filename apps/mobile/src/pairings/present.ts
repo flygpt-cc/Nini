@@ -85,6 +85,19 @@ export function codeExpired(seconds: number | null): boolean {
 }
 
 /**
+ * T1333 — the QR carries the relay **base** URL, not the daemon's agent URL.
+ *
+ * `POST /api/relay/pair` answers `relay_url: wss://relay.host/v1/agent`; a
+ * scanner that puts that into `connect({mode:'relay', relayUrl})` used to dial
+ * `…/v1/agent/v1/client` and time out waiting for a route. Strip a trailing
+ * `/v1/agent` or `/v1/client` (and any slash after it) so every QR points at
+ * the relay root. Pure string work: this file must stay import-free.
+ */
+function relayBaseUrl(value: string): string {
+  return value.replace(/\/v1\/(?:agent|client)\/*$/i, '');
+}
+
+/**
  * Everything the card can paint, or `null` when the code cannot be shown as a
  * QR at all.
  *
@@ -97,7 +110,7 @@ export function shownPairQrInput(pair: ShownPairCode): {
   code: string;
   machineId: string;
 } | null {
-  const relayUrl = (pair.relayUrl ?? '').trim();
+  const relayUrl = relayBaseUrl((pair.relayUrl ?? '').trim());
   const machineId = (pair.machineId ?? '').trim();
   const code = (pair.code ?? '').trim();
   if (!relayUrl || !machineId || !code) return null;

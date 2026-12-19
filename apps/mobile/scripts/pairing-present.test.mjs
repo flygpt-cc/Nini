@@ -129,6 +129,24 @@ test('a complete response yields the three QR fields', () => {
   assert.deepEqual(input, { relayUrl: RELAY, code: CODE, machineId: MACHINE });
 });
 
+test('T1333: an agent/client relay URL is normalized to the base before the QR', () => {
+  const show = (relayUrl) =>
+    present.shownPairQrInput({ code: CODE, relayUrl, machineId: MACHINE, expiresAt: null });
+  assert.deepEqual(show('wss://relay.example/v1/agent'), {
+    relayUrl: 'wss://relay.example',
+    code: CODE,
+    machineId: MACHINE,
+  });
+  assert.equal(show('wss://relay.example/v1/agent/').relayUrl, 'wss://relay.example');
+  assert.equal(show('wss://relay.example/v1/client').relayUrl, 'wss://relay.example');
+  assert.equal(show('wss://relay.example/prefix/v1/agent').relayUrl, 'wss://relay.example/prefix');
+  // Normal paths are not touched, and the old no-suffix / trailing-slash
+  // shapes keep behaving as before.
+  assert.equal(show('wss://relay.example/v1/agentfoo').relayUrl, 'wss://relay.example/v1/agentfoo');
+  assert.equal(show('wss://relay.example').relayUrl, 'wss://relay.example');
+  assert.equal(show('wss://relay.example/').relayUrl, 'wss://relay.example/');
+});
+
 test('a response missing a field shows none, and names the field', () => {
   const noRelay = { code: CODE, relayUrl: null, machineId: MACHINE, expiresAt: null };
   assert.equal(present.shownPairQrInput(noRelay), null);

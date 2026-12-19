@@ -1558,6 +1558,49 @@ test('§16/§22: codes are canonicalised before hashing', async () => {
   assert.equal(new URL(tokenised).searchParams.get('h'), null);
 });
 
+test('T1333: relayClientUrl normalizes agent/client URLs to the client path', () => {
+  const expectedCode = relayClientUrl('wss://relay.example', 'ABCDEFGHJK');
+  for (const input of [
+    'wss://relay.example',
+    'wss://relay.example/',
+    'wss://relay.example/v1/client',
+    'wss://relay.example/v1/client/',
+    'wss://relay.example/v1/agent',
+    'wss://relay.example/v1/agent/',
+    'https://relay.example/v1/agent',
+    'wss://relay.example/v1/agent?machine=x#frag',
+  ]) {
+    assert.equal(relayClientUrl(input, 'ABCDEFGHJK'), expectedCode, input);
+  }
+  // A path prefix in front of /v1/agent is kept on the client URL.
+  const prefixed = relayClientUrl('wss://relay.example/prefix/v1/agent', 'ABCDEFGHJK');
+  assert.equal(new URL(prefixed).pathname, '/prefix/v1/client');
+  assert.equal(
+    new URL(prefixed).searchParams.get('h'),
+    new URL(expectedCode).searchParams.get('h'),
+  );
+  assert.equal(relayClientUrl('wss://relay.example/prefix/v1/agent/', 'ABCDEFGHJK'), prefixed);
+  assert.equal(relayClientUrl('wss://relay.example/prefix/v1/client', 'ABCDEFGHJK'), prefixed);
+  // The reconnect-token form takes the same normalization and drops `h`.
+  const prefixedToken = relayClientUrl(
+    'wss://relay.example/prefix/v1/agent',
+    'ABCDEFGHJK',
+    'tok_x',
+  );
+  assert.equal(new URL(prefixedToken).pathname, '/prefix/v1/client');
+  assert.equal(new URL(prefixedToken).searchParams.get('ct'), 'tok_x');
+  assert.equal(new URL(prefixedToken).searchParams.get('h'), null);
+  assert.equal(
+    relayClientUrl('wss://relay.example/v1/agent', undefined, 'tok_x'),
+    relayClientUrl('wss://relay.example', 'ABCDEFGHJK', 'tok_x'),
+  );
+  // Only the exact /v1/agent or /v1/client suffix is stripped.
+  assert.equal(
+    new URL(relayClientUrl('wss://relay.example/v1/agentfoo', 'ABCDEFGHJK')).pathname,
+    '/v1/agentfoo/v1/client',
+  );
+});
+
 test('§17: a runtime without crypto.getRandomValues fails loudly (RN polyfill needed)', () => {
   const { E2ESession } = require(path.join(outDir, 'e2e.js'));
   const real = globalThis.crypto;

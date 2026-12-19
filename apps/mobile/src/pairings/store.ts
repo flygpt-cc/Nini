@@ -133,9 +133,16 @@ export type UpsertPairingResult =
   | { ok: true; pairing: Pairing; pairings: Pairing[] }
   | { ok: false; error: 'missing-machine-id' | 'missing-token' };
 
-/** Trailing-slash/case tolerant key for the relay half of the identity. */
+/**
+ * Trailing-slash/case/suffix tolerant key for the relay half of the identity.
+ *
+ * T1333 — unlike the SDK dial, `relayUrl` can be persisted verbatim from the
+ * pair response (`…/v1/agent`) or a reconnect token's dial (`…/v1/client`).
+ * They are the same relay as the base URL, so the suffix is folded into the
+ * base before keying (path prefixes are kept, `/v1/agentfoo` is not touched).
+ */
 export function relayKey(url: string): string {
-  return url.trim().replace(/\/+$/, '').toLowerCase();
+  return cleanRelayUrl(url).toLowerCase();
 }
 
 export function pairingKey(pairing: Pick<Pairing, 'machineId' | 'relayUrl'>): string {
@@ -244,7 +251,13 @@ function expiresFrom(_now: string): string {
 }
 
 function cleanRelayUrl(url: string): string {
-  return url.trim().replace(/\/+$/, '');
+  // T1333: `/v1/agent` (the daemon's pair response) and `/v1/client` are the
+  // same relay as the base URL — normalize so old and new rows share one key.
+  return url
+    .trim()
+    .replace(/\/+$/, '')
+    .replace(/\/v1\/(?:agent|client)$/i, '')
+    .replace(/\/+$/, '');
 }
 
 /**
@@ -304,8 +317,9 @@ export function upsertPairing(
 
   const used = new Set(pairings.map((pairing) => pairing.id));
   // Deterministic id first (matches the desktop shell); only a hash collision
-  // with a different identity falls back to a random unused id.
-  let id = pairingIdFor(input.relayUrl, machineId);
+  // with a different identity falls back to a random unused id. Use the
+  // normalized relay URL so a `/v1/agent` input hashes like the base URL.
+  let id = pairingIdFor(relayUrl, machineId);
   for (let attempt = 0; used.has(id) && attempt < 20; attempt += 1) id = newId();
 
   const pairing: Pairing = {

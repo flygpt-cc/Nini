@@ -69,6 +69,7 @@ const {
   parsePairings,
   removeRevokedPairings,
   revokePairing,
+  relayKey,
   serializePairings,
   sortPairings,
   upsertPairing,
@@ -559,6 +560,95 @@ test('persisted duplicates on the same identity collapse to the newest', () => {
   assert.equal(parsed.length, 1);
   assert.equal(parsed[0].clientToken, 'new');
   assert.equal(serializePairings(parsed).includes('old'), false);
+});
+
+test('T1333: relayKey folds /v1/agent and /v1/client into the base relay', () => {
+  const base = relayKey('wss://relay.flygpt.cc');
+  assert.equal(relayKey('wss://relay.flygpt.cc/v1/agent'), base);
+  assert.equal(relayKey('wss://relay.flygpt.cc/v1/agent/'), base);
+  assert.equal(relayKey('wss://relay.flygpt.cc/v1/client'), base);
+  assert.equal(relayKey('WSS://Relay.FlyGPT.cc/V1/Agent/'), base);
+  assert.equal(
+    relayKey('wss://relay.flygpt.cc/prefix/v1/agent'),
+    relayKey('wss://relay.flygpt.cc/prefix'),
+  );
+  // Only an exact /v1/agent or /v1/client suffix is stripped.
+  assert.equal(relayKey('wss://relay.flygpt.cc/v1/agentfoo'), 'wss://relay.flygpt.cc/v1/agentfoo');
+});
+
+test('T1333: re-pairing with a base URL updates the row stored with /v1/agent in place', async () => {
+  const h = harness();
+  await h.hydrate();
+  const first = pairA(h, { relayUrl: 'wss://relay.flygpt.cc/v1/agent' });
+  assert.equal(first.ok, true);
+  assert.equal(first.pairing.relayUrl, 'wss://relay.flygpt.cc');
+  h.setClock(BASE + MINUTE);
+  const second = pairA(h, {
+    relayUrl: 'wss://relay.flygpt.cc',
+    code: 'NEWCODE234',
+    clientToken: 'token-aaaa-2222',
+  });
+  assert.equal(second.ok, true);
+  assert.equal(second.pairing.id, first.pairing.id, 'same machine + relay stays one row');
+  assert.equal(second.pairings.length, 1);
+  const state = h.store.getState();
+  assert.equal(state.pairings.length, 1);
+  assert.equal(state.pairings[0].relayUrl, 'wss://relay.flygpt.cc');
+  assert.equal(state.pairings[0].clientToken, 'token-aaaa-2222');
+});
+
+test('T1333: legacy /v1/agent rows hydrate as base and dedupe against base rows', () => {
+  const row = (id, relayUrl, lastUsedAt, clientToken) => ({
+    id,
+    machineId: A,
+    machine: A,
+    relayUrl,
+    code: 'H0B4H3B17Z',
+    clientToken,
+    pairedAt: iso(BASE),
+    expiresAt: NEVER_EXPIRES,
+    lastUsedAt,
+  });
+  const parsed = parsePairings(
+    JSON.stringify([
+      row('pair_oldagent', 'wss://relay.flygpt.cc/v1/agent', iso(BASE), 'old'),
+      row('pair_newbase1', 'wss://relay.flygpt.cc', iso(BASE + MINUTE), 'new'),
+    ]),
+  );
+  assert.equal(parsed.length, 1);
+  assert.equal(parsed[0].relayUrl, 'wss://relay.flygpt.cc');
+  assert.equal(parsed[0].clientToken, 'new');
+
+  const single = parsePairings(
+    JSON.stringify([row('pair_onlyagent', 'wss://relay.flygpt.cc/v1/agent/', iso(BASE), 'tok')]),
+  );
+  assert.equal(single.length, 1);
+  assert.equal(single[0].relayUrl, 'wss://relay.flygpt.cc');
+});
+
+test('T1333: a legacy /v1/agent row is revoked by a base relay dial', async () => {
+  const legacy = JSON.stringify([
+    {
+      id: 'pair_legacyag',
+      machineId: A,
+      machine: A,
+      relayUrl: 'wss://relay.flygpt.cc/v1/agent',
+      code: 'H0B4H3B17Z',
+      clientToken: 'token-aaaa-1111',
+      pairedAt: iso(BASE),
+      expiresAt: NEVER_EXPIRES,
+      lastUsedAt: iso(BASE),
+    },
+  ]);
+  const h = harness({ raw: legacy, active: 'pair_legacyag' });
+  await h.hydrate();
+  const refused = h.store.revoke({
+    relayUrl: 'wss://relay.flygpt.cc',
+    clientToken: 'token-aaaa-1111',
+  });
+  assert.equal(refused.ok, true);
+  assert.equal(refused.changed, true);
+  assert.equal(isPairingRevoked(refused.pairing), true);
 });
 
 /* -------------------------------------------------------------- i18n copy */
