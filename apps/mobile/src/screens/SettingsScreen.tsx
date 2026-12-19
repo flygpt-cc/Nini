@@ -69,11 +69,12 @@ import {
 } from '../pairings/admin';
 import { buildPairLink, formatCode as formatPairCode } from '../pairings/link';
 import {
-  SHOWN_CODE_REQUEST,
   codeExpired,
   countdownText,
   missingQrReason,
+  pairCodeRequest,
   secondsLeft,
+  shownCodeRequest,
   shownPairQrInput,
 } from '../pairings/present';
 import { QrCode } from '../components/QrCode';
@@ -652,7 +653,9 @@ export function SettingsScreen({
 
   const createCode = () =>
     void pairingRun(async () => {
-      const raw = await request('POST', '/api/relay/pair', {});
+      // T1331: only the real local host asks for a host-level code (so the
+      // paired device gets projects.list/select); everyone else sends `{}`.
+      const raw = await request('POST', '/api/relay/pair', pairCodeRequest(actorRole === 'host'));
       const code = parsePairCode(raw);
       if (!code) throw new Error(t('settings.pairing.failed'));
       setGeneratedCode(code);
@@ -670,10 +673,18 @@ export function SettingsScreen({
    *
    * The plaintext lands in `pairQr` (component state) and nowhere else: no
    * storage write, no log line, no store dispatch.
+   *
+   * T1331: the local host adds `host: true` so the phone gets
+   * projects.list/select; a host-level guest answers actor_role 'admin' and
+   * the daemon refuses it (403 guest_forbidden, T1303).
    */
   const createPairQr = () =>
     void pairingRun(async () => {
-      const raw = await request('POST', '/api/relay/pair', { ...SHOWN_CODE_REQUEST });
+      const raw = await request(
+        'POST',
+        '/api/relay/pair',
+        shownCodeRequest(actorRole === 'host'),
+      );
       const code = parsePairCode(raw);
       if (!code) throw new Error(t('settings.pairing.failed'));
       setPairQr(code);

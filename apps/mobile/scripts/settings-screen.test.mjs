@@ -603,3 +603,39 @@ test('T779: 接线——切 tab / 返回 / 换文件都拦，三选一弹窗走�
   // The single Alert.alert rule is preserved (one literal, inside confirmDanger).
   assert.equal((settings.match(/Alert\.alert\(/g) ?? []).length, 1);
 });
+
+// ------------------------------------------------- T1331 host code wiring
+test('T1331: SettingsScreen requests host:true only when actor_role is host', () => {
+  const createCodeStart = settings.indexOf('const createCode =');
+  const createPairQrStart = settings.indexOf('const createPairQr =');
+  const revokeCodeStart = settings.indexOf('const revokeCode =');
+  assert.ok(createCodeStart >= 0, 'createCode missing');
+  assert.ok(createPairQrStart > createCodeStart, 'createPairQr missing');
+  assert.ok(revokeCodeStart > createPairQrStart, 'revokeCode missing');
+  const createCodeBody = settings.slice(createCodeStart, createPairQrStart);
+  const createPairQrBody = settings.slice(createPairQrStart, revokeCodeStart);
+
+  // The general roster code: `pairCodeRequest(actorRole === 'host')`.
+  assert.match(
+    createCodeBody,
+    /request\(\s*'POST',\s*'\/api\/relay\/pair',\s*pairCodeRequest\(actorRole === 'host'\)\s*,?\s*\)/,
+  );
+  // The QR card: `shownCodeRequest(actorRole === 'host')`.
+  assert.match(
+    createPairQrBody,
+    /request\(\s*'POST',\s*'\/api\/relay\/pair',\s*shownCodeRequest\(actorRole === 'host'\)\s*,?\s*\)/,
+  );
+  // Never a literal host:true in code — the helpers decide from actor_role.
+  // (Strip comments first: the explanatory comments quote `host: true`.)
+  const codeOnly = (source) =>
+    source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+  const createCodeCode = codeOnly(createCodeBody);
+  const createPairQrCode = codeOnly(createPairQrBody);
+  assert.doesNotMatch(createCodeCode, /host:\s*true/);
+  assert.doesNotMatch(createPairQrCode, /host:\s*true/);
+  assert.doesNotMatch(createCodeCode, /\{\s*host\s*\}/);
+  // `actorRole` is the /api/info snapshot the pairing gate already reads.
+  assert.match(settings, /const pairingAllowed = canManagePairings\(capabilities, actorRole\)/);
+  // The old unconditional SHOWN_CODE_REQUEST spread is gone.
+  assert.equal(settings.includes('...SHOWN_CODE_REQUEST'), false);
+});

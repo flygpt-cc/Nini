@@ -68,6 +68,27 @@ test('the card mints a ten-minute, single-use code', () => {
   assert.equal(present.SHOWN_CODE_TTL_SECONDS, 600);
 });
 
+test('T1331: only host=true asks for a host-level code', () => {
+  // Default / false: exactly the frozen member request (no `host` key at all).
+  for (const body of [present.shownCodeRequest(), present.shownCodeRequest(false)]) {
+    assert.deepEqual(body, { ttl: 600, single_use: true });
+    assert.equal('host' in body, false, 'member QR request must not carry a host key');
+  }
+  assert.deepEqual(present.shownCodeRequest(true), {
+    ttl: 600,
+    single_use: true,
+    host: true,
+  });
+  // The general roster code: `{}` for everyone except the local host.
+  for (const body of [present.pairCodeRequest(), present.pairCodeRequest(false)]) {
+    assert.deepEqual(body, {});
+    assert.equal('host' in body, false, 'member code request must stay an empty body');
+  }
+  assert.deepEqual(present.pairCodeRequest(true), { host: true });
+  // The frozen member constant itself did not drift.
+  assert.deepEqual({ ...present.SHOWN_CODE_REQUEST }, { ttl: 600, single_use: true });
+});
+
 // --------------------------------------------------------------- countdown
 test('secondsLeft counts down from expires_at and floors at zero', () => {
   const now = Date.parse('2026-12-13T10:00:00Z');

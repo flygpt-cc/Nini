@@ -371,7 +371,12 @@ export function SettingsPage({ onOpenPairing }: { onOpenPairing?: () => void }) 
         // §49.1: this response is the **only** place the plaintext exists. The
         // parse whitelists `code` + `expires_at`, so the digest the peer also
         // sends (`id`) never reaches state.
-        const raw = await request('POST', '/api/relay/pair', pairingRequestBody(ttl, singleUse));
+        // T1331: only the real local host (actor_role === 'host') mints a
+        // host-level code so the paired device gets projects.list/select; a
+        // host-level guest answers actor_role 'admin' and the daemon refuses
+        // host:true with 403 guest_forbidden (T1303).
+        const body = pairingRequestBody(ttl, singleUse, actorRole === 'host');
+        const raw = await request('POST', '/api/relay/pair', body);
         const code = parseGeneratedCode(raw);
         if (!code) throw new Error(t('settings.pairing.failed'));
         setPairingGenerated(code);
@@ -384,7 +389,7 @@ export function SettingsPage({ onOpenPairing }: { onOpenPairing?: () => void }) 
         setPairingBusy(false);
       }
     },
-    [request, loadPairings, pairingText],
+    [request, loadPairings, pairingText, actorRole],
   );
 
   const revokePairing = useCallback(

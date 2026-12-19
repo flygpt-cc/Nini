@@ -221,14 +221,30 @@ export const PAIRING_TTL_CHOICES: readonly {
   { key: 'forever', seconds: null, labelKey: 'settings.pairing.ttl.forever' },
 ];
 
-/** `POST /api/relay/pair` body: `{ttl?, single_use}` and nothing else. */
+/**
+ * `POST /api/relay/pair` body: `{ttl?, single_use}` and nothing else — plus
+ * `host: true` when the local machine owner asks for a host-level code (T1331).
+ *
+ * T1331: the settings console used to always send the member body, so a code
+ * minted from 「生成配对码」 produced a `role="member"` guest whose effective
+ * policy has no `projects.select` (T818 hides the project filter / list for
+ * phone guests) — 「连接看不到项目列表」. A host-level code (`role="host"`,
+ * T1303) carries `projects.list` + `projects.select`, and the daemon only
+ * accepts `host: true` from the real local host: a host-level guest answers
+ * `actor_role: "admin"` and is refused with 403 `guest_forbidden`. That is why
+ * `host` is an explicit third argument and must never be derived from
+ * `effective.source`; the default (`false`) is byte-identical to the old body.
+ */
 export function pairingRequestBody(
   ttl: PairingTtl,
   singleUse: boolean,
-): { ttl?: number; single_use: boolean } {
+  host = false,
+): { ttl?: number; single_use: boolean; host?: true } {
   const choice = PAIRING_TTL_CHOICES.find((item) => item.key === ttl);
   const seconds = choice?.seconds ?? null;
-  return seconds === null ? { single_use: singleUse } : { ttl: seconds, single_use: singleUse };
+  const body =
+    seconds === null ? { single_use: singleUse } : { ttl: seconds, single_use: singleUse };
+  return host ? { ...body, host: true } : body;
 }
 
 /** Crockford Base32 minus the letters never emitted (I, L, O, U). */
