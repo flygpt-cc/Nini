@@ -969,6 +969,17 @@ export function createProjectScope(deps: ProjectScopeDeps): ProjectScope {
    * project was deleted".
    */
   let projectsRead = false;
+  /**
+   * Did the catalogue read really go out (capability on at the time)?
+   *
+   * `ensureStarted` runs once per connection, and the list screen calls
+   * `refresh()` as soon as the socket is up: on a slow (relayed) connect that
+   * beats `/api/info`, so `capable()` was still false and `loadProjectList`
+   * skipped the read. The memoised `started` then made the later `start()`
+   * skip it too — the sheet showed 全部项目 with 0 sessions and no project row
+   * while its filter UI was already visible.
+   */
+  let projectsAttempted = false;
 
   const capable = (): boolean => deps.isCapable() === true;
   /** The connected daemon's identity, trimmed (`null` = nothing may be written). */
@@ -1036,6 +1047,7 @@ export function createProjectScope(deps: ProjectScopeDeps): ProjectScope {
       deps.onProjects?.(projects);
       return;
     }
+    projectsAttempted = true;
     try {
       projects = parseProjects(await deps.loadProjects());
       projectsRead = true;
@@ -1058,6 +1070,22 @@ export function createProjectScope(deps: ProjectScopeDeps): ProjectScope {
       })();
     }
     return started;
+  }
+
+  /**
+   * Catch up the catalogue when `ensureStarted` ran without the bit.
+   *
+   * `start()` / `refresh()` call this after `ensureStarted`: returns `true`
+   * when the read really happened now (the caller then re-announces the
+   * effective pick, which the earlier `onSelection` could only report as
+   * 全部项目). Once attempted — success or failure — it stays a no-op, exactly
+   * like a normal start whose read failed.
+   */
+  async function catchUpCatalogue(): Promise<boolean> {
+    if (!capable() || projectsAttempted) return false;
+    await loadProjectList();
+    await dropUnknownPicked();
+    return true;
   }
 
   /**
@@ -1181,6 +1209,10 @@ export function createProjectScope(deps: ProjectScopeDeps): ProjectScope {
 
     async start() {
       await ensureStarted();
+      // `/api/info` landed after the screen's first `refresh()` — the
+      // catalogue was skipped for lack of the capability; read it now and
+      // announce the pick the chip / sheet must show as ticked.
+      if (await catchUpCatalogue()) deps.onSelection?.(scopeId());
       return requestFirstPage(false);
     },
 
@@ -1234,6 +1266,7 @@ export function createProjectScope(deps: ProjectScopeDeps): ProjectScope {
 
     async refresh(options) {
       await ensureStarted();
+      if (await catchUpCatalogue()) deps.onSelection?.(scopeId());
       return requestFirstPage(options?.fresh === true);
     },
 
@@ -1280,6 +1313,7 @@ export function createProjectScope(deps: ProjectScopeDeps): ProjectScope {
     reset() {
       projects = [];
       projectsRead = false;
+      projectsAttempted = false;
       picked = null;
       cursor = null;
       hasMore = false;

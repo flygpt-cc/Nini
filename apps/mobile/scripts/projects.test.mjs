@@ -502,6 +502,10 @@ test('连接顺序：/api/info 晚于首屏时，恢复的项目会把先到的�
   assert.equal(calls.pages.at(-1).project, 'p2');
   assert.equal(events.resets, 1, 'the unscoped rows are dropped');
   assert.equal(scope.projectId, 'p2');
+  // The catalogue was skipped while the capability was unknown — it
+  // must be read once it lands, or the sheet lists 全部项目 with 0 sessions.
+  assert.equal(calls.projects, 1, 'capabilities landed → /api/projects is read');
+  assert.equal(events.onProjects.at(-1).length, 2, 'the picker rows are the real list');
 });
 
 test('分页与并发：切换后迟到的分页结果被丢弃，连接与挂载的两次刷新合并成一次', async () => {
