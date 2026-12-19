@@ -315,6 +315,75 @@ test('touch targets are ≥44pt and the diff has a retry path', () => {
   assert.match(panel, /t\('git\.error'/, 'readable error copy with the detail');
 });
 
+/* ------------------------------------------------- one native Modal (T1334) */
+
+test('GitPanel renders exactly ONE native Modal (menu + diff are layers inside it)', () => {
+  const panel = source('src/screens/GitPanel.tsx');
+  const opens = panel.match(/<Modal\b/g) ?? [];
+  const closes = panel.match(/<\/Modal>/g) ?? [];
+  assert.equal(opens.length, 1, `expected exactly one native Modal, found ${opens.length}`);
+  assert.equal(closes.length, 1, `expected exactly one </Modal>, found ${closes.length}`);
+  // iOS presents one native modal at a time: a second/third sibling Modal
+  // (menu, diff) fails to present while the panel's Modal is still up.
+  assert.equal(
+    /visible=\{[^}]*diffTarget/.test(panel),
+    false,
+    'the diff must not be a second Modal keyed on diffTarget',
+  );
+  assert.equal(
+    /visible=\{[^}]*menu\b/.test(panel),
+    false,
+    'the action menu must not be a second Modal keyed on menu',
+  );
+  // Both layers are rendered inside the single Modal element.
+  const open = panel.indexOf('<Modal');
+  const close = panel.indexOf('</Modal>');
+  for (const marker of [
+    'testID="git-menu-scrim"',
+    'testID="git-menu-diff"',
+    'testID="git-menu-stage"',
+    'testID="git-menu-unstage"',
+    'testID="git-menu-discard"',
+    'testID="git-menu-cancel"',
+    'testID="git-diff-close"',
+    'testID="git-diff-text"',
+    'testID="git-diff-truncated"',
+  ]) {
+    const at = panel.indexOf(marker);
+    assert.ok(at > open && at < close, `${marker} must render inside the single Modal tree`);
+  }
+});
+
+test('openDiff switches in the same tick — no 250 ms Modal hand-off timer', () => {
+  const panel = source('src/screens/GitPanel.tsx');
+  assert.equal(panel.includes('MODAL_HANDOFF_MS'), false, 'the hand-off constant must be gone');
+  assert.equal(panel.includes('visibleRef'), false, 'the hand-off ref must be gone');
+  assert.equal(/\bsetTimeout\b/.test(panel), false, 'no timer between menu and diff');
+  assert.match(
+    panel,
+    /const openDiff = useCallback\(\(change: GitChange\) => \{[\s\S]{0,300}?setMenu\(null\)[\s\S]{0,200}?setDiffTarget\(change\)[\s\S]{0,40}?\}, \[\]\);/,
+    'openDiff closes the menu and sets diffTarget synchronously',
+  );
+});
+
+test('the single Modal owns the back-button hierarchy: diff → menu → close panel', () => {
+  const panel = source('src/screens/GitPanel.tsx');
+  const onRequestClose = panel.match(/<Modal\s+visible=\{visible\}[\s\S]{0,80}?onRequestClose=\{(\w+)\}/);
+  assert.ok(onRequestClose, 'onRequestClose is the single modal back path');
+  const handler = panel.match(
+    new RegExp(`const ${onRequestClose[1]} = useCallback\\(\\(\\) => \\{([\\s\\S]*?)\\n {2}\\}, \\[`),
+  );
+  assert.ok(handler, 'expected the back-button handler the Modal points at');
+  const body = handler[1];
+  const diffAt = body.search(/if \(diffTarget\)/);
+  const menuAt = body.search(/if \(menu\)/);
+  const closeAt = body.search(/onClose\(\)/);
+  assert.ok(
+    diffAt >= 0 && menuAt > diffAt && closeAt > menuAt,
+    'back closes the diff first, then the menu, then the panel',
+  );
+});
+
 test('chatTools gains git only when the probe said root', () => {
   const tabs = git.chatToolsWithGit(false);
   assert.deepEqual(tabs.map((tab) => tab.tool), ['files', 'terminal']);

@@ -14,7 +14,7 @@
  *   * 所有可点区域 ≥ `GIT_TOUCH`（44pt）；网络失败给可读文案 + 重试。
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -76,8 +76,6 @@ const GROUP_BADGE: Record<GitChangeGroup, string> = {
   untracked: 'untracked',
 };
 
-const MODAL_HANDOFF_MS = 250;
-
 interface DiffView extends TruncatedDiff {
   path: string;
 }
@@ -100,10 +98,6 @@ export function GitPanel({ visible, sessionId, client, onClose }: GitPanelProps)
   const [diffError, setDiffError] = useState<string | null>(null);
   /** Retry a failed diff without closing the preview (just rerun the load). */
   const [diffNonce, setDiffNonce] = useState(0);
-  /** The 250 ms modal hand-off must not reopen a diff after the panel closed. */
-  const visibleRef = useRef(visible);
-  visibleRef.current = visible;
-
   const online = client !== null;
 
   const refresh = useCallback(async () => {
@@ -166,6 +160,7 @@ export function GitPanel({ visible, sessionId, client, onClose }: GitPanelProps)
     const load = async () => {
       if (!client) {
         setDiffError(t('git.error.offline'));
+        setDiffLoading(false);
         return;
       }
       setDiffLoading(true);
@@ -224,16 +219,37 @@ export function GitPanel({ visible, sessionId, client, onClose }: GitPanelProps)
   );
 
   /**
-   * iOS presents one native modal at a time: closing the action sheet and
-   * opening the diff in the same tick makes the second presentation fail. The
-   * short hand-off lets the sheet finish dismissing first.
+   * One native Modal only (iOS presents from the root VC): the action menu and
+   * the diff preview are layers inside the panel's Modal, so the diff opens in
+   * the same tick — no dismiss-then-present hand-off and no timer.
    */
   const openDiff = useCallback((change: GitChange) => {
     setMenu(null);
-    setTimeout(() => {
-      if (visibleRef.current) setDiffTarget(change);
-    }, MODAL_HANDOFF_MS);
+    setDiff(null);
+    setDiffError(null);
+    setDiffLoading(true);
+    setDiffTarget(change);
   }, []);
+
+  const closeDiff = useCallback(() => {
+    setDiffTarget(null);
+    setDiff(null);
+    setDiffError(null);
+    setDiffLoading(false);
+  }, []);
+
+  /** Android back: close the diff, then the menu, then the panel itself. */
+  const onModalRequestClose = useCallback(() => {
+    if (diffTarget) {
+      closeDiff();
+      return;
+    }
+    if (menu) {
+      setMenu(null);
+      return;
+    }
+    onClose();
+  }, [closeDiff, diffTarget, menu, onClose]);
 
   const confirmDiscard = useCallback(
     (change: GitChange) => {
@@ -287,9 +303,8 @@ export function GitPanel({ visible, sessionId, client, onClose }: GitPanelProps)
     : '';
 
   return (
-    <>
-      <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
-        <View style={styles.screen} testID="git-panel">
+    <Modal visible={visible} animationType="slide" onRequestClose={onModalRequestClose}>
+      <View style={styles.screen} testID="git-panel">
           <View style={[styles.head, { paddingTop: insets.top + spacing.sm }]}>
             <Pressable
               onPress={onClose}
@@ -396,147 +411,149 @@ export function GitPanel({ visible, sessionId, client, onClose }: GitPanelProps)
             </View>
           ) : null}
           <Toast message={notice} onHide={() => setNotice(null)} />
-        </View>
-      </Modal>
 
-      {/* One row's actions — the phone's replacement for web's context menu. */}
-      <Modal
-        visible={menu !== null}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setMenu(null)}
-      >
-        <Pressable style={styles.backdrop} onPress={() => setMenu(null)} testID="git-menu-scrim" />
-        <View style={[styles.sheet, { paddingBottom: insets.bottom + spacing.md }]}>
-          <Text style={styles.sheetTitle} numberOfLines={2}>
-            {menu?.path ?? ''}
-          </Text>
-          <ScrollView style={styles.sheetScroll}>
-            <SheetAction
-              label={t('git.action.viewDiff')}
-              testID="git-menu-diff"
-              styles={styles}
-              onPress={() => {
-                const change = menu;
-                if (change) openDiff(change);
-              }}
-            />
-            {menu?.staged ? (
-              <SheetAction
-                label={t('git.action.unstage')}
-                testID="git-menu-unstage"
-                styles={styles}
-                disabled={busy}
-                onPress={() => {
-                  const change = menu;
-                  setMenu(null);
-                  if (change) {
-                    void runWrite(
-                      { kind: 'unstage', paths: [change.path] },
-                      t('git.toast.unstaged'),
-                    );
-                  }
-                }}
-              />
-            ) : menu && !menu.untracked ? (
-              <SheetAction
-                label={t('git.action.stage')}
-                testID="git-menu-stage"
-                styles={styles}
-                disabled={busy}
-                onPress={() => {
-                  const change = menu;
-                  setMenu(null);
-                  if (change) {
-                    void runWrite({ kind: 'stage', paths: [change.path] }, t('git.toast.staged'));
-                  }
-                }}
-              />
-            ) : null}
-            <SheetAction
-              label={t('git.action.discard')}
-              testID="git-menu-discard"
-              danger
-              styles={styles}
-              disabled={busy}
-              onPress={() => {
-                const change = menu;
-                setMenu(null);
-                if (change) confirmDiscard(change);
-              }}
-            />
-            <SheetAction
-              label={t('action.cancel')}
-              testID="git-menu-cancel"
-              styles={styles}
-              onPress={() => setMenu(null)}
-            />
-          </ScrollView>
-        </View>
-      </Modal>
-
-      {/* Full-screen diff preview; truncation is stated, never silent. */}
-      <Modal
-        visible={diffTarget !== null}
-        animationType="slide"
-        onRequestClose={() => setDiffTarget(null)}
-      >
-        <View style={styles.screen}>
-          <View style={[styles.head, { paddingTop: insets.top + spacing.sm }]}>
-            <Pressable
-              onPress={() => setDiffTarget(null)}
-              hitSlop={12}
-              accessibilityRole="button"
-              accessibilityLabel={t('git.close')}
-              testID="git-diff-close"
-              style={({ pressed }) => [styles.headButton, pressed ? styles.pressed : null]}
-            >
-              <Text style={styles.headGlyph}>×</Text>
-            </Pressable>
-            <Text style={styles.headTitle} numberOfLines={1}>
-              {t('git.diff.title', { path: diffTarget?.path ?? '' })}
-            </Text>
-          </View>
-          {diff?.truncated ? (
-            <Text style={styles.truncated} testID="git-diff-truncated">
-              {t('git.diff.truncated', { lines: GIT_DIFF_MAX_LINES, bytes: diffBytes })}
-            </Text>
-          ) : null}
-          {diffLoading ? (
-            <View style={styles.center}>
-              <ActivityIndicator color={colors.indigo} />
-              <Text style={styles.muted}>{t('git.diff.loading')}</Text>
-            </View>
-          ) : diffError ? (
-            <View style={styles.center}>
-              <Text style={styles.errorText}>{t('git.error', { message: diffError })}</Text>
-              <RetryButton
-                onPress={() => {
-                  setDiffError(null);
-                  setDiffNonce((value) => value + 1);
-                }}
-                styles={styles}
-              />
-            </View>
-          ) : !diff || diff.text === '' ? (
-            <View style={styles.center}>
-              <Text style={styles.muted}>{t('git.diff.empty')}</Text>
-            </View>
-          ) : (
-            <ScrollView
-              style={styles.flex}
-              contentContainerStyle={{ paddingBottom: insets.bottom + spacing.xl }}
-            >
-              <ScrollView horizontal contentContainerStyle={styles.diffScroll}>
-                <Text style={styles.diffText} testID="git-diff-text">
-                  {diff.text}
+          {/* Full-screen diff preview; truncation is stated, never silent.
+              A layer inside the panel's native Modal (see openDiff). */}
+          {diffTarget !== null ? (
+            <View style={styles.diffLayer}>
+              <View style={[styles.head, { paddingTop: insets.top + spacing.sm }]}>
+                <Pressable
+                  onPress={closeDiff}
+                  hitSlop={12}
+                  accessibilityRole="button"
+                  accessibilityLabel={t('git.close')}
+                  testID="git-diff-close"
+                  style={({ pressed }) => [styles.headButton, pressed ? styles.pressed : null]}
+                >
+                  <Text style={styles.headGlyph}>×</Text>
+                </Pressable>
+                <Text style={styles.headTitle} numberOfLines={1}>
+                  {t('git.diff.title', { path: diffTarget.path })}
                 </Text>
-              </ScrollView>
-            </ScrollView>
-          )}
-        </View>
-      </Modal>
-    </>
+              </View>
+              {diff?.truncated ? (
+                <Text style={styles.truncated} testID="git-diff-truncated">
+                  {t('git.diff.truncated', { lines: GIT_DIFF_MAX_LINES, bytes: diffBytes })}
+                </Text>
+              ) : null}
+              {diffLoading ? (
+                <View style={styles.center}>
+                  <ActivityIndicator color={colors.indigo} />
+                  <Text style={styles.muted}>{t('git.diff.loading')}</Text>
+                </View>
+              ) : diffError ? (
+                <View style={styles.center}>
+                  <Text style={styles.errorText}>{t('git.error', { message: diffError })}</Text>
+                  <RetryButton
+                    onPress={() => {
+                      setDiffError(null);
+                      setDiffLoading(true);
+                      setDiffNonce((value) => value + 1);
+                    }}
+                    styles={styles}
+                  />
+                </View>
+              ) : !diff || diff.text === '' ? (
+                <View style={styles.center}>
+                  <Text style={styles.muted}>{t('git.diff.empty')}</Text>
+                </View>
+              ) : (
+                <ScrollView
+                  style={styles.flex}
+                  contentContainerStyle={{ paddingBottom: insets.bottom + spacing.xl }}
+                >
+                  <ScrollView horizontal contentContainerStyle={styles.diffScroll}>
+                    <Text style={styles.diffText} testID="git-diff-text">
+                      {diff.text}
+                    </Text>
+                  </ScrollView>
+                </ScrollView>
+              )}
+            </View>
+          ) : null}
+
+          {/* One row's actions — the phone's replacement for web's context menu.
+              A layer inside the panel's Modal: one native modal at a time. */}
+          {menu !== null ? (
+            <View style={styles.menuLayer}>
+              <Pressable
+                style={styles.backdrop}
+                onPress={() => setMenu(null)}
+                testID="git-menu-scrim"
+              />
+              <View style={[styles.sheet, { paddingBottom: insets.bottom + spacing.md }]}>
+                <Text style={styles.sheetTitle} numberOfLines={2}>
+                  {menu?.path ?? ''}
+                </Text>
+                <ScrollView style={styles.sheetScroll}>
+                  <SheetAction
+                    label={t('git.action.viewDiff')}
+                    testID="git-menu-diff"
+                    styles={styles}
+                    onPress={() => {
+                      const change = menu;
+                      if (change) openDiff(change);
+                    }}
+                  />
+                  {menu?.staged ? (
+                    <SheetAction
+                      label={t('git.action.unstage')}
+                      testID="git-menu-unstage"
+                      styles={styles}
+                      disabled={busy}
+                      onPress={() => {
+                        const change = menu;
+                        setMenu(null);
+                        if (change) {
+                          void runWrite(
+                            { kind: 'unstage', paths: [change.path] },
+                            t('git.toast.unstaged'),
+                          );
+                        }
+                      }}
+                    />
+                  ) : menu && !menu.untracked ? (
+                    <SheetAction
+                      label={t('git.action.stage')}
+                      testID="git-menu-stage"
+                      styles={styles}
+                      disabled={busy}
+                      onPress={() => {
+                        const change = menu;
+                        setMenu(null);
+                        if (change) {
+                          void runWrite(
+                            { kind: 'stage', paths: [change.path] },
+                            t('git.toast.staged'),
+                          );
+                        }
+                      }}
+                    />
+                  ) : null}
+                  <SheetAction
+                    label={t('git.action.discard')}
+                    testID="git-menu-discard"
+                    danger
+                    styles={styles}
+                    disabled={busy}
+                    onPress={() => {
+                      const change = menu;
+                      setMenu(null);
+                      if (change) confirmDiscard(change);
+                    }}
+                  />
+                  <SheetAction
+                    label={t('action.cancel')}
+                    testID="git-menu-cancel"
+                    styles={styles}
+                    onPress={() => setMenu(null)}
+                  />
+                </ScrollView>
+              </View>
+            </View>
+          ) : null}
+      </View>
+    </Modal>
   );
 }
 
@@ -598,6 +615,26 @@ const makeStyles = (colors: Palette) =>
     screen: {
       flex: 1,
       backgroundColor: colors.bg,
+    },
+    /** Diff preview: a full-screen layer inside the panel's single Modal. */
+    diffLayer: {
+      position: 'absolute',
+      top: 0,
+      right: 0,
+      bottom: 0,
+      left: 0,
+      backgroundColor: colors.bg,
+      zIndex: 2,
+    },
+    /** Action sheet scrim + bottom sheet, layered over the panel. */
+    menuLayer: {
+      position: 'absolute',
+      top: 0,
+      right: 0,
+      bottom: 0,
+      left: 0,
+      justifyContent: 'flex-end',
+      zIndex: 3,
     },
     head: {
       flexDirection: 'row',
