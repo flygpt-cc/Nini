@@ -37,6 +37,7 @@ import {
   type WorkHandle,
   type WorkRecord,
 } from '../creation/works';
+import { DetailBack } from '../components/DetailBack';
 import { t } from '../i18n';
 import { copyText } from '../lib/clipboard';
 import { useStore } from '../store/StoreProvider';
@@ -68,10 +69,13 @@ export function CreationWorkScreen({
   work,
   fresh,
   onBack,
+  active = true,
 }: {
   work: WorkHandle;
   fresh: boolean;
   onBack: () => void;
+  /** True while the creation pane is in front; inactive panes register no back handlers. */
+  active?: boolean;
 }) {
   const styles = useThemedStyles(makeStyles);
   const store = useStore();
@@ -353,21 +357,27 @@ export function CreationWorkScreen({
     }
   }, [copyExport, gate.disabled, gate.mode, record, sealing, store.config, transport, workFiles]);
 
-  if (run) {
-    return (
-      <CreationRunScreen
-        runner={run}
-        title={work.title}
-        onExit={() => {
-          run.dispose();
-          setRun(null);
-          void load();
-        }}
-      />
-    );
-  }
+  /**
+   * T1332: run → work (same as `creation-run-back` / `CreationRunScreen onExit`:
+   * dispose the runner, clear it, reload the work). The work page's own back
+   * button / swipe → `onBack` (home). One `DetailBack` wraps both states, so
+   * the run pops to work instead of straight home and there is never a nested
+   * swipe wrapper.
+   */
+  const exitRun = useCallback(() => {
+    if (!run) return;
+    run.dispose();
+    setRun(null);
+    void load();
+  }, [load, run]);
+
+  const handleBack = run ? exitRun : onBack;
 
   return (
+    <DetailBack enabled={active} onBack={handleBack}>
+      {run ? (
+        <CreationRunScreen runner={run} title={work.title} onExit={exitRun} />
+      ) : (
     <View testID="creation-work" style={styles.root}>
       <View style={styles.header}>
         <Pressable testID="creation-work-back" onPress={onBack} accessibilityRole="button">
@@ -553,6 +563,8 @@ export function CreationWorkScreen({
         </>
       ) : null}
     </View>
+      )}
+    </DetailBack>
   );
 }
 

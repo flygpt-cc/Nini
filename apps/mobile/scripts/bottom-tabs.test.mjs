@@ -125,7 +125,16 @@ test('leaving 对话 hides its pane instead of unmounting it', () => {
     3,
     'every pane is hidden/shown by the same rule',
   );
-  assert.doesNotMatch(app, /tab === '(chat|entertainment|creation)' &&/);
+  // No `tab === 'x' && <Pane/>` mount gate. (T1332: the panes take
+  // `active={tab === 'x' && connected}` as a prop, so match a JSX mount gate,
+  // not any boolean prop.)
+  for (const id of ['chat', 'entertainment', 'creation']) {
+    assert.doesNotMatch(
+      app,
+      new RegExp(`tab === '${id}'\\s*&&\\s*<`),
+      `pane ${id} must not be mount-gated on tab`,
+    );
+  }
   assert.doesNotMatch(app, /tab !== 'chat' &&/);
 
   // 对话 面板里还是原来那段表达式：`renderPane()`（screen 栈原地不动）。

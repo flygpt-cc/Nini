@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { classLabelKey, offlinePackList, packCards, type PackCard } from '../entertainment/catalog';
+import { DetailBack } from '../components/DetailBack';
 import {
   createLocalAgentPort,
   createNiniAgentPort,
@@ -55,7 +56,15 @@ type Flow =
   | { name: 'run'; pack: GamePack; session: GameSession; resumed: boolean }
   | { name: 'replay'; entry: ReplayEntry };
 
-export function EntertainmentScreen() {
+export function EntertainmentScreen({
+  active = true,
+  onDetailChange,
+}: {
+  /** True while this pane is in front and connected (App's `tab + connected`). */
+  active?: boolean;
+  /** Reports `active && detail` so a hidden pane cannot leave a stale flag. */
+  onDetailChange?: (detail: boolean) => void;
+}) {
   const styles = useThemedStyles(makeStyles);
   const lang = useLang();
   const store = useStore();
@@ -63,6 +72,13 @@ export function EntertainmentScreen() {
   const cards = useMemo(() => packCards(BUILT_IN_PACKS), []);
 
   const [flow, setFlow] = useState<Flow>({ name: 'home' });
+  // T1332: confirm / run / replay are detail pages (no app chrome). Report the
+  // flag to App; an inactive pane always reports `false` and re-asserts when it
+  // comes back to the front.
+  const detail = flow.name !== 'home';
+  useEffect(() => {
+    onDetailChange?.(active && detail);
+  }, [active, detail, onDetailChange]);
   const [played, setPlayed] = useState<PlayedEntry[]>([]);
   const [saves, setSaves] = useState<Record<string, GameSave | null>>({});
   const [notice, setNotice] = useState<string | null>(null);
@@ -112,6 +128,8 @@ export function EntertainmentScreen() {
   useEffect(() => {
     void refresh();
   }, [refresh]);
+
+  const closeConfirm = useCallback(() => setFlow({ name: 'home' }), []);
 
   /** Newest save that is not finished — 「继续上一局」. */
   const resumable = useMemo(() => {
@@ -269,6 +287,23 @@ export function EntertainmentScreen() {
     [archive, flow, refresh],
   );
 
+  /**
+   * T1332: swipe / Android back on the run page must do exactly what the
+   * header's `entertainment-exit` does — `exit(false)` with the current
+   * snapshot's ended / outcome. Same `exitRun` path (dispose + archive).
+   */
+  const exitCurrentRun = useCallback(() => {
+    if (flow.name !== 'run') return;
+    const snapshot = flow.session.snapshot;
+    exitRun({ replay: false, ended: snapshot.ended, outcome: snapshot.outcome });
+  }, [exitRun, flow]);
+
+  /** Replay page back: home + refresh (same as its header onBack). */
+  const leaveReplay = useCallback(() => {
+    setFlow({ name: 'home' });
+    void refresh();
+  }, [refresh]);
+
   const startDaily = useCallback(() => {
     const record = daily.record;
     if (!record) return;
@@ -343,36 +378,36 @@ export function EntertainmentScreen() {
 
   if (flow.name === 'run') {
     return (
-      <EntertainmentRunScreen
-        pack={flow.pack}
-        session={flow.session}
-        resumed={flow.resumed}
-        onExit={exitRun}
-        onReplay={() => replayFromRun(flow.pack)}
-      />
+      <DetailBack enabled={active} onBack={exitCurrentRun}>
+        <EntertainmentRunScreen
+          pack={flow.pack}
+          session={flow.session}
+          resumed={flow.resumed}
+          onExit={exitRun}
+          onReplay={() => replayFromRun(flow.pack)}
+        />
+      </DetailBack>
     );
   }
 
   if (flow.name === 'replay') {
     return (
-      <EntertainmentReplayScreen
-        entry={flow.entry}
-        onBack={() => {
-          setFlow({ name: 'home' });
-          void refresh();
-        }}
-      />
+      <DetailBack enabled={active} onBack={leaveReplay}>
+        <EntertainmentReplayScreen entry={flow.entry} onBack={leaveReplay} />
+      </DetailBack>
     );
   }
 
   if (flow.name === 'confirm') {
     return (
-      <ConfirmSheet
-        pack={flow.pack}
-        mode={mode}
-        onCancel={() => setFlow({ name: 'home' })}
-        onStart={() => startRun(flow.pack)}
-      />
+      <DetailBack enabled={active} onBack={closeConfirm}>
+        <ConfirmSheet
+          pack={flow.pack}
+          mode={mode}
+          onCancel={closeConfirm}
+          onStart={() => startRun(flow.pack)}
+        />
+      </DetailBack>
     );
   }
 
