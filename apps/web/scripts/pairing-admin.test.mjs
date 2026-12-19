@@ -243,6 +243,38 @@ test('B2. the request body carries {ttl?, single_use} and nothing else', () => {
   assert.equal('ttl' in forever, false, '「长期」 omits ttl instead of inventing 0');
 });
 
+test('B3. T1331: host=true asks for a host-level code; default stays the member body', () => {
+  assert.deepEqual(admin.pairingRequestBody('10m', true, true), {
+    ttl: 600,
+    single_use: true,
+    host: true,
+  });
+  // 「长期」 still omits ttl — `host: true` is the only added field.
+  const foreverHost = admin.pairingRequestBody('forever', false, true);
+  assert.deepEqual(foreverHost, { single_use: false, host: true });
+  assert.equal('ttl' in foreverHost, false, 'host request must not invent a ttl');
+  // Explicit false and the default are byte-identical to the member body.
+  for (const body of [
+    admin.pairingRequestBody('10m', true, false),
+    admin.pairingRequestBody('forever', false, false),
+    admin.pairingRequestBody('1h', false),
+  ]) {
+    assert.equal('host' in body, false, 'member body must not carry a host key');
+  }
+
+  // Wiring: SettingsPage passes `actorRole === 'host'` — only the real local
+  // host may mint a host-level code (a host-level guest is `actor_role: admin`
+  // and the daemon refuses it with 403 guest_forbidden, T1303).
+  const page = readFileSync(path.join(src, 'components/SettingsPage.tsx'), 'utf8');
+  assert.match(page, /pairingRequestBody\(ttl, singleUse, actorRole === 'host'\)/);
+  assert.match(
+    page,
+    /const actorRole = useStore\(\(state\) => state\.server\?\.actor_role\)/,
+    'host is read from /api/info.actor_role',
+  );
+  assert.equal(page.includes('effective'), false, 'never derive host from effective.source');
+});
+
 /* ------------------------------------------------------------ C. length */
 
 test('C. 10 Crockford chars render as XXXXX-XXXXX; legacy 6 digits stay verbatim', () => {

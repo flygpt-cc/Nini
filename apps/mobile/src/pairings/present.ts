@@ -28,6 +28,32 @@ export const SHOWN_CODE_TTL_SECONDS = 600;
 export const SHOWN_CODE_REQUEST = { ttl: SHOWN_CODE_TTL_SECONDS, single_use: true } as const;
 
 /**
+ * T1331 — only the real local host (`/api/info.actor_role === 'host'`) asks
+ * for a host-level code (`role="host"` guest, T1303), which is what carries
+ * `projects.list` / `projects.select`; the member body (the default) has no
+ * `projects.select`, so a phone guest lands in the visitor area without the
+ * project list (「连接看不到项目列表」). A host-level guest answers
+ * `actor_role: "admin"` and the daemon refuses `host: true` with 403
+ * `guest_forbidden` — never derive this from `effective.source`.
+ */
+export function shownCodeRequest(host = false): {
+  ttl: number;
+  single_use: boolean;
+  host?: true;
+} {
+  const base = { ttl: SHOWN_CODE_TTL_SECONDS, single_use: true };
+  return host ? { ...base, host: true } : base;
+}
+
+/**
+ * T1331 — the general roster code body: `{}` for everyone except the local
+ * host, who adds `host: true` for the same reason as `shownCodeRequest`.
+ */
+export function pairCodeRequest(host = false): { host?: true } {
+  return host ? { host: true } : {};
+}
+
+/**
  * Seconds until `expiresAt`, floored at 0.
  *
  * `null` (no expiry on the wire) is reported as `null` — «未知» is not «永久»:
