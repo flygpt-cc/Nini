@@ -88,30 +88,35 @@ export function visiblePanes(active: TabId): Record<TabId, boolean> {
  * Does the shell draw its app chrome — the top `ConnectionBar` and the bottom
  * three-tab bar — for this screen?
  *
- * The user's rule (2026-12-11): the chrome belongs **only to the three list
- * pages** (对话 tab 的会话列表 · 娱乐 · 创作). Walking into any detail page
- * (会话 / 文件 / 终端 / 设置) hands the whole screen to that page: no top bar,
- * no bottom bar. The detail page already owns the way back (its own header
- * `onBack`), so nothing is orphaned — and because this is a pure function of
- * `(tab, screen, splitView)`, coming back to the list brings the chrome back
- * on its own; there is no "chrome hidden" flag to remember to reset.
+ * The user's rule (2026-12-11 + T1332): the chrome belongs **only to the three
+ * list pages** (对话 tab 的会话列表 · 娱乐首页 · 创作首页). Walking into any
+ * detail page hands the whole screen to that page: no top bar, no bottom bar.
+ * The detail page already owns the way back (its own header `onBack`, plus the
+ * edge swipe / Android back key via `DetailBack`), so nothing is orphaned —
+ * and because this is a pure function of `(tab, screen, paneDetail)`, coming
+ * back to the list brings the chrome back on its own; there is no "chrome
+ * hidden" flag to remember to reset.
  *
- * `entertainment` / `creation` are skeleton tabs with no navigation inside
- * them: whatever `screen` the 对话 stack happens to hold, those tabs show their
- * own empty state in front of it, so they always keep the bars.
+ * T1332 closed two gaps in the first version of the rule:
  *
- * `splitView` (iPad / wide window, `layout.showSidebar`) is **not** a
- * list → detail stack — the session list is a permanent sidebar next to the
- * conversation — so it keeps the current chrome in every state, including
- * `chat + chat`.
+ *   - **iPad / wide windows (`splitView`)**: the sidebar may stay, but the top
+ *     bar and bottom tabs must not render on a detail page there either. The
+ *     old `if (splitView) return true` kept the bars on every screen.
+ *   - **娱乐 / 创作**: these tabs are no longer "skeletons with no navigation".
+ *     Their home screens are list pages; their internal flows (entertainment
+ *     confirm / run / replay, creation new / work / run) are detail pages. The
+ *     caller passes `paneDetail = true` when the active pane is in such a flow.
+ *
+ * `paneDetail` only means something for the active entertainment / creation
+ * pane; the 对话 tab ignores it (chat's own screen stack says `sessions` vs
+ * detail). The caller passes the *active* pane's flag, so a hidden pane's stale
+ * internal flow can never affect the visible tab.
  */
-export function showsAppChrome(active: TabId, screen: ScreenName, splitView: boolean): boolean {
-  // iPad: the sidebar is always there, so the bars are part of the frame.
-  if (splitView) return true;
+export function showsAppChrome(active: TabId, screen: ScreenName, paneDetail = false): boolean {
   // The connect screen predates the tab shell and has neither bar.
   if (screen === 'connect') return false;
-  // 娱乐 / 创作 only ever show their own empty state.
-  if (active === 'entertainment' || active === 'creation') return true;
-  // 对话: the bars exist on the list, and only on the list.
-  return screen === 'sessions';
+  // 对话: the bars exist on the list, and only on the list (all widths).
+  if (active === 'chat') return screen === 'sessions';
+  // 娱乐 / 创作: home (list) keeps the bars, an internal detail flow hides them.
+  return !paneDetail;
 }

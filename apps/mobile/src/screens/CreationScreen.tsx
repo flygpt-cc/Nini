@@ -2,6 +2,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
+import { DetailBack } from '../components/DetailBack';
 import { createRecentStore, type RecentWork } from '../creation/recent';
 import { TEMPLATES, type CreationForm } from '../creation/templates';
 import type { WorkHandle } from '../creation/works';
@@ -25,7 +26,15 @@ type Flow =
   | { name: 'new'; form: CreationForm }
   | { name: 'work'; work: WorkHandle; fresh: boolean };
 
-export function CreationScreen() {
+export function CreationScreen({
+  active = true,
+  onDetailChange,
+}: {
+  /** True while this pane is in front and connected (App's `tab + connected`). */
+  active?: boolean;
+  /** Reports `active && detail` so a hidden pane cannot leave a stale flag. */
+  onDetailChange?: (detail: boolean) => void;
+}) {
   const styles = useThemedStyles(makeStyles);
   const [flow, setFlow] = useState<Flow>({ name: 'home' });
   const [recent, setRecent] = useState<RecentWork[]>([]);
@@ -43,32 +52,49 @@ export function CreationScreen() {
     void refresh();
   }, [refresh]);
 
+  // T1332: new / work (and the run nested in work) are detail pages — no app
+  // chrome, swipe / Android back returns to home. Report the flag to App; an
+  // inactive pane reports `false` and re-asserts on active change.
+  const detail = flow.name !== 'home';
+  useEffect(() => {
+    onDetailChange?.(active && detail);
+  }, [active, detail, onDetailChange]);
+
   const openNew = useCallback((form: CreationForm) => {
     setFlow({ name: 'new', form });
   }, []);
 
+  const cancelNew = useCallback(() => setFlow({ name: 'home' }), []);
+
+  const backHome = useCallback(() => {
+    void refresh();
+    setFlow({ name: 'home' });
+  }, [refresh]);
+
   if (flow.name === 'new') {
     return (
-      <CreationNewScreen
-        initialForm={flow.form}
-        onCancel={() => setFlow({ name: 'home' })}
-        onCreated={(work) => {
-          void refresh();
-          setFlow({ name: 'work', work, fresh: true });
-        }}
-      />
+      <DetailBack enabled={active} onBack={cancelNew}>
+        <CreationNewScreen
+          initialForm={flow.form}
+          onCancel={cancelNew}
+          onCreated={(work) => {
+            void refresh();
+            setFlow({ name: 'work', work, fresh: true });
+          }}
+        />
+      </DetailBack>
     );
   }
 
   if (flow.name === 'work') {
+    // One `DetailBack` for work + its nested run lives inside CreationWorkScreen,
+    // so the run can pop back to the work page (not straight home).
     return (
       <CreationWorkScreen
         work={flow.work}
         fresh={flow.fresh}
-        onBack={() => {
-          void refresh();
-          setFlow({ name: 'home' });
-        }}
+        active={active}
+        onBack={backHome}
       />
     );
   }

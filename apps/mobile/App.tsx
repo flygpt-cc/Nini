@@ -196,6 +196,11 @@ function Shell() {
   // 切到娱乐再切回来时 `screen` 没动过，又因为面板是隐藏而不是卸载，会话列表
   // 与会话页连滚动位置都还在（见 `layout/bottom-tabs.ts` 的 `paneDisplay`）。
   const [tab, setTab] = useState<TabId>(DEFAULT_TAB);
+  // T1332: 娱乐 / 创作面板自己的详情态（面板内部流程不在首页）。由面板在
+  // effect 里通过 `onDetailChange(active && detail)` 上报：非当前 tab 的面板
+  // 永远报 false，所以隐藏面板的陈旧流程不会把当前 tab 的 chrome 藏掉。
+  const [entertainmentDetail, setEntertainmentDetail] = useState(false);
+  const [creationDetail, setCreationDetail] = useState(false);
   // 设置是从哪个页面打开的：返回时回到原处（会话顶栏 ⚙ 不该把人踢回列表）。
   const [settingsReturn, setSettingsReturn] = useState<Screen>({ name: 'sessions' });
   const openSettings = useCallback(() => {
@@ -538,15 +543,17 @@ function Shell() {
   const swipeBackEnabled = Platform.OS === 'ios' && canGoBack;
 
   // Android hardware back: pop the same screens the swipe pops; on the session
-  // list return `false` so the OS closes the app normally.
+  // list return `false` so the OS closes the app normally. T1332: only while
+  // the 对话 pane is in front — a hidden chat stack must not swallow the back
+  // key that belongs to the visible entertainment / creation detail page.
   useEffect(() => {
-    if (!canGoBack) return;
+    if (!canGoBack || tab !== 'chat') return;
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
       goBack();
       return true;
     });
     return () => subscription.remove();
-  }, [canGoBack, goBack]);
+  }, [canGoBack, goBack, tab]);
 
   /**
    * One entry point for the chat header tabs, `/files` · `/terminal`, the
@@ -734,9 +741,13 @@ function Shell() {
   const connected = screen.name !== 'connect';
   const showSidebar = layout.showSidebar && connected;
   // 顶栏 + 底栏是一件事（用户口径：详情页「都没有」），所以只算**一个**变量：
-  // 三个列表页（会话列表 / 娱乐 / 创作）才有 app chrome，任何详情页整屏归它
-  // 自己；iPad 双栏形态恒有。返回列表时自动恢复 —— 纯推导，没有手动开关标志。
-  const chrome = connected && showsAppChrome(tab, screen.name, showSidebar);
+  // 三个列表页（会话列表 / 娱乐首页 / 创作首页）才有 app chrome，任何详情页
+  // 整屏归它自己（iPad / 宽屏的详情页也一样；侧栏可以留，但两条栏收起）。
+  // `paneDetail` 只取**当前** tab 自己的详情态，隐藏面板不参与。返回列表时
+  // 自动恢复 —— 纯推导，没有手动开关标志。
+  const paneDetail =
+    tab === 'entertainment' ? entertainmentDetail : tab === 'creation' ? creationDetail : false;
+  const chrome = connected && showsAppChrome(tab, screen.name, paneDetail);
   const activeSessionId = screen.name === 'chat' ? screen.sessionId : null;
   // A turn routes from the **session row's** `model` (contract §35.5), so the
   // sheet's ✓ and its PATCH target come from that row, not the global default.
@@ -899,13 +910,19 @@ function Shell() {
             testID="tab-pane-entertainment"
             style={[styles.tabPane, { display: paneDisplay(tab === 'entertainment') }]}
           >
-            <EntertainmentScreen />
+            <EntertainmentScreen
+              active={tab === 'entertainment' && connected}
+              onDetailChange={setEntertainmentDetail}
+            />
           </View>
           <View
             testID="tab-pane-creation"
             style={[styles.tabPane, { display: paneDisplay(tab === 'creation') }]}
           >
-            <CreationScreen />
+            <CreationScreen
+              active={tab === 'creation' && connected}
+              onDetailChange={setCreationDetail}
+            />
           </View>
         </View>
       </View>
