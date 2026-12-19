@@ -57,6 +57,7 @@ from nini_service.routes import router as api_router
 from nini_service.runtime import DisabledPty, create_runtime, pty_manager_for
 from nini_service.search_api import router as search_router
 from nini_service.security import TokenAuthMiddleware
+from nini_service.share_api import router as share_router
 from nini_service.shelljobs import ShellJobManager
 from nini_service.skills_api import router as skills_router
 from nini_service.stream import LocalStream, build_stream
@@ -276,6 +277,10 @@ def create_app(
     app.include_router(git_router)
     app.include_router(skills_router)
     app.include_router(uploads_router)
+    # `POST /api/share` + `DELETE /api/share/{id}` (T1335): public read-only
+    # HTML snapshots in TOS. Unmapped in `ROUTE_RULES`, so guests are denied by
+    # the allow-list default; the host (and host-level actor) may share.
+    app.include_router(share_router)
     # `/api/media/generators` + `/api/media/jobs` (contract §50). Included after
     # `api_router` because no path here exists in it.
     app.include_router(media_router)

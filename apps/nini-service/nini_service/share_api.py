@@ -1,0 +1,389 @@
+"""Public share snapshots → TOS (T1335).
+
+`POST /api/share` renders one message (or a session transcript) into a
+self-contained read-only HTML page and uploads it as ``shares/<id>.html`` to the
+private TOS bucket already configured for `skill-workstation` (``kb.json``). The
+object gets a per-object ``public-read`` ACL — the bucket ACL is never touched.
+The returned URL is ``<public base>/s/<id>`` (default base
+``https://nini.flygpt.cc``); a web front-end resolves ``/s/<id>``.
+
+Safety rules:
+
+* the HTML is static: no script, no external asset, no client data;
+* every text is HTML-escaped (``html.escape``), newlines kept via
+  ``white-space: pre-wrap``;
+* only ``user`` / ``assistant`` messages and only their ``text`` parts are
+  rendered — reasoning, tool calls, file parts and system rows never travel;
+* the body is capped at :data:`SHARE_MAX_TEXT_BYTES` and a session share keeps
+  at most :data:`SHARE_MAX_MESSAGES` messages, with an explicit "已截断" notice;
+* missing TOS configuration is ``503 share_not_configured``; a TOS upload/delete
+  failure is ``502 share_upload_failed`` with AK/SK scrubbed from the message.
+
+``DELETE /api/share/{id}`` removes the object and is idempotent (an absent
+object is still ``200 {"ok": true, "id": ...}``).
+
+Restricted guests are denied by the existing `guest_policy` allow-list: no
+``ROUTE_RULES`` entry maps ``/api/share``, so ``required_capabilities`` answers
+``None`` and the rpc gate refuses the request before it reaches this module.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import html
+import json
+import logging
+import os
+import re
+import secrets
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
+
+from fastapi import APIRouter, Request
+from pydantic import BaseModel, Field
+
+from nini_service.errors import ApiError
+from nini_service.models import Message, iso
+from nini_service.routes import HISTORY_READ_LIMIT, _as_messages, _session_or_404
+
+log = logging.getLogger("nini_service.share_api")
+
+router = APIRouter(prefix="/api")
+
+#: 16 random bytes → 22 URL-safe characters (`secrets.token_urlsafe(16)`).
+SHARE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{22}$")
+SHARE_ID_BYTES = 16
+#: v1 caps: a session share carries at most this many messages and the rendered
+#: body text at most this many UTF-8 bytes (both add an explicit truncation note).
+SHARE_MAX_MESSAGES = 200
+SHARE_MAX_TEXT_BYTES = 512 * 1024
+SHARE_OBJECT_PREFIX = "shares/"
+SHARE_CONTENT_TYPE = "text/html; charset=utf-8"
+SHARE_PUBLIC_BASE_DEFAULT = "https://nini.flygpt.cc"
+SHARE_TOS_CONFIG_ENV = "NINI_SHARE_TOS_CONFIG"
+SHARE_PUBLIC_BASE_ENV = "NINI_SHARE_PUBLIC_BASE"
+DEFAULT_TOS_CONFIG = Path.home() / ".local" / "share" / "skill-workstation" / "kb.json"
+#: The five fields a `kb.json` must carry for sharing; kb-only fields (prefix,
+#: collection, project, kb_endpoint, api_key) are ignored.
+TOS_CONFIG_FIELDS = ("bucket", "region", "endpoint", "ak", "sk")
+VISIBLE_ROLES = frozenset({"user", "assistant"})
+TITLE_FALLBACK = "Nini 分享"
+
+
+# --------------------------------------------------------------------- TOS config
+def _not_configured(message: str) -> ApiError:
+    return ApiError(503, "share_not_configured", message)
+
+
+def tos_config_path() -> Path:
+    """`$NINI_SHARE_TOS_CONFIG` if set, else the workstation `kb.json`."""
+    raw = os.environ.get(SHARE_TOS_CONFIG_ENV)
+    if raw and raw.strip():
+        return Path(raw.strip()).expanduser()
+    return DEFAULT_TOS_CONFIG.expanduser()
+
+
+def load_tos_config() -> dict[str, str]:
+    """Read `bucket/region/endpoint/ak/sk` or raise `503 share_not_configured`."""
+    path = tos_config_path()
+    if not path.is_file():
+        raise _not_configured(
+            f"分享功能未配置：找不到 TOS 配置文件（{path}）。请设置 {SHARE_TOS_CONFIG_ENV} "
+            "或创建 kb.json（bucket/region/endpoint/ak/sk）。"
+        )
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raise _not_configured(f"分享功能未配置：无法读取 TOS 配置文件（{path}）。") from None
+    if not isinstance(raw, Mapping):
+        raise _not_configured("分享功能未配置：TOS 配置文件格式不正确。")
+    config: dict[str, str] = {}
+    for field in TOS_CONFIG_FIELDS:
+        value = raw.get(field)
+        if not isinstance(value, str) or not value.strip():
+            raise _not_configured(f"分享功能未配置：kb.json 缺少 {field}。")
+        config[field] = value.strip()
+    return config
+
+
+def public_base() -> str:
+    """The share link base (`$NINI_SHARE_PUBLIC_BASE`, no trailing slash)."""
+    raw = os.environ.get(SHARE_PUBLIC_BASE_ENV) or SHARE_PUBLIC_BASE_DEFAULT
+    base = raw.strip().rstrip("/")
+    return base or SHARE_PUBLIC_BASE_DEFAULT
+
+
+def make_tos_client(config: Mapping[str, str]) -> Any:
+    """Lazy `tos.TosClientV2` (so a daemon without `tos` still boots)."""
+    try:
+        import tos
+    except ImportError:
+        raise _not_configured("分享功能未配置：服务端缺少 tos 依赖（tos>=2.9,<3）。") from None
+    return tos.TosClientV2(config["ak"], config["sk"], config["endpoint"], config["region"])
+
+
+def public_read_acl() -> Any:
+    """Per-object `public-read` ACL — never a bucket ACL change."""
+    try:
+        import tos
+    except ImportError:
+        raise _not_configured("分享功能未配置：服务端缺少 tos 依赖（tos>=2.9,<3）。") from None
+    return tos.ACLType.ACL_Public_Read
+
+
+def _safe_reason(exc: BaseException, config: Mapping[str, str]) -> str:
+    """A short failure reason with credentials — and newlines — scrubbed."""
+    reason = str(exc) or type(exc).__name__
+    for key in ("ak", "sk"):
+        secret_value = config.get(key)
+        if secret_value:
+            reason = reason.replace(secret_value, "***")
+    reason = " ".join(reason.split())
+    return reason[:200]
+
+
+def _is_not_found(exc: BaseException) -> bool:
+    status = getattr(exc, "status_code", None)
+    code = str(getattr(exc, "code", "") or "")
+    return status == 404 or code.lower() in {"nosuchkey", "notfound"}
+
+
+# --------------------------------------------------------------------- snapshot
+class ShareIn(BaseModel):
+    """``POST /api/share`` body: one message, or the whole session."""
+
+    session_id: str = Field(min_length=1)
+    message_id: str | None = None
+    title: str | None = None
+
+
+def _field(row: Any, name: str) -> Any:
+    if isinstance(row, Mapping):
+        return row.get(name)
+    return getattr(row, name, None)
+
+
+def _share_title(requested: str | None, session: Any) -> str:
+    if isinstance(requested, str) and requested.strip():
+        return requested.strip()
+    session_title = _field(session, "title")
+    if isinstance(session_title, str) and session_title.strip():
+        return session_title.strip()
+    return TITLE_FALLBACK
+
+
+def _visible_message(message: Message) -> bool:
+    return str(message.role) in VISIBLE_ROLES
+
+
+def _select_messages(messages: list[Message], message_id: str | None) -> tuple[list[Message], bool]:
+    """Pick the shared rows; returns ``(rows, messages_truncated)``.
+
+    A message share addresses one visible message (`404 message_not_found` for
+    an unknown or non-visible row); a session share keeps the newest
+    :data:`SHARE_MAX_MESSAGES` visible messages and reports truncation.
+    """
+    visible = [message for message in messages if _visible_message(message)]
+    if message_id:
+        for message in visible:
+            if message.id == message_id:
+                return [message], False
+        raise ApiError(404, "message_not_found", f"message {message_id} not found")
+    if len(visible) > SHARE_MAX_MESSAGES:
+        return visible[-SHARE_MAX_MESSAGES:], True
+    return visible, False
+
+
+def _fit_budget(
+    messages: list[Message], max_bytes: int = SHARE_MAX_TEXT_BYTES
+) -> tuple[list[tuple[Message, str]], bool]:
+    """Clip message text to the UTF-8 byte budget; returns ``(entries, clipped)``."""
+    entries: list[tuple[Message, str]] = []
+    used = 0
+    for message in messages:
+        text = message.text()  # only `type == "text"` parts; reasoning/tool/file ignored
+        raw = text.encode("utf-8")
+        remaining = max_bytes - used
+        if remaining <= 0:
+            return entries, True
+        if len(raw) > remaining:
+            piece = raw[:remaining].decode("utf-8", errors="ignore")
+            entries.append((message, piece))
+            return entries, True
+        entries.append((message, text))
+        used += len(raw)
+    return entries, False
+
+
+_CSS = """
+:root { color-scheme: light dark; }
+* { box-sizing: border-box; }
+body { margin: 0; padding: 16px; font-family: -apple-system, BlinkMacSystemFont,
+  "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; line-height: 1.6;
+  background: #f6f7f9; color: #1f2328; }
+main { max-width: 760px; margin: 0 auto; }
+h1 { font-size: 1.25rem; margin: 0 0 16px; word-break: break-word; }
+.message { background: #fff; border: 1px solid #d8dee4; border-radius: 10px;
+  padding: 12px 14px; margin: 0 0 12px; }
+.meta { display: flex; gap: 8px; align-items: baseline; margin-bottom: 6px;
+  font-size: 0.78rem; color: #57606a; }
+.role { font-weight: 600; text-transform: uppercase; letter-spacing: 0.02em; }
+.text { white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere;
+  margin: 0; font-size: 0.95rem; }
+.notice { background: #fff8c5; border: 1px solid #d4a72c; border-radius: 8px;
+  padding: 8px 12px; margin: 0 0 12px; font-size: 0.85rem; }
+.empty { color: #57606a; font-size: 0.9rem; }
+footer { margin-top: 20px; padding-top: 12px; border-top: 1px solid #d8dee4;
+  text-align: center; font-size: 0.78rem; color: #57606a; }
+@media (prefers-color-scheme: dark) {
+  body { background: #0d1117; color: #e6edf3; }
+  .message { background: #161b22; border-color: #30363d; }
+  .meta, .empty, footer { color: #8b949e; }
+  footer { border-color: #30363d; }
+  .notice { background: #2d2410; border-color: #9e6a03; color: #f0e3b8; }
+}
+""".strip()
+
+
+def render_html(
+    title: str,
+    entries: list[tuple[Message, str]],
+    notices: list[str],
+) -> str:
+    """The self-contained read-only page (every dynamic value HTML-escaped)."""
+    parts: list[str] = [
+        "<!doctype html>",
+        '<html lang="zh">',
+        "<head>",
+        '<meta charset="utf-8">',
+        '<meta name="viewport" content="width=device-width, initial-scale=1">',
+        '<meta name="robots" content="noindex,nofollow">',
+        f"<title>{html.escape(title)}</title>",
+        f"<style>{_CSS}</style>",
+        "</head>",
+        "<body>",
+        "<main>",
+        f"<h1>{html.escape(title)}</h1>",
+    ]
+    for notice in notices:
+        parts.append(f'<p class="notice">{html.escape(notice)}</p>')
+    if not entries:
+        parts.append('<p class="empty">（暂无可显示的消息）</p>')
+    for message, text in entries:
+        role = str(message.role)
+        stamp = iso(message.created_at)
+        parts.append(f'<article class="message role-{html.escape(role)}">')
+        parts.append(
+            '<div class="meta">'
+            f'<span class="role">{html.escape(role)}</span>'
+            f'<time datetime="{html.escape(stamp)}">{html.escape(stamp)}</time>'
+            "</div>"
+        )
+        parts.append(f'<div class="text">{html.escape(text)}</div>')
+        parts.append("</article>")
+    parts.extend(
+        [
+            "<footer>由 Nini 分享</footer>",
+            "</main>",
+            "</body>",
+            "</html>",
+        ]
+    )
+    return "\n".join(parts)
+
+
+def _new_share_id() -> str:
+    return secrets.token_urlsafe(SHARE_ID_BYTES)
+
+
+# ----------------------------------------------------------------------- routes
+@router.post("/share")
+async def create_share(request: Request, body: ShareIn) -> dict[str, Any]:
+    """Render a message/session snapshot to HTML and upload it to TOS."""
+    session = await _session_or_404(request, body.session_id)
+    config = load_tos_config()
+    runtime = request.app.state.runtime
+    raw = await runtime.list_messages(body.session_id, limit=HISTORY_READ_LIMIT)
+    if isinstance(raw, Mapping):
+        raw = raw.get("items") or []
+    messages = _as_messages(raw)
+    selected, messages_truncated = _select_messages(messages, body.message_id)
+    entries, text_truncated = _fit_budget(selected)
+
+    title = _share_title(body.title, session)
+    notices: list[str] = []
+    if messages_truncated:
+        notices.append(f"已截断：仅显示最近 {SHARE_MAX_MESSAGES} 条消息。")
+    if text_truncated:
+        notices.append(f"已截断：正文超过 {SHARE_MAX_TEXT_BYTES // 1024} KiB 上限。")
+    document = render_html(title, entries, notices)
+
+    share_id = _new_share_id()
+    key = f"{SHARE_OBJECT_PREFIX}{share_id}.html"
+    try:
+        client = make_tos_client(config)
+        acl = public_read_acl()
+        await asyncio.to_thread(
+            client.put_object,
+            config["bucket"],
+            key,
+            content=document.encode("utf-8"),
+            content_type=SHARE_CONTENT_TYPE,
+            acl=acl,
+        )
+    except ApiError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - TOS failures are a documented 502
+        log.warning("share upload failed (%s)", type(exc).__name__)
+        raise ApiError(
+            502, "share_upload_failed", f"上传分享页失败：{_safe_reason(exc, config)}"
+        ) from None
+
+    kind = "message" if body.message_id else "session"
+    url = f"{public_base()}/s/{share_id}"
+    log.info("share created id=%s kind=%s", share_id, kind)
+    return {
+        "id": share_id,
+        "url": url,
+        "kind": kind,
+        "title": title,
+        "expires_at": None,
+    }
+
+
+@router.delete("/share/{share_id}")
+async def delete_share(request: Request, share_id: str) -> dict[str, Any]:
+    """Delete ``shares/<id>.html``; idempotent when the object is already gone."""
+    if not SHARE_ID_RE.fullmatch(share_id):
+        raise ApiError(400, "invalid_share_id", "非法分享 id：应为 22 位 URL-safe 字符")
+    config = load_tos_config()
+    key = f"{SHARE_OBJECT_PREFIX}{share_id}.html"
+    try:
+        client = make_tos_client(config)
+        await asyncio.to_thread(client.delete_object, config["bucket"], key)
+    except ApiError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - TOS failures are a documented 502
+        if _is_not_found(exc):
+            return {"ok": True, "id": share_id}
+        log.warning("share delete failed (%s)", type(exc).__name__)
+        raise ApiError(
+            502, "share_upload_failed", f"删除分享页失败：{_safe_reason(exc, config)}"
+        ) from None
+    log.info("share deleted id=%s", share_id)
+    return {"ok": True, "id": share_id}
+
+
+__all__ = [
+    "SHARE_CONTENT_TYPE",
+    "SHARE_ID_RE",
+    "SHARE_MAX_MESSAGES",
+    "SHARE_MAX_TEXT_BYTES",
+    "ShareIn",
+    "load_tos_config",
+    "public_base",
+    "public_read_acl",
+    "render_html",
+    "router",
+]

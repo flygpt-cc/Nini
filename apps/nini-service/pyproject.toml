@@ -29,6 +29,9 @@ dependencies = [
     # line with a `macosx_10_9_universal2` wheel. Raise this cap only when we
     # intentionally drop x86_64 macOS support (see docs/FAQ.md).
     "cryptography>=48,<49",
+    # T1335: public share snapshots are uploaded to the workstation TOS bucket
+    # (lazy import in `share_api.py`, so a missing wheel never blocks boot).
+    "tos>=2.9,<3",
 ]
 
 [project.urls]
