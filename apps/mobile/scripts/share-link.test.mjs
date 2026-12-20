@@ -212,29 +212,29 @@ test('MessageBubble renders a 44pt share entry beside copy, disabled while busy'
   assert.match(bubble, /testID=\{`message-favorite-\$\{message\.id\}`\}/);
 });
 
-test('ChatScreen wires create / copy / revoke through the host transport', () => {
+test('ChatScreen POSTs the share and hands the link to the preview page', () => {
   assert.match(chat, /from '\.\.\/share\/link'/);
   assert.match(chat, /shareCreateRequest\(/);
-  assert.match(chat, /shareRevokeRequest\(/);
   assert.match(chat, /parseShareLink\(/);
   assert.match(chat, /shareErrorMessage\(/);
   assert.match(
     chat,
     /api\.transport\.request<unknown>\(\s*request\.method,\s*request\.path,\s*request\.body/,
   );
-  assert.match(chat, /api\.transport\.request<unknown>\(\s*req\.method,\s*req\.path,\s*req\.body/);
   assert.doesNotMatch(chat, /\bfetch\(/);
 
-  // Alert shows the link and three reachable actions; copy reuses the clipboard
-  // helper's toast path; revoke calls DELETE and reports the outcome.
-  assert.match(chat, /Alert\.alert\(\s*t\('mobile\.share\.title'\),\s*link\.url,/);
-  assert.match(chat, /t\('mobile\.share\.copy'\)/);
-  assert.match(chat, /t\('mobile\.share\.revoke'\)/);
-  assert.match(chat, /t\('action\.close'\)/);
-  assert.match(chat, /copyWithToast\(link\.url\)/);
-  assert.match(chat, /t\('mobile\.share\.revoked'\)/);
-  assert.match(chat, /t\('mobile\.share\.failedTitle'\)/);
-  assert.match(chat, /t\('mobile\.share\.revokeFailedTitle'\)/);
+  // 200 → the 分享预览 page (the Alert only carried the bare URL). The shell
+  // swaps screens; the screen itself owns copy / revoke / system share sheet.
+  assert.match(chat, /onOpenShare\?\.\(link, message\.id\)/);
+  assert.match(chat, /onOpenShare\?\(link: ShareLink, messageId: string\): void;/);
+  assert.doesNotMatch(
+    chat,
+    /Alert\.alert\(\s*t\('mobile\.share\.title'\),\s*link\.url,/,
+    'the share flow no longer stops at a native Alert',
+  );
+  // Failures still stay visible in the composer notice + alert.
+  assert.match(chat, /setComposerNotice\(text\)/);
+  assert.match(chat, /Alert\.alert\(t\('mobile\.share\.failedTitle'\), text\)/);
 
   // One in-flight guard and per-row busy flag passed down to MessageBubble.
   assert.match(chat, /shareInFlight/);
@@ -242,6 +242,27 @@ test('ChatScreen wires create / copy / revoke through the host transport', () =>
   assert.match(chat, /onShare=\{readOnly \? undefined : \(\) => shareMessage\(message\)\}/);
   // The existing copy toast still owns its slot.
   assert.match(chat, /testID="copy-toast"/);
+});
+
+test('SharePreviewScreen owns copy / revoke / system share via the host transport', () => {
+  const preview = source('src/screens/SharePreviewScreen.tsx');
+  assert.match(preview, /shareRevokeRequest\(/);
+  assert.match(preview, /shareErrorMessage\(/);
+  assert.match(
+    preview,
+    /api\.transport\.request<unknown>\(\s*request\.method,\s*request\.path,\s*request\.body/,
+  );
+  assert.doesNotMatch(preview, /\bfetch\(/);
+
+  // Copy reuses the clipboard helper's toast path; revoke calls DELETE and
+  // reports the outcome; the top-right button opens the system share sheet.
+  assert.match(preview, /copyWithToast\(link\.url\)/);
+  assert.match(preview, /t\('mobile\.share\.revoked'\)/);
+  assert.match(preview, /t\('mobile\.share\.revokeFailedTitle'\)/);
+  assert.match(preview, /Share\.share\(sharePayload\(link, t\('mobile\.share\.title'\)\)\)/);
+  assert.match(preview, /testID="share-preview-send"/);
+  assert.match(preview, /testID="share-preview-copy"/);
+  assert.match(preview, /testID="share-preview-revoke"/);
 });
 
 test('read-only child transcripts do not get a share entry and the test is registered', () => {

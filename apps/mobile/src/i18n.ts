@@ -6083,6 +6083,24 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '分享失败，请稍后重试',
     en: 'Share failed — try again later',
   },
+  // The preview page the phone opens after POST /api/share: what the recipient
+  // will see, plus the top-right 「分享」 button that opens the system share
+  // sheet (the Alert only carried the bare URL).
+  'mobile.share.previewTitle': { zh: '分享预览', en: 'Share preview' },
+  'mobile.share.send': { zh: '分享', en: 'Share' },
+  'mobile.share.previewTruncated': {
+    zh: '内容较长，链接页只展示前 512 KiB',
+    en: 'Long message — the public page shows only the first 512 KiB',
+  },
+  'mobile.share.previewNoText': {
+    zh: '这条消息没有可展示的文字',
+    en: 'This message has no text to show',
+  },
+  'mobile.share.previewUnavailable': {
+    zh: '原消息已不在本机，无法预览内容；链接仍可打开',
+    en: 'The original message is no longer on this device — the link still opens',
+  },
+  'mobile.share.previewFooter': { zh: '由 Nini 分享', en: 'Shared with Nini' },
 };
 
 /**

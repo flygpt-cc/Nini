@@ -57,6 +57,8 @@ test('四个二级页的返回目标 = 它们各自的返回按钮', () => {
   // files / terminal 是当前会话的工具，回到打开它的那一页。
   assert.equal(backKind('files'), 'backTo');
   assert.equal(backKind('terminal'), 'backTo');
+  // 分享预览是会话里分享出去的那条消息，回到那条会话。
+  assert.equal(backKind('share'), 'backTo');
   // 会话页的上一页恒为会话列表。
   assert.equal(backKind('chat'), 'sessions');
 });
@@ -67,7 +69,7 @@ test('没有上一页的页面必须为 none（connect / 首屏）', () => {
 });
 
 test('真值表是穷尽的：每个 ScreenName 都有判定', () => {
-  const names = ['connect', 'sessions', 'chat', 'files', 'media', 'terminal', 'settings'];
+  const names = ['connect', 'sessions', 'chat', 'files', 'media', 'terminal', 'share', 'settings'];
   assert.deepEqual(
     names.map((name) => `${name}:${backKind(name)}`),
     [
@@ -77,6 +79,7 @@ test('真值表是穷尽的：每个 ScreenName 都有判定', () => {
       'files:backTo',
       'media:backTo',
       'terminal:backTo',
+      'share:backTo',
       'settings:settingsReturn',
     ],
   );
@@ -93,14 +96,15 @@ test('goBack 消费同一张表：把手势落到与点按钮逐字相同的 set
   );
   assert.match(app, /<SettingsScreen\s+onBack=\{\(\) => setScreen\(settingsReturn\)\}/);
 
-  // files / media / terminal → current.backTo。
+  // files / media / terminal / share → current.backTo（载荷里带 backTo 的页）。
   assert.match(
     app,
-    /case 'backTo':\s*\n\s*return current\.name === 'files' \|\| current\.name === 'media' \|\| current\.name === 'terminal'[\s\S]{0,40}?current\.backTo[\s\S]{0,20}?: current;/,
+    /case 'backTo':[\s\S]{0,200}?return 'backTo' in current \? current\.backTo : current;/,
   );
   assert.match(app, /<FilesScreen onBack=\{\(\) => setScreen\(screen\.backTo\)\} \/>/);
   assert.match(app, /<MediaScreen[\s\S]{0,160}?onBack=\{\(\) => setScreen\(screen\.backTo\)\}/);
   assert.match(app, /<TerminalScreen onBack=\{\(\) => setScreen\(screen\.backTo\)\} \/>/);
+  assert.match(app, /<SharePreviewScreen[\s\S]{0,200}?onBack=\{\(\) => setScreen\(screen\.backTo\)\}/);
 
   // chat → sessions。
   assert.match(app, /case 'sessions':\s*\n\s*return \{ name: 'sessions' \};/);

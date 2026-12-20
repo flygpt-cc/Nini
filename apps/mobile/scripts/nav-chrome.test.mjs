@@ -70,9 +70,9 @@ const { showsAppChrome } = await import(pathToFileURL(path.join(outDir, 'bottom-
 
 const app = read('App.tsx');
 
-const SCREENS = ['connect', 'sessions', 'chat', 'files', 'media', 'terminal', 'settings'];
+const SCREENS = ['connect', 'sessions', 'chat', 'files', 'media', 'terminal', 'share', 'settings'];
 const TABS = ['chat', 'entertainment', 'creation'];
-const DETAILS = ['chat', 'files', 'media', 'terminal', 'settings'];
+const DETAILS = ['chat', 'files', 'media', 'terminal', 'share', 'settings'];
 
 test('对话 tab：只在会话列表有 chrome', () => {
   assert.equal(showsAppChrome('chat', 'sessions', false), true);
@@ -135,12 +135,14 @@ test('真值表：手机形态下只有三个列表页为 true', () => {
     'entertainment+files',
     'entertainment+media',
     'entertainment+terminal',
+    'entertainment+share',
     'entertainment+settings',
     'creation+sessions',
     'creation+chat',
     'creation+files',
     'creation+media',
     'creation+terminal',
+    'creation+share',
     'creation+settings',
   ]);
   // 任意内部详情流程（paneDetail=true）只剩对话列表这一格。
