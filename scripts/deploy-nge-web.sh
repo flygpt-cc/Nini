@@ -119,7 +119,7 @@ do_rollback() {
     log "dry-run: would restore newest ${ROOT}.bak-* on ${HOST} to ${ROOT}"
     return 0
   fi
-  ssh "${SSH_ARGS[@]}" "${HOST}" "bash -s -- $(printf '%q' "${ROOT}")" <<'REMOTE'
+  ssh ${SSH_ARGS[@]+"${SSH_ARGS[@]}"} "${HOST}" "bash -s -- $(printf '%q' "${ROOT}")" <<'REMOTE'
 set -euo pipefail
 root=$1
 latest="$(ls -1dt "${root}.bak-"* 2>/dev/null | head -n 1 || true)"
@@ -179,10 +179,10 @@ tar -czf "${TGZ}" -C "${SRC}" .
 log "packed $(wc -c < "${TGZ}" | tr -d ' ') bytes"
 
 REMOTE_TMP="/tmp/nge-web-${TS}-$$.tgz"
-scp "${SCP_ARGS[@]}" "${TGZ}" "${HOST}:${REMOTE_TMP}" || die "scp failed (${HOST}:${REMOTE_TMP})"
+scp ${SCP_ARGS[@]+"${SCP_ARGS[@]}"} "${TGZ}" "${HOST}:${REMOTE_TMP}" || die "scp failed (${HOST}:${REMOTE_TMP})"
 log "uploaded -> ${HOST}:${REMOTE_TMP}"
 
-ssh "${SSH_ARGS[@]}" "${HOST}" \
+ssh ${SSH_ARGS[@]+"${SSH_ARGS[@]}"} "${HOST}" \
   "bash -s -- $(printf '%q' "${ROOT}") $(printf '%q' "${REMOTE_TMP}") $(printf '%q' "${KEEP}") $(printf '%q' "${TS}")" <<'REMOTE' \
   || die "remote deploy failed; live tree was not replaced (staging/backup paths are printed above)"
 set -euo pipefail
