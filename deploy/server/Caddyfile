@@ -38,6 +38,7 @@ nini.flygpt.cc {
 	route {
 		@assets path /assets/*
 		@dl path /dl/*
+		@nge path /games/nge/web/*
 		@shell path / /index.html
 		# 公开分享页 https://nini.flygpt.cc/s/<22 位 id>
 		# 只认 22 位随机 id（^[A-Za-z0-9_-]{22}$）；对象在 TOS 私有桶里，
@@ -93,6 +94,22 @@ nini.flygpt.cc {
 
 		# /dl/* 只做真实文件服务，缺文件直接 404
 		handle @dl {
+			file_server
+		}
+
+		# NGE Web 运行时（Godot Web 导出）由控制台同源 iframe 嵌入
+		# （apps/web 的 VisualGamePlayer）。外层全局 X-Frame-Options: DENY
+		# 会让浏览器拒绝渲染 iframe（症状：20 秒握手超时并提示部署
+		# /games/nge/web/，但资源其实都是 200）。这里删掉 DENY，改为只允许
+		# 同源嵌入的 frame-ancestors 'self'；严格按真实文件服务，缺文件
+		# 404，绝不能落入 SPA fallback 返回 index.html（否则 .wasm/.pck
+		# 会拿到 HTML）。文件名不带哈希，统一 no-cache + ETag 协商。
+		handle @nge {
+			header {
+				-X-Frame-Options
+				Content-Security-Policy "frame-ancestors 'self'"
+				Cache-Control "no-cache, must-revalidate"
+			}
 			file_server
 		}
 
