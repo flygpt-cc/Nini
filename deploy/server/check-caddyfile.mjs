@@ -125,13 +125,45 @@ check('route order: share before SPA fallback, malformed /s 404 before fallback'
   const shareAt = nini.indexOf('handle @share {');
   const shareBadAt = nini.indexOf('handle @share_bad {');
   const dlAt = nini.indexOf('handle @dl {');
+  const ngeAt = nini.indexOf('handle @nge {');
   const fallbackAt = nini.indexOf('try_files {path} /index.html');
-  assert.ok(shareAt > 0 && shareBadAt > 0 && dlAt > 0 && fallbackAt > 0, 'expected handles present');
+  assert.ok(
+    shareAt > 0 && shareBadAt > 0 && dlAt > 0 && ngeAt > 0 && fallbackAt > 0,
+    'expected handles present',
+  );
   assert.ok(shareAt < fallbackAt, '@share handle must precede SPA fallback');
   assert.ok(shareBadAt < fallbackAt, '@share_bad handle must precede SPA fallback');
   assert.ok(dlAt < fallbackAt, '@dl handle must precede SPA fallback');
+  assert.ok(ngeAt < fallbackAt, '@nge handle must precede SPA fallback');
   assert.match(nini, /@share_bad\s+path_regexp\s+share_bad\s+\^\/s\(\?:\/\.\*\)\?\$/);
   assert.match(nini, /handle @share_bad \{\s*respond "Not Found" 404\s*\}/);
+});
+
+check('NGE web runtime is same-origin embeddable and has no SPA fallback', () => {
+  assert.match(nini, /@nge\s+path\s+\/games\/nge\/web\/\*/);
+  const open = nini.indexOf('handle @nge {');
+  assert.ok(open > 0, 'handle @nge missing');
+  // balanced-brace body of the handle block
+  let depth = 0;
+  let body = null;
+  for (let i = nini.indexOf('{', open); i < nini.length; i += 1) {
+    if (nini[i] === '{') depth += 1;
+    else if (nini[i] === '}') {
+      depth -= 1;
+      if (depth === 0) {
+        body = nini.slice(nini.indexOf('{', open) + 1, i);
+        break;
+      }
+    }
+  }
+  assert.ok(body !== null, 'unbalanced handle @nge braces');
+  assert.match(body, /-X-Frame-Options/);
+  assert.match(body, /Content-Security-Policy\s+"frame-ancestors 'self'"/);
+  assert.match(body, /Cache-Control\s+"no-cache, must-revalidate"/);
+  assert.match(body, /file_server/);
+  assert.ok(!body.includes('try_files'), '@nge must not fall back to index.html');
+  // the outer global header still denies framing for everything else
+  assert.match(nini, /X-Frame-Options DENY/);
 });
 
 check('no relay reverse_proxy inside nini block; relay route untouched', () => {
@@ -269,9 +301,18 @@ try {
   mkdirSync(dataDir, { recursive: true });
   mkdirSync(join(webDir, 'assets'), { recursive: true });
   mkdirSync(join(webDir, 'dl'), { recursive: true });
+  mkdirSync(join(webDir, 'games', 'nge', 'web'), { recursive: true });
   writeFileSync(join(webDir, 'index.html'), '<!doctype html><title>index</title>INDEX-SHELL');
   writeFileSync(join(webDir, 'assets', 'app-abc.js'), 'console.log(1)');
   writeFileSync(join(webDir, 'dl', 'real.bin'), 'REAL-DL-BYTES');
+  writeFileSync(
+    join(webDir, 'games', 'nge', 'web', 'index.html'),
+    '<!doctype html><title>nge</title>NGE-WEB-RUNTIME',
+  );
+  writeFileSync(
+    join(webDir, 'games', 'nge', 'web', 'index.wasm'),
+    Buffer.from([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]),
+  );
 
   // -- dummy cert so the untouched api.flygpt.cc TLS block validates ----------
   const openssl = run('openssl', [
@@ -333,6 +374,7 @@ try {
   const shareRoute = niniRoutes?.find(isShare);
   const shareBadRoute = niniRoutes?.find((r) => Array.isArray(r?.match) && r.match.some((m) => m.path_regexp?.name === 'share_bad'));
   const dlRoute = niniRoutes?.find((r) => Array.isArray(r?.match) && r.match.some((m) => m.path?.[0] === '/dl/*') && r.handle?.some((h) => h.handler === 'subroute'));
+  const ngeRoute = niniRoutes?.find((r) => Array.isArray(r?.match) && r.match.some((m) => m.path?.[0] === '/games/nge/web/*') && r.handle?.some((h) => h.handler === 'subroute'));
   const fallbackRoute = niniRoutes?.find((r) => r.handle?.some((h) => JSON.stringify(h).includes('try_files')));
 
   check('adapted relay route is untouched (127.0.0.1:4097)', () => {
@@ -388,6 +430,21 @@ try {
     const json = JSON.stringify(niniRoute);
     assert.ok(!json.includes('4097'), 'nini route must not reach relay');
     assert.ok(!json.includes('relay.flygpt.cc'), 'nini route must not reference relay host');
+  });
+
+  check('adapted NGE web route: delete X-Frame-Options, frame-ancestors self, file_server before fallback', () => {
+    assert.ok(ngeRoute, '@nge route missing');
+    assert.ok(niniRoutes.indexOf(ngeRoute) < niniRoutes.indexOf(fallbackRoute), '@nge must precede SPA fallback');
+    const inner = ngeRoute.handle[0].routes;
+    const handlers = inner.flatMap((r) => r.handle);
+    const headerH = handlers.find((h) => h.handler === 'headers');
+    const fileH = handlers.find((h) => h.handler === 'file_server');
+    assert.ok(headerH && fileH, '@nge needs headers + file_server');
+    assert.ok(ngeRoute.match[0].path.includes('/games/nge/web/*'));
+    assert.ok((headerH.response.delete ?? []).includes('X-Frame-Options'), 'must delete outer X-Frame-Options');
+    assert.deepEqual(headerH.response.set['Content-Security-Policy'], ["frame-ancestors 'self'"]);
+    assert.deepEqual(headerH.response.set['Cache-Control'], ['no-cache, must-revalidate']);
+    assert.ok(!JSON.stringify(ngeRoute).includes('try_files'), '@nge must not SPA-fallback');
   });
 
   // ---------------------------- 4. runtime routing --------------------------
@@ -492,6 +549,23 @@ try {
     assert.equal(asset.headers['cache-control'], 'public, max-age=31536000, immutable');
     assert.equal(spa.status, 200);
     assert.match(spa.body, /INDEX-SHELL/);
+    assert.equal(spa.headers['x-frame-options'], 'DENY');
+  });
+
+  const ngeHtml = await httpGet(caddyPort, 'nini.flygpt.cc', '/games/nge/web/index.html');
+  const ngeWasm = await httpGet(caddyPort, 'nini.flygpt.cc', '/games/nge/web/index.wasm');
+  const ngeMissing = await httpGet(caddyPort, 'nini.flygpt.cc', '/games/nge/web/missing.pck');
+  check('/games/nge/web/* embeddable same-origin, no SPA fallback, wasm MIME', () => {
+    assert.equal(ngeHtml.status, 200);
+    assert.match(ngeHtml.body, /NGE-WEB-RUNTIME/);
+    assert.equal(ngeHtml.headers['x-frame-options'], undefined);
+    assert.equal(ngeHtml.headers['content-security-policy'], "frame-ancestors 'self'");
+    assert.equal(ngeHtml.headers['cache-control'], 'no-cache, must-revalidate');
+    assert.equal(ngeWasm.status, 200);
+    assert.equal(ngeWasm.headers['content-type'], 'application/wasm');
+    assert.equal(ngeWasm.headers['x-frame-options'], undefined);
+    assert.equal(ngeMissing.status, 404);
+    assert.ok(!ngeMissing.body.includes('INDEX-SHELL'), 'missing runtime file must not fall back to SPA');
   });
 
   const demoRes = await httpGet(caddyPort, 'demo.flygpt.cc', '/abc');
