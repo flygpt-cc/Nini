@@ -39,9 +39,10 @@ import {
   type PlayedEntry,
   type ReplayEntry,
   type ReplaySummary,
+  type VisualGameCard,
 } from '../lib/entertainment/shared';
 import { createWebArchive, loadWebSave } from '../lib/entertainment/store';
-import { launchVisualCardInWeb } from '../lib/entertainment/visualHost';
+import { ngeWebBase } from '../lib/entertainment/ngeWebPlayer';
 import { t } from '../lib/i18n';
 import { useStore } from '../store/useStore';
 
@@ -52,6 +53,7 @@ import {
 } from './EntertainmentHome';
 import { EntertainmentReplay } from './EntertainmentReplay';
 import { EntertainmentRun } from './EntertainmentRun';
+import { VisualGamePlayer } from './VisualGamePlayer';
 
 type Flow =
   | { name: 'home' }
@@ -77,6 +79,7 @@ export function EntertainmentPane({ active, onDetailChange }: EntertainmentPaneP
   const visual = useMemo(() => visualCards(), []);
 
   const [flow, setFlow] = useState<Flow>({ name: 'home' });
+  const [visualCard, setVisualCard] = useState<VisualGameCard | null>(null);
   const [played, setPlayed] = useState<PlayedEntry[]>([]);
   const [saves, setSaves] = useState<Record<string, GameSave | null>>({});
   const [notice, setNotice] = useState<string | null>(null);
@@ -130,8 +133,8 @@ export function EntertainmentPane({ active, onDetailChange }: EntertainmentPaneP
   // entered a run): a tab switch away and back re-asserts "we are in a detail
   // page", so the bars never sit on top of a running game.
   useEffect(() => {
-    onDetailChange(active && (flow.name === 'run' || flow.name === 'replay'));
-  }, [active, flow.name, onDetailChange]);
+    onDetailChange(active && (flow.name === 'run' || flow.name === 'replay' || visualCard !== null));
+  }, [active, flow.name, onDetailChange, visualCard]);
 
   /** Newest save that is not finished — 「继续上一局」. */
   const resumable = useMemo(() => {
@@ -367,6 +370,14 @@ export function EntertainmentPane({ active, onDetailChange }: EntertainmentPaneP
     [archive, startRun],
   );
 
+  // T1342: the Web console plays visual cards in-place. The runtime base is
+  // injected at build time (`VITE_NGE_WEB_BASE`), defaulting to the same-origin
+  // deployed export under /games/nge/web/.
+  const visualWebBase = useMemo(
+    () => ngeWebBase(import.meta.env.VITE_NGE_WEB_BASE),
+    [],
+  );
+
   const pick = useCallback((packId: string) => {
     const pack = builtInPack(packId);
     if (!pack) return;
@@ -422,12 +433,8 @@ export function EntertainmentPane({ active, onDetailChange }: EntertainmentPaneP
         onOpenReplay={(id) => void openReplay(id)}
         visualCards={visual}
         onPickVisual={(card) => {
-          const result = launchVisualCardInWeb(card);
-          setNotice(
-            result.kind === 'bridge'
-              ? t('entertainment.home.visualLaunched')
-              : t('entertainment.home.visualPlaceholder'),
-          );
+          setNotice(null);
+          setVisualCard(card);
         }}
       />
     );
@@ -440,6 +447,13 @@ export function EntertainmentPane({ active, onDetailChange }: EntertainmentPaneP
   return (
     <div className="ent-host" style={active ? undefined : { display: 'none' }}>
       {content}
+      {visualCard ? (
+        <VisualGamePlayer
+          card={visualCard}
+          baseUrl={visualWebBase}
+          onClose={() => setVisualCard(null)}
+        />
+      ) : null}
     </div>
   );
 }

@@ -70,6 +70,38 @@ open 'http://localhost:5173/?mock=1'
 
 Mock 数据只在内存里，刷新页面即重置。
 
+## 娱乐页的 NGE 视觉游戏（T1342）
+
+窄屏娱乐页里 `kind: 'visual'` 的卡（`com.nini.demo.blocks`、`com.nini.demo.vr-screen`）点开后会打开全屏
+的 `VisualGamePlayer`，用同源 iframe 加载 Godot Web 运行时并走 `nini.hostbridge/1` 握手：
+
+- iframe 地址：`VITE_NGE_WEB_BASE`（构建时注入，默认 `/games/nge/web/index.html`），实际请求
+  `<base>?pack=<packId>&mode=play&bridge=web&origin=<页面 origin>`；
+- 握手：iframe `runtime.hello` → `host.hello` → `host.launch { packId, mode: 'play' }`；处理
+  `game.event`/`game.state`/`game.exit`/`runtime.pong`，20 秒未完成握手或运行时 404 显示错误 + 重试；
+- 关闭按钮发 `host.stop` 并卸载 iframe；错误提示会指向 `scripts/build-web-runtime.sh` 与 `/games/nge/web/`。
+
+```bash
+# 1) 构建 Web 运行时（Godot 4 + Web 导出模板；输出 apps/nini-game-runtime/build/web）
+apps/nini-game-runtime/scripts/build-web-runtime.sh
+
+# 2) 本地联调（二选一）
+#    a. 同源：把构建产物放到 web 控制台静态根下 /games/nge/web/（Vite dev 可直接用下面这条）
+pnpm -C apps/web dev
+#    另一个终端把 build/web 挂到 5173 的 /games/nge/web/ 也可用：
+#    在 vite 代理/静态服务器里映射，或直接构建后用任意静态服务器把 dist + /games/nge/web/ 放在同一 origin
+pnpm -C apps/web build
+#    b. 跨源调试：VITE_NGE_WEB_BASE=http://127.0.0.1:8080/games/nge/web/index.html pnpm -C apps/web build
+#       （iframe URL 自动带 ?origin=<控制台 origin>，运行时据此校验/回发）
+
+# 3) 部署（生产同源 /opt/nini/web/games/nge/web/；主控/发布执行）
+scripts/deploy-nge-web.sh [--dry-run]
+scripts/deploy-nge-web.sh --rollback
+```
+
+测试：`node apps/web/scripts/nge-web-player.test.mjs`（URL/信任校验/状态机/i18n/组件渲染），
+真实浏览器取证见 `apps/web/scripts/capture-nge-web.mjs`（需要已导出的 Web 运行时 + Chrome）。
+
 ## 界面与用法
 
 ```

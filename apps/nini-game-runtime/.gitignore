@@ -6,3 +6,7 @@ addons/
 
 # Godot-generated Android Gradle build template (extracted from android_source.zip)
 android/
+
+# Exported runtime builds (macOS / Web / PICO) — never committed
+build/
+
