@@ -93,6 +93,23 @@ every second via `nini_desktop_screen_state` / `nini_desktop_screen_image`;
 `NINI_DESKTOP_SNAPSHOT_SCREEN=<png>` captures it. Contract check:
 `node apps/desktop/scripts/screen-preview.test.mjs`.
 
+## NGE v3 host (T1338)
+
+Two IPC commands connect the desktop shell to the Godot NGE runtime:
+
+- `nini_desktop_nge_status` — reads `<nge root>/state.json` (the shared
+  `InstallManager` state) and reports installed packs + whether the runtime
+  binary exists. Root: `$NINI_NGE_HOME` → `$NINI_HOME/nge` → `~/.nini/nge`;
+  runtime binary: `$NINI_NGE_RUNTIME` → `<root>/runtime/nini-game-runtime(.exe)`.
+- `nini_desktop_nge_launch { packId, mode?, roomCode? }` — validates the request
+  with the `nini.hostbridge/1` `host.launch` rules (packId pattern, `play|room|spectate`,
+  6-digit roomCode; the renderer never passes a path), resolves the pack's active
+  payload from the install state (rejecting `..` escapes), and spawns the runtime
+  with `--pack <payload> --mode <mode> --bridge stdio` (plus `--room <code>`).
+  Without the runtime binary it returns an explicit「NGE 运行时未安装」error.
+
+Contract check: `node apps/desktop/scripts/nge-host.test.mjs`.
+
 ## Language (中 / EN)
 
 The native surfaces (tray menu, window titles, dialogs, notifications, the About
