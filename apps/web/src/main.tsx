@@ -1,3 +1,4 @@
+import './lib/polyfills';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 
@@ -9,9 +10,19 @@ import * as localTap from './lib/localTap';
 import { initTheme } from './lib/theme';
 import { useStore } from './store/useStore';
 
+interface BootDiagWindow extends Window {
+  __NINI_BOOTED__?: boolean;
+  __NINI_DIAG__?: (stage: string, error?: unknown) => void;
+  __NINI_DIAG_CLEAR__?: () => void;
+}
+
 const root = document.getElementById('root');
 if (!root) {
-  throw new Error('Missing #root element');
+  const error = new Error('Missing #root element');
+  // T1341: route boot failures to the inline diagnostic panel (and the desktop
+  // log) instead of leaving an unhandled white screen.
+  (window as BootDiagWindow).__NINI_DIAG__?.('boot-missing-root', error);
+  throw error;
 }
 
 // The inline script in index.html already set the first-paint theme; this only
@@ -39,8 +50,18 @@ if (import.meta.env.DEV) {
     { store: useStore, localTap };
 }
 
-createRoot(root).render(
-  <StrictMode>
-    <App />
-  </StrictMode>,
-);
+try {
+  createRoot(root).render(
+    <StrictMode>
+      <App />
+    </StrictMode>,
+  );
+} catch (error) {
+  (window as BootDiagWindow).__NINI_DIAG__?.('render', error);
+  throw error;
+}
+// T1341: tell the inline bootstrap/watchdog that the app mounted, then remove
+// the diagnostic overlay (it only exists to replace a silent white screen).
+const bootWindow = window as BootDiagWindow;
+bootWindow.__NINI_BOOTED__ = true;
+bootWindow.__NINI_DIAG_CLEAR__?.();

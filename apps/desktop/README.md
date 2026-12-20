@@ -23,6 +23,9 @@ Environment knobs: `NINI_HOME` (the **workspace root**, not a workspace), `NINI_
 `NINI_WORKSPACE`, `NINI_BIN` (explicit `nini` binary), `NINI_REPO` (for the `uv run`
 fallback), `NINI_LANG=zh|en` (force the shell language, see
 [Language](#language--en)), `NINI_DESKTOP_SNAPSHOT` (write a PNG of the main webview at launch),
+`NINI_DESKTOP_LOG_FILE` (override the webview diagnostic log path, default
+`~/Library/Logs/Nini/desktop.log` — see
+[Webview diagnostics](#webview-diagnostics-and-old-macos-compatibility-t1341)),
 `NINI_DESKTOP_OPEN_IDENTITY=1` / `NINI_DESKTOP_SNAPSHOT_IDENTITY=<png>` (open /
 capture the workspace+identity editor), `NINI_DESKTOP_OPEN_CONNECTORS=1` /
 `NINI_DESKTOP_SNAPSHOT_CONNECTORS=<png>` (open / capture the connector market) and
@@ -397,6 +400,51 @@ terminal-launched agents.
    markdown file and press ⌘S — the “已保存 … · HH:MM:SS” line appears and
    `$NINI_HOME/workspaces/<active>/IDENTITY.md` changes on disk. Deleting needs
    two clicks and is refused for the active / last workspace.
+
+## Webview diagnostics and old macOS compatibility (T1341)
+
+Intel Macs still on an older macOS ship an older WKWebView. A web console built
+for Vite 8's default `baseline-widely-available` target (`safari16.4`) would fail
+to parse there and leave a silent white screen, so:
+
+- **Build target** — `apps/web/vite.config.ts` pins `build.target` and
+  `build.cssTarget` to Safari 14 / ES2020 (`['es2020','safari14','ios14',
+  'chrome87','firefox78','edge88']`). Runtime APIs Safari 14 lacks (`Array.at`,
+  `findLast`, `toSorted`/`toReversed`/`with`, `Object.hasOwn`, `replaceAll`,
+  `crypto.randomUUID`, `structuredClone`, `Promise.withResolvers`) are installed
+  feature-detected by `apps/web/src/lib/polyfills.ts`, imported first in
+  `main.tsx`.
+- **remark-gfm lookbehind** — `mdast-util-gfm-autolink-literal`'s transform uses
+  regex lookbehind (Safari 16.4+). `apps/web/src/lib/remarkGfmCompat.ts` strips
+  that transform (micromark's GFM tokenizer still renders autolinks); the
+  `Markdown` component uses the compat plugin.
+- **Diagnostic panel** — `apps/web/index.html` starts with an **ES5-only** inline
+  bootstrap. If the bundle fails, throws or does not mount within 8 seconds, the
+  window shows a readable「Nini 启动失败」panel (stage, error, UA, time, log path)
+  instead of a blank page. `main.tsx` sets `window.__NINI_BOOTED__ = true` and
+  removes the panel once React has rendered.
+- **Desktop log** — `nini_desktop_web_log { level, message }` writes to
+  **`~/Library/Logs/Nini/desktop.log`** (macOS; other platforms use the local
+  data dir under `Nini/logs`). Lines look like
+  `2026-12-20T10:00:00Z [error] [window.error] …`, are capped at 8 KB with
+  control characters stripped, and rotate to `desktop.log.1` at 1 MB.
+  `NINI_DESKTOP_LOG_FILE=<path>` overrides the file (tests / isolated QA). The
+  shell also logs `[nini-desktop] page loaded window=<label> url=<url>` on every
+  page load (query string is replaced by `?…`, so no token/pairing code is
+  written).
+- **Injection** — every shell window (console, start, identity, connectors,
+  import, screen) gets `apps/desktop/src-tauri/src/web_diag.js` as an
+  `initialization_script` before page scripts. It catches early `error` /
+  `unhandledrejection`, shows the same diagnostic panel if the page has none, and
+  reports through `nini_desktop_web_log`; it is ES5 syntax and must stay so
+  (`apps/web/scripts/boot-diag.test.mjs` parses it with a real AST).
+
+Check the built bundle after `pnpm -C apps/web build`:
+
+```bash
+node apps/web/scripts/check-legacy-bundle.mjs     # no Safari 16.4+ syntax; prints chunk sizes
+node apps/web/scripts/boot-diag.test.mjs          # ES5 inline scripts, polyfills, compat, dvh fallbacks
+```
 
 ## Known gaps
 
