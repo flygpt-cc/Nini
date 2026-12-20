@@ -13,14 +13,33 @@
 ```
 公网 443 (Caddy, host 网络)
  ├── api.flygpt.cc   → https://127.0.0.1:8443   另一服务（自有 TLS，非本栈托管）
- ├── nini.flygpt.cc  → /srv/nini                静态控制台（apps/web/dist）
- │    └── /s/<22位id> → TOS 对象 shares/<id>.html（反向代理，不落 index.html）
+ ├── nini.flygpt.cc  → /srv/nini
+ │    ├── /               → home.html            官网落地页（静态，200 text/html，no-cache）
+ │    ├── /console、/console/* → index.html      控制台 SPA（回退到 index.html，URL 不跳转）
+ │    └── /s/<22位id>     → TOS 对象 shares/<id>.html（反向代理，不落 index.html）
  ├── relay.flygpt.cc → 127.0.0.1:4097           nini-relay（容器）
- └── demo.flygpt.cc  → 301 → nini.flygpt.cc/?mock=1
+ └── demo.flygpt.cc  → 301 → nini.flygpt.cc/console/?mock=1
 ```
 
 - `nini-relay` 只发布到 `127.0.0.1:4097`，公网只能经 Caddy 访问。
 - Caddy 用 host 网络独占 80/443，按域名分流；其它服务一律只监听 `127.0.0.1`。
+
+### 根路径（官网）与控制台 `/console`（T1345）
+
+- `/` 与 `/home.html` → `home.html`（`apps/web/public/home.html` 的构建产物）：静态官网落地页，
+  200 `text/html`，`Cache-Control: no-cache, must-revalidate`，**不再返回控制台 index.html**。
+  落地页离线可开（CSS 内联、无外部字体/追踪/CDN），主导航与首屏 CTA 的「进入控制台」指向
+  `/console`，安装按钮指向 `/install.sh`，另有 `/console/?mock=1` 无后端体验入口。
+- `/console` 与 `/console/*` → 控制台 `index.html`（`try_files {path} /index.html`，SPA fallback，
+  URL 不跳转）：`/console`、`/console/connect`、`/console/insights`、`/console/settings`、
+  `/console/search` 刷新直达都 200，同样 `no-cache, must-revalidate`。前端 `BrowserRouter`
+  按 pathname 自动选择 `basename="/console"`（桌面 Tauri `index.html?mode=host` 与本地 Vite/E2E
+  仍在 `/`，`basename=""`）。
+- 旧控制台根路径 `/connect` `/insights` `/settings` `/search` → 301 到 `/console/...`（保留 query）。
+- 其余未知路径（例如 `/projects/1`）→ 回退到 `home.html`（200），**不会**返回控制台 shell；
+  真实静态文件（`/install.sh`、`/latest.json`、`/SHA256SUMS`、`/brand/*`、`/assets/*`、
+  `/dl/*`、`/games/nge/web/*`、`/index.html` 等）照常按原规则服务。
+- `demo.flygpt.cc` 301 → `https://nini.flygpt.cc/console/?mock=1{uri}`。
 
 ### 公开分享页 `/s/<id>`
 
@@ -85,7 +104,10 @@ docker restart nini-caddy             # 改 Caddyfile 后（会自动重试证�
 
 ```bash
 curl -fsS http://127.0.0.1:4097/health        # relay：{"ok": true, ...}
-curl -fsSI https://nini.flygpt.cc/ | head -1  # 控制台：HTTP/2 200
+curl -fsSI https://nini.flygpt.cc/ | head -1              # 官网落地页：HTTP/2 200
+curl -fsSI https://nini.flygpt.cc/console | head -1       # 控制台 shell：HTTP/2 200
+curl -fsSI https://nini.flygpt.cc/console/settings | head -1  # 直达刷新：HTTP/2 200
+curl -sSI https://nini.flygpt.cc/connect | head -2        # 301 → /console/connect
 ```
 
 更新 Caddyfile（含 `/s/<id>` 分享路由时按此执行，先备份再校验后重启）：
@@ -101,11 +123,14 @@ ssh deploy@nini-host 'docker exec nini-caddy caddy validate --config /etc/caddy/
 ssh deploy@nini-host 'docker restart nini-caddy'
 # （或热加载：docker exec nini-caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile）
 
-# 验证（分享 200 / 缺失 404 / 控制台与 /dl 不受影响 / relay 仍正常）
+# 验证（官网 / 控制台 / 分享 200 / 缺失 404 / /dl 不受影响 / relay 仍正常）
 curl -fsSI https://nini.flygpt.cc/s/<22位id> | head -20   # 200 + noindex + CSP
 curl -sSI https://nini.flygpt.cc/s/<不存在的22位id> | head -1  # 404（不是 200 index.html）
 curl -sSI https://nini.flygpt.cc/s/test | head -1         # 404
-curl -fsSI https://nini.flygpt.cc/ | head -1              # 200
+curl -fsS https://nini.flygpt.cc/ | grep -q '进入控制台'    # 根路径是官网落地页
+curl -fsSI https://nini.flygpt.cc/console | head -1       # 控制台：200（no-cache）
+curl -fsSI https://nini.flygpt.cc/console/settings | head -1  # SPA 直达：200
+curl -SfsSI https://nini.flygpt.cc/connect | head -1      # 301 → /console/connect
 curl -sSI https://nini.flygpt.cc/dl/__missing__ | head -1 # 404
 curl -fsS http://127.0.0.1:4097/health                    # relay 不变
 ```
@@ -115,7 +140,7 @@ curl -fsS http://127.0.0.1:4097/health                    # relay 不变
 > 不会回落到 `/index.html`。回滚：把备份的 `Caddyfile.bak.*` 放回并
 > `docker restart nini-caddy`。
 
-更新静态控制台：
+更新静态控制台（构建产物同时含官网 `home.html` 与控制台 `index.html`）：
 
 ```bash
 # 本机
@@ -123,6 +148,10 @@ pnpm -C apps/web build
 tar czf - -C apps/web/dist . | ssh deploy@nini-host \
   'rm -rf /opt/nini/web/* && tar xzf - -C /opt/nini/web && find /opt/nini/web -name "._*" -delete'
 ```
+
+> 部署前请确认线上 `/opt/nini/Caddyfile` 已按本仓库 `deploy/server/Caddyfile` 更新（主机上可能
+> 还有 `jojo.flygpt.cc` 等额外站点块，**不要整文件覆盖**，只按 diff 修改 `nini.flygpt.cc` 与
+> `demo.flygpt.cc` 两段）。
 
 ## DNS
 

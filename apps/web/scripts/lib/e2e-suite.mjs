@@ -196,6 +196,9 @@ const PR = [
   // T1277 (T1114 / T1115) — were `red`, fixed in the product:
   'e2e-skills-menu.mjs', // @ panel incl. IME commit re-evaluates the trigger; 6s
   'e2e-theme.mjs', // theme menu UI entry + 390 menu stays in the viewport; 6s
+  // T1345 — `/` is the landing page and the console is mounted at `/console`
+  // (BrowserRouter basename); direct deep links + in-app nav stay under /console.
+  'e2e-console-base.mjs', // landing + /console basename routing; 4s
   // T1269 (T1116) — was `red`: foreground resume now refreshes exactly 2 panels
   // (the resume handshake no longer triggers a second pair of reads); 6s.
   'e2e-request-hygiene.mjs',

@@ -9,12 +9,15 @@
 # the public site.
 #
 # What it does, in order
-#   1. validates the tarball (exists, is a gzip tar, has index.html at its root);
+#   1. validates the tarball (exists, is a gzip tar, has index.html and
+#      home.html at its root — T1345: `/` is the landing page, `/console` the
+#      console shell);
 #   2. snapshots the current $root to $root.bak-YYYYmmdd-HHMMSS (keeps 5);
 #   3. extracts the tarball over $root (stale hashed assets survive on purpose:
 #      a browser holding an old index.html can still fetch its /assets/*);
 #   4. restores ownership/permissions;
-#   5. asserts the new index.html references /assets/;
+#   5. asserts the new index.html references /assets/ and home.html carries the
+#      /console entry;
 #   6. records $root.deploy-last so a failed CI run can name the backup.
 #
 # `--rollback` restores the newest backup instead of extracting a tarball. It is
@@ -172,6 +175,14 @@ assert_assets_reference() {
   log "verify: index.html references /assets/"
 }
 
+assert_landing_page() {
+  [ -f "$root/home.html" ] || die "verify: '$root/home.html' is missing after deploy"
+  if ! grep -q 'href="/console"' "$root/home.html"; then
+    die "verify: '$root/home.html' has no /console entry -- wrong or empty landing page"
+  fi
+  log "verify: home.html carries the /console entry"
+}
+
 do_rollback() {
   [ -d "$root" ] || die "rollback: '$root' does not exist, nothing to roll back"
   local latest
@@ -186,6 +197,12 @@ do_rollback() {
   cp -a "$latest"/. "$root"/ || die "rollback: cp -a from '$latest' failed"
   fix_permissions
   assert_assets_reference
+  # Pre-T1345 snapshots predate home.html; rolling back to one must still work.
+  if [ -f "$root/home.html" ]; then
+    assert_landing_page
+  else
+    log "warn: restored snapshot has no home.html (pre-T1345 backup)"
+  fi
   {
     printf 'time=%s\n' "$ts"
     printf 'mode=rollback\n'
@@ -204,6 +221,8 @@ do_deploy() {
     || die "tarball: '$tarball' is not a readable gzip tar archive"
   grep -qE '^(\./)?index\.html$' <<<"$listing" \
     || die "tarball: '$tarball' has no index.html at the archive root (pack with: tar -czf x.tgz -C apps/web/dist .)"
+  grep -qE '^(\./)?home\.html$' <<<"$listing" \
+    || die "tarball: '$tarball' has no home.html at the archive root (the build must ship public/home.html -> dist/home.html)"
   log "tarball: '$tarball' ok ($(printf '%s\n' "$listing" | wc -l | tr -d ' ') entries)"
 
   if [ -d "$root" ]; then
@@ -227,6 +246,7 @@ do_deploy() {
 
   fix_permissions
   assert_assets_reference
+  assert_landing_page
 
   {
     printf 'time=%s\n' "$ts"
