@@ -63,18 +63,36 @@ func _ready() -> void:
 	add_child(bridge)
 	bridge.message_received.connect(_on_bridge_message)
 	var args := _parse_args(OS.get_cmdline_user_args())
+	var is_web := OS.has_feature("web")
+	if is_web:
+		# The Web export cannot take command-line user args; URL query params
+		# (`?pack=...&mode=play&room=123456&origin=https://host`) are the
+		# standalone entry and a fallback when no host launches a pack.
+		var query := _read_web_query()
+		for key in query.keys():
+			if str(query[key]) != "" and not args.has(key):
+				args[key] = query[key]
 	if args.get("xr", false) or platform == "pico":
 		_init_xr()
 	if str(args.get("bridge", "")) == "stdio":
 		bridge.attach_stdio()
-	elif OS.has_feature("web"):
-		bridge.attach_web()
+	elif is_web:
+		bridge.attach_web(str(args.get("origin", "")))
+	var requested_mode := str(args.get("mode", "play"))
+	var requested_room := str(args.get("room", ""))
 	if args.has("pack"):
 		bridge.send(NgeBridge.runtime_hello())
-		_start_pack(str(args["pack"]), str(args.get("mode", "play")), str(args.get("room", "")))
-	elif not args.has("bridge"):
-		# Direct editor/desktop run with no args: load the first built-in pack so
-		# `godot --path apps/nini-game-runtime` shows something without a host.
+		var target := str(args["pack"])
+		if _is_pack_path(target):
+			_start_pack(target, requested_mode, requested_room)
+		elif not _start_installed_pack(target, requested_mode, requested_room):
+			_fail_pack("pack_not_found", [target])
+	elif is_web or not args.has("bridge"):
+		# Direct editor/desktop/Web run without args: load the first built-in
+		# pack so `godot --path apps/nini-game-runtime` and a bare
+		# `index.html` show something without a host. `host.launch` can switch.
+		if is_web:
+			bridge.send(NgeBridge.runtime_hello())
 		var first := _find_builtin_pack()
 		if first != "":
 			_start_pack(first, "play", "")
@@ -103,6 +121,53 @@ static func _parse_args(raw: PackedStringArray) -> Dictionary:
 				out[key] = true
 		index += 1
 	return out
+
+## A CLI `--pack` value is either a directory (`res://builtin_packs/...`, an
+## absolute/temp path) or a bare pack id (`com.nini.demo.blocks`).
+static func _is_pack_path(value: String) -> bool:
+	return value.begins_with("res://") or value.begins_with("user://") or value.contains("/")
+
+## Parse the JSON string produced by `_read_web_query` into the same keys
+## `_parse_args` returns. Invalid/empty input yields `{}` (never crashes).
+static func _parse_web_query(raw: String) -> Dictionary:
+	var out := {}
+	if raw.strip_edges().is_empty():
+		return out
+	var parsed: Variant = JSON.parse_string(raw)
+	if typeof(parsed) != TYPE_DICTIONARY:
+		return out
+	for key in ["pack", "mode", "room", "bridge", "roomUrl", "origin"]:
+		var value: Variant = parsed.get(key, "")
+		if typeof(value) == TYPE_STRING and not str(value).is_empty():
+			out[key] = str(value)
+	return out
+
+## Read `location.search` through JavaScriptBridge (Web build only). The JS
+## closure swallows any URL API error and returns `{}`.
+func _read_web_query() -> Dictionary:
+	if not OS.has_feature("web"):
+		return {}
+	var js = Engine.get_singleton("JavaScriptBridge")
+	if js == null:
+		return {}
+	var raw: Variant = js.eval(
+		"(function () {" +
+		"  try {" +
+		"    var p = new URLSearchParams(window.location.search);" +
+		"    return JSON.stringify({" +
+		"      pack: p.get('pack') || ''," +
+		"      mode: p.get('mode') || ''," +
+		"      room: p.get('room') || ''," +
+		"      bridge: p.get('bridge') || ''," +
+		"      roomUrl: p.get('roomUrl') || ''," +
+		"      origin: p.get('origin') || ''" +
+		"    });" +
+		"  } catch (e) { return '{}'; }" +
+		"})()"
+	)
+	if typeof(raw) != TYPE_STRING:
+		return {}
+	return _parse_web_query(str(raw))
 
 func _detect_platform() -> String:
 	if OS.has_feature("pico"):

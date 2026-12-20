@@ -27,6 +27,7 @@ src/nge/perf_governor.gd    Refresh rate choice, budget verdicts, degrade ladder
 src/nge/room_client.gd      nini-game-room WebSocket client (create/join/relay/reconnect)
 builtin_packs/              Two signed-ready demo packs (validated by @nini/game-contract)
 scripts/build-pico-apk.sh   Godot --export-release + adb install with explicit prereq checks
+scripts/build-web-runtime.sh Godot Web export -> build/web (index.html/js/wasm/pck) with query/host bridge
 scripts/fetch-openxr-vendors.sh  fetch pinned godot_openxr_vendors addon into addons/ (gitignored)
 scripts/smoke_test.gd       Headless runtime smoke (packs/config/scene/behaviors/save/perf/bridge)
 scripts/smoke-headless.mjs  Runs import + smoke_test.gd + HostBridge stdio round-trip
@@ -51,6 +52,61 @@ godot --path apps/nini-game-runtime -- --pack <pack-dir> --mode room --room 1234
 
 User args after `--`: `--pack <dir>`, `--mode play|room|spectate`, `--room <6 digits>`,
 `--room-url <ws>`, `--bridge stdio`, `--xr` (force OpenXR init).
+
+### Web export (T1342)
+
+The Web build runs the same runtime with GL Compatibility and
+`thread_support=false` (no COOP/COEP headers required), and talks to its host
+through `window.postMessage` (`nini.hostbridge/1`).
+
+```bash
+# build -> apps/nini-game-runtime/build/web (gitignored; --out <dir> overrides)
+apps/nini-game-runtime/scripts/build-web-runtime.sh [--out <dir>]
+
+# standalone check (own page; Godot canvas + built-in demo pack)
+python3 -m http.server 8080 --directory apps/nini-game-runtime/build/web
+#   http://127.0.0.1:8080/index.html?pack=com.nini.demo.blocks&mode=play
+```
+
+On Web the CLI `--pack` is replaced by URL query parameters (read through
+`URLSearchParams`; a bare `index.html` falls back to the first built-in pack):
+
+| query | meaning |
+| ----- | ------- |
+| `pack` | pack id (`com.nini.demo.blocks`, `com.nini.demo.vr-screen`) or a `res://` / directory path |
+| `mode` | `play` (default), `room`, `spectate` |
+| `room` | 6-digit room code for room mode |
+| `bridge` | `web` (informational; Web always attaches the postMessage bridge) |
+| `origin` | optional parent origin override for cross-origin dev hosts (defaults to `location.origin`; `*` only on `file://`) |
+
+Host bridge security: the runtime only accepts `message` events whose
+`ev.source === window.parent` (when embedded) and whose origin equals the
+configured parent origin; it posts with `targetOrigin` = that origin (never a
+hard-coded `*` while embedded). Standalone pages (`window.parent === window`)
+do not post to themselves. `host.launch` still takes priority and can switch
+packs after boot; the runtime announces `runtime.hello` once the bridge is
+attached.
+
+The web console embeds the export at `/games/nge/web/index.html` (override with
+`VITE_NGE_WEB_BASE` at build time) in its `VisualGamePlayer` iframe: it sends
+`host.hello` → `host.launch { packId, mode: 'play' }`, shows loading/running/
+error states, and sends `host.stop` on close.
+
+### Deploy the Web runtime
+
+```bash
+# from the repo root; defaults: root@120.27.195.16 -> /opt/nini/web/games/nge/web
+apps/nini-game-runtime/scripts/build-web-runtime.sh
+scripts/deploy-nge-web.sh [--src <dir>] [--dry-run]
+scripts/deploy-nge-web.sh --rollback
+```
+
+`NINI_DEPLOY_HOST`, `NINI_DEPLOY_ROOT`, `NINI_DEPLOY_PORT` (optional),
+`NINI_DEPLOY_SSH_OPTS` (optional) override the target. The upload stages the
+new tree, verifies `index.html/js/wasm/pck`, snapshots the live tree to
+`<root>.bak-<ts>` (keeps 5) before swapping, and leaves the live tree untouched
+on failure. The web console build/serve side lives in `apps/web/README.md`
+(`VITE_NGE_WEB_BASE`, local dev steps).
 
 ### Headless smoke (Godot 4 required)
 

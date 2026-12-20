@@ -12,9 +12,13 @@ signal message_received(message: Dictionary)
 signal protocol_error(reason: String)
 
 const MAX_QUEUE := 256
+## Only an explicit `http(s)://host[:port]` origin is accepted from the host
+## query (`?origin=`); anything else falls back to `window.location.origin`.
+const WEB_ORIGIN_RE := "^https?://[A-Za-z0-9.\\-]+(:[0-9]{1,5})?$"
 
 var _stdio_enabled := false
 var _web_enabled := false
+var _web_parent_origin := "*"
 var _running := false
 var _thread: Thread = null
 var _mutex := Mutex.new()
@@ -61,7 +65,31 @@ func _stdio_loop() -> void:
 			_queue.append(stripped)
 		_mutex.unlock()
 
-func attach_web() -> void:
+## Valid `http(s)://host[:port]` origin (no path/query); used to accept an
+## explicit `?origin=` override from the embedding host.
+static func valid_origin(value: String) -> bool:
+	var text := value.strip_edges()
+	if text.is_empty() or text.length() > 128:
+		return false
+	var re := RegEx.new()
+	re.compile(WEB_ORIGIN_RE)
+	return re.search(text) != null
+
+## Pick the origin whose `postMessage` frames we accept and target. Priority:
+## explicit `?origin=` query (cross-origin dev hosts), then `location.origin`
+## (same-origin production iframe), then `*` (file:// standalone page).
+func _resolve_web_parent_origin(js: Object, override: String) -> String:
+	if valid_origin(override):
+		return override.strip_edges()
+	var raw: Variant = js.eval(
+		"(window.location && window.location.origin) ? window.location.origin : ''"
+	)
+	var origin := str(raw) if raw != null else ""
+	if valid_origin(origin):
+		return origin
+	return "*"
+
+func attach_web(origin_override: String = "") -> void:
 	if _web_enabled or not OS.has_feature("web"):
 		return
 	_web_enabled = true
@@ -73,15 +101,27 @@ func attach_web() -> void:
 	var window = js.get_interface("window")
 	if window == null:
 		return
+	_web_parent_origin = _resolve_web_parent_origin(js, origin_override)
 	var callback = js.create_callback(_on_web_message)
 	window.ngeOnHostMessage = callback
+	# Only frames from our parent window and from the configured origin reach
+	# the bridge. Pack JSON never becomes code, but an unrelated window must
+	# still not be able to inject `host.launch` frames.
 	js.eval(
-		"window.addEventListener('message', function (ev) {" +
-		"  if (ev && ev.data && ev.data.t && window.ngeOnHostMessage) {" +
+		"(function () {" +
+		"  var allowedOrigin = " + JSON.stringify(_web_parent_origin) + ";" +
+		"  window.addEventListener('message', function (ev) {" +
+		"    if (!ev || !ev.data || !ev.data.t || !window.ngeOnHostMessage) return;" +
+		"    if (window.parent !== window && ev.source !== window.parent) return;" +
+		"    var origin = (typeof ev.origin === 'string') ? ev.origin : '';" +
+		"    if (allowedOrigin !== '*' && origin !== allowedOrigin) return;" +
 		"    window.ngeOnHostMessage(JSON.stringify(ev.data));" +
-		"  }" +
-		"});"
+		"  });" +
+		"})();"
 	)
+
+func parent_origin() -> String:
+	return _web_parent_origin
 
 func _on_web_message(args: Array) -> void:
 	if args.is_empty():
@@ -236,7 +276,14 @@ func send(message: Dictionary) -> bool:
 	if _web_enabled:
 		var js = Engine.get_singleton("JavaScriptBridge")
 		if js != null:
-			js.eval("window.parent && window.parent.postMessage(" + serialized + ", '*');")
+			# `JSON.stringify` turns the origin into a safe JS string literal.
+			# A standalone page (`window.parent === window`) has nobody to post to.
+			var target := JSON.stringify(_web_parent_origin)
+			js.eval(
+				"if (window.parent && window.parent !== window) {" +
+				" window.parent.postMessage(" + serialized + ", " + target + ");" +
+				"}"
+			)
 		return true
 	return false
 

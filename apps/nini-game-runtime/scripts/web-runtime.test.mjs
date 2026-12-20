@@ -1,0 +1,187 @@
+#!/usr/bin/env node
+/**
+ * T1342 — static checks for the NGE Web runtime wiring (no browser, no Godot).
+ *
+ *   node apps/nini-game-runtime/scripts/web-runtime.test.mjs
+ *
+ * Pins what the Web export depends on so a refactor cannot silently drop it:
+ *   1. bridge.gd `attach_web()` filters parent frames by `ev.source` + origin
+ *      (`?origin=` override, else `location.origin`, else `*`) and targets that
+ *      origin instead of a hard-coded `'*'`;
+ *   2. main.gd reads `?pack=&mode=&room=&origin=` via URLSearchParams on Web
+ *      and starts either a pack id (installed/builtin) or a pack directory;
+ *   3. scripts/build-web-runtime.sh is executable, syntax-valid, checks
+ *      godot/template/project and runs `--export-release "Web"`;
+ *   4. `build/` is gitignored and the Web preset ships builtin_packs;
+ *   5. scripts/deploy-nge-web.sh is executable, syntax-valid and has the
+ *      documented defaults (host / root override via env, backup + rollback);
+ *   6. README documents query params, `VITE_NGE_WEB_BASE` and deployment.
+ *
+ * It does NOT claim the project was exported or ran in a browser — that is
+ * `scripts/build-web-runtime.sh` + the browser capture in the T1342 report.
+ */
+
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { readFileSync, statSync } from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+import { loadContract } from '../../../packages/nini-game-cli/src/contract.mjs';
+import { constLiterals, parseGodotConfig, presetList } from './lib/godot-project.mjs';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const runtimeRoot = path.resolve(here, '..');
+const repoRoot = path.resolve(runtimeRoot, '..', '..');
+const contract = loadContract();
+
+const read = (relative) => readFileSync(path.join(runtimeRoot, relative), 'utf8');
+const exists = (file) => {
+  try {
+    statSync(file);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+test('bridge.gd attach_web validates parent source + origin and targets that origin', () => {
+  const bridge = read('src/nge/bridge.gd');
+  for (const marker of [
+    'func attach_web(origin_override: String = "")',
+    'func valid_origin(',
+    'func _resolve_web_parent_origin(',
+    'func parent_origin(',
+    'window.location.origin',
+    'window.addEventListener(\'message\'',
+    'ev.source !== window.parent',
+    "allowedOrigin !== '*'",
+    'origin !== allowedOrigin',
+    'window.parent !== window',
+    'JSON.stringify(_web_parent_origin)',
+    'create_callback(_on_web_message)',
+  ]) {
+    assert.ok(bridge.includes(marker), `bridge.gd missing ${marker}`);
+  }
+  // no leftover hard-coded '*' target in the postMessage call
+  assert.equal(
+    /window\.parent\.postMessage\([^;]*'\*'/.test(bridge),
+    false,
+    'send() must not post with a hard-coded wildcard target origin',
+  );
+  // every host/runtime type is still covered (existing test asserts this too)
+  for (const type of [...contract.HOST_TO_RUNTIME_TYPES, ...contract.RUNTIME_TO_HOST_TYPES]) {
+    assert.ok(bridge.includes(`"${type}"`), `bridge.gd does not mention ${type}`);
+  }
+  const constants = constLiterals(read('src/nge/constants.gd'));
+  assert.equal(constants.BRIDGE_PROTOCOL, contract.BRIDGE_VERSION);
+  assert.equal(constants.BRIDGE_PROTOCOL, 'nini.hostbridge/1');
+  assert.equal(constants.BRIDGE_ALL_CAPABILITIES, contract.BRIDGE_ALL_CAPABILITIES);
+});
+
+test('main.gd reads Web URL query params and starts pack id or pack directory', () => {
+  const main = read('src/main.gd');
+  for (const marker of [
+    'func _parse_web_query(',
+    'func _read_web_query(',
+    'func _is_pack_path(',
+    'new URLSearchParams(window.location.search)',
+    "p.get('pack')",
+    "p.get('mode')",
+    "p.get('room')",
+    "p.get('origin')",
+    "p.get('bridge')",
+    'bridge.attach_web(str(args.get("origin", "")))',
+    '_start_installed_pack(target, requested_mode, requested_room)',
+    'OS.has_feature("web")',
+  ]) {
+    assert.ok(main.includes(marker), `main.gd missing ${marker}`);
+  }
+  // both entry kinds still supported: `?pack=com.nini.demo.blocks` and
+  // `?pack=res://builtin_packs/com.nini.demo.blocks` (`--pack <dir>` unchanged)
+  assert.match(main, /static func _is_pack_path\(value: String\) -> bool:/);
+  assert.ok(main.includes('res://'));
+  assert.ok(main.includes('JSON.parse_string(raw)'));
+  // `_parse_args` stays intact for stdin/stdio hosts
+  assert.ok(main.includes('static func _parse_args(raw: PackedStringArray) -> Dictionary:'));
+});
+
+test('build-web-runtime.sh is executable, syntax-valid and exports the Web preset', () => {
+  const script = path.join(runtimeRoot, 'scripts', 'build-web-runtime.sh');
+  assert.ok(exists(script), 'scripts/build-web-runtime.sh is missing');
+  assert.notEqual(statSync(script).mode & 0o111, 0, 'build-web-runtime.sh must be executable');
+  const text = readFileSync(script, 'utf8');
+  for (const marker of [
+    'set -euo pipefail',
+    'GODOT_BIN',
+    '--export-release',
+    'PRESET_NAME="Web"',
+    'web_nothreads_release.zip',
+    'build/web',
+    '--out',
+    'index.wasm',
+    'index.pck',
+    'builtin_packs',
+  ]) {
+    assert.ok(text.includes(marker), `build-web-runtime.sh missing ${marker}`);
+  }
+  // syntax check (the same `bash -n` the push gate runs)
+  execFileSync('bash', ['-n', script], { stdio: 'inherit' });
+
+  const presets = presetList(parseGodotConfig(read('export_presets.cfg')));
+  const web = presets.find((preset) => preset.platform === 'Web');
+  assert.ok(web, 'export_presets.cfg has no Web preset');
+  assert.equal(web.exportPath, 'build/web/index.html');
+  assert.equal(web.options['variant/thread_support'], 'false');
+  const presetBlock = /\[preset\.\d+\]\s*\nname="Web"[\s\S]*?\[preset\.\d+\.options\]/.exec(
+    read('export_presets.cfg'),
+  );
+  assert.ok(presetBlock, 'Web preset block not found');
+  assert.ok(presetBlock[0].includes('export_filter="all_resources"'));
+  assert.equal(
+    /builtin_packs\/(?!\*\*\/\*\.md)/.test(presetBlock[0]),
+    false,
+    'Web preset must not exclude builtin_packs from the pck',
+  );
+});
+
+test('build output is gitignored and README documents Web build / embed / deploy', () => {
+  const gitignore = read('.gitignore');
+  assert.match(gitignore, /^build\/$/m, '.gitignore must ignore build/');
+  const readme = read('README.md');
+  for (const marker of [
+    'scripts/build-web-runtime.sh',
+    '?pack=com.nini.demo.blocks',
+    'VITE_NGE_WEB_BASE',
+    'scripts/deploy-nge-web.sh',
+    '/games/nge/web/',
+    'nini.hostbridge/1',
+  ]) {
+    assert.ok(readme.includes(marker), `README.md missing ${marker}`);
+  }
+});
+
+test('deploy-nge-web.sh uploads with backup/rollback and env-overridable target', () => {
+  const script = path.join(repoRoot, 'scripts', 'deploy-nge-web.sh');
+  assert.ok(exists(script), 'scripts/deploy-nge-web.sh is missing');
+  assert.notEqual(statSync(script).mode & 0o111, 0, 'deploy-nge-web.sh must be executable');
+  const text = readFileSync(script, 'utf8');
+  for (const marker of [
+    'NINI_DEPLOY_HOST',
+    'root@120.27.195.16',
+    'NINI_DEPLOY_ROOT',
+    '/opt/nini/web/games/nge/web',
+    'build/web',
+    '--rollback',
+    '--dry-run',
+    '.bak-',
+    'index.wasm',
+    'index.pck',
+    'set -euo pipefail',
+  ]) {
+    assert.ok(text.includes(marker), `deploy-nge-web.sh missing ${marker}`);
+  }
+  assert.equal(/\.ssh\/|PRIVATE KEY|password=/i.test(text), false, 'no embedded secrets/keys');
+  execFileSync('bash', ['-n', script], { stdio: 'inherit' });
+});
