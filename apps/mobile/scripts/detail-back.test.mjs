@@ -63,12 +63,12 @@ execFileSync(
 
 const { showsAppChrome } = await import(pathToFileURL(path.join(outDir, 'bottom-tabs.js')).href);
 const TABS = ['chat', 'entertainment', 'creation'];
-const SCREENS = ['connect', 'sessions', 'chat', 'files', 'media', 'terminal', 'settings'];
+const SCREENS = ['connect', 'sessions', 'chat', 'files', 'media', 'terminal', 'share', 'settings'];
 
 // ── 1. showsAppChrome 新真值表 ─────────────────────────────────────────────
 
 test('showsAppChrome：详情页一律没有 chrome（含 iPad / 宽屏）', () => {
-  for (const screen of ['chat', 'files', 'media', 'terminal', 'settings']) {
+  for (const screen of ['chat', 'files', 'media', 'terminal', 'share', 'settings']) {
     assert.equal(showsAppChrome('chat', screen, false), false, `chat + ${screen}`);
     // 第三参不是旧 splitView 开关：true 表示该面板在内部详情流程里。
     assert.equal(showsAppChrome('chat', screen, true), false, `chat + ${screen} (detail)`);

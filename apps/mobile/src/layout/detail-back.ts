@@ -15,6 +15,7 @@
  *                       returning to the list would drop the open session.
  *   files / terminal  → `backTo` — the session the tool belongs to. Opening one
  *                       tool from another keeps the original target.
+ *   share             → `backTo` — the conversation the shared message is in.
  *   chat              → the session list (the root of the 对话 tab).
  *   connect / sessions→ `none` — nothing to pop; the OS closes the app instead.
  *
@@ -34,6 +35,7 @@ const BACK_KIND: Record<ScreenName, BackKind> = {
   files: 'backTo',
   media: 'backTo',
   terminal: 'backTo',
+  share: 'backTo',
   settings: 'settingsReturn',
 };
 

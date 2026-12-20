@@ -107,14 +107,13 @@ import { sessionHasGuestAuthor } from '../lib/messageAuthor';
 import { agentById, agentLabel, sessionAgentId } from '../agents/agents';
 import { useKeyboardInset } from '../keyboard/useKeyboardInset';
 import { useLang } from '../lang/useLang';
-import { setToastSink, showToast } from '../lib/toast';
-import { copyWithToast } from '../lib/copy-actions';
+import { setToastSink } from '../lib/toast';
 import { messageCopyText } from '../lib/copy';
 import {
   parseShareLink,
   shareCreateRequest,
   shareErrorMessage,
-  shareRevokeRequest,
+  type ShareLink,
 } from '../share/link';
 import { replicaNoticeCopy } from '../lib/localStateUi';
 import type { FavoriteTurn } from '../favorites/api';
@@ -199,6 +198,11 @@ export interface ChatScreenProps {
    * the header buttons and `/files` · `/terminal` on the same route.
    */
   onOpenTool?(tool: ChatTool): void;
+  /**
+   * 分享预览：`POST /api/share` 成功后把 200 envelope 交给壳去换页
+   * （`SharePreviewScreen`），返回落到这条会话。
+   */
+  onOpenShare?(link: ShareLink, messageId: string): void;
   onOpenModel?(): void;
   /** T818: the shell's one new-session sheet (agent · model · project). */
   onOpenNewSession?(): void;
@@ -221,6 +225,7 @@ export function ChatScreen({
   readOnly = null,
   onOpenSession,
   onOpenTool: openToolRoute,
+  onOpenShare,
   onOpenModel,
   onOpenNewSession,
 }: ChatScreenProps) {
@@ -1781,9 +1786,9 @@ export function ChatScreen({
    * T1337: share one message as a public link.
    *
    * `POST /api/share { session_id, message_id }` rides `api.transport.request`
-   * (never TOS directly). On success the native Alert shows the link with three
-   * reachable actions — copy (same clipboard helper as copy), revoke
-   * (`DELETE /api/share/{id}` + toast) and close. Failures stay visible as
+   * (never TOS directly). On success the shell swaps to the 分享预览 page
+   * (`SharePreviewScreen`) — it shows what the recipient will get and owns the
+   * system share sheet (top-right), copy and revoke. Failures stay visible as
    * readable copy in the composer notice and an alert; duplicates are refused
    * while a create request is in flight.
    */
@@ -1811,27 +1816,8 @@ export function ChatScreen({
             Alert.alert(t('mobile.share.failedTitle'), text);
             return;
           }
-          const revoke = () => {
-            void (async () => {
-              try {
-                const req = shareRevokeRequest(link.id);
-                await api.transport.request<unknown>(req.method, req.path, req.body);
-                showToast(t('mobile.share.revoked'));
-              } catch (error) {
-                Alert.alert(t('mobile.share.revokeFailedTitle'), shareErrorMessage(error));
-              }
-            })();
-          };
-          Alert.alert(t('mobile.share.title'), link.url, [
-            {
-              text: t('mobile.share.copy'),
-              onPress: () => {
-                void copyWithToast(link.url);
-              },
-            },
-            { text: t('mobile.share.revoke'), style: 'destructive', onPress: revoke },
-            { text: t('action.close'), style: 'cancel' },
-          ]);
+          // 200 → 分享预览页（壳负责换页；没有壳的宿主（不该有）就停在当前页）。
+          onOpenShare?.(link, message.id);
         } catch (error) {
           const text = shareErrorMessage(error);
           setComposerNotice(text);
@@ -1842,7 +1828,7 @@ export function ChatScreen({
         }
       })();
     },
-    [api, sessionId],
+    [api, sessionId, onOpenShare],
   );
 
   return (

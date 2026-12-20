@@ -29,10 +29,20 @@ export type TabId = 'chat' | 'entertainment' | 'creation';
  *   chat       one conversation (a detail page)
  *   files /    tools of the open session (detail pages)
  *   terminal
+ *   share      share preview — what a recipient sees after POST /api/share
+ *              (a detail page of the chat stack)
  *   settings   the full-screen settings page (a detail page)
  *   connect    pairing / connect — no shell at all, no tabs to switch
  */
-export type ScreenName = 'connect' | 'sessions' | 'chat' | 'files' | 'media' | 'terminal' | 'settings';
+export type ScreenName =
+  | 'connect'
+  | 'sessions'
+  | 'chat'
+  | 'files'
+  | 'media'
+  | 'terminal'
+  | 'share'
+  | 'settings';
 
 export interface TabSpec {
   id: TabId;

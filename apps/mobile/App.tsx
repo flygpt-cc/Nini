@@ -51,7 +51,9 @@ import { FilesScreen } from './src/screens/FilesScreen';
 import { MediaScreen } from './src/screens/MediaScreen';
 import { SessionsScreen } from './src/screens/SessionsScreen';
 import { SettingsScreen } from './src/screens/SettingsScreen';
+import { SharePreviewScreen } from './src/screens/SharePreviewScreen';
 import { TerminalScreen } from './src/screens/TerminalScreen';
+import type { ShareLink } from './src/share/link';
 import {
   parentIdOf,
   subagentLabelOf,
@@ -115,6 +117,8 @@ interface ScreenPayloads {
   files: { backTo: ScreenBack };
   media: { backTo: ScreenBack };
   terminal: { backTo: ScreenBack };
+  /** 分享预览：`POST /api/share` 的 200 envelope + 被分享的消息。 */
+  share: { backTo: ScreenBack; link: ShareLink; messageId: string; sessionId: string };
   settings: undefined;
 }
 
@@ -517,9 +521,8 @@ function Shell() {
         case 'sessions':
           return { name: 'sessions' };
         case 'backTo':
-          return current.name === 'files' || current.name === 'media' || current.name === 'terminal'
-            ? current.backTo
-            : current;
+          // files / media / terminal / share 的载荷里都带 backTo。
+          return 'backTo' in current ? current.backTo : current;
         case 'settingsReturn':
           return settingsReturn;
         default:
@@ -577,6 +580,29 @@ function Shell() {
       if (tool === 'files') return { name: 'files', backTo };
       if (tool === 'media') return { name: 'media', backTo };
       return { name: 'terminal', backTo };
+    });
+  }, []);
+
+  /**
+   * 分享预览：`POST /api/share` 成功后换上这一页（与 files / media / terminal
+   * 同一栈），返回落到分享的那条会话。预览页读 store 里的原消息，所以会话 id
+   * 随载荷带过去。
+   */
+  const openShare = useCallback((link: ShareLink, messageId: string) => {
+    setTab('chat');
+    setScreen((current) => {
+      if (current.name !== 'chat') return current;
+      return {
+        name: 'share',
+        backTo: {
+          name: 'chat',
+          sessionId: current.sessionId,
+          readOnly: current.readOnly,
+        },
+        sessionId: current.sessionId,
+        messageId,
+        link,
+      };
     });
   }, []);
 
@@ -812,6 +838,16 @@ function Shell() {
     if (screen.name === 'terminal') {
       return <TerminalScreen onBack={() => setScreen(screen.backTo)} />;
     }
+    if (screen.name === 'share') {
+      return (
+        <SharePreviewScreen
+          link={screen.link}
+          sessionId={screen.sessionId}
+          messageId={screen.messageId}
+          onBack={() => setScreen(screen.backTo)}
+        />
+      );
+    }
     if (screen.name === 'settings') {
       return (
         <SettingsScreen
@@ -830,6 +866,7 @@ function Shell() {
           onBack={() => setScreen({ name: 'sessions' })}
           onOpenSession={openSession}
           onOpenTool={openTool}
+          onOpenShare={openShare}
           onOpenModel={openModelSheet}
           onOpenNewSession={canCreateSession ? newSession : undefined}
         />
