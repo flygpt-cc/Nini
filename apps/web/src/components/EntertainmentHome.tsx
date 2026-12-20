@@ -22,6 +22,7 @@ import {
   type PackCard,
   type PlayedEntry,
   type ReplaySummary,
+  type VisualGameCard,
 } from '../lib/entertainment/shared';
 import { getLang, t } from '../lib/i18n';
 
@@ -67,6 +68,9 @@ export interface EntertainmentHomeProps {
   onGenerateDaily?: () => void;
   onStartDaily?: () => void;
   onOpenReplay?: (id: string) => void;
+  /** NGE `kind: 'visual'` cards (empty/absent on hosts without the runtime). */
+  visualCards?: readonly VisualGameCard[];
+  onPickVisual?: (card: VisualGameCard) => void;
 }
 
 function dailyUsageText(record: DailyRecord): string {
@@ -91,6 +95,8 @@ export function EntertainmentHome({
   onGenerateDaily,
   onStartDaily,
   onOpenReplay,
+  visualCards = [],
+  onPickVisual,
 }: EntertainmentHomeProps) {
   return (
     <div className="ent-page" data-testid="entertainment-home">
@@ -201,6 +207,31 @@ export function EntertainmentHome({
             </li>
           ))}
         </ul>
+
+        {visualCards.length > 0 ? (
+          <>
+            <h3 className="ent-section">{t('entertainment.home.visual')}</h3>
+            <ul className="ent-cards" data-testid="entertainment-visual-list">
+              {visualCards.map((card) => (
+                <li key={card.id} className="ent-card-item">
+                  <button
+                    type="button"
+                    className="ent-card"
+                    data-testid={`entertainment-visual-${card.packId}`}
+                    onClick={() => onPickVisual?.(card)}
+                  >
+                    <span className="ent-card-head">
+                      <span className="ent-card-title">{card.title}</span>
+                      <span className="ent-chip">{card.gameFormat}</span>
+                    </span>
+                    <span className="ent-card-line">{card.oneLiner}</span>
+                    <span className="ent-card-meta">{card.platforms.join(' · ')}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </>
+        ) : null}
 
         <h3 className="ent-section">{t('entertainment.home.played')}</h3>
         {played.length === 0 ? (

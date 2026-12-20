@@ -28,3 +28,4 @@ export * from '../../../../mobile/src/entertainment/archive';
 export * from '../../../../mobile/src/entertainment/replay';
 export * from '../../../../mobile/src/entertainment/share';
 export * from '../../../../mobile/src/entertainment/daily';
+export * from '../../../../mobile/src/entertainment/visual';
