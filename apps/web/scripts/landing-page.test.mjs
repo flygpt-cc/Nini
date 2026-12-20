@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 /**
- * Marketing landing page (T1345 → T1346 productized rewrite) — static checks
- * on `apps/web/public/home.html`.
+ * Marketing landing page — static checks on `apps/web/public/home.html`.
  *
  *   node apps/web/scripts/landing-page.test.mjs
  *
@@ -12,16 +11,20 @@
  * its claims come from
  * `docs/marketing/WEBSITE.md` + `docs/brand/POSITIONING-v2.md`.
  *
- * T1346 rewrote the page from a technical whitepaper into a product landing
- * page: user scenarios and benefits lead, engineering internals (`daemon`,
- * `PTY`, `seq`, `sqlite`, relay payloads, E2E/test numbers) are out of the
- * page copy. This file keeps the static/safety floor and asserts the new
- * product structure.
+ * T1346 productized the page: user scenarios and benefits lead, engineering
+ * internals (`daemon`, `PTY`, `seq`, `sqlite`, relay payloads, E2E/test numbers)
+ * are out of the page copy.
  *
- * T1347 adds the vision / product-panorama section (`#vision`): one private
- * digital-asset service on a personal PC, code agent as the technical base,
- * game/build agents around the PC, new internet model. It stays a vision —
- * the honest note names what ships today and what is still being built.
+ * T1348 rewrote the information architecture as one product story instead of a
+ * list of project milestones: Hero (one promise) → what Nini is (personal PC
+ * base → three experiences → private assets) → three experience scenes
+ * (conversation / creation / entertainment) → why it is different (the new
+ * internet model) → a compact trust strip with folded boundaries → quick start.
+ * The old fragmented `#scenes` / `#vision` / `#capabilities` / `#clients`
+ * sections are gone; the five clients fold into the product definition as
+ * honest status tags. The private-digital-asset positioning (code agent as the
+ * technical base, build / game agents around a personal PC) is integrated into
+ * the narrative instead of being a standalone vision section.
  */
 
 import assert from 'node:assert/strict';
@@ -53,10 +56,10 @@ test('public/home.html exists and is a complete HTML document', () => {
 test('title, description and Open Graph / Twitter tags are complete', () => {
   assert.match(html, /<title>Nini — Agent 留在你的机器上，会话跟着你走<\/title>/);
   assert.match(html, /<meta\s+name="description"\s+content="[^"]{40,}"/);
-  // The description is product language, not the old engineering whitepaper line.
-  assert.ok(
-    text.includes('coding agent 的随身控制面') || html.includes('coding agent 的随身控制面'),
-  );
+  // The description speaks product language (private agent base on your PC),
+  // not the old engineering whitepaper line or the old control-plane-only line.
+  assert.ok(html.includes('私有智能体底座'), 'meta description names the product');
+  assert.ok(!html.includes('coding agent 的随身控制面'));
   assert.ok(!html.includes('本地 daemon 独占会话'));
   for (const property of ['og:title', 'og:description', 'og:url', 'og:image', 'og:type']) {
     assert.match(
@@ -84,17 +87,28 @@ test('favicon and touch icons point at the existing /brand assets', () => {
   assert.match(html, /<link rel="manifest" href="\/brand\/site\.webmanifest" \/>/);
 });
 
-test('hero keeps the H1 and leads with product value, trust chips and an approval mockup', () => {
+test('hero leads with the one promise, the product definition, CTAs and the approval mockup', () => {
   assert.match(
     html,
     /<h1[^>]*id="hero-title"[^>]*>[\s\S]*Agent 留在你的机器上，[\s\S]*会话跟着你走。[\s\S]*<\/h1>/,
   );
   assert.ok(text.includes('Agent 留在你的机器上，'));
   assert.ok(text.includes('会话跟着你走。'));
-  // Product benefit subtitle (POSITIONING-calibrated, no cloud migration).
-  assert.ok(text.includes('不用守着电脑，也不用把代码搬到云端'));
-  assert.ok(text.includes('不要求你换 agent'));
-  // Trust chips.
+  // One product definition: a private agent base on your personal PC.
+  for (const phrase of [
+    'Nini 把你的个人 PC 变成私有智能体底座',
+    '随时对话、审批、接管',
+    'build / game agent 在同一块底座上持续创作作品与内容',
+    '所有对话与资产都归你所有',
+    '不用守着电脑，也不用把代码搬到云端',
+  ]) {
+    assert.ok(text.includes(phrase), `missing hero definition copy: ${phrase}`);
+  }
+  // Hero CTAs: enter console, one-command install, mock demo.
+  assert.match(html, /<a class="btn primary" href="\/console">进入控制台<\/a>/);
+  assert.match(html, /<a class="btn" href="\/install\.sh">一条命令安装<\/a>/);
+  assert.match(html, /<a class="btn ghost" href="\/console\/\?mock=1">先看 Mock 演示<\/a>/);
+  // Trust chips (kept short).
   for (const chip of ['MIT 开源', '代码留在本机', '中继只看密文', '模型 key 自带']) {
     assert.ok(text.includes(chip), `missing trust chip: ${chip}`);
   }
@@ -110,105 +124,136 @@ test('hero keeps the H1 and leads with product value, trust chips and an approva
     !/<img[^>]+(screenshots|\.png"|\/assets\/)/i.test(html),
     'mockup must not use a screenshot',
   );
-  // Real install command stays in the hero.
-  assert.ok(
-    text.includes(
-      'curl -fsSL https://raw.githubusercontent.com/flygpt-cc/Nini/main/scripts/install-cli.sh | bash -s -- --from-git',
-    ),
-  );
-  assert.ok(text.includes('nini serve --detach --workspace ~/code/your-project'));
-  assert.ok(text.includes('nini status'));
 });
 
-test('scenario pain-point section has the four user-language scene cards', () => {
-  assert.match(html, /<section[^>]*id="scenes"/);
-  for (const phrase of [
-    '长任务跑到一半，你出门了',
-    '审批卡着，整件事停在那',
-    '电脑不在身边，只想补一句',
-    '换台设备，会话又找不到了',
-    '任务继续在你自己电脑上跑',
-    '会话留在你机器上',
-  ]) {
-    assert.ok(text.includes(phrase), `missing scenario copy: ${phrase}`);
-  }
+test('navigation follows the product story and ends with the console CTA', () => {
+  const nav = /<nav class="nav-links"[\s\S]*?<\/nav>/.exec(html);
+  assert.ok(nav, 'main nav missing');
+  const links = [...nav[0].matchAll(/href="([^"]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(links, [
+    '#product',
+    '#experiences',
+    '#model',
+    '#security',
+    '#start',
+    '/console',
+  ]);
+  assert.match(html, /<a class="nav-cta" href="\/console">进入控制台<\/a>/);
 });
 
-test('vision section sets out the product panorama: private digital assets on a personal PC', () => {
-  assert.match(html, /<section[^>]*id="vision"/);
-  assert.match(html, /<a href="#vision">愿景<\/a>/, 'nav must link to the vision section');
-  assert.ok(text.includes('从一台个人 PC，长出你的私有化数字资产服务'), 'missing vision headline');
+test('product section explains Nini in one picture: base → experiences → private assets', () => {
+  assert.match(html, /<section[^>]*id="product"/);
+  assert.ok(text.includes('从一台个人 PC，长出你的私有化数字资产服务'), 'missing product headline');
   for (const phrase of [
+    'Nini 是什么',
     '私有化数字资产服务',
     '娱乐、创作、智能体对话',
     'code agent 是技术底座',
-    'game agent、build agent 等智能体围绕个人 PC',
+    'build agent、game agent 等智能体围绕个人 PC',
     '无限生产力',
     '独家内容体验',
     '新的互联网模式',
-    // four panorama cards (tag + title)
-    'Code Agent · 技术底座',
-    'Build Agent / Game Agent · 把想法变成作品',
-    '娱乐 · 创作 · 智能体对话 · 私有化数字资产',
-    '新的互联网模式 · 围绕个人 PC 的智能体生态',
-    // only real, shipped capabilities are cited as the foundation
-    'NGE 游戏运行时',
-    '常山赵子龙·单骑救主',
-    '创作产线',
+    // three-step picture in user language, not a technical architecture diagram
+    '个人 PC · 智能体底座',
+    '对话 · 创作 · 娱乐',
+    '你的私有数字资产',
+    '归你所有',
+    '可带走',
+    '可离线',
   ]) {
-    assert.ok(text.includes(phrase), `missing vision copy: ${phrase}`);
+    assert.ok(text.includes(phrase), `missing product copy: ${phrase}`);
   }
-  // Honest framing: a direction still being built, not a claim that the
-  // game/build agent ecosystem already shipped.
-  assert.ok(text.includes('这是一条正在构建的路线'));
-  assert.ok(text.includes('会逐步长到同一套本机底座上'));
-});
-
-test('core experience section presents the three product capabilities', () => {
-  assert.match(html, /<section[^>]*id="capabilities"/);
-  for (const phrase of [
-    '三个改变，干活不再被电脑拴住',
-    '人走，任务不走',
-    '该问的才问，不打断节奏',
-    '在哪都能连，隐私留在你手里',
-    '断线重连实测 0 缺帧、0 重复',
-    '只批这一次',
-    '本轮都允许',
-    '本会话都允许',
-    '超时不会替你点同意',
-    '配对码默认 5 分钟有效',
-    '端到端加密',
-    '中继只转发密文',
-  ]) {
-    assert.ok(text.includes(phrase), `missing capability copy: ${phrase}`);
-  }
-});
-
-test('five clients row renders one card per client with honest status labels', () => {
-  assert.match(html, /<section[^>]*id="clients"/);
-  assert.ok(text.includes('五个端，同一场会话'));
-  for (const client of ['命令行 / 终端界面', '网页控制台', 'iPhone', 'Android', 'macOS 桌面']) {
-    assert.ok(text.includes(client), `missing client card: ${client}`);
+  // Five clients fold into the product definition as honest status tags.
+  for (const client of ['命令行', '网页控制台', 'iPhone', 'Android', 'macOS 桌面']) {
+    assert.ok(text.includes(client), `missing client tag: ${client}`);
   }
   for (const status of ['可用', '从源码可用', '开发构建 · 暂无商店包', '调试构建 · 未签名']) {
     assert.ok(text.includes(status), `missing honest status label: ${status}`);
   }
-  // No old technology matrix table.
-  assert.ok(!/<table\b/i.test(html), 'old five-end technical matrix table must be gone');
   assert.ok(text.includes('Windows 暂未支持'));
+  // No old technical matrix table, and the clients no longer own a big section.
+  assert.ok(!/<table\b/i.test(html), 'old five-end technical matrix table must be gone');
+  assert.ok(!html.includes('id="clients"'), 'five clients must not be a standalone section');
 });
 
-test('security section keeps the four trust points and honest folded boundaries', () => {
+test('three experience blocks: conversation, creation, entertainment', () => {
+  assert.match(html, /<section[^>]*id="experiences"/);
+  for (const phrase of [
+    '同一块底座上，对话、创作、娱乐',
+    // 01 conversation on the code-agent base
+    '体验 01 · 智能体对话',
+    '人走了，任务还在跑',
+    '长任务在个人 PC 上继续跑',
+    '网页、手机、桌面随时看进度、回消息、批权限',
+    '断线回来，接着同一场会话说',
+    '已可用',
+    // 02 creation with the build agent (honestly marked as in progress)
+    '体验 02 · 创作',
+    '从一个想法，到能交付的作品',
+    'Build Agent',
+    '把想法做成可交付作品',
+    '本地文件',
+    '创作产线',
+    '逐步构建中',
+    // 03 entertainment with the game agent (honestly marked as in progress)
+    '体验 03 · 娱乐',
+    '自己的互动娱乐，自己拥有',
+    'NGE 游戏运行时',
+    '常山赵子龙·单骑救主',
+    'Game Agent',
+    '正在构建',
+    '独家内容体验',
+  ]) {
+    assert.ok(text.includes(phrase), `missing experience copy: ${phrase}`);
+  }
+  // Three distinct experience articles.
+  const expBlocks = [...html.matchAll(/<article class="exp(?:\s+flip)?">/g)];
+  assert.equal(expBlocks.length, 3, 'expected three experience blocks');
+});
+
+test('why-it-is-different section states the new internet model with three short supports', () => {
+  assert.match(html, /<section[^>]*id="model"/);
+  for (const phrase of [
+    '把个人 PC 从生产工具，变成你的私有化数字资产服务器',
+    '你不只是在平台上消费内容',
+    '个人既是消费者，也是创造者',
+    '新的互联网模式',
+    '资产在你手里',
+    '无限生产力',
+    '独家内容体验',
+  ]) {
+    assert.ok(text.includes(phrase), `missing model copy: ${phrase}`);
+  }
+  assert.equal(
+    [...html.matchAll(/<article class="model-point">/g)].length,
+    3,
+    'expected exactly three short supports',
+  );
+  // Honest framing: a direction still being built, not a claim that the
+  // game/build agent ecosystem already shipped.
+  assert.ok(text.includes('这是一条正在构建的路线'));
+  assert.ok(text.includes('会逐步长到同一套本机底座上'));
+  assert.ok(text.includes('创作产线'));
+});
+
+test('security strip keeps four trust points and honest folded boundaries', () => {
   assert.match(html, /<section[^>]*id="security"/);
   for (const phrase of [
     '代码和密钥留在你手里，边界也写在明面上',
-    '代码、文件和模型 key 不离开你的电脑',
+    '代码与密钥留在你的机器上',
     '默认不暴露端口',
-    '中继只看到密文',
+    '中继只见密文',
     'MIT 开源，可自审、可自建',
+    '端到端加密',
   ]) {
     assert.ok(text.includes(phrase), `missing security copy: ${phrase}`);
   }
+  // Compact strip, not a wall of cards.
+  assert.equal(
+    [...html.matchAll(/<article class="trust-item">/g)].length,
+    4,
+    'expected a four-item trust strip',
+  );
   assert.match(html, /<details class="bounds">/);
   for (const boundary of [
     '请把配对码当密码',
@@ -227,7 +272,7 @@ test('security section keeps the four trust points and honest folded boundaries'
   );
 });
 
-test('quick-start and CTAs link to /console, mock, install script and GitHub', () => {
+test('quick-start keeps steps, install commands and CTAs to console, mock, install and GitHub', () => {
   assert.match(html, /<section[^>]*id="start"/);
   assert.match(html, /<a class="btn primary" href="\/console">进入控制台<\/a>/);
   assert.match(html, /<a class="nav-cta" href="\/console">进入控制台<\/a>/);
@@ -243,10 +288,30 @@ test('quick-start and CTAs link to /console, mock, install script and GitHub', (
   assert.ok(text.includes('今晚就能试，不用先迁移'));
   assert.ok(text.includes('nini pair'));
   assert.ok(text.includes('nini import opencode --dry-run'));
+  for (const command of [
+    'curl -fsSL https://raw.githubusercontent.com/flygpt-cc/Nini/main/scripts/install-cli.sh | bash -s -- --from-git',
+    'nini serve --detach --workspace ~/code/your-project',
+    'nini status',
+  ]) {
+    assert.ok(text.includes(command), `missing install command: ${command}`);
+  }
   // e2e-console-base hooks: landing copy must not collide with the console shell.
   assert.ok(text.includes('进入控制台'));
   assert.ok(text.includes('Agent 留在你的机器上'));
   assert.ok(!html.includes('Nini 控制台'), 'must not contain the console shell marker');
+});
+
+test('sections run as one story and the old fragmented sections are gone', () => {
+  const order = ['hero', 'product', 'experiences', 'model', 'security', 'start'];
+  let cursor = -1;
+  for (const id of order) {
+    const at = html.indexOf(`id="${id}"`);
+    assert.ok(at > cursor, `section #${id} must exist and follow the previous one`);
+    cursor = at;
+  }
+  for (const id of ['scenes', 'vision', 'capabilities', 'clients']) {
+    assert.ok(!html.includes(`id="${id}"`), `old fragmented section #${id} must be gone`);
+  }
 });
 
 test('main copy avoids engineering internals and test numbers (product language only)', () => {
