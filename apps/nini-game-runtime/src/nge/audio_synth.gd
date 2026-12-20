@@ -11,6 +11,13 @@ extends Node
 ## Web note: browsers only let an AudioContext start after a user gesture.
 ## `unlock()` is called by the action game on the first touch / mouse / key and
 ## starts playback; `muted` / `paused` / `music` / `sfx` are runtime switches.
+##
+## Web playback (T1344): Godot 4.8's own Web AudioWorklet mixer outputs zero
+## samples on this export, so on Web the PCM is played by the browser's native
+## WebAudio API through `NgeAudioWebBridge` (base64 PCM -> AudioBuffer ->
+## AudioBufferSourceNode), while desktop / PICO keep the original
+## `AudioStreamPlayer` path. If the WebAudio helper cannot be installed the
+## synth falls back to the Godot AudioStreamPlayer path with a warning.
 
 const SR := 44100
 const SFX_NAMES := [
@@ -39,6 +46,9 @@ var _sfx_streams: Dictionary = {}
 var _built := false
 var _bgm_start_count := 0
 var _sfx_play_count := 0
+var _web_installed := false
+var _web_install_tried := false
+var _web_bgm_playing := false
 
 func _ready() -> void:
 	_ensure_nodes()
@@ -99,6 +109,63 @@ func _build_streams() -> void:
 	_built = true
 	if _bgm_player != null:
 		_bgm_player.stream = _bgm_stream
+	if OS.has_feature("web"):
+		_web_ensure_audio()
+		_web_upload_buffers()
+
+# ---------------------------------------------------------------- web audio
+
+func _web_audio_active() -> bool:
+	return OS.has_feature("web") and _web_installed
+
+func _web_ensure_audio() -> bool:
+	if not OS.has_feature("web"):
+		return false
+	if _web_installed:
+		return true
+	if _web_install_tried:
+		return false
+	_web_install_tried = true
+	if not NgeAudioWebBridge.install():
+		push_warning("NgeAudioSynth: WebAudio helper unavailable; falling back to Godot AudioStreamPlayer")
+		return false
+	_web_installed = true
+	return true
+
+## Ship the synthesized PCM16 (BGM loop + 14 SFX) to the JS WebAudio helper.
+func _web_upload_buffers() -> void:
+	if not _web_audio_active():
+		return
+	if _bgm_stream != null:
+		if not NgeAudioWebBridge.set_pcm("bgm", _bgm_stream.data, SR):
+			push_warning("NgeAudioSynth: WebAudio BGM upload failed; falling back to Godot AudioStreamPlayer")
+			_web_installed = false
+			_web_bgm_playing = false
+			return
+	for key in _sfx_streams.keys():
+		var stream: AudioStreamWAV = _sfx_streams[key]
+		if stream != null:
+			NgeAudioWebBridge.set_pcm(str(key), stream.data, SR)
+
+func _web_configure() -> void:
+	NgeAudioWebBridge.configure(
+		_master,
+		_music_gain,
+		_sfx_gain,
+		_muted,
+		_paused,
+		_music_enabled,
+		_sfx_enabled,
+		_unlocked,
+	)
+
+func _web_sync() -> void:
+	_web_configure()
+	var was_playing := _web_bgm_playing
+	var playing := NgeAudioWebBridge.sync_bgm()
+	if playing and not was_playing:
+		_bgm_start_count += 1
+	_web_bgm_playing = playing
 
 # ---------------------------------------------------------------- playback
 
@@ -106,17 +173,28 @@ func unlock() -> void:
 	if _unlocked:
 		return
 	_unlocked = true
+	if OS.has_feature("web"):
+		if _web_ensure_audio():
+			if not NgeAudioWebBridge.ensure_running():
+				push_warning("NgeAudioSynth: WebAudio AudioContext failed to start; falling back to Godot AudioStreamPlayer")
+				_web_installed = false
 	_resume_web_audio()
 	_refresh_playback()
 
 func _resume_web_audio() -> void:
 	if not OS.has_feature("web"):
 		return
+	if _web_audio_active():
+		# The browser WebAudio helper owns the AudioContext on Web (it is created
+		# and resumed inside a real gesture); nudging Godot's own AudioContext
+		# (silent on this export) would do nothing.
+		return
 	var js = Engine.get_singleton("JavaScriptBridge")
 	if js == null:
 		return
-	# Godot's Web audio driver resumes the AudioContext on input; this is a
-	# best-effort extra nudge + canvas focus so keyboard input reaches the game.
+	# Fallback path only: Godot's Web audio driver resumes its AudioContext on
+	# input; this is a best-effort nudge + canvas focus so keyboard input
+	# reaches the game.
 	js.eval(
 		"(function(){try{if(typeof GodotAudio!=='undefined'&&GodotAudio.ctx&&GodotAudio.ctx.state!=='running'){GodotAudio.ctx.resume();}}catch(e){}" +
 		"try{var c=document.getElementById('canvas');if(c&&c.focus){c.focus();}}catch(e){}})()"
@@ -145,6 +223,9 @@ func set_sfx_enabled(value: bool) -> void:
 	_sfx_enabled = value
 
 func _refresh_playback() -> void:
+	if _web_audio_active():
+		_web_sync()
+		return
 	if _bgm_player == null or _bgm_stream == null:
 		return
 	var want := _unlocked and _music_enabled and not _muted and not _paused
@@ -163,6 +244,9 @@ func _refresh_playback() -> void:
 				_bgm_player.stop()
 
 func _apply_volume() -> void:
+	if _web_audio_active():
+		_web_configure()
+		return
 	if _bgm_player != null:
 		if _muted:
 			_bgm_player.volume_db = -80.0
@@ -178,6 +262,10 @@ func play_bgm() -> void:
 	_refresh_playback()
 
 func stop_bgm() -> void:
+	if _web_audio_active():
+		NgeAudioWebBridge.stop_bgm()
+		_web_bgm_playing = false
+		return
 	if _bgm_player != null:
 		_bgm_player.stop()
 
@@ -187,6 +275,12 @@ func play_sfx(name: String) -> bool:
 	var key := str(_cfg.get("sfx", {}).get(name, name))
 	if not _sfx_streams.has(key):
 		return false
+	if _web_audio_active():
+		_web_configure()
+		if not NgeAudioWebBridge.play_sfx(key):
+			return false
+		_sfx_play_count += 1
+		return true
 	if _sfx_players.is_empty():
 		return false
 	var player: AudioStreamPlayer = _sfx_players[_sfx_index % _sfx_players.size()]
@@ -201,6 +295,8 @@ func is_unlocked() -> bool:
 	return _unlocked
 
 func is_bgm_playing() -> bool:
+	if _web_audio_active():
+		return _web_bgm_playing
 	if _bgm_player == null:
 		return false
 	return _bgm_player.playing and not _bgm_player.stream_paused
