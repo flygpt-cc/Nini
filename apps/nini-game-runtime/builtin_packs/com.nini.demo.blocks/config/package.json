@@ -1,0 +1,10 @@
+{
+  "dsl": "nge.pack-config/1",
+  "packId": "com.nini.demo.blocks",
+  "version": "1.0.0",
+  "values": {
+    "game.limit": 3,
+    "theme": "night",
+    "music": true
+  }
+}

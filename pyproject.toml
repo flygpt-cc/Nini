@@ -11,6 +11,7 @@ dependencies = [
     "nini-computer-use",
     "nini-cli",
     "nini-relay",
+    "nini-game-room",
     "nini-protocol",
     "nini-core",
     "nini-client",
@@ -25,6 +26,7 @@ nini-service = { workspace = true }
 nini-computer-use = { workspace = true }
 nini-cli = { workspace = true }
 nini-relay = { workspace = true }
+nini-game-room = { workspace = true }
 nini-protocol = { workspace = true }
 nini-core = { workspace = true }
 nini-client = { workspace = true }
@@ -53,6 +55,7 @@ members = [
     "apps/nini-computer-use",
     "apps/nini-cli",
     "apps/nini-relay",
+    "apps/nini-game-room",
     "packages/nini-protocol",
     "packages/nini-core",
     "packages/nini-client",
@@ -76,6 +79,7 @@ addopts = "--import-mode=importlib"
 pythonpath = [
     "apps/nini-service/tests",
     "apps/nini-relay/tests",
+    "apps/nini-game-room/tests",
     "apps/nini-computer-use/tests",
     "apps/nini-cli/tests",
     "packages/nini-core/tests",

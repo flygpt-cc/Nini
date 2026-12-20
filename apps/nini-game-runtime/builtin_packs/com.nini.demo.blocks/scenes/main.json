@@ -1,0 +1,231 @@
+{
+  "dsl": "nge.scene/1",
+  "name": "blocks-2d",
+  "dimension": "2d",
+  "background": "#101820",
+  "camera": {
+    "position": [
+      0,
+      0,
+      10
+    ],
+    "target": [
+      0,
+      0,
+      0
+    ],
+    "size": 8
+  },
+  "ambient": {
+    "color": "#ffffff",
+    "energy": 0.7
+  },
+  "light": {
+    "rotation_deg": [
+      -35,
+      25,
+      0
+    ],
+    "energy": 1,
+    "color": "#ffffff",
+    "shadow": true
+  },
+  "entities": [
+    {
+      "id": "player",
+      "mesh": "box",
+      "position": [
+        0,
+        -2.6,
+        0
+      ],
+      "scale": [
+        0.8,
+        0.8,
+        0.25
+      ],
+      "color": "#4fc3f7",
+      "tags": [
+        "player"
+      ],
+      "behaviors": [
+        {
+          "type": "move_on_input",
+          "speed": 5
+        }
+      ]
+    },
+    {
+      "id": "gem_a",
+      "mesh": "box",
+      "position": [
+        -2.2,
+        1.4,
+        0
+      ],
+      "rotation_deg": [
+        0,
+        0,
+        45
+      ],
+      "scale": [
+        0.5,
+        0.5,
+        0.25
+      ],
+      "color": "#ffb74d",
+      "emissive": true,
+      "tags": [
+        "collectible"
+      ],
+      "behaviors": [
+        {
+          "type": "spin",
+          "speed_deg": 120
+        },
+        {
+          "type": "bob",
+          "amplitude": 0.2,
+          "frequency": 0.5
+        },
+        {
+          "type": "collect",
+          "radius": 0.9
+        }
+      ]
+    },
+    {
+      "id": "gem_b",
+      "mesh": "box",
+      "position": [
+        0,
+        2,
+        0
+      ],
+      "rotation_deg": [
+        0,
+        0,
+        45
+      ],
+      "scale": [
+        0.5,
+        0.5,
+        0.25
+      ],
+      "color": "#ffb74d",
+      "emissive": true,
+      "tags": [
+        "collectible"
+      ],
+      "behaviors": [
+        {
+          "type": "spin",
+          "speed_deg": 120
+        },
+        {
+          "type": "collect",
+          "radius": 0.9
+        }
+      ]
+    },
+    {
+      "id": "gem_c",
+      "mesh": "box",
+      "position": [
+        2.2,
+        1.4,
+        0
+      ],
+      "rotation_deg": [
+        0,
+        0,
+        45
+      ],
+      "scale": [
+        0.5,
+        0.5,
+        0.25
+      ],
+      "color": "#ffb74d",
+      "emissive": true,
+      "tags": [
+        "collectible"
+      ],
+      "behaviors": [
+        {
+          "type": "spin",
+          "speed_deg": 120
+        },
+        {
+          "type": "bob",
+          "amplitude": 0.2,
+          "frequency": 0.5,
+          "phase": 1.5
+        },
+        {
+          "type": "collect",
+          "radius": 0.9
+        }
+      ]
+    },
+    {
+      "id": "frame_left",
+      "mesh": "box",
+      "position": [
+        -3.2,
+        0,
+        -0.5
+      ],
+      "scale": [
+        0.3,
+        5,
+        0.2
+      ],
+      "color": "#37474f"
+    },
+    {
+      "id": "frame_right",
+      "mesh": "box",
+      "position": [
+        3.2,
+        0,
+        -0.5
+      ],
+      "scale": [
+        0.3,
+        5,
+        0.2
+      ],
+      "color": "#37474f"
+    },
+    {
+      "id": "beacon",
+      "mesh": "box",
+      "position": [
+        0,
+        3,
+        -0.5
+      ],
+      "scale": [
+        0.4,
+        0.4,
+        0.2
+      ],
+      "color": "#81c784",
+      "emissive": true,
+      "behaviors": [
+        {
+          "type": "toggle_visible",
+          "period": 0.8
+        }
+      ]
+    }
+  ],
+  "rules": {
+    "win_score": 3,
+    "collect_score": 1,
+    "bounds": 3.8,
+    "time_limit_s": 120,
+    "seed": 1338
+  }
+}

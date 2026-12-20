@@ -1,0 +1,20 @@
+{
+  "dsl": "nge.ui/1",
+  "name": "blocks-hud",
+  "elements": [
+    {
+      "id": "score",
+      "kind": "label",
+      "text": "Score",
+      "bind": "score",
+      "anchor": "top-left"
+    },
+    {
+      "id": "timer",
+      "kind": "label",
+      "text": "Time",
+      "bind": "time_left",
+      "anchor": "top-right"
+    }
+  ]
+}

@@ -5396,6 +5396,18 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '全部玩法',
     en: 'All games',
   },
+  'entertainment.home.visual': {
+    zh: '视觉游戏（NGE）',
+    en: 'Visual games (NGE)',
+  },
+  'entertainment.home.visualPlaceholder': {
+    zh: '视觉运行时尚未接入此端，已生成启动请求（占位）。',
+    en: 'Visual runtime is not embedded on this host yet; launch request built (placeholder).',
+  },
+  'entertainment.home.visualLaunched': {
+    zh: '已向宿主发送视觉游戏启动请求。',
+    en: 'Sent the visual game launch request to the host.',
+  },
   'entertainment.class.B': {
     zh: '主持人',
     en: 'Host',

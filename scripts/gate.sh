@@ -402,6 +402,9 @@ packages/nini-sdk-ts|fast|*|pnpm -C packages/nini-sdk-ts build
 packages/nini-client-data|fast|*|pnpm -C packages/nini-client-data exec tsc --noEmit
 packages/nini-creative|fast|*|node scripts/test-all.mjs --filter packages/nini-creative
 packages/nini-game-runtime|fast|*|node scripts/test-all.mjs --filter packages/nini-game-runtime
+packages/nini-game-contract|fast|*|node scripts/test-all.mjs --filter packages/nini-game-contract
+packages/nini-game-cli|fast|*|node scripts/test-all.mjs --filter packages/nini-game-cli
+apps/nini-game-runtime|fast|*|node scripts/test-all.mjs --filter apps/nini-game-runtime
 packages/nini-sdk-ts|fast|*|node scripts/test-all.mjs --filter packages/nini-sdk-ts
 TABLE
 }

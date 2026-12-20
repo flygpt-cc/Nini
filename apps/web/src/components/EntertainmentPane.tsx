@@ -31,6 +31,7 @@ import {
   isResumable,
   localDateKey,
   packCards,
+  visualCards,
   type AgentPort,
   type DailyRecord,
   type GameSave,
@@ -40,6 +41,7 @@ import {
   type ReplaySummary,
 } from '../lib/entertainment/shared';
 import { createWebArchive, loadWebSave } from '../lib/entertainment/store';
+import { launchVisualCardInWeb } from '../lib/entertainment/visualHost';
 import { t } from '../lib/i18n';
 import { useStore } from '../store/useStore';
 
@@ -72,6 +74,7 @@ export function EntertainmentPane({ active, onDetailChange }: EntertainmentPaneP
   // One archive per mount; localStorage is the web's storage seam.
   const archive = useMemo(() => createWebArchive(), []);
   const cards = useMemo(() => packCards(BUILT_IN_PACKS), []);
+  const visual = useMemo(() => visualCards(), []);
 
   const [flow, setFlow] = useState<Flow>({ name: 'home' });
   const [played, setPlayed] = useState<PlayedEntry[]>([]);
@@ -417,6 +420,15 @@ export function EntertainmentPane({ active, onDetailChange }: EntertainmentPaneP
         onGenerateDaily={() => void generateDaily()}
         onStartDaily={startDaily}
         onOpenReplay={(id) => void openReplay(id)}
+        visualCards={visual}
+        onPickVisual={(card) => {
+          const result = launchVisualCardInWeb(card);
+          setNotice(
+            result.kind === 'bridge'
+              ? t('entertainment.home.visualLaunched')
+              : t('entertainment.home.visualPlaceholder'),
+          );
+        }}
       />
     );
   }

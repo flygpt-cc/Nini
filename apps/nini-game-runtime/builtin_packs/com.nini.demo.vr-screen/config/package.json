@@ -1,0 +1,10 @@
+{
+  "dsl": "nge.pack-config/1",
+  "packId": "com.nini.demo.vr-screen",
+  "version": "1.0.0",
+  "values": {
+    "game.limit": 1,
+    "theme": "night",
+    "music": true
+  }
+}

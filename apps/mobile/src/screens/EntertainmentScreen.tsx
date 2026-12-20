@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { classLabelKey, offlinePackList, packCards, type PackCard } from '../entertainment/catalog';
+import { launchVisualCard, visualCards } from '../entertainment/visual';
 import { DetailBack } from '../components/DetailBack';
 import {
   createLocalAgentPort,
@@ -70,6 +71,7 @@ export function EntertainmentScreen({
   const store = useStore();
   const archive = useMemo(() => createGameArchive(AsyncStorage), []);
   const cards = useMemo(() => packCards(BUILT_IN_PACKS), []);
+  const visual = useMemo(() => visualCards(), []);
 
   const [flow, setFlow] = useState<Flow>({ name: 'home' });
   // T1332: confirm / run / replay are detail pages (no app chrome). Report the
@@ -502,6 +504,34 @@ export function EntertainmentScreen({
             setFlow({ name: 'confirm', pack });
           }}
         />
+      ))}
+
+      <Text style={styles.section}>{t('entertainment.home.visual')}</Text>
+      {visual.map((card) => (
+        <Pressable
+          key={card.id}
+          testID={`entertainment-visual-${card.packId}`}
+          style={styles.card}
+          onPress={() => {
+            const result = launchVisualCard(card);
+            setNotice(
+              result.kind === 'bridge'
+                ? t('entertainment.home.visualLaunched')
+                : t('entertainment.home.visualPlaceholder'),
+            );
+          }}
+          accessibilityRole="button"
+          accessibilityLabel={card.title}
+        >
+          <View style={styles.cardHead}>
+            <Text style={styles.cardTitle}>{card.title}</Text>
+            <View style={styles.chip}>
+              <Text style={styles.chipText}>{card.gameFormat}</Text>
+            </View>
+          </View>
+          <Text style={styles.cardLine}>{card.oneLiner}</Text>
+          <Text style={styles.cardMeta}>{card.platforms.join(' · ')}</Text>
+        </Pressable>
       ))}
 
       <Text style={styles.section}>{t('entertainment.home.played')}</Text>

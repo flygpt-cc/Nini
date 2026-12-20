@@ -16,11 +16,15 @@
 import { BUILT_IN_PACKS } from '@nini/game-runtime/packs';
 import type { ClassId, GamePack } from '@nini/game-runtime';
 
+export type CardKind = 'text' | 'visual';
+
 export interface PackCard {
   id: string;
   title: string;
   /** The pack's one-line hook, shown under the title. */
   oneLiner: string;
+  /** `text` = nini.game/1 React/RN pack; `visual` = NGE .ngepack card. */
+  kind: CardKind;
   klass: ClassId;
   minutes: number;
   /** Expected model calls for one run; 0 when the pack needs no model. */
@@ -54,6 +58,7 @@ export function packCard(pack: GamePack): PackCard {
     id: pack.id,
     title: pack.title,
     oneLiner: pack.tagline ?? pack.objective ?? '',
+    kind: 'text',
     klass: pack.class,
     minutes: pack.minutes ?? 10,
     calls: estimateCalls(pack),

@@ -15,6 +15,7 @@ mod http_util;
 mod import_window;
 mod lang;
 mod launch;
+mod nge;
 mod notify;
 mod pairings;
 mod screen;
@@ -130,6 +131,8 @@ fn main() {
             db::db_batch,
             db::db_schema_version,
             db::db_cipher,
+            nge::nini_desktop_nge_status,
+            nge::nini_desktop_nge_launch,
         ])
         .setup(|app| {
             let handle = app.handle().clone();

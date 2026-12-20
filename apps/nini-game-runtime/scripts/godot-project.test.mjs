@@ -1,0 +1,315 @@
+#!/usr/bin/env node
+/**
+ * T1338 — static checks for the NGE v3 Godot 4 runtime project.
+ *
+ *   node apps/nini-game-runtime/scripts/godot-project.test.mjs
+ *
+ * Godot is not installed on this machine, so these checks are the honest
+ * substitute for booting the project: they parse `project.godot`,
+ * `export_presets.cfg`, `scenes/*.tscn` and `src/**` .gd files, pin the GDScript
+ * constants against `@nini/game-contract`, and validate the two built-in
+ * `.ngepack` demo packs (manifest + file hashes + catalogue packHash).
+ * They do NOT claim the runtime was executed in Godot.
+ */
+
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+import { loadContract } from '../../../packages/nini-game-cli/src/contract.mjs';
+import { constLiterals, scanGdscript, validateProject, walkFiles } from './lib/godot-project.mjs';
+import { checkSceneBudget } from './lib/perf-budget.mjs';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const runtimeRoot = path.resolve(here, '..');
+const repoRoot = path.resolve(runtimeRoot, '..', '..');
+const contract = loadContract();
+
+const readSrc = (relative) => readFileSync(path.join(runtimeRoot, relative), 'utf8');
+
+function gdByClass() {
+  const map = new Map();
+  for (const file of walkFiles(path.join(runtimeRoot, 'src'), (full) => full.endsWith('.gd'))) {
+    const text = readFileSync(file, 'utf8');
+    const scan = scanGdscript(text);
+    for (const name of scan.classNames) map.set(name, { file, text, scan });
+  }
+  return map;
+}
+
+const project = validateProject(runtimeRoot);
+
+test('the Godot project is structurally valid (project.godot, scenes, scripts, presets, build script)', () => {
+  assert.deepEqual(project.issues, [], `\n${project.issues.join('\n')}\n`);
+  assert.equal(project.ok, true);
+  assert.equal(project.presets.length, 3);
+  assert.deepEqual(project.presets.map((preset) => preset.platform).sort(), [
+    'Android',
+    'Web',
+    'macOS',
+  ]);
+  const android = project.presets.find((preset) => preset.platform === 'Android');
+  assert.match(android.name, /PICO/);
+  assert.equal(android.options['architectures/arm64-v8a'], 'true');
+  assert.equal(android.options['xr_features/xr_mode'], '1');
+  assert.equal(android.exportPath, 'build/pico/nge-pico.apk');
+  assert.equal(android.options['xr_features/enable_pico_plugin'], 'true');
+  const mac = project.presets.find((preset) => preset.platform === 'macOS');
+  assert.equal(mac.options['binary_format/architecture'], 'universal');
+  const web = project.presets.find((preset) => preset.platform === 'Web');
+  assert.equal(web.options['variant/thread_support'], 'false');
+  // rendering method + physics tick live in project.godot
+  assert.equal(project.config.rendering['renderer/rendering_method'], 'mobile');
+  assert.equal(project.config.physics['common/physics_ticks_per_second'], '60');
+  assert.equal(project.config.xr['openxr/enabled'], 'true');
+  assert.ok(project.scenes.some((scene) => scene.file === path.join('scenes', 'main.tscn')));
+  assert.ok(
+    project.gdFiles.length >= 10,
+    `expected >= 10 GDScript files, saw ${project.gdFiles.length}`,
+  );
+});
+
+test('every runtime module exists as a global class with the functions the host relies on', () => {
+  const classes = gdByClass();
+  const expected = {
+    NgeBridge: ['validate_message', 'ingest_line', 'send', 'runtime_hello', 'perf_sample'],
+    NgePackFs: ['validate_manifest', 'verify_files', 'resolve_entry', 'list_files'],
+    NgeConfigStore: ['value_error', 'resolve', 'read_pack_config', 'document_usable'],
+    NgeSaveStore: [
+      'canonical_json',
+      'create_save',
+      'validate_save',
+      'compatibility',
+      'verify_replay',
+      'append_replay_entry',
+    ],
+    NgePerfGovernor: [
+      'choose_refresh_rate',
+      'budget_for',
+      'evaluate',
+      'apply_verdict',
+      'check_scene_budget',
+    ],
+    NgeBehaviors: ['is_allowed', 'bind', 'apply'],
+    NgeSceneLoader: ['load_scene', 'mesh_for'],
+    NgeRoomClient: [
+      'create_room',
+      'join_room',
+      'reconnect_room',
+      'leave_room',
+      'start_room',
+      'relay',
+      'can_send_relay',
+      'ping',
+    ],
+  };
+  for (const [className, functions] of Object.entries(expected)) {
+    const entry = classes.get(className);
+    assert.ok(entry, `missing class ${className}`);
+    for (const name of functions) {
+      assert.ok(
+        entry.text.includes(`func ${name}(`) || entry.text.includes(`func ${name} (`),
+        `${className}.${name} not found in ${path.relative(runtimeRoot, entry.file)}`,
+      );
+    }
+  }
+  const constantsEntry = classes.get('NgeConstants');
+  assert.ok(constantsEntry, 'missing class NgeConstants');
+  for (const name of ['PERF_BUDGETS', 'SCENE_BUDGETS', 'BEHAVIOR_WHITELIST', 'BRIDGE_PROTOCOL']) {
+    assert.ok(
+      constantsEntry.text.includes(`const ${name}`),
+      `NgeConstants.${name} not found in constants.gd`,
+    );
+  }
+  const main = readFileSync(path.join(runtimeRoot, 'src', 'main.gd'), 'utf8');
+  for (const name of [
+    '_ready',
+    '_process',
+    '_on_bridge_message',
+    '_start_pack',
+    '_save_progress',
+    '_start_room',
+  ]) {
+    assert.ok(main.includes(`func ${name}(`), `main.gd missing ${name}`);
+  }
+});
+
+test('GDScript constants mirror @nini/game-contract (DSLs, bridge protocol, room types, caps)', () => {
+  const constantsText = readSrc('src/nge/constants.gd');
+  const constants = constLiterals(constantsText);
+  assert.equal(constants.PACK_DSL, contract.DSL.pack);
+  assert.equal(constants.PACK_CONFIG_DSL, contract.DSL.packConfig);
+  assert.equal(constants.CONFIG_DSL, contract.DSL.config);
+  assert.equal(constants.SAVE_DSL, contract.DSL.save);
+  assert.equal(constants.REPLAY_DSL, contract.DSL.replay);
+  assert.equal(constants.ROOM_DSL, contract.DSL.room);
+  assert.equal(constants.BRIDGE_PROTOCOL, contract.BRIDGE_VERSION);
+  assert.equal(constants.BRIDGE_MAX_FRAME_BYTES, contract.BRIDGE_MAX_FRAME_BYTES);
+  assert.equal(constants.BRIDGE_ALL_CAPABILITIES, contract.BRIDGE_ALL_CAPABILITIES);
+  assert.equal(constants.INSTALL_STATE_DSL, contract.DSL.installState);
+  assert.equal(constants.ENGINE_VERSION, '1.0.0');
+
+  // capabilities: parse `"name": bit` pairs out of the BRIDGE_CAPABILITIES literal
+  const capsBlock = /const BRIDGE_CAPABILITIES := \{([\s\S]*?)\n\}/.exec(constantsText);
+  assert.ok(capsBlock, 'BRIDGE_CAPABILITIES literal not found');
+  const caps = {};
+  for (const match of capsBlock[1].matchAll(/"([A-Za-z]+)":\s*(\d+)/g))
+    caps[match[1]] = Number(match[2]);
+  assert.deepEqual(caps, contract.BRIDGE_CAPABILITIES);
+
+  const parseStringArray = (name) => {
+    const m = new RegExp(`const ${name} := \\[([^\\]]*)\\]`).exec(constantsText);
+    assert.ok(m, `${name} literal not found`);
+    return [...m[1].matchAll(/"([^"]+)"/g)].map((item) => item[1]);
+  };
+  assert.deepEqual(parseStringArray('HOST_TO_RUNTIME_TYPES'), [...contract.HOST_TO_RUNTIME_TYPES]);
+  assert.deepEqual(parseStringArray('RUNTIME_TO_HOST_TYPES'), [...contract.RUNTIME_TO_HOST_TYPES]);
+  assert.deepEqual(parseStringArray('ROOM_CLIENT_TYPES'), [...contract.ROOM_CLIENT_TYPES]);
+  assert.deepEqual(parseStringArray('ROOM_SERVER_TYPES'), [...contract.ROOM_SERVER_TYPES]);
+  assert.deepEqual(parseStringArray('ROOM_RELAY_KINDS'), [...contract.RELAY_KINDS]);
+
+  // save/replay zero hash + canonical hash helpers
+  const saveText = readSrc('src/nge/save_store.gd');
+  const saveConsts = constLiterals(saveText);
+  assert.equal(saveConsts.ZERO_HASH, contract.ZERO_HASH);
+  const saveHashFn =
+    /func replay_entry_hash[\s\S]*?return sha256_text\(prev_hash \+ canonical_json\(body\)\)/.exec(
+      saveText,
+    );
+  assert.ok(saveHashFn, 'replay_entry_hash must be sha256(prevHash + canonicalJson(body))');
+
+  const whitelist = parseStringArray('BEHAVIOR_WHITELIST');
+  assert.ok(whitelist.includes('collect') && whitelist.includes('move_on_input'));
+  // the whitelist must not grow a script/code behavior by accident
+  assert.equal(
+    whitelist.some((item) => /script|eval|gdscript|wasm|shader/i.test(item)),
+    false,
+  );
+});
+
+test('bridge + room client cover every protocol message type in the contract', () => {
+  const bridgeText = readSrc('src/nge/bridge.gd');
+  const mainText = readSrc('src/main.gd');
+  const bridgeSurface = `${bridgeText}\n${mainText}`;
+  for (const type of [...contract.HOST_TO_RUNTIME_TYPES, ...contract.RUNTIME_TO_HOST_TYPES]) {
+    assert.ok(bridgeSurface.includes(`"${type}"`), `bridge.gd/main.gd does not mention ${type}`);
+  }
+  // no dynamic code loading in any runtime script
+  const constantsText = readSrc('src/nge/constants.gd');
+  for (const forbidden of ['GDScript.new', 'Expression.new']) {
+    assert.equal(constantsText.includes(forbidden), false);
+  }
+  for (const file of project.gdFiles) {
+    assert.equal(file.scan.dynamicCode, false, `${file.file} uses dynamic code loading`);
+    assert.equal(
+      file.scan.nonLiteralLoad,
+      false,
+      `${file.file} uses load() with a non-literal path`,
+    );
+  }
+
+  const roomText = readSrc('src/nge/room_client.gd');
+  for (const type of contract.ROOM_CLIENT_TYPES) {
+    assert.ok(roomText.includes(`"${type}"`), `room_client.gd does not send ${type}`);
+  }
+  for (const type of contract.ROOM_SERVER_TYPES) {
+    assert.ok(roomText.includes(`"${type}"`), `room_client.gd does not handle ${type}`);
+  }
+  for (const kind of contract.RELAY_KINDS) {
+    assert.ok(constantsText.includes(`"${kind}"`), `constants.gd does not know relay kind ${kind}`);
+  }
+  assert.equal(roomText.includes('AUTHORITATIVE_KINDS := ["state", "snapshot", "hash"]'), true);
+  assert.ok(roomText.includes('DEFAULT_ROOM_URL := "ws://127.0.0.1:4098/ws"'));
+});
+
+test('built-in demo packs validate against the contract and match the catalogue cards', () => {
+  const packsDir = path.join(runtimeRoot, 'builtin_packs');
+  const visualTs = readFileSync(
+    path.join(repoRoot, 'apps', 'mobile', 'src', 'entertainment', 'visual.ts'),
+    'utf8',
+  );
+  const packDirs = walkFiles(packsDir, (file) => path.basename(file) === 'manifest.json').map(
+    (file) => path.dirname(file),
+  );
+  assert.ok(packDirs.length >= 2, `expected >= 2 built-in packs, saw ${packDirs.length}`);
+
+  for (const dir of packDirs) {
+    const manifestRaw = JSON.parse(readFileSync(path.join(dir, 'manifest.json'), 'utf8'));
+    const packId = manifestRaw.id;
+    const checked = contract.validatePack(manifestRaw);
+    assert.equal(checked.ok, true, `${packId}: ${JSON.stringify(checked.issues)}`);
+    const manifest = checked.value;
+
+    const onDisk = manifest.files.map((file) => ({
+      path: file.path,
+      bytes: new Uint8Array(readFileSync(path.join(dir, file.path))),
+    }));
+    // exactly the declared files exist (plus manifest.json)
+    const allFiles = walkFiles(dir, () => true).map((file) =>
+      path.relative(dir, file).split(path.sep).join('/'),
+    );
+    const expected = new Set([...manifest.files.map((file) => file.path), 'manifest.json']);
+    assert.deepEqual(
+      allFiles.filter((file) => !expected.has(file)),
+      [],
+      `${packId}: undeclared files`,
+    );
+    for (const file of expected) assert.ok(allFiles.includes(file), `${packId}: missing ${file}`);
+
+    const withHashes = contract.filesWithHashes(onDisk);
+    const fileCheck = contract.validatePackFiles(manifest, withHashes);
+    assert.equal(fileCheck.ok, true, `${packId}: ${JSON.stringify(fileCheck.issues)}`);
+
+    const hash = contract.packHash(manifest);
+    const cardBlock = new RegExp(
+      `packId: '${packId.replaceAll('.', '\\.')}',[\\s\\S]*?packHash: '([0-9a-f]{64})'`,
+    ).exec(visualTs);
+    assert.ok(cardBlock, `${packId}: card not found in apps/mobile/src/entertainment/visual.ts`);
+    assert.equal(cardBlock[1], hash, `${packId}: visual.ts packHash is stale`);
+
+    assert.ok(manifest.platforms.pico, `${packId}: must ship a pico variant`);
+    assert.equal(manifest.platforms.pico.files.includes(manifest.entry), true);
+
+    const scenePath = path.join(dir, manifest.entry);
+    const scene = JSON.parse(readFileSync(scenePath, 'utf8'));
+    assert.equal(scene.dsl, 'nge.scene/1');
+    assert.deepEqual(checkSceneBudget(scene), [], `${packId}: scene over budget`);
+    // every behavior in the scene is whitelisted in constants.gd
+    for (const entity of scene.entities) {
+      for (const behavior of entity.behaviors ?? []) {
+        assert.ok(
+          [
+            'spin',
+            'bob',
+            'orbit',
+            'pulse',
+            'move_on_input',
+            'collect',
+            'timer',
+            'toggle_visible',
+          ].includes(behavior.type),
+          `${packId}: non-whitelisted behavior ${behavior.type}`,
+        );
+      }
+    }
+
+    const packConfig = JSON.parse(readFileSync(path.join(dir, 'config', 'package.json'), 'utf8'));
+    assert.equal(packConfig.dsl, 'nge.pack-config/1');
+    assert.equal(packConfig.packId, packId);
+    assert.equal(packConfig.version, manifest.version);
+    for (const [key, value] of Object.entries(packConfig.values)) {
+      const decl = manifest.configSchema?.[key];
+      assert.ok(decl, `${packId}: config key ${key} not declared in configSchema`);
+      assert.equal(
+        contract.configValueError(decl, value),
+        null,
+        `${packId}: bad config value for ${key}`,
+      );
+    }
+    const hud = JSON.parse(readFileSync(path.join(dir, 'ui', 'hud.json'), 'utf8'));
+    assert.equal(hud.dsl, 'nge.ui/1');
+    assert.ok(Array.isArray(hud.elements) && hud.elements.length > 0);
+  }
+});
