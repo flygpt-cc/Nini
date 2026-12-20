@@ -84,7 +84,7 @@ test('catalog exposes text + visual kinds without changing the 8 text packs', ()
   assert.equal(cards.length, 8);
   assert.ok(cards.every((card) => card.kind === 'text'));
   const visualCards = visual.visualCards();
-  assert.equal(visualCards.length, 2);
+  assert.equal(visualCards.length, 3);
   assert.ok(visualCards.every((card) => card.kind === 'visual'));
 });
 

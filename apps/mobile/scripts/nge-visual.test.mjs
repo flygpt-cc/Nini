@@ -81,7 +81,7 @@ test('the eight text packs stay kind "text" and the visual cards are kind "visua
   for (const card of textCards) assert.equal(card.kind, 'text');
 
   const cards = visual.visualCards();
-  assert.equal(cards.length, 2);
+  assert.equal(cards.length, 3);
   for (const card of cards) {
     assert.equal(card.kind, 'visual');
     assert.equal(card.gameFormat, 'nge.pack/1');
@@ -91,6 +91,19 @@ test('the eight text packs stay kind "text" and the visual cards are kind "visua
     assert.ok(card.platforms.includes('pico'), 'visual cards must list PICO');
     assert.ok(card.title.length > 0 && card.oneLiner.length > 0);
   }
+  // T1343: the three cards — two landscape demos (orientation omitted =
+  // landscape) and the portrait 《常山赵子龙·单骑救主》 action game.
+  assert.deepEqual(
+    cards.map((card) => card.packId),
+    ['com.nini.demo.blocks', 'com.nini.demo.vr-screen', 'com.nini.game.zhaoyun-rescue'],
+  );
+  assert.equal(visual.visualOrientation(cards[0]), 'landscape');
+  assert.equal(cards[0].orientation, undefined);
+  assert.equal(visual.visualOrientation(cards[1]), 'landscape');
+  assert.equal(cards[2].orientation, 'portrait');
+  assert.equal(visual.visualOrientation(cards[2]), 'portrait');
+  assert.equal(cards[2].title, '常山赵子龙·单骑救主');
+  assert.equal(visual.visualCard('com.nini.game.zhaoyun-rescue').id, 'nge:com.nini.game.zhaoyun-rescue');
   assert.ok(visual.isVisualCardId('nge:com.nini.demo.blocks'));
   assert.equal(visual.isVisualCardId('soup-sea-turtle'), false);
   assert.equal(visual.visualCard('com.nini.demo.blocks').id, 'nge:com.nini.demo.blocks');

@@ -15,7 +15,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
-import type { VisualGameCard } from '../../../mobile/src/entertainment/visual';
+import { visualOrientation, type VisualGameCard } from '../../../mobile/src/entertainment/visual';
 import { t } from '../lib/i18n';
 import {
   buildNgeWebUrl,
@@ -182,6 +182,7 @@ export function VisualGamePlayer({
     onClose();
   }, [onClose, targetOrigin]);
 
+  const orientation = visualOrientation(card);
   const statusKey = ngePlayerStatusKey(state);
   const statusText = t(statusKey, { reason: state.errorDetail ?? 'unknown' });
   const isError = state.phase === 'error';
@@ -191,10 +192,11 @@ export function VisualGamePlayer({
 
   return (
     <div
-      className="nge-player"
+      className={orientation === 'portrait' ? 'nge-player nge-player--portrait' : 'nge-player'}
       data-testid="nge-player"
       data-phase={state.phase}
       data-pack={card.packId}
+      data-orientation={orientation}
       role="dialog"
       aria-modal="true"
       aria-label={frameTitle}
@@ -234,6 +236,7 @@ export function VisualGamePlayer({
             ref={iframeRef}
             className="nge-player-frame"
             data-testid="nge-player-frame"
+            data-orientation={orientation}
             title={frameTitle}
             src={frameUrl}
             sandbox="allow-scripts allow-same-origin"

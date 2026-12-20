@@ -48,7 +48,8 @@
     "e2e:local-state": "node scripts/e2e-local-state.mjs",
     "e2e:media": "node scripts/capture-media.mjs",
     "e2e:entertainment": "node scripts/capture-entertainment.mjs",
-    "e2e:nge-web": "node scripts/capture-nge-web.mjs"
+    "e2e:nge-web": "node scripts/capture-nge-web.mjs",
+    "e2e:zhaoyun": "node scripts/capture-zhaoyun.mjs"
   },
   "dependencies": {
     "@sqlite.org/sqlite-wasm": "3.55.0-build1",
