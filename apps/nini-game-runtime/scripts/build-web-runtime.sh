@@ -15,8 +15,12 @@
 # Output (default: build/web, gitignored):
 #   index.html  index.js  index.wasm  index.pck  (+ icon / audio worklets)
 # The pck is built with export_filter="all_resources", so the built-in packs
-# (builtin_packs/com.nini.demo.blocks, com.nini.demo.vr-screen) ship inside it;
-# the script verifies their paths are present in the pck.
+# (com.nini.demo.blocks, com.nini.demo.vr-screen, com.nini.game.zhaoyun-rescue)
+# ship inside it, plus the raw OFL Chinese font bytes via include_filter
+# (builtin_packs/**/*.bin — the game reads the raw bytes with FileAccess and
+# assigns them to FontFile.data; the `.bin` extension keeps Godot from importing
+# the font and writing a `.import` sidecar into the pack directory); the script
+# verifies their paths are present in the pck.
 #
 # Usage:
 #   scripts/build-web-runtime.sh [--out <dir>]
@@ -122,6 +126,9 @@ if [[ ! -f "${PROJECT_DIR}/addons/godotopenxrvendors/plugin.gdextension" ]]; the
 fi
 
 mkdir -p "${OUT_DIR}"
+# build/ holds exported output and rendered WAVs; keep Godot from importing them
+# into the project (otherwise build/audio/*.wav would be packed into index.pck).
+touch "${PROJECT_DIR}/build/.gdignore"
 echo "Importing project resources..."
 IMPORT_OUT="$("${GODOT}" --headless --path "${PROJECT_DIR}" --import 2>&1 || true)"
 if printf '%s\n' "${IMPORT_OUT}" | grep -qE 'SCRIPT ERROR|Parse Error|Compile Error'; then
@@ -147,13 +154,17 @@ fi
 
 # The built-in packs are data resources under res://builtin_packs and the pck
 # stores their paths in plain text; fail loudly if they were excluded.
-for pack in com.nini.demo.blocks com.nini.demo.vr-screen; do
+for pack in com.nini.demo.blocks com.nini.demo.vr-screen com.nini.game.zhaoyun-rescue; do
   if ! grep -aq "builtin_packs/${pack}/manifest.json" "${OUT_DIR}/index.pck"; then
     echo "error: index.pck does not contain builtin_packs/${pack} (export_filter?)." >&2
     exit 1
   fi
 done
-echo "pck: built-in packs present (com.nini.demo.blocks, com.nini.demo.vr-screen)"
+if ! grep -aq "builtin_packs/com.nini.game.zhaoyun-rescue/fonts/NotoSansSC-Zhaoyun.bin" "${OUT_DIR}/index.pck"; then
+  echo "error: index.pck does not contain the zhaoyun OFL font (include_filter builtin_packs/**/*.bin?)." >&2
+  exit 1
+fi
+echo "pck: built-in packs present (com.nini.demo.blocks, com.nini.demo.vr-screen, com.nini.game.zhaoyun-rescue) + zhaoyun OFL font"
 
 echo "Web export ready in ${OUT_DIR}:"
 ls -lh "${OUT_DIR}" | sed 's/^/  /'
@@ -161,5 +172,6 @@ echo
 echo "Next steps:"
 echo "  local check:  python3 -m http.server 8080 --directory ${OUT_DIR}"
 echo "                open http://127.0.0.1:8080/index.html?pack=com.nini.demo.blocks"
+echo "                open http://127.0.0.1:8080/index.html?pack=com.nini.game.zhaoyun-rescue (portrait, 9:16)"
 echo "  embed in web console: serve ${OUT_DIR} at /games/nge/web/ (or set VITE_NGE_WEB_BASE)"
 echo "  deploy:       scripts/deploy-nge-web.sh --src ${OUT_DIR}"

@@ -123,6 +123,8 @@ test('build-web-runtime.sh is executable, syntax-valid and exports the Web prese
     'index.wasm',
     'index.pck',
     'builtin_packs',
+    'com.nini.game.zhaoyun-rescue',
+    'fonts/NotoSansSC-Zhaoyun.bin',
   ]) {
     assert.ok(text.includes(marker), `build-web-runtime.sh missing ${marker}`);
   }
@@ -139,10 +141,20 @@ test('build-web-runtime.sh is executable, syntax-valid and exports the Web prese
   );
   assert.ok(presetBlock, 'Web preset block not found');
   assert.ok(presetBlock[0].includes('export_filter="all_resources"'));
+  // exclude_filter must never drop builtin_packs (except the md docs);
+  // T1343 adds the raw OFL font subset through include_filter instead.
+  const excludeMatch = /^exclude_filter="([^"]*)"/m.exec(presetBlock[0]);
+  assert.ok(excludeMatch, 'Web preset exclude_filter not found');
+  for (const pattern of excludeMatch[1].split(',')) {
+    if (pattern.startsWith('builtin_packs/')) {
+      assert.equal(pattern, 'builtin_packs/**/*.md', `Web preset must not exclude ${pattern}`);
+    }
+  }
+  const includeMatch = /^include_filter="([^"]*)"/m.exec(presetBlock[0]);
   assert.equal(
-    /builtin_packs\/(?!\*\*\/\*\.md)/.test(presetBlock[0]),
-    false,
-    'Web preset must not exclude builtin_packs from the pck',
+    includeMatch?.[1],
+    'builtin_packs/**/*.bin',
+    'Web preset must include the raw OFL font bytes for FileAccess -> FontFile.data',
   );
   // T1342: OpenXR Vendors has no web.wasm32 library; shipping it in the pck
   // made Godot log "No GDExtension library found ... (web.wasm32)" on boot.

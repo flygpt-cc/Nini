@@ -21,6 +21,7 @@ const USER_DATA_DIR := "user://nge"
 var bridge: NgeBridge
 var room: NgeRoomClient
 var world_root: Node3D
+var action_game: NgeActionGame = null
 
 var platform := "desktop"
 var pack_dir := ""
@@ -223,9 +224,13 @@ func _on_bridge_message(message: Dictionary) -> void:
 				bridge.send(NgeBridge.game_event("error", {"reason": "pack_not_found"}))
 		"host.pause":
 			running = false
+			if action_game != null:
+				action_game.set_host_paused(true)
 			bridge.send(NgeBridge.game_event("paused"))
 		"host.resume":
 			running = true
+			if action_game != null:
+				action_game.set_host_paused(false)
 			bridge.send(NgeBridge.game_event("resumed"))
 		"host.stop":
 			_exit_game("host_stop")
@@ -251,6 +256,11 @@ func _start_installed_pack(id: String, requested_mode: String, requested_code: S
 
 func _start_pack(dir: String, requested_mode: String, requested_code: String) -> bool:
 	pack_dir = dir
+	if action_game != null:
+		action_game.set_process(false)
+		action_game.set_process_input(false)
+		action_game.set_host_paused(true)
+	action_game = null
 	var raw: Variant = NgePackFs.read_json(dir.path_join("manifest.json"))
 	var checked := NgePackFs.validate_manifest(raw)
 	if not checked["ok"]:
@@ -272,18 +282,26 @@ func _start_pack(dir: String, requested_mode: String, requested_code: String) ->
 	if typeof(scene) != TYPE_DICTIONARY:
 		_fail_pack("scene_missing", ["cannot read %s" % entry])
 		return false
-	var loaded := NgeSceneLoader.load_scene(world_root, scene, platform, shadow)
+	var loaded := NgeSceneLoader.load_scene(world_root, scene, platform, shadow, dir)
 	if not loaded["ok"]:
 		_fail_pack("scene_invalid", loaded["issues"])
 		return false
 	scene_result = loaded
 	rules = loaded["rules"]
+	action_game = loaded.get("gameplay", null)
+	if action_game != null:
+		action_game.event_emitted.connect(_on_action_event)
 	var variant: Variant = manifest.get("platforms", {})
 	if typeof(variant) == TYPE_DICTIONARY and variant.has(platform):
 		var target := int(variant[platform].get("targetRefreshRate", perf_state["refresh_rate"]))
 		if NgeConstants.REFRESH_RATES.has(target) and target <= int(perf_state["refresh_rate"]):
 			perf_state["refresh_rate"] = target
 	_load_config()
+	if action_game != null:
+		action_game.apply_config(config_values)
+		var hud: Variant = NgePackFs.read_json(dir.path_join("ui/hud.json"))
+		if typeof(hud) == TYPE_DICTIONARY:
+			action_game.apply_hud(hud)
 	_restore_save()
 	seed_value = int(rules.get("seed", 0))
 	rng.seed = seed_value
@@ -305,6 +323,9 @@ func _start_pack(dir: String, requested_mode: String, requested_code: String) ->
 	if mode == "room":
 		_start_room(room_code)
 	return true
+
+func _on_action_event(name: String, payload: Dictionary) -> void:
+	bridge.send(NgeBridge.game_event(name, payload))
 
 func _fail_pack(reason: String, issues: Array) -> void:
 	bridge.send(NgeBridge.game_event("error", {"reason": reason, "issues": issues}))
@@ -434,6 +455,8 @@ func _process(delta: float) -> void:
 			elif str(event.get("type", "")) == "timer":
 				bridge.send(NgeBridge.game_event("timer", {"entity": str(event.get("entity", ""))}))
 	timers = ctx["timers"]
+	if action_game != null:
+		score = action_game.score
 	_sync_room(delta)
 
 	var win_score := int(rules.get("win_score", 0))
@@ -482,13 +505,20 @@ func _state_snapshot() -> Dictionary:
 	for id in scene_result.get("entities", {}).keys():
 		var node: Node3D = scene_result["entities"][id]
 		visible[str(id)] = node.visible
-	return {
+	var state := {
 		"score": score,
 		"elapsed": elapsed,
 		"player": player_pos,
 		"visible": visible,
 		"config": config_values,
 	}
+	if action_game != null:
+		var game_state: Dictionary = action_game.state_snapshot()
+		for key in game_state.keys():
+			state[key] = game_state[key]
+		state["score"] = action_game.score
+		state["player"] = [action_game.player_pos.x, action_game.player_pos.y, 0.0]
+	return state
 
 func _emit_perf_sample() -> void:
 	if perf_frames <= 0:
@@ -533,5 +563,7 @@ func _exit_game(reason: String) -> void:
 	if running:
 		_save_progress()
 	running = false
+	if action_game != null:
+		action_game.set_host_paused(true)
 	bridge.send(NgeBridge.game_exit(reason))
 	get_tree().quit()

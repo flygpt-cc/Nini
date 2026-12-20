@@ -7,8 +7,8 @@
  * Godot is not installed on this machine, so these checks are the honest
  * substitute for booting the project: they parse `project.godot`,
  * `export_presets.cfg`, `scenes/*.tscn` and `src/**` .gd files, pin the GDScript
- * constants against `@nini/game-contract`, and validate the two built-in
- * `.ngepack` demo packs (manifest + file hashes + catalogue packHash).
+ * constants against `@nini/game-contract`, and validate the built-in `.ngepack`
+ * packs (manifest + file hashes + catalogue packHash).
  * They do NOT claim the runtime was executed in Godot.
  */
 
@@ -94,6 +94,8 @@ test('every runtime module exists as a global class with the functions the host 
     ],
     NgeBehaviors: ['is_allowed', 'bind', 'apply'],
     NgeSceneLoader: ['load_scene', 'mesh_for'],
+    NgeActionGame: ['setup', 'step', 'state_snapshot', 'unlock_audio', 'apply_config', 'apply_hud'],
+    NgeAudioSynth: ['render_bgm_wav', 'render_sfx_wav', 'analyze_stream', 'stats'],
     NgeRoomClient: [
       'create_room',
       'join_room',
@@ -233,7 +235,7 @@ test('built-in demo packs validate against the contract and match the catalogue 
   const packDirs = walkFiles(packsDir, (file) => path.basename(file) === 'manifest.json').map(
     (file) => path.dirname(file),
   );
-  assert.ok(packDirs.length >= 2, `expected >= 2 built-in packs, saw ${packDirs.length}`);
+  assert.ok(packDirs.length >= 3, `expected >= 3 built-in packs, saw ${packDirs.length}`);
 
   for (const dir of packDirs) {
     const manifestRaw = JSON.parse(readFileSync(path.join(dir, 'manifest.json'), 'utf8'));
@@ -313,3 +315,79 @@ test('built-in demo packs validate against the contract and match the catalogue 
     assert.ok(Array.isArray(hud.elements) && hud.elements.length > 0);
   }
 });
+
+
+test('T1343 常山赵子龙·单骑救主 pack: data-only, portrait gameplay, OFL font, hard techno audio', () => {
+  const packDir = path.join(packsDirForTest(), 'com.nini.game.zhaoyun-rescue');
+  const manifest = JSON.parse(readFileSync(path.join(packDir, 'manifest.json'), 'utf8'));
+  assert.equal(manifest.id, 'com.nini.game.zhaoyun-rescue');
+  assert.equal(manifest.title, '常山赵子龙·单骑救主');
+  assert.equal(manifest.entry, 'scenes/main.json');
+  assert.equal(manifest.version, '1.0.0');
+  // data + assets only: no script/shader/wasm kinds, no forbidden extensions
+  const kinds = manifest.files.map((file) => file.kind);
+  assert.deepEqual([...new Set(kinds)].sort(), ['config', 'data', 'scene', 'ui']);
+  for (const file of manifest.files) {
+    assert.equal(/\.(gd|gdshader|glsl|shader|wasm|so|dylib|js|mjs|ts|py|sh|pck|zip)$/i.test(file.path), false, `${file.path} is executable`);
+  }
+  // OFL font subset: raw OTF bytes stored as a data `.bin` asset (an `.otf`
+  // inside the Godot project would get a `.import` sidecar written into the
+  // pack directory, which breaks pack purity / validatePackDirectory) and
+  // loaded into `FontFile.data`. The bytes must be a real OpenType font (OTTO).
+  const font = manifest.files.find((file) => file.path === 'fonts/NotoSansSC-Zhaoyun.bin');
+  assert.ok(font, 'pack must declare the OFL font asset');
+  assert.equal(font.kind, 'data', 'font bytes ship as a data asset (.bin)');
+  assert.ok(font.size > 20000 && font.size < 500000, `font size ${font.size}`);
+  const fontBytes = readFileSync(path.join(packDir, font.path));
+  assert.equal(fontBytes.subarray(0, 4).toString('ascii'), 'OTTO', 'font asset must be an OpenType/CFF font');
+  const credits = JSON.parse(readFileSync(path.join(packDir, 'data', 'credits.json'), 'utf8'));
+  assert.match(credits.font.license, /Open Font License/);
+  assert.match(credits.font.source, /notofonts\/noto-cjk/);
+  // config schema: difficulty / music / sfx / bpm (152..162)
+  for (const key of ['difficulty', 'music', 'sfx', 'bpm']) {
+    assert.ok(manifest.configSchema[key], `configSchema missing ${key}`);
+  }
+  assert.equal(manifest.configSchema.bpm.type, 'int');
+  assert.equal(manifest.configSchema.bpm.min, 152);
+  assert.equal(manifest.configSchema.bpm.max, 162);
+  const packConfig = JSON.parse(readFileSync(path.join(packDir, 'config', 'package.json'), 'utf8'));
+  assert.equal(packConfig.values.bpm, 158);
+  assert.equal(packConfig.values.difficulty, 'normal');
+  // portrait gameplay block: 720x1280 canvas, hard techno audio, story + waves + boss
+  const scene = JSON.parse(readFileSync(path.join(packDir, 'scenes', 'main.json'), 'utf8'));
+  const gameplay = scene.gameplay;
+  assert.equal(gameplay.kind, 'action_zhaoyun');
+  assert.equal(gameplay.orientation, 'portrait');
+  assert.deepEqual(gameplay.logicalSize, [720, 1280]);
+  assert.equal(gameplay.title, '常山赵子龙·单骑救主');
+  assert.equal(gameplay.font, 'fonts/NotoSansSC-Zhaoyun.bin');
+  assert.ok(manifest.files.some((file) => file.path === gameplay.font), 'gameplay.font must be declared in manifest');
+  const audio = gameplay.audio;
+  assert.equal(audio.style, 'hard-techno');
+  assert.ok(audio.bpm >= 152 && audio.bpm <= 162, `bpm ${audio.bpm}`);
+  assert.ok(audio.kickSteps.length >= 16, 'four-on-the-floor kick steps');
+  assert.ok(audio.openHatSteps.length >= 8, 'offbeat open hats');
+  assert.equal(audio.hatPattern.length, 64, '16th hat pattern over 4 bars');
+  assert.equal(audio.bassPattern.length, 64, 'acid bass line over 4 bars');
+  assert.ok(audio.clapSteps.length >= 8, 'clap/snare on 2 & 4');
+  assert.ok(audio.stabs.length >= 8, 'dark synth stabs');
+  assert.ok(audio.riser, 'industrial riser fill');
+  assert.ok(gameplay.waves.length >= 6, 'waves');
+  assert.ok(gameplay.story.some((item) => item.name === '糜夫人' && item.grant === 'baby'));
+  assert.ok(gameplay.story.some((item) => item.enemy === 'xiahou_en'));
+  assert.ok(gameplay.story.some((item) => item.boss === 'zhang_he' && item.zhangfeiAtPhase === 1));
+  assert.ok(gameplay.boss.phases.length >= 3, 'boss multi-phase');
+  assert.ok(gameplay.zhangfei && gameplay.zhangfei.strikeDamage > 0);
+  assert.equal(gameplay.result.victory.title, '单骑救主');
+  assert.equal(gameplay.result.defeat.title, '救主未成');
+  // HUD declares title / hp / progress / kills / score / baby / boss / dialogue
+  const hud = JSON.parse(readFileSync(path.join(packDir, 'ui', 'hud.json'), 'utf8'));
+  const binds = new Set(hud.elements.map((item) => item.bind));
+  for (const bind of ['title', 'hp', 'progress', 'kills', 'score', 'baby', 'boss', 'dialogue', 'pause', 'mute', 'result']) {
+    assert.ok(binds.has(bind), `hud missing bind ${bind}`);
+  }
+});
+
+function packsDirForTest() {
+  return path.join(runtimeRoot, 'builtin_packs');
+}

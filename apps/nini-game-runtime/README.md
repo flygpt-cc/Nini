@@ -19,18 +19,25 @@ src/main.gd                 Entry: args, pack load, tick loop, save/replay, room
 src/nge/constants.gd        DSL strings + limits mirrored from @nini/game-contract
 src/nge/bridge.gd           HostBridge nini.hostbridge/1 (stdio / Web postMessage)
 src/nge/pack_fs.gd          .ngepack manifest + file hash verification, entry selection
-src/nge/scene_loader.gd     nge.scene/1 JSON -> Godot nodes (primitives, lights, camera)
+src/nge/scene_loader.gd     nge.scene/1 JSON -> Godot nodes (primitives, lights, camera; `gameplay` -> action layer)
 src/nge/behaviors.gd        Whitelisted behavior interpreter (spin/bob/orbit/pulse/...)
+src/nge/action_game.gd      Data-driven portrait action game (长坂坡·单骑救主): story/waves/boss/HUD/procedural art
+src/nge/audio_synth.gd      Procedural hard-techno BGM + SFX synthesizer (AudioStreamWAV, no audio assets)
 src/nge/config_store.gd     schema default < pack default < remote < local (+ last-good)
 src/nge/save_store.gd       nge.save/1 + nge.replay/1 canonical hash chain
 src/nge/perf_governor.gd    Refresh rate choice, budget verdicts, degrade ladder
 src/nge/room_client.gd      nini-game-room WebSocket client (create/join/relay/reconnect)
-builtin_packs/              Two signed-ready demo packs (validated by @nini/game-contract)
+builtin_packs/              Three built-in packs: com.nini.demo.blocks / com.nini.demo.vr-screen /
+                            com.nini.game.zhaoyun-rescue (portrait action + OFL Noto Sans SC subset)
 scripts/build-pico-apk.sh   Godot --export-release + adb install with explicit prereq checks
 scripts/build-web-runtime.sh Godot Web export -> build/web (index.html/js/wasm/pck) with query/host bridge
 scripts/fetch-openxr-vendors.sh  fetch pinned godot_openxr_vendors addon into addons/ (gitignored)
 scripts/smoke_test.gd       Headless runtime smoke (packs/config/scene/behaviors/save/perf/bridge)
-scripts/smoke-headless.mjs  Runs import + smoke_test.gd + HostBridge stdio round-trip
+scripts/action_game_test.gd Headless deterministic gameplay test for zhaoyun-rescue (94 checks)
+scripts/render_audio.gd     Render BGM + SFX WAVs into build/audio/ for analysis
+scripts/audio-analysis.mjs  Measures peak/RMS/clipping/BPM≈158/loop seam/SFX (no deps)
+scripts/render-audio-headless.mjs  Godot render + audio analysis in one command
+scripts/smoke-headless.mjs  Runs import + smoke_test.gd + action_game_test.gd + HostBridge stdio round-trips
 scripts/*.test.mjs          Static project + perf budget checks (Node, no Godot required)
 ```
 
@@ -73,7 +80,7 @@ On Web the CLI `--pack` is replaced by URL query parameters (read through
 
 | query | meaning |
 | ----- | ------- |
-| `pack` | pack id (`com.nini.demo.blocks`, `com.nini.demo.vr-screen`) or a `res://` / directory path |
+| `pack` | pack id (`com.nini.demo.blocks`, `com.nini.demo.vr-screen`, `com.nini.game.zhaoyun-rescue`) or a `res://` / directory path |
 | `mode` | `play` (default), `room`, `spectate` |
 | `room` | 6-digit room code for room mode |
 | `bridge` | `web` (informational; Web always attaches the postMessage bridge) |
@@ -90,7 +97,59 @@ attached.
 The web console embeds the export at `/games/nge/web/index.html` (override with
 `VITE_NGE_WEB_BASE` at build time) in its `VisualGamePlayer` iframe: it sends
 `host.hello` → `host.launch { packId, mode: 'play' }`, shows loading/running/
-error states, and sends `host.stop` on close.
+error states, and sends `host.stop` on close. Cards with `orientation: 'portrait'`
+play in a centered 9:16 stage (390x844 fits the portrait game); the two demo
+cards stay landscape.
+
+```bash
+# portrait action game (standalone page; 390x844 phone frame recommended)
+http://127.0.0.1:8080/index.html?pack=com.nini.game.zhaoyun-rescue&mode=play
+```
+
+### 常山赵子龙·单骑救主 (portrait action pack, T1343)
+
+`com.nini.game.zhaoyun-rescue` is a data-only pack (`nge.pack/1`): its scene
+JSON carries a `gameplay` block (`kind: "action_zhaoyun"`, `orientation:
+"portrait"`, `logicalSize: [720, 1280]`) that `NgeActionGame` interprets — the
+pack ships **no code**. It adds: the OFL Noto Sans SC subset
+`fonts/NotoSansSC-Zhaoyun.bin` — the raw OTF bytes declared `kind: data` (an
+`.otf` inside the Godot project would be imported and get a `.import` sidecar
+written into the pack directory, which `validatePackDirectory` rejects); the
+file is included in the pck via `include_filter="builtin_packs/**/*.bin"` and
+loaded by assigning the bytes to `FontFile.data` — HUD (`ui/hud.json`), config
+(`difficulty` / `music` / `sfx` / `bpm` 152–162, default 158) and credits
+(`data/credits.json`).
+
+* **Layout**: 720x1280 logical canvas, fitted and centred into the real viewport
+  (letterboxed, never stretched) — `project.godot` uses stretch `canvas_items`
+  with `aspect="expand"` so old 3D/2D packs are untouched. The vertical 长坂坡
+  lane scrolls 6400 px: 8 waves, 糜夫人托付阿斗 (mid stage), 夏侯恩 drops
+  青釭剑, boss 张郃 with 3 phases + 张飞 arriving at phase 2 on 长坂桥.
+* **Controls**: WASD/方向键 move; Space/J attack (spear thrust, cooldown);
+  Shift/K dodge (dash with i-frames + cooldown); P pause; M mute; R restart on
+  the result layer. Touch: left-bottom virtual joystick, bottom-right 刺 (attack)
+  and 闪 (dodge) buttons; HUD 暂停/静音 buttons; the result layer restarts in
+  place (the runtime keeps running — only `host.stop` quits).
+* **Art**: 100% procedural `_draw()` — ink-wash battlefield, burning village
+  silhouettes, moon/embers, white-armoured red-caped 赵云 with spear, 襁褓阿斗,
+  enemy soldiers/archers/cavalry/elite, 夏侯恩, boss 张郃, 张飞, 长坂桥, HUD and
+  dialogue banners rendered with the pack's Chinese font.
+* **Hard techno audio** (user requirement): `NgeAudioSynth` synthesizes a
+  seamless 4-bar loop at 158 BPM (distorted four-on-the-floor kick, offbeat open
+  hats, 16th hats, clap/snare + fill, acid + Reese bass, dark stabs, industrial
+  riser) and 14 hard-techno SFX (attack/hit/kill/hurt/dodge/pickup/baby_rescue/
+  sword_pickup/boss_spawn/boss_phase/zhangfei/victory/defeat/ui) into
+  `AudioStreamWAV` buffers from the pack's `audio` JSON. Web audio starts on the
+  first touch/mouse/key gesture; mute/pause/config switches act on it live.
+* **HostBridge**: `game.event started` → periodic `game.state` (adds `phase`,
+  `result`, `hp/maxHp`, `progress`, `kills`, `score`, `hasBaby`, `hasSword`,
+  `bossHp/bossMaxHp/bossPhase`, `player [x,y,0]`, `audioUnlocked`, `bgmPlaying`,
+  `fontLoaded` …) → custom events `attack`, `dodge`, `hit`, `enemy_killed`,
+  `wave_started`, `story_trigger`, `dialogue`, `rescue_pickup`, `elite_spawn`,
+  `sword_dropped`, `sword_pickup`, `boss_spawn`, `boss_phase`, `zhangfei_arrive`,
+  `zhangfei_strike`, `boss_summon`, `boss_killed`, `victory`, `defeat`,
+  `restarted`, `paused`, `resumed`, `muted`, `unmuted`, `audio_unlocked`.
+  `host.pause/resume/stop` pause the simulation+audio / resume / exit cleanly.
 
 ### Deploy the Web runtime
 
@@ -113,15 +172,25 @@ on failure. The web console build/serve side lives in `apps/web/README.md`
 ```bash
 godot --headless --path apps/nini-game-runtime --import
 godot --headless --path apps/nini-game-runtime -s res://scripts/smoke_test.gd
+godot --headless --path apps/nini-game-runtime -s res://scripts/action_game_test.gd
 node apps/nini-game-runtime/scripts/smoke-headless.mjs
+node apps/nini-game-runtime/scripts/render-audio-headless.mjs   # -> build/audio/*.wav + analysis
 ```
 
-`smoke_test.gd` verifies both built-in packs (manifest + file sha256 + packHash,
-config merge + last-known-good, scene load + budget, behavior ticks + collect,
-save/replay hash chains, perf governor degrade ladder, HostBridge validation).
-`smoke-headless.mjs` also runs the import and a `--bridge stdio` round-trip
-(`host.hello` → `runtime.hello`, `host.ping` → `runtime.pong`, `game.state`,
-`host.stop` → `game.exit` + clean exit).
+`smoke_test.gd` verifies all three built-in packs (manifest + file sha256 +
+packHash, config merge + last-known-good, scene load + budget, behavior ticks +
+collect, save/replay hash chains, perf governor degrade ladder, HostBridge
+validation) and the action pack's gameplay layer/font.
+`action_game_test.gd` drives `NgeActionGame` deterministically (movement,
+attack/kill, hurt/invuln, dodge i-frames, 糜夫人/阿斗, 夏侯恩/青釭剑, boss phases +
+张飞, victory/defeat, in-place restart, pause/mute, config variants, audio stats).
+`smoke-headless.mjs` runs import, both GDScripts and `--bridge stdio` round-trips
+for `com.nini.demo.blocks` and `com.nini.game.zhaoyun-rescue` (`host.hello` →
+`runtime.hello`, `host.ping` → `runtime.pong`, `game.state`, `host.pause`/
+`host.resume`, `host.stop` → `game.exit` + clean exit).
+`render-audio-headless.mjs` renders the BGM + SFX WAVs into `build/audio/` and
+runs `audio-analysis.mjs` (peak ≤ 0.95 / unclipped / RMS / BPM ≈ 158 / loop seam
+/ 14 SFX).
 
 ### Toolchain pins (verified 2026-12-20)
 

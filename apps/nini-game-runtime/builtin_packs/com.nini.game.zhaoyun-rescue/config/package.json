@@ -1,0 +1,11 @@
+{
+  "dsl": "nge.pack-config/1",
+  "packId": "com.nini.game.zhaoyun-rescue",
+  "version": "1.0.0",
+  "values": {
+    "difficulty": "normal",
+    "music": true,
+    "sfx": true,
+    "bpm": 158
+  }
+}

@@ -27,6 +27,7 @@ func _initialize() -> void:
 func _run() -> void:
 	_test_canonical_and_hash()
 	_test_packs()
+	_test_action_pack()
 	_test_config_merge()
 	_test_scenes_and_behaviors()
 	_test_save_and_replay()
@@ -69,6 +70,7 @@ func _test_packs() -> void:
 	var expected := {
 		"com.nini.demo.blocks": "0be84f431cc582d83df7d09ba0cddadfc4f3614fd4066730da46f8d05bc50cec",
 		"com.nini.demo.vr-screen": "08639cb8619e6ed8c7715072f0adfc7df54fb57727c9caa9264359a25616df8b",
+		"com.nini.game.zhaoyun-rescue": "32c388267df3b213bd8dfac342b3776ec907e3c58f239955c6fa2e8af8894bcf",
 	}
 	for pack_id in expected.keys():
 		var dir := _load_pack_dir(str(pack_id))
@@ -104,6 +106,28 @@ func _test_packs() -> void:
 			"%s tampered manifest rejected" % pack_id,
 			not bool(NgePackFs.validate_manifest(bad)["ok"])
 		)
+
+func _test_action_pack() -> void:
+	var pack_id := "com.nini.game.zhaoyun-rescue"
+	var dir := _load_pack_dir(pack_id)
+	var manifest: Dictionary = NgePackFs.read_json(dir.path_join("manifest.json"))
+	var pack_config := NgeConfigStore.read_pack_config(dir, pack_id, "1.0.0")
+	_check("action pack config/package.json valid", (pack_config["issues"] as Array).is_empty(), str(pack_config["issues"]))
+	var scene: Dictionary = NgePackFs.read_json(dir.path_join(NgePackFs.resolve_entry(manifest, "desktop")))
+	_check("action pack scene budget ok", NgePerfGovernor.check_scene_budget(scene).is_empty(), str(NgePerfGovernor.check_scene_budget(scene)))
+	var root := Node3D.new()
+	get_root().add_child(root)
+	var loaded := NgeSceneLoader.load_scene(root, scene, "desktop", false, dir)
+	_check("action pack scene loads", bool(loaded["ok"]), str(loaded["issues"]))
+	var game: NgeActionGame = loaded.get("gameplay", null)
+	_check("action pack builds gameplay node", game != null)
+	if game != null:
+		_check("action pack portrait logical canvas 720x1280", int(game._logical.x) == 720 and int(game._logical.y) == 1280, str(game._logical))
+		_check("action pack font loads from pack otf", game.state_snapshot().get("fontLoaded", false) == true)
+		game.apply_config({"difficulty": "normal", "music": false, "sfx": false, "bpm": 158})
+		game.step(1.0 / 60.0, {"move": Vector2(0, 1)})
+		_check("action pack step advances player", game.player_pos.y > 140.0, str(game.player_pos))
+	root.queue_free()
 
 func _test_config_merge() -> void:
 	var dir := _load_pack_dir("com.nini.demo.blocks")
