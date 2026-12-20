@@ -28,6 +28,13 @@
  *      CDP touch events drive the virtual joystick and the 刺 attack button;
  *      closing sends host.stop; no uncaught exception / fatal console error
  *      (engine WARNINGs allowed, audio errors fatal);
+ *      T1344 WebAudio signal proof: the preload taps the real AudioContext
+ *      output (post-gain analyser) and records every AudioBufferSourceNode;
+ *      after the first gesture the BGM source (loop=true, buffer ===
+ *      __ngeAudio.bgmBuffer, 267,968 frames @44.1 kHz) must drive analyser
+ *      peak > 0.05 / rms > 0.01, a Space attack must start a one-shot SFX
+ *      source (buffer rms > 0.02, live peak > 0.02), pause/mute must silence
+ *      the output (< 0.001) and resume/unmute must restore it;
  *   C. screenshots land in SCREENSHOT_DIR (defaults to the tmp screenshot dir).
  *
  * This script is NOT part of the `e2e-*.mjs` tier lists (it needs the 31 MB
@@ -270,6 +277,164 @@ const HOST_RECORDER = `(() => {
       if (window.webkitAudioContext) window.webkitAudioContext = Wrapped;
     }
   } catch (e) {}
+  // T1344 — tap the real AudioContext output (after the gain graph) and record
+  // every AudioBufferSourceNode a WebAudio helper starts, so the capture can
+  // prove a non-zero browser audio signal (not just audioUnlocked/bgmPlaying).
+  try {
+    if (typeof AudioNode !== 'undefined' && !window.__zhAudioTapPatched) {
+      window.__zhAudioTapPatched = true;
+      window.__zhAudioSources = [];
+      const origConnect = AudioNode.prototype.connect;
+      AudioNode.prototype.connect = function (dest, ...rest) {
+        try {
+          if (dest && this.context && dest === this.context.destination) {
+            let tap = this.context.__zhTap;
+            if (!tap) {
+              tap = this.context.createAnalyser();
+              tap.fftSize = 2048;
+              this.context.__zhTap = tap;
+              origConnect.call(tap, dest);
+            }
+            return origConnect.call(this, tap, ...rest);
+          }
+        } catch (e) {}
+        return origConnect.call(this, dest, ...rest);
+      };
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (AC && AC.prototype && !window.__zhSourcePatched) {
+        window.__zhSourcePatched = true;
+        const origCreateBufferSource = AC.prototype.createBufferSource;
+        AC.prototype.createBufferSource = function () {
+          const ctx = this;
+          const src = origCreateBufferSource.apply(this, arguments);
+          try {
+            const origStart = src.start.bind(src);
+            src.start = function () {
+              try {
+                const an = ctx.createAnalyser();
+                an.fftSize = 2048;
+                const zero = ctx.createGain();
+                zero.gain.value = 0;
+                src.connect(an);
+                an.connect(zero);
+                zero.connect(ctx.destination);
+                let duration = 0;
+                let bufferPeak = 0;
+                let bufferRms = 0;
+                let length = 0;
+                let sampleRate = 0;
+                if (src.buffer) {
+                  duration = src.buffer.duration;
+                  length = src.buffer.length;
+                  sampleRate = src.buffer.sampleRate;
+                  const data = src.buffer.getChannelData(0);
+                  let sum = 0;
+                  for (let i = 0; i < data.length; i += 1) {
+                    const v = data[i];
+                    const a = v < 0 ? -v : v;
+                    if (a > bufferPeak) bufferPeak = a;
+                    sum += v * v;
+                  }
+                  bufferRms = Math.sqrt(sum / Math.max(1, data.length));
+                }
+                window.__zhAudioSources.push({
+                  ctx, an, loop: !!src.loop, duration, bufferPeak, bufferRms, length, sampleRate, buffer: src.buffer,
+                });
+              } catch (e) {}
+              return origStart.apply(src, arguments);
+            };
+          } catch (e) {}
+          return src;
+        };
+      }
+      const measureTap = (c) => {
+        const item = { state: c.state, sampleRate: c.sampleRate, currentTime: Math.round(c.currentTime * 100) / 100, hasTap: false, peak: 0, rms: 0 };
+        try {
+          if (c.__zhTap) {
+            item.hasTap = true;
+            const arr = new Float32Array(c.__zhTap.fftSize);
+            c.__zhTap.getFloatTimeDomainData(arr);
+            let peak = 0;
+            let sum = 0;
+            for (let i = 0; i < arr.length; i += 1) {
+              const v = arr[i];
+              const a = v < 0 ? -v : v;
+              if (a > peak) peak = a;
+              sum += v * v;
+            }
+            item.peak = Math.round(peak * 10000) / 10000;
+            item.rms = Math.round(Math.sqrt(sum / arr.length) * 10000) / 10000;
+          }
+        } catch (e) {}
+        return item;
+      };
+      window.__zhAudioProbe = function () {
+        const out = { helper: null, helperCtx: null, engineCtxs: [], sources: [] };
+        const A = window.__ngeAudio;
+        try {
+          if (A) {
+            out.helper = {
+              installed: !!A.installed,
+              state: A.state ? Object.assign({}, A.state) : null,
+              sampleRate: A.sampleRate,
+              bgmPlaying: !!A.bgmPlaying,
+              bgmStarts: A.bgmStarts || 0,
+              sfxPlays: A.sfxPlays || 0,
+              bgmFrames: A.bgmBuffer ? A.bgmBuffer.length : 0,
+              bgmDuration: A.bgmBuffer ? A.bgmBuffer.duration : 0,
+              bgmBufferSampleRate: A.bgmBuffer ? A.bgmBuffer.sampleRate : 0,
+              sfxKeys: Object.keys(A.sfxBuffers || {}),
+              ctxState: A.ctx ? A.ctx.state : null,
+            };
+          }
+        } catch (e) {}
+        try {
+          for (const c of window.__zhAudioCtxs || []) {
+            const item = measureTap(c);
+            if (A && A.ctx && c === A.ctx) out.helperCtx = item;
+            else out.engineCtxs.push(item);
+          }
+        } catch (e) {}
+        try {
+          for (const rec of window.__zhAudioSources || []) {
+            let peak = 0;
+            let rms = 0;
+            try {
+              const arr = new Float32Array(rec.an.fftSize);
+              rec.an.getFloatTimeDomainData(arr);
+              let sum = 0;
+              for (let i = 0; i < arr.length; i += 1) {
+                const v = arr[i];
+                const a = v < 0 ? -v : v;
+                if (a > peak) peak = a;
+                sum += v * v;
+              }
+              rms = Math.sqrt(sum / arr.length);
+            } catch (e) {}
+            let sfxKey = null;
+            if (A && A.sfxBuffers) {
+              for (const k of Object.keys(A.sfxBuffers)) {
+                if (A.sfxBuffers[k] === rec.buffer) sfxKey = k;
+              }
+            }
+            out.sources.push({
+              loop: rec.loop,
+              duration: Math.round(rec.duration * 1000) / 1000,
+              bufferPeak: Math.round(rec.bufferPeak * 1000) / 1000,
+              bufferRms: Math.round(rec.bufferRms * 1000) / 1000,
+              length: rec.length,
+              sampleRate: rec.sampleRate,
+              peak: Math.round(peak * 10000) / 10000,
+              rms: Math.round(rms * 10000) / 10000,
+              isBgmBuffer: !!(A && A.bgmBuffer && rec.buffer === A.bgmBuffer),
+              sfxKey,
+            });
+          }
+        } catch (e) {}
+        return out;
+      };
+    }
+  } catch (e) {}
   window.addEventListener('message', (ev) => {
     const d = ev.data;
     if (!d || typeof d !== 'object' || typeof d.t !== 'string') return;
@@ -311,6 +476,14 @@ const latestStateExpr = `(() => {
   const states = window.__zh && window.__zh.states;
   if (!states || !states.length) return null;
   return states[states.length - 1];
+})()`;
+
+// T1344 — read the iframe's WebAudio probe (real output analyser + sources).
+const AUDIO_PROBE_EXPR = `(() => {
+  const frame = document.querySelector('[data-testid="nge-player-frame"]');
+  const win = frame && frame.contentWindow;
+  if (!win || typeof win.__zhAudioProbe !== 'function') return null;
+  return win.__zhAudioProbe();
 })()`;
 
 const main = async () => {
@@ -368,6 +541,21 @@ const main = async () => {
     p: { code: 'KeyP', key: 'p', vk: 80 },
     m: { code: 'KeyM', key: 'm', vk: 77 },
   };
+
+  /** T1344 — repeated WebAudio probe samples (analyser window ≈ 42 ms @ 48 kHz). */
+  const sampleAudio = async (page, samples = 4, gapMs = 80) => {
+    const runs = [];
+    for (let i = 0; i < samples; i += 1) {
+      const probe = await page.evaluate(AUDIO_PROBE_EXPR);
+      if (probe) runs.push(probe);
+      if (i < samples - 1) await sleep(gapMs);
+    }
+    return runs;
+  };
+  const maxTapPeak = (runs) => Math.max(0, ...runs.map((run) => run.helperCtx?.peak ?? 0));
+  const maxTapRms = (runs) => Math.max(0, ...runs.map((run) => run.helperCtx?.rms ?? 0));
+  const tapSummary = (runs) =>
+    JSON.stringify(runs.map((run) => ({ state: run.helperCtx?.state, peak: run.helperCtx?.peak, rms: run.helperCtx?.rms })));
 
   try {
     /* ------------------------------------------------------------ A. standalone */
@@ -655,6 +843,53 @@ const main = async () => {
         ? `audioCtx=${JSON.stringify(audioOn.ctxStates)} bpm=${audioOn.bpm} sfxPlays=${audioOn.sfxPlays} events=${[...new Set(audioOn.events || [])].join(',')}`
         : 'timeout',
     );
+
+    // T1344 — the gesture must have started a real browser audio signal:
+    // WebAudio helper holds decoded buffers + a looping BGM source, and the
+    // post-gain output analyser must see a non-zero waveform (not just state).
+    const audioRuns = await sampleAudio(host, 5, 90);
+    const probe0 = audioRuns.find((run) => run.helper) || null;
+    const bgmSources = (probe0?.sources || []).filter((item) => item.loop);
+    const enginePeak = Math.max(
+      0,
+      ...audioRuns.flatMap((run) => (run.engineCtxs || []).map((ctx) => ctx.peak ?? 0)),
+    );
+    check(
+      'B7a WebAudio helper decodes 44.1 kHz BGM + 14 SFX AudioBuffers and starts a looping BGM AudioBufferSourceNode',
+      Boolean(probe0?.helper) &&
+        probe0.helper.installed === true &&
+        probe0.helper.bgmFrames === 267968 &&
+        Math.abs(probe0.helper.bgmDuration - 267968 / 44100) < 0.01 &&
+        probe0.helper.bgmBufferSampleRate === 44100 &&
+        probe0.helper.sfxKeys.length === 14 &&
+        bgmSources.length >= 1 &&
+        bgmSources.every(
+          (item) =>
+            item.isBgmBuffer === true &&
+            item.loop === true &&
+            item.length === 267968 &&
+            item.sampleRate === 44100 &&
+            item.bufferRms > 0.08 &&
+            item.bufferPeak <= 0.95 &&
+            item.duration > 6 &&
+            item.duration < 6.2,
+        ),
+      probe0?.helper
+        ? `installed=${probe0.helper.installed} bgmFrames=${probe0.helper.bgmFrames} dur=${Number(probe0.helper.bgmDuration).toFixed(3)}s sr=${probe0.helper.bgmBufferSampleRate} sfxBuffers=${probe0.helper.sfxKeys.length} bgmSources=${JSON.stringify(bgmSources)}`
+        : 'no window.__ngeAudio helper in iframe',
+    );
+    const bgmPeak = maxTapPeak(audioRuns);
+    const bgmRms = maxTapRms(audioRuns);
+    check(
+      'B7b BGM AudioBufferSourceNode drives a non-zero browser output signal (analyser peak > 0.05, rms > 0.01)',
+      Boolean(probe0?.helperCtx) &&
+        probe0.helperCtx.state === 'running' &&
+        probe0.helperCtx.hasTap === true &&
+        bgmPeak > 0.05 &&
+        bgmRms > 0.01 &&
+        audioRuns.filter((run) => (run.helperCtx?.peak ?? 0) > 0.05).length >= 2,
+      `helperCtx=${tapSummary(audioRuns)} maxPeak=${bgmPeak} maxRms=${bgmRms} engineTapMaxPeak=${enginePeak} (Godot worklet stays silent)`,
+    );
     await host.evaluate(`(() => {
       try {
         const doc = document.querySelector('[data-testid="nge-player-frame"]').contentDocument;
@@ -714,6 +949,55 @@ const main = async () => {
         : 'timeout',
     );
 
+    // T1344 — a Space attack must start a one-shot SFX AudioBufferSourceNode
+    // with a real non-zero buffer and a live analyser signal (sampled 65 ms
+    // after keyDown while the 0.22 s attack SFX is still playing).
+    await sleep(350);
+    const sfxProbeBefore = await host.evaluate(AUDIO_PROBE_EXPR);
+    const sfxSourcesBefore = sfxProbeBefore?.sources?.length ?? 0;
+    const sfxPlaysBefore = sfxProbeBefore?.helper?.sfxPlays ?? 0;
+    await keyEvent(host, 'keyDown', KEYS.space);
+    await sleep(65);
+    const sfxProbeDuring = await host.evaluate(AUDIO_PROBE_EXPR);
+    await keyEvent(host, 'keyUp', KEYS.space);
+    const newSfx = (sfxProbeDuring?.sources || []).slice(sfxSourcesBefore).filter((item) => !item.loop);
+    const attackSfx = newSfx.find((item) => item.sfxKey === 'attack') || newSfx[0] || null;
+    const sfxPlaysAfter = sfxProbeDuring?.helper?.sfxPlays ?? 0;
+    check(
+      'B9a Space attack starts a one-shot SFX AudioBufferSourceNode (buffer RMS > 0.02, live analyser peak > 0.02)',
+      Boolean(attackSfx) &&
+        attackSfx.loop === false &&
+        attackSfx.isBgmBuffer === false &&
+        typeof attackSfx.sfxKey === 'string' &&
+        attackSfx.bufferRms > 0.02 &&
+        attackSfx.bufferPeak > 0.05 &&
+        attackSfx.duration > 0.05 &&
+        attackSfx.duration < 1.5 &&
+        attackSfx.peak > 0.02 &&
+        sfxPlaysAfter > sfxPlaysBefore,
+      attackSfx
+        ? `sfx=${attackSfx.sfxKey} dur=${attackSfx.duration}s bufferPeak=${attackSfx.bufferPeak} bufferRms=${attackSfx.bufferRms} livePeak=${attackSfx.peak} liveRms=${attackSfx.rms} sfxPlays=${sfxPlaysBefore}→${sfxPlaysAfter}`
+        : `no new SFX source (sources before=${sfxSourcesBefore} during=${sfxProbeDuring?.sources?.length})`,
+    );
+    const sfxState = await host.evaluate(latestStateExpr);
+    check(
+      'B9b game.state audio fields stay self-consistent (audioUnlocked, bgmPlaying, sfxPlays > 0, bpm 158)',
+      Boolean(sfxState) &&
+        sfxState.audioUnlocked === true &&
+        sfxState.bgmPlaying === true &&
+        typeof sfxState.sfxPlays === 'number' &&
+        sfxState.sfxPlays >= 1 &&
+        sfxState.bpm === 158,
+      sfxState
+        ? JSON.stringify({
+            audioUnlocked: sfxState.audioUnlocked,
+            bgmPlaying: sfxState.bgmPlaying,
+            sfxPlays: sfxState.sfxPlays,
+            bpm: sfxState.bpm,
+          })
+        : 'no state',
+    );
+
     // Shift dodge → dodge event.
     await tapKey(host, KEYS.shift, 70);
     const dodged = await host.waitFor(`window.__zh.events.some((item) => item.name === 'dodge')`, 5000);
@@ -736,6 +1020,20 @@ const main = async () => {
       Boolean(paused) && frozen && Math.abs(frozen.progress - paused.progress) < 0.001 && paused.events.includes('paused'),
       paused ? `progress=${paused.progress} later=${frozen?.progress} events=${paused.events.slice(-4).join(',')}` : 'timeout',
     );
+    // T1344 — pause must silence the browser output (bgmGain -> 0, source kept
+    // for resume); wait for the 2048-sample analyser window to flush first.
+    await sleep(150);
+    const pausedAudio = await sampleAudio(host, 4, 80);
+    const pausedPeak = maxTapPeak(pausedAudio);
+    check(
+      'B11a pause silences the BGM output (analyser peak < 0.001, bgmPlaying false)',
+      pausedPeak < 0.001 &&
+        pausedAudio.length >= 3 &&
+        pausedAudio.every(
+          (run) => run.helperCtx && run.helperCtx.hasTap && run.helperCtx.peak < 0.001 && run.helperCtx.rms < 0.001,
+        ),
+      `helperCtx=${tapSummary(pausedAudio)} bgmPlaying=${pausedAudio[0]?.helper?.bgmPlaying}`,
+    );
     await tapKey(host, KEYS.p, 70);
     const resumed = await host.waitFor(
       `(() => {
@@ -747,6 +1045,17 @@ const main = async () => {
       5000,
     );
     check('B12 P resumes (phase playing, resumed event)', Boolean(resumed), resumed ? 'playing' : 'timeout');
+    const resumedAudio = await sampleAudio(host, 5, 90);
+    const resumedPeak = maxTapPeak(resumedAudio);
+    const resumedRms = maxTapRms(resumedAudio);
+    check(
+      'B12a resume restores the BGM output signal (analyser peak > 0.05, rms > 0.01, bgmPlaying true)',
+      resumedPeak > 0.05 &&
+        resumedRms > 0.01 &&
+        resumedAudio.filter((run) => (run.helperCtx?.peak ?? 0) > 0.05).length >= 2 &&
+        resumedAudio.some((run) => run.helper?.bgmPlaying === true),
+      `helperCtx=${tapSummary(resumedAudio)} bgmPlaying=${resumedAudio[0]?.helper?.bgmPlaying}`,
+    );
     await tapKey(host, KEYS.m, 70);
     const muted = await host.waitFor(
       `(() => {
@@ -757,6 +1066,9 @@ const main = async () => {
       })()`,
       5000,
     );
+    await sleep(150);
+    const mutedAudio = await sampleAudio(host, 4, 80);
+    const mutedPeak = maxTapPeak(mutedAudio);
     await tapKey(host, KEYS.m, 70);
     const unmuted = await host.waitFor(
       `(() => {
@@ -767,10 +1079,33 @@ const main = async () => {
       })()`,
       5000,
     );
+    const unmutedAudio = await sampleAudio(host, 5, 90);
+    const unmutedPeak = maxTapPeak(unmutedAudio);
+    const unmutedRms = maxTapRms(unmutedAudio);
     check(
       'B13 M mutes (bgmPlaying false) and unmutes again (muted/unmuted events)',
       Boolean(muted) && Boolean(unmuted),
       muted ? `muted:${JSON.stringify(muted)} → unmuted:${JSON.stringify(unmuted)}` : 'timeout',
+    );
+    check(
+      'B13a mute silences the browser output (analyser peak < 0.001 while muted, bgmPlaying false)',
+      Boolean(muted) &&
+        mutedPeak < 0.001 &&
+        mutedAudio.length >= 3 &&
+        mutedAudio.every(
+          (run) => run.helperCtx && run.helperCtx.hasTap && run.helperCtx.peak < 0.001 && run.helperCtx.rms < 0.001,
+        ) &&
+        mutedAudio.every((run) => run.helper?.bgmPlaying === false),
+      `helperCtx=${tapSummary(mutedAudio)} bgmPlaying=${mutedAudio[0]?.helper?.bgmPlaying}`,
+    );
+    check(
+      'B13b unmute restores the BGM output signal (analyser peak > 0.05, rms > 0.01, bgmPlaying true)',
+      Boolean(unmuted) &&
+        unmutedPeak > 0.05 &&
+        unmutedRms > 0.01 &&
+        unmutedAudio.filter((run) => (run.helperCtx?.peak ?? 0) > 0.05).length >= 2 &&
+        unmutedAudio.some((run) => run.helper?.bgmPlaying === true),
+      `helperCtx=${tapSummary(unmutedAudio)} bgmPlaying=${unmutedAudio[0]?.helper?.bgmPlaying}`,
     );
 
     // Touch: drag the virtual joystick up, then tap the 刺 button.
