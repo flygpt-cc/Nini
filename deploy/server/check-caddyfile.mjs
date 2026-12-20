@@ -211,7 +211,14 @@ function fakeTosServer() {
       tosRequests.push({ url: req.url, host: req.headers.host });
       if (req.url === `/shares/${SHARE_ID}.html`) {
         const body = '<!doctype html><h1>SHARE-OK</h1><style>p{color:red}</style>';
-        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Length': String(body.length) });
+        // Real TOS replies `Content-Disposition: attachment` for objects with
+        // no stored disposition; the fake must do the same or the check can't
+        // catch a regression of the Caddy `header_down -Content-Disposition`.
+        res.writeHead(200, {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Content-Length': String(body.length),
+          'Content-Disposition': 'attachment',
+        });
         res.end(body);
       } else if (req.url.startsWith('/shares/')) {
         const body = '<Error><Code>NoSuchKey</Code></Error>';
@@ -370,6 +377,11 @@ try {
     assert.equal(proxyH.transport.protocol, 'http');
     assert.ok(proxyH.transport.tls, 'TOS upstream must use TLS');
     assert.deepEqual(proxyH.headers.request.set.Host, [TOS_HOST]);
+    // TOS defaults to `attachment`; the share proxy must strip it so browsers render the HTML.
+    assert.ok(
+      (proxyH.headers.response.delete ?? []).includes('Content-Disposition'),
+      'reverse_proxy must delete the upstream Content-Disposition header',
+    );
   });
 
   check('adapted nini site has no relay/4097 reverse_proxy', () => {
@@ -437,6 +449,8 @@ try {
     assert.equal(h['x-frame-options'], 'DENY');
     assert.equal(h['referrer-policy'], 'no-referrer');
     assert.equal(h['content-security-policy'], "default-src 'none'; style-src 'unsafe-inline'; img-src https: data:");
+    // TOS sends `attachment`; the browser would download the page instead of rendering it.
+    assert.equal(h['content-disposition'], undefined);
   });
 
   const shareMissing = await httpGet(caddyPort, 'nini.flygpt.cc', `/s/${MISSING_ID}`);

@@ -79,6 +79,10 @@ nini.flygpt.cc {
 			rewrite * /shares/{re.share.1}.html?
 			reverse_proxy https://ark-auto-2106839359-cn-beijing-default-3203fef0ae0f0865.tos-cn-beijing.volces.com {
 				header_up Host ark-auto-2106839359-cn-beijing-default-3203fef0ae0f0865.tos-cn-beijing.volces.com
+				# TOS 对未存 Content-Disposition 的对象默认回 `attachment`，
+				# 浏览器会把分享页当附件下载（症状：点开分享链接直接下载）。
+				# 分享页只读 HTML，统一去掉这个头，让浏览器按 text/html 内联渲染。
+				header_down -Content-Disposition
 			}
 		}
 
