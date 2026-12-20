@@ -284,7 +284,14 @@ jobs:
 
   desktop-dmg:
     name: desktop dmg (macOS)
-    runs-on: macos-latest
+    # Hosted macOS arm64 capacity is the failure mode this job hit on v0.7.0
+    # and v0.8.0 (T1340): the job queued ~15 min and was cancelled with
+    # runner_id=0 — "The job was not acquired by Runner of type hosted even
+    # after multiple attempts". DESKTOP_MACOS_RUNNER lets the repo point this
+    # at another label (e.g. a larger runner) without editing the workflow; a
+    # failed/cancelled attempt falls through to desktop-dmg-fallback below,
+    # which runs on the Intel macOS pool instead.
+    runs-on: ${{ vars.DESKTOP_MACOS_RUNNER || 'macos-latest' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -338,6 +345,103 @@ jobs:
         # (APPLE_CERTIFICATE, APPLE_CERTIFICATE_PASSWORD,
         # APPLE_SIGNING_IDENTITY, APPLE_ID, APPLE_PASSWORD, APPLE_TEAM_ID) and
         # drop APPLE_SIGNING_IDENTITY="-".
+        env:
+          APPLE_SIGNING_IDENTITY: '-'
+          CI: 'true'
+        run: pnpm -C apps/desktop tauri build --target universal-apple-darwin --bundles dmg
+
+      - name: Verify both architectures are present
+        run: |
+          set -euo pipefail
+          bin=apps/desktop/src-tauri/target/universal-apple-darwin/release/nini-desktop
+          archs=$(lipo -archs "$bin")
+          echo "slices: $archs"
+          case "$archs" in
+            *arm64*) ;;
+            *) echo "missing arm64 slice" >&2; exit 1 ;;
+          esac
+          case "$archs" in
+            *x86_64*) ;;
+            *) echo "missing x86_64 slice" >&2; exit 1 ;;
+          esac
+
+      - name: Upload DMG
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-dmg
+          path: apps/desktop/src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
+          if-no-files-found: error
+          retention-days: 30
+
+  # Second chance for the macOS DMG (T1340). The arm64 hosted pool can leave
+  # `desktop-dmg` cancelled before it ever gets a runner; the Intel macOS pool
+  # is a different one, and a universal build cross-compiles the arm64 slice
+  # fine from an x86_64 host (dtolnay/rust-toolchain installs both targets in
+  # the job above). Runs only when the primary job did not succeed; the
+  # whole-run cancellation (manual cancel) is excluded so a cancelled release
+  # does not start a second hour-long macOS build.
+  #
+  # Keep the steps identical to `desktop-dmg` except for `runs-on`: the
+  # artifact name MUST stay `desktop-dmg` — `github-release` downloads that
+  # one name and only one of the two jobs can run per workflow run.
+  desktop-dmg-fallback:
+    name: desktop dmg (macOS fallback)
+    needs: desktop-dmg
+    if: ${{ !cancelled() && needs.desktop-dmg.result != 'success' }}
+    # `macos-15-intel` is the hosted macOS 15 x86_64 label in
+    # actions/runner-images (macos-latest is arm64); override with the
+    # DESKTOP_MACOS_FALLBACK_RUNNER variable if the repo needs another pool.
+    runs-on: ${{ vars.DESKTOP_MACOS_FALLBACK_RUNNER || 'macos-15-intel' }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.34.5
+          run_install: false
+
+      - name: Install Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Point pnpm at a mirror (optional)
+        if: env.NPM_REGISTRY != ''
+        run: pnpm config set registry "$NPM_REGISTRY"
+
+      - name: Install dependencies (frozen lockfile)
+        run: pnpm install --frozen-lockfile
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Point cargo at a mirror (optional)
+        if: env.CARGO_MIRROR != ''
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.cargo
+          cat > ~/.cargo/config.toml <<EOF
+          [source.crates-io]
+          replace-with = "mirror"
+          [source.mirror]
+          registry = "sparse+${CARGO_MIRROR}/index/"
+          EOF
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop/src-tauri -> target
+
+      - name: Build DMG (universal, unsigned)
+        # Same ad-hoc signed universal build as `desktop-dmg`; see the
+        # TODO(release) note there for signing/notarization.
         env:
           APPLE_SIGNING_IDENTITY: '-'
           CI: 'true'
@@ -591,9 +695,19 @@ jobs:
 
   github-release:
     name: GitHub release
-    needs: [version-check, python-dist, web-dist, desktop-dmg, desktop-windows]
+    needs:
+      - version-check
+      - python-dist
+      - web-dist
+      - desktop-dmg
+      - desktop-dmg-fallback
+      - desktop-windows
     # A failed desktop/web build must not swallow the python release: publish
     # whatever did build, and let the missing artifacts show up in the notes.
+    # T1340: when the macOS DMG is missing the job now *also* writes a warning
+    # onto the release page / step summary and fails at the very end (after
+    # the release exists), so a release with only the Windows installers can
+    # no longer look green.
     if: always() && needs.version-check.result == 'success' && needs.python-dist.result == 'success'
     runs-on: ubuntu-latest
     steps:
@@ -634,6 +748,50 @@ jobs:
           path: release-assets
           merge-multiple: true
 
+      # T1340: v0.7.0 and v0.8.0 were published with the Windows installers
+      # only — the macOS job was cancelled before it ever got a runner, and
+      # nothing downstream noticed: download-artifact was continue-on-error,
+      # the release glob had fail_on_unmatched_files: false, and the run went
+      # green. Make "no *.dmg" an explicit, visible state of this job.
+      # release-assets/*.dmg is exactly the glob the Create release step
+      # uploads, so the check tests what will actually ship.
+      - name: Check for the macOS DMG (T1340)
+        id: macos_dmg
+        env:
+          PRIMARY_RESULT: ${{ needs.desktop-dmg.result }}
+          FALLBACK_RESULT: ${{ needs.desktop-dmg-fallback.result }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          dmgs=(release-assets/*.dmg)
+          echo "desktop-dmg result: ${PRIMARY_RESULT}; desktop-dmg-fallback result: ${FALLBACK_RESULT}"
+          if [ "${#dmgs[@]}" -gt 0 ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+            {
+              echo "### macOS DMG"
+              echo ""
+              echo "- \`desktop-dmg\`: ${PRIMARY_RESULT}"
+              echo "- \`desktop-dmg-fallback\`: ${FALLBACK_RESULT}"
+              for d in "${dmgs[@]}"; do
+                echo "- artifact: \`$(basename "$d")\` ($(wc -c < "$d" | tr -d ' ') bytes)"
+              done
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            msg="No macOS DMG in release-assets/*.dmg — desktop-dmg=${PRIMARY_RESULT}, desktop-dmg-fallback=${FALLBACK_RESULT}. The release will ship WITHOUT Nini_${RELEASE_TAG#v}_universal.dmg."
+            echo "::warning title=macOS DMG missing::$msg"
+            echo "::error title=macOS DMG missing::$msg"
+            {
+              echo "### ⚠ macOS DMG missing"
+              echo ""
+              echo "$msg"
+              echo ""
+              echo "The GitHub Release is still created (Python/web/Windows artifacts are not blocked)"
+              echo "and its notes get a visible warning; the job fails at the end so the missing macOS"
+              echo "app cannot pass silently."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
       # release-assets/ now holds the staged python dists, install.sh,
       # SHA256SUMS and latest.json (flat layout) plus the web bundle.
       # The macOS bundle used to be arm64-only; drop any such leftover asset so
@@ -666,3 +824,44 @@ jobs:
             release-assets/**/*.exe
             release-assets/**/*.msi
           fail_on_unmatched_files: false
+
+      # T1340: the release page itself must say when the macOS app is missing,
+      # not just the Actions log — that is where users look. Appended (not
+      # overwritten) so the generated release notes stay intact; idempotent via
+      # the marker comment so a re-run does not stack copies. `--append-body`
+      # does not exist in gh, so read the body and pipe it back through -F -.
+      - name: Flag the missing macOS DMG on the release page (T1340)
+        if: steps.macos_dmg.outputs.present != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          marker='<!-- t1340-macos-dmg-missing -->'
+          body="$(gh release view "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" --json body --jq '.body // ""')"
+          if printf '%s\n' "$body" | grep -qF "$marker"; then
+            echo "release notes already carry the macOS-missing warning"
+            exit 0
+          fi
+          {
+            printf '%s\n\n' "$body"
+            echo "$marker"
+            echo "> [!WARNING]"
+            echo "> **macOS build artifact missing in this run.**"
+            echo ">"
+            echo "> This release does not include \`Nini_${RELEASE_TAG#v}_universal.dmg\` — the macOS"
+            echo "> build job did not produce it (\`desktop-dmg\` / \`desktop-dmg-fallback\`)."
+            echo "> Windows and Python artifacts are unaffected. A macOS build will be attached"
+            echo "> when one succeeds."
+          } | gh release edit "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" -F -
+          echo "appended the macOS-missing warning to the release notes"
+
+      # Deliberately AFTER the release has been created: Python/web/Windows
+      # publishing is not blocked by a missing macOS build, but the workflow
+      # run turns red so the gap is visible in the Actions list and to any
+      # watcher. If this job is re-run once the DMG exists, present=true and
+      # neither this nor the note-append step runs.
+      - name: Fail visibly when the macOS DMG is missing (T1340)
+        if: steps.macos_dmg.outputs.present != 'true'
+        run: |
+          echo "::error title=macOS DMG missing::The release was published without Nini_${RELEASE_TAG#v}_universal.dmg; see the release notes and the step summary."
+          exit 1
