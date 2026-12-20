@@ -1,17 +1,20 @@
 #!/usr/bin/env node
 /**
  * `deploy/server/check-caddyfile.mjs` — repeatable checks for the production
- * Caddyfile (T1336: public share links under https://nini.flygpt.cc/s/<id>).
+ * Caddyfile (T1336: public share links under https://nini.flygpt.cc/s/<id>;
+ * T1345: `/` is the landing page, the console lives under `/console`).
  *
  * The production Caddyfile is not covered by `scripts/gate.sh` (deploy/* is
- * exempt there), so this script is the gate for the /s/<id> share route:
+ * exempt there), so this script is the gate for the routing:
  *
  *   node deploy/server/check-caddyfile.mjs [path/to/Caddyfile] [--static-only]
  *
  * Layers, cheapest first:
  *   1. static text assertions  — always runs, no Docker, no network. Pins the
  *      share regex, the TOS object key / Host header, header set, route order
- *      (share before SPA fallback), and that no AK/SK or relay proxy is added.
+ *      (share before console/root fallback), `/` → home.html, `/console` +
+ *      `/console/*` → index.html, legacy 301s, demo redirect, and that no AK/SK
+ *      or relay proxy is added.
  *   2. `caddy validate`        — runs the real Caddyfile inside caddy:2.8-alpine
  *      with throwaway self-signed certs for the unrelated api.flygpt.cc site.
  *   3. `caddy adapt` JSON      — asserts the adapted route order, match,
@@ -24,11 +27,20 @@
  *                             query string stripped
  *        /s/<22 unknown>   -> 404 (TOS 404 passes through; NOT index.html)
  *        /s/test           -> 404 (not a 22-char id, not the SPA)
- *        /                 -> 200 index.html, no-cache, outer headers intact
+ *        /                 -> 200 home.html (landing), no-cache, NOT index.html
+ *        /home.html        -> 200 home.html
+ *        /console          -> 200 index.html, no-cache, outer headers intact
+ *        /console/connect  -> 200 index.html (SPA fallback, URL unchanged)
+ *        /console/settings -> 200 index.html
+ *        /settings?tab=x   -> 301 /console/settings?tab=x (legacy entry)
+ *        /connect          -> 301 /console/connect
+ *        /projects/1       -> 200 home.html (unknown paths never get the console shell)
+ *        /consolefoo       -> 200 home.html (prefix lookalike, not /console)
  *        /dl/missing       -> 404, /dl/real.bin -> 200 immutable
  *        /assets/app.js    -> 200 immutable
- *        /projects/1       -> 200 index.html (SPA fallback still works)
- *        Host demo.flygpt.cc -> 301 redirect unchanged
+ *        /install.sh       -> 200 real static file
+ *        /games/nge/web/*  -> 200 embeddable, missing 404
+ *        Host demo.flygpt.cc -> 301 https://nini.flygpt.cc/console/?mock=1{uri}
  *
  * Layers 2–4 are skipped with a SKIP line when Docker / the caddy image /
  * openssl are unavailable, but exit status stays 0 only if layer 1 passed.
@@ -142,24 +154,87 @@ check('share response carries the read-only security headers', () => {
   }
 });
 
-check('route order: share before SPA fallback, malformed /s 404 before fallback', () => {
+check('route order: share before console/root fallback, malformed /s 404 before fallback', () => {
   const shareAt = nini.indexOf('handle @share {');
   const shareBadAt = nini.indexOf('handle @share_bad {');
   const dlAt = nini.indexOf('handle @dl {');
   const ngeAt = nini.indexOf('handle @nge {');
   const wxAt = nini.indexOf('handle @wx {');
-  const fallbackAt = nini.indexOf('try_files {path} /index.html');
+  const legacyAt = nini.indexOf('handle @legacy_console {');
+  const homeAt = nini.indexOf('handle @home {');
+  const consoleAt = nini.indexOf('handle @console {');
+  const fallbackAt = nini.indexOf('try_files {path} /home.html');
   assert.ok(
-    shareAt > 0 && shareBadAt > 0 && dlAt > 0 && ngeAt > 0 && wxAt > 0 && fallbackAt > 0,
+    shareAt > 0 &&
+      shareBadAt > 0 &&
+      dlAt > 0 &&
+      ngeAt > 0 &&
+      wxAt > 0 &&
+      legacyAt > 0 &&
+      homeAt > 0 &&
+      consoleAt > 0 &&
+      fallbackAt > 0,
     'expected handles present',
   );
-  assert.ok(wxAt < fallbackAt, '@wx handle must precede SPA fallback');
-  assert.ok(shareAt < fallbackAt, '@share handle must precede SPA fallback');
-  assert.ok(shareBadAt < fallbackAt, '@share_bad handle must precede SPA fallback');
-  assert.ok(dlAt < fallbackAt, '@dl handle must precede SPA fallback');
-  assert.ok(ngeAt < fallbackAt, '@nge handle must precede SPA fallback');
+  for (const [name, at] of [
+    ['@share', shareAt],
+    ['@share_bad', shareBadAt],
+    ['@dl', dlAt],
+    ['@nge', ngeAt],
+    ['@wx', wxAt],
+    ['@legacy_console', legacyAt],
+    ['@home', homeAt],
+    ['@console', consoleAt],
+  ]) {
+    assert.ok(at < fallbackAt, `${name} must precede the root fallback`);
+  }
+  for (const [name, at] of [
+    ['@share', shareAt],
+    ['@share_bad', shareBadAt],
+    ['@dl', dlAt],
+    ['@nge', ngeAt],
+    ['@wx', wxAt],
+  ]) {
+    assert.ok(at < consoleAt, `${name} must precede the /console SPA fallback`);
+  }
+  assert.ok(legacyAt < homeAt, '@legacy_console redirect must precede @home');
+  assert.ok(homeAt < consoleAt, '@home must precede @console');
   assert.match(nini, /@share_bad\s+path_regexp\s+share_bad\s+\^\/s\(\?:\/\.\*\)\?\$/);
   assert.match(nini, /handle @share_bad \{\s*respond "Not Found" 404\s*\}/);
+});
+
+check('root / serves the landing page home.html, not the console shell', () => {
+  assert.match(nini, /@home\s+path\s+\/\s+\/home\.html/);
+  const home = handleBody('home');
+  assert.match(home, /rewrite\s+\*\s+\/home\.html/);
+  assert.match(home, /file_server/);
+  assert.ok(!home.includes('index.html'), '@home must never serve the console shell');
+  // Unknown paths fall back to the landing page (never the console shell).
+  assert.match(
+    nini,
+    /handle\s*\{\s*try_files\s+\{path\}\s+\/home\.html\s+file_server\s*\}/,
+    'tail fallback must be try_files {path} /home.html',
+  );
+  assert.ok(
+    !/handle\s*\{\s*try_files\s+\{path\}\s+\/index\.html/.test(nini),
+    'root fallback must not serve index.html',
+  );
+});
+
+check('console SPA: /console and /console/* serve index.html; legacy paths 301', () => {
+  assert.match(nini, /@console\s+path\s+\/console\s+\/console\/\*/);
+  const consoleBody = handleBody('console');
+  assert.match(consoleBody, /try_files\s+\{path\}\s+\/index\.html/);
+  assert.match(consoleBody, /file_server/);
+  assert.match(nini, /@legacy_console\s+path\s+\/connect\s+\/insights\s+\/settings\s+\/search/);
+  const legacyBody = handleBody('legacy_console');
+  assert.match(legacyBody, /redir\s+\*\s+\/console\{uri\}\s+permanent/);
+  // Both the landing page and the console shell stay out of caches.
+  assert.match(
+    nini,
+    /@shell\s+path\s+\/\s+\/home\.html\s+\/console\s+\/console\/\*\s+\/index\.html/,
+  );
+  assert.match(nini, /header @shell Cache-Control "no-cache, must-revalidate"/);
 });
 
 check('NGE web runtime is same-origin embeddable and has no SPA fallback', () => {
@@ -193,7 +268,7 @@ check('@wx proxies only /wx/jsconfig to relay; relay route untouched', () => {
   assert.match(nini, /@wx\s+path\s+\/wx\/jsconfig\b/);
   assert.ok(
     nini.indexOf('handle @wx {') < nini.indexOf('try_files {path} /index.html'),
-    '@wx handle must precede SPA fallback',
+    '@wx handle must precede the console SPA fallback',
   );
   const wx = handleBody('wx');
   assert.match(wx, /reverse_proxy\s+127\.0\.0\.1:4097/);
@@ -215,15 +290,18 @@ check('@wx proxies only /wx/jsconfig to relay; relay route untouched', () => {
 check('existing /dl, /assets, index.html and global headers preserved', () => {
   assert.match(nini, /@assets\s+path\s+\/assets\/\*/);
   assert.match(nini, /@dl\s+path\s+\/dl\/\*/);
-  assert.match(nini, /@shell\s+path\s+\/\s+\/index\.html/);
+  assert.match(nini, /@shell\s+path\s+\/\s+\/home\.html\s+\/console\s+\/console\/\*\s+\/index\.html/);
   assert.match(nini, /header @assets Cache-Control "public, max-age=31536000, immutable"/);
   assert.match(nini, /header @dl Cache-Control "public, max-age=31536000, immutable"/);
   assert.match(nini, /header @shell Cache-Control "no-cache, must-revalidate"/);
   assert.match(nini, /Referrer-Policy\s+strict-origin-when-cross-origin/);
 });
 
-check('other domains preserved (demo redirect, relay, api)', () => {
-  assert.match(demo, /redir\s+https:\/\/nini\.flygpt\.cc\/\?mock=1\{uri\}\s+permanent/);
+check('other domains preserved (demo redirect to /console, relay, api)', () => {
+  assert.match(
+    demo,
+    /redir\s+https:\/\/nini\.flygpt\.cc\/console\/\?mock=1\{uri\}\s+permanent/,
+  );
   assert.match(src, /api\.flygpt\.cc\s*\{/);
   assert.match(src, /reverse_proxy\s+https:\/\/127\.0\.0\.1:8443/);
 });
@@ -363,6 +441,11 @@ try {
   mkdirSync(join(webDir, 'dl'), { recursive: true });
   mkdirSync(join(webDir, 'games', 'nge', 'web'), { recursive: true });
   writeFileSync(join(webDir, 'index.html'), '<!doctype html><title>index</title>INDEX-SHELL');
+  writeFileSync(
+    join(webDir, 'home.html'),
+    '<!doctype html><title>home</title><a href="/console">进入控制台</a>HOME-LANDING',
+  );
+  writeFileSync(join(webDir, 'install.sh'), '#!/bin/sh\necho install-cli\n');
   writeFileSync(join(webDir, 'assets', 'app-abc.js'), 'console.log(1)');
   writeFileSync(join(webDir, 'dl', 'real.bin'), 'REAL-DL-BYTES');
   writeFileSync(
@@ -435,7 +518,19 @@ try {
   const shareBadRoute = niniRoutes?.find((r) => Array.isArray(r?.match) && r.match.some((m) => m.path_regexp?.name === 'share_bad'));
   const dlRoute = niniRoutes?.find((r) => Array.isArray(r?.match) && r.match.some((m) => m.path?.[0] === '/dl/*') && r.handle?.some((h) => h.handler === 'subroute'));
   const ngeRoute = niniRoutes?.find((r) => Array.isArray(r?.match) && r.match.some((m) => m.path?.[0] === '/games/nge/web/*') && r.handle?.some((h) => h.handler === 'subroute'));
-  const fallbackRoute = niniRoutes?.find((r) => r.handle?.some((h) => JSON.stringify(h).includes('try_files')));
+  const hasPath = (r, p) => Array.isArray(r?.match) && r.match.some((m) => m.path?.includes(p));
+  const hasSubrouteTryFiles = (r, target) =>
+    r?.handle?.some(
+      (h) => h.handler === 'subroute' && JSON.stringify(h).includes('try_files') && JSON.stringify(h).includes(`"${target}"`),
+    );
+  const homeRoute = niniRoutes?.find(
+    (r) => hasPath(r, '/') && hasPath(r, '/home.html') && r.handle?.some((h) => h.handler === 'subroute'),
+  );
+  const consoleRoute = niniRoutes?.find((r) => hasPath(r, '/console') && hasSubrouteTryFiles(r, '/index.html'));
+  const legacyRoute = niniRoutes?.find((r) => hasPath(r, '/connect') && hasPath(r, '/settings'));
+  const fallbackRoute = niniRoutes?.find((r) => !r.match && hasSubrouteTryFiles(r, '/home.html'));
+  assert.ok(consoleRoute, 'adapted @console route missing');
+  assert.ok(fallbackRoute, 'adapted root fallback route missing');
 
   check('adapted relay route is untouched (127.0.0.1:4097), /wx/jsconfig 404 there', () => {
     assert.ok(relayRoute, 'relay route missing');
@@ -462,7 +557,9 @@ try {
       pattern: '^/s/([A-Za-z0-9_-]{22})$',
     });
     assert.ok(niniRoutes.indexOf(shareRoute) < niniRoutes.indexOf(dlRoute));
+    assert.ok(niniRoutes.indexOf(shareRoute) < niniRoutes.indexOf(consoleRoute));
     assert.ok(niniRoutes.indexOf(shareRoute) < niniRoutes.indexOf(fallbackRoute));
+    assert.ok(shareBadRoute && niniRoutes.indexOf(shareBadRoute) < niniRoutes.indexOf(consoleRoute));
     assert.ok(shareBadRoute && niniRoutes.indexOf(shareBadRoute) < niniRoutes.indexOf(fallbackRoute));
     // share_bad is in the same mutual-exclusion group as the other handle blocks
     assert.equal(shareRoute.group, shareBadRoute.group);
@@ -500,7 +597,8 @@ try {
     assert.ok(!JSON.stringify(niniRoute).includes('relay.flygpt.cc'), 'nini route must not reference relay host');
     const wxRoute = niniRoutes?.find((r) => JSON.stringify(r).includes('/wx/jsconfig'));
     assert.ok(wxRoute, '@wx route missing');
-    assert.ok(niniRoutes.indexOf(wxRoute) < niniRoutes.indexOf(fallbackRoute), '@wx must precede SPA fallback');
+    assert.ok(niniRoutes.indexOf(wxRoute) < niniRoutes.indexOf(consoleRoute), '@wx must precede the /console fallback');
+    assert.ok(niniRoutes.indexOf(wxRoute) < niniRoutes.indexOf(fallbackRoute), '@wx must precede the root fallback');
     assert.ok(JSON.stringify(wxRoute).includes('127.0.0.1:4097'), '@wx must proxy to the relay');
     const others = JSON.stringify(niniRoutes.filter((r) => r !== wxRoute));
     assert.ok(!others.includes('4097'), 'only /wx/jsconfig may reach the relay');
@@ -508,7 +606,8 @@ try {
 
   check('adapted NGE web route: delete X-Frame-Options, frame-ancestors self, file_server before fallback', () => {
     assert.ok(ngeRoute, '@nge route missing');
-    assert.ok(niniRoutes.indexOf(ngeRoute) < niniRoutes.indexOf(fallbackRoute), '@nge must precede SPA fallback');
+    assert.ok(niniRoutes.indexOf(ngeRoute) < niniRoutes.indexOf(consoleRoute), '@nge must precede the /console fallback');
+    assert.ok(niniRoutes.indexOf(ngeRoute) < niniRoutes.indexOf(fallbackRoute), '@nge must precede the root fallback');
     const inner = ngeRoute.handle[0].routes;
     const handlers = inner.flatMap((r) => r.handle);
     const headerH = handlers.find((h) => h.handler === 'headers');
@@ -519,6 +618,63 @@ try {
     assert.deepEqual(headerH.response.set['Content-Security-Policy'], ["frame-ancestors 'self'"]);
     assert.deepEqual(headerH.response.set['Cache-Control'], ['no-cache, must-revalidate']);
     assert.ok(!JSON.stringify(ngeRoute).includes('try_files'), '@nge must not SPA-fallback');
+  });
+
+  check('adapted home route: / and /home.html rewrite to /home.html (never index.html)', () => {
+    assert.ok(homeRoute, '@home route missing');
+    assert.ok(homeRoute.match[0].path.includes('/'));
+    assert.ok(homeRoute.match[0].path.includes('/home.html'));
+    const inner = homeRoute.handle[0].routes;
+    const handlers = inner.flatMap((r) => r.handle);
+    const rewriteH = handlers.find((h) => h.handler === 'rewrite');
+    assert.ok(rewriteH, '@home must rewrite to /home.html');
+    assert.equal(rewriteH.uri, '/home.html');
+    assert.ok(handlers.some((h) => h.handler === 'file_server'), '@home must serve files');
+    assert.ok(!JSON.stringify(homeRoute).includes('/index.html'), '@home must not mention index.html');
+  });
+
+  check('adapted console + legacy + root fallback routes and no-cache shell header', () => {
+    assert.ok(legacyRoute, '@legacy_console route missing');
+    assert.deepEqual(consoleRoute.match[0].path, ['/console', '/console/*']);
+    assert.ok(
+      JSON.stringify(consoleRoute).includes('"try_files":["{http.request.uri.path}","/index.html"]'),
+      '@console must fall back to /index.html',
+    );
+    assert.deepEqual([...legacyRoute.match[0].path].sort(), [
+      '/connect',
+      '/insights',
+      '/search',
+      '/settings',
+    ]);
+    const legacyJson = JSON.stringify(legacyRoute);
+    assert.ok(legacyJson.includes('/console{http.request.uri}'), 'legacy redirect must preserve the URI + query');
+    assert.ok(legacyJson.includes('"status_code":301'), 'legacy redirect must be permanent (301)');
+    const fallbackJson = JSON.stringify(fallbackRoute);
+    assert.ok(
+      fallbackJson.includes('"try_files":["{http.request.uri.path}","/home.html"]'),
+      'root fallback must be try_files -> /home.html',
+    );
+    assert.ok(!fallbackJson.includes('/index.html'), 'root fallback must not mention index.html');
+    assert.ok(niniRoutes.indexOf(legacyRoute) < niniRoutes.indexOf(homeRoute));
+    assert.ok(niniRoutes.indexOf(homeRoute) < niniRoutes.indexOf(consoleRoute));
+    assert.ok(niniRoutes.indexOf(consoleRoute) < niniRoutes.indexOf(fallbackRoute));
+    const shellHeader = niniRoutes.find(
+      (r) =>
+        r.match?.some(
+          (m) =>
+            m.path?.includes('/') &&
+            m.path?.includes('/home.html') &&
+            m.path?.includes('/console') &&
+            m.path?.includes('/console/*') &&
+            m.path?.includes('/index.html'),
+        ) &&
+        r.handle?.some(
+          (h) =>
+            h.handler === 'headers' &&
+            h.response?.set?.['Cache-Control']?.[0] === 'no-cache, must-revalidate',
+        ),
+    );
+    assert.ok(shellHeader, '@shell no-cache header must cover /, /home.html, /console, /console/*, /index.html');
   });
 
   // ---------------------------- 4. runtime routing --------------------------
@@ -623,13 +779,56 @@ try {
   });
 
   const root = await httpGet(caddyPort, 'nini.flygpt.cc', '/');
-  check('GET / still serves index.html with no-cache and outer headers', () => {
+  const homeDirect = await httpGet(caddyPort, 'nini.flygpt.cc', '/home.html');
+  check('GET / and /home.html serve the landing page (home.html), not the console shell', () => {
     assert.equal(root.status, 200);
-    assert.match(root.body, /INDEX-SHELL/);
+    assert.match(root.body, /HOME-LANDING/);
+    assert.ok(!root.body.includes('INDEX-SHELL'), 'root must not serve the console shell');
+    assert.match(root.headers['content-type'], /^text\/html/);
     assert.equal(root.headers['cache-control'], 'no-cache, must-revalidate');
     assert.equal(root.headers['referrer-policy'], 'strict-origin-when-cross-origin');
     assert.equal(root.headers['x-content-type-options'], 'nosniff');
     assert.equal(root.headers['x-frame-options'], 'DENY');
+    assert.equal(homeDirect.status, 200);
+    assert.match(homeDirect.body, /HOME-LANDING/);
+  });
+
+  const consoleRoot = await httpGet(caddyPort, 'nini.flygpt.cc', '/console');
+  const consoleSlash = await httpGet(caddyPort, 'nini.flygpt.cc', '/console/');
+  const consoleConnect = await httpGet(caddyPort, 'nini.flygpt.cc', '/console/connect');
+  const consoleInsights = await httpGet(caddyPort, 'nini.flygpt.cc', '/console/insights');
+  const consoleSettings = await httpGet(caddyPort, 'nini.flygpt.cc', '/console/settings?mock=1');
+  const consoleSearch = await httpGet(caddyPort, 'nini.flygpt.cc', '/console/search?mock=1');
+  check('GET /console and /console/{connect,insights,settings,search} return console index.html (no-cache, outer headers)', () => {
+    for (const [label, res] of [
+      ['/console', consoleRoot],
+      ['/console/', consoleSlash],
+      ['/console/connect', consoleConnect],
+      ['/console/insights', consoleInsights],
+      ['/console/settings?mock=1', consoleSettings],
+      ['/console/search?mock=1', consoleSearch],
+    ]) {
+      assert.equal(res.status, 200, `${label} status`);
+      assert.match(res.body, /INDEX-SHELL/, `${label} must serve the console shell`);
+      assert.ok(!res.body.includes('HOME-LANDING'), `${label} must not serve the landing page`);
+      assert.equal(res.headers['cache-control'], 'no-cache, must-revalidate', `${label} cache-control`);
+      assert.equal(res.headers['x-frame-options'], 'DENY', `${label} X-Frame-Options`);
+      assert.equal(res.headers['x-content-type-options'], 'nosniff', `${label} nosniff`);
+      assert.equal(res.headers['referrer-policy'], 'strict-origin-when-cross-origin', `${label} referrer`);
+    }
+  });
+
+  const legacyConnect = await httpGet(caddyPort, 'nini.flygpt.cc', '/connect?mock=1');
+  const legacySettings = await httpGet(
+    caddyPort,
+    'nini.flygpt.cc',
+    '/settings?tab=appearance&mock=1',
+  );
+  check('legacy console paths (/connect, /settings, ...) 301 to /console/... preserving query', () => {
+    assert.equal(legacyConnect.status, 301);
+    assert.equal(legacyConnect.headers.location, '/console/connect?mock=1');
+    assert.equal(legacySettings.status, 301);
+    assert.equal(legacySettings.headers.location, '/console/settings?tab=appearance&mock=1');
   });
 
   const dlReal = await httpGet(caddyPort, 'nini.flygpt.cc', '/dl/real.bin');
@@ -643,12 +842,24 @@ try {
 
   const asset = await httpGet(caddyPort, 'nini.flygpt.cc', '/assets/app-abc.js');
   const spa = await httpGet(caddyPort, 'nini.flygpt.cc', '/projects/1');
-  check('/assets/* immutable + SPA fallback unchanged', () => {
+  const lookalike = await httpGet(caddyPort, 'nini.flygpt.cc', '/consolefoo');
+  check('/assets/* immutable; unknown paths fall back to home.html (never the console shell)', () => {
     assert.equal(asset.status, 200);
     assert.equal(asset.headers['cache-control'], 'public, max-age=31536000, immutable');
     assert.equal(spa.status, 200);
-    assert.match(spa.body, /INDEX-SHELL/);
+    assert.match(spa.body, /HOME-LANDING/);
+    assert.ok(!spa.body.includes('INDEX-SHELL'));
     assert.equal(spa.headers['x-frame-options'], 'DENY');
+    assert.equal(lookalike.status, 200);
+    assert.match(lookalike.body, /HOME-LANDING/);
+    assert.ok(!lookalike.body.includes('INDEX-SHELL'), '/consolefoo must not match /console');
+  });
+
+  const installSh = await httpGet(caddyPort, 'nini.flygpt.cc', '/install.sh');
+  check('/install.sh is still served as a real static file', () => {
+    assert.equal(installSh.status, 200);
+    assert.match(installSh.body, /install-cli/);
+    assert.ok(!installSh.body.includes('HOME-LANDING'));
   });
 
   const ngeHtml = await httpGet(caddyPort, 'nini.flygpt.cc', '/games/nge/web/index.html');
@@ -668,9 +879,9 @@ try {
   });
 
   const demoRes = await httpGet(caddyPort, 'demo.flygpt.cc', '/abc');
-  check('demo.flygpt.cc redirect unchanged', () => {
+  check('demo.flygpt.cc redirect points at /console/?mock=1{uri}', () => {
     assert.equal(demoRes.status, 301);
-    assert.equal(demoRes.headers.location, 'https://nini.flygpt.cc/?mock=1/abc');
+    assert.equal(demoRes.headers.location, 'https://nini.flygpt.cc/console/?mock=1/abc');
   });
 } finally {
   if (caddyContainer) run('docker', ['rm', '-f', caddyContainer]);

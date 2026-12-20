@@ -292,26 +292,47 @@ jobs:
 
       - name: Smoke test the live site
         # Runs on the runner against the public URL: a green deploy step only
-        # proves the files landed, this proves nginx is serving them.
+        # proves the files landed, this proves Caddy is serving them.
+        # T1345: `/` is the landing page (home.html) and the console lives under
+        # `/console` (SPA fallback to index.html).
         env:
           BASE_URL: ${{ vars.WEB_DEPLOY_URL || 'https://nini.flygpt.cc' }}
         run: |
           set -euo pipefail
           base="${BASE_URL%/}"
+          home="$(mktemp)"
           idx="$(mktemp)"
-          echo "smoke: GET $base/"
-          curl -fsS --retry 3 --retry-delay 3 -H 'Cache-Control: no-cache' "$base/" -o "$idx"
+          echo "smoke: GET $base/ (landing page)"
+          curl -fsS --retry 3 --retry-delay 3 -H 'Cache-Control: no-cache' "$base/" -o "$home"
+          if ! grep -q 'href="/console"' "$home"; then
+            echo "smoke: / is not the landing page (no /console entry) — here is what was served:"
+            head -n 20 "$home"
+            exit 1
+          fi
+          if grep -q '/assets/' "$home"; then
+            echo "smoke: / still serves the console shell (references /assets/)"
+            exit 1
+          fi
+          echo "smoke: $base/ serves the landing page"
+
+          echo "smoke: GET $base/console (console shell)"
+          curl -fsS --retry 3 --retry-delay 3 -H 'Cache-Control: no-cache' "$base/console" -o "$idx"
           if ! grep -q '/assets/' "$idx"; then
-            echo "smoke: index.html does not reference /assets/ — here is what was served:"
+            echo "smoke: /console does not reference /assets/ — here is what was served:"
             head -n 20 "$idx"
             exit 1
           fi
           entry="$(grep -oE '/assets/[A-Za-z0-9._~-]+\.js' "$idx" | head -n 1)"
-          [ -n "$entry" ] || { echo "smoke: no /assets/*.js entry found in index.html"; exit 1; }
+          [ -n "$entry" ] || { echo "smoke: no /assets/*.js entry found in /console"; exit 1; }
           code="$(curl -fsS --retry 3 --retry-delay 3 -o /dev/null -w '%{http_code}' "$base$entry")"
           [ "$code" = "200" ] || { echo "smoke: $entry returned HTTP $code"; exit 1; }
-          echo "smoke: $base/ serves the new index.html"
+          echo "smoke: $base/console serves the new console index.html"
           echo "smoke: $entry -> HTTP 200"
+
+          # Deep links must survive a refresh (Caddy /console/* SPA fallback).
+          deep="$(curl -fsS --retry 3 --retry-delay 3 -o /dev/null -w '%{http_code}' "$base/console/settings")"
+          [ "$deep" = "200" ] || { echo "smoke: /console/settings returned HTTP $deep"; exit 1; }
+          echo "smoke: /console/settings -> HTTP 200"
 
           # A green deploy only proves the files landed *somewhere*; a wrong
           # DEPLOY_ROOT lands them in a directory nothing serves and every
@@ -325,6 +346,10 @@ jobs:
             want="$(grep -oE '/assets/[A-Za-z0-9._~-]+\.js' "$built/index.html" | head -n 1)"
             if [ -n "$want" ] && [ "$want" != "$entry" ]; then
               echo "smoke: live serves $entry but this build is $want — wrong deploy root?"
+              exit 1
+            fi
+            if [ ! -f "$built/home.html" ] || ! grep -q 'href="/console"' "$built/home.html"; then
+              echo "smoke: the build tarball has no landing page home.html"
               exit 1
             fi
             echo "smoke: live entry matches the build ($entry)"
