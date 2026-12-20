@@ -1,0 +1,13 @@
+{
+  "name": "@nini/nge-runtime",
+  "version": "0.1.0",
+  "private": true,
+  "description": "NGE v3 Godot 4 runtime host project (data-driven .ngepack scenes, HostBridge, perf governor, room client)",
+  "scripts": {
+    "test": "node scripts/godot-project.test.mjs && node scripts/perf-budget.test.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "license": "MIT"
+}

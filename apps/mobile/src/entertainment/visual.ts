@@ -57,7 +57,7 @@ export const VISUAL_CARDS: readonly VisualGameCard[] = [
     gameFormat: 'nge.pack/1',
     version: '1.0.0',
     platforms: ['pico', 'ios', 'android', 'web', 'desktop'],
-    packHash: 'ba7b08775ae6a9517944a79c313312280b856607a25ad0ea0ed461e0fbc1b647',
+    packHash: '0be84f431cc582d83df7d09ba0cddadfc4f3614fd4066730da46f8d05bc50cec',
     entry: 'play',
   },
   {
@@ -69,7 +69,7 @@ export const VISUAL_CARDS: readonly VisualGameCard[] = [
     gameFormat: 'nge.pack/1',
     version: '1.0.0',
     platforms: ['pico', 'desktop'],
-    packHash: 'c84819d5b7e3a3a8831772016c490631c41cb0383a4cc1e45241dfa9150b16fc',
+    packHash: '08639cb8619e6ed8c7715072f0adfc7df54fb57727c9caa9264359a25616df8b',
     entry: 'play',
   },
 ];

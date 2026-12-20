@@ -1,0 +1,13 @@
+{
+  "dsl": "nge.ui/1",
+  "name": "vr-hud",
+  "elements": [
+    {
+      "id": "score",
+      "kind": "label",
+      "text": "Score",
+      "bind": "score",
+      "anchor": "world"
+    }
+  ]
+}

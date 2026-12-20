@@ -1,0 +1,96 @@
+{
+  "dsl": "nge.pack/1",
+  "id": "com.nini.demo.blocks",
+  "version": "1.0.0",
+  "title": "方块演示（2D）",
+  "entry": "scenes/main.json",
+  "engineVersion": "1.0.0",
+  "createdAt": "2026-12-20T00:00:00.000Z",
+  "files": [
+    {
+      "path": "scenes/main.json",
+      "size": 3497,
+      "sha256": "5a1dfbd85b20455e02dab6951a7868f1d608d0337a369de7222708be72b6d7f8",
+      "kind": "scene",
+      "platform": "all"
+    },
+    {
+      "path": "config/package.json",
+      "size": 171,
+      "sha256": "e8eab55a5e6209a8b92ded4218c517f83d98a4561d5b6ec26dbb51a17251dac9",
+      "kind": "config",
+      "platform": "all"
+    },
+    {
+      "path": "ui/hud.json",
+      "size": 332,
+      "sha256": "4f00c021e87434753dc3674662e926dc67dd5f9380de1d4d8938035a13a94bac",
+      "kind": "ui",
+      "platform": "all"
+    }
+  ],
+  "platforms": {
+    "pico": {
+      "quality": "low",
+      "shadow": false,
+      "maxTextureDimension": 512,
+      "maxPostFx": 0,
+      "targetRefreshRate": 120,
+      "files": [
+        "scenes/main.json",
+        "config/package.json",
+        "ui/hud.json"
+      ]
+    },
+    "desktop": {
+      "quality": "medium",
+      "shadow": true,
+      "maxTextureDimension": 512,
+      "maxPostFx": 2,
+      "targetRefreshRate": 120,
+      "files": [
+        "scenes/main.json",
+        "config/package.json",
+        "ui/hud.json"
+      ]
+    },
+    "web": {
+      "quality": "medium",
+      "shadow": false,
+      "maxTextureDimension": 512,
+      "maxPostFx": 0,
+      "targetRefreshRate": 90,
+      "files": [
+        "scenes/main.json",
+        "config/package.json",
+        "ui/hud.json"
+      ]
+    }
+  },
+  "configSchema": {
+    "game.limit": {
+      "type": "int",
+      "min": 1,
+      "max": 10,
+      "default": 3
+    },
+    "theme": {
+      "type": "enum",
+      "enum": [
+        "day",
+        "night"
+      ],
+      "default": "night"
+    },
+    "music": {
+      "type": "bool",
+      "default": true
+    }
+  },
+  "configDefaults": {
+    "game.limit": 3,
+    "theme": "night",
+    "music": true
+  },
+  "behaviorCount": 8
+}

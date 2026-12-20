@@ -1,0 +1,175 @@
+{
+  "dsl": "nge.scene/1",
+  "name": "vr-screen",
+  "dimension": "3d",
+  "background": "#0b0f14",
+  "camera": {
+    "position": [
+      0,
+      1.6,
+      0
+    ],
+    "target": [
+      0,
+      1.6,
+      -3
+    ],
+    "fov": 70
+  },
+  "ambient": {
+    "color": "#ffffff",
+    "energy": 0.4
+  },
+  "light": {
+    "rotation_deg": [
+      -40,
+      20,
+      0
+    ],
+    "energy": 0.8,
+    "color": "#ffffff",
+    "shadow": true
+  },
+  "entities": [
+    {
+      "id": "screen",
+      "mesh": "quad",
+      "position": [
+        0,
+        1.6,
+        -3
+      ],
+      "scale": [
+        4.8,
+        2.7,
+        1
+      ],
+      "color": "#1e88e5",
+      "emissive": true,
+      "tags": [
+        "screen"
+      ]
+    },
+    {
+      "id": "screen_frame",
+      "mesh": "box",
+      "position": [
+        0,
+        1.6,
+        -3.1
+      ],
+      "scale": [
+        5,
+        2.9,
+        0.08
+      ],
+      "color": "#263238"
+    },
+    {
+      "id": "cursor",
+      "mesh": "sphere",
+      "position": [
+        0,
+        1.6,
+        -2.6
+      ],
+      "scale": [
+        0.12,
+        0.12,
+        0.12
+      ],
+      "color": "#ffb74d",
+      "emissive": true,
+      "tags": [
+        "player"
+      ],
+      "behaviors": [
+        {
+          "type": "bob",
+          "amplitude": 0.05,
+          "frequency": 0.4
+        }
+      ]
+    },
+    {
+      "id": "orb_a",
+      "mesh": "sphere",
+      "position": [
+        1.8,
+        2.4,
+        -2.2
+      ],
+      "scale": [
+        0.3,
+        0.3,
+        0.3
+      ],
+      "color": "#81c784",
+      "behaviors": [
+        {
+          "type": "orbit",
+          "center": [
+            0,
+            1.6,
+            -2.2
+          ],
+          "radius": 1.8,
+          "speed_rad": 0.6
+        },
+        {
+          "type": "pulse",
+          "amplitude": 0.15,
+          "frequency": 1.5
+        }
+      ]
+    },
+    {
+      "id": "orb_b",
+      "mesh": "sphere",
+      "position": [
+        -1.8,
+        1.6,
+        -2.2
+      ],
+      "scale": [
+        0.3,
+        0.3,
+        0.3
+      ],
+      "color": "#e57373",
+      "behaviors": [
+        {
+          "type": "orbit",
+          "center": [
+            0,
+            1.6,
+            -2.2
+          ],
+          "radius": 1.8,
+          "speed_rad": 0.6,
+          "phase": 3.14159
+        }
+      ]
+    },
+    {
+      "id": "floor",
+      "mesh": "plane",
+      "position": [
+        0,
+        0,
+        -2
+      ],
+      "scale": [
+        8,
+        1,
+        8
+      ],
+      "color": "#1c262b"
+    }
+  ],
+  "rules": {
+    "win_score": 0,
+    "bounds": 6,
+    "seed": 7
+  }
+}

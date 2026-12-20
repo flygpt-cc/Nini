@@ -1,0 +1,55 @@
+; Nini Game Engine (NGE v3) — Godot 4 runtime host project.
+; Godot 4.3+ (4.3 or 4.4 pinned by scripts/build-pico-apk.sh). See README.md.
+config_version=5
+
+[application]
+
+config/name="Nini Game Engine Runtime"
+config/description="NGE v3 Godot 4 runtime: data-driven .ngepack scenes, HostBridge, room client, perf governor"
+run/main_scene="res://scenes/main.tscn"
+config/features=PackedStringArray("4.3", "Mobile")
+config/icon="res://icon.svg"
+boot_splash/show_image=false
+run/max_fps=0
+run/low_processor_mode=false
+
+[display]
+
+window/size/viewport_width=1280
+window/size/viewport_height=720
+window/stretch/mode="canvas_items"
+window/handheld/orientation=4
+
+[physics]
+
+common/physics_ticks_per_second=60
+common/max_physics_steps_per_frame=4
+common/physics_jitter_fix=0.0
+
+[rendering]
+
+; Design §4.2: Mobile renderer + Vulkan (avoid Forward+ heavy path on PICO).
+renderer/rendering_method="mobile"
+renderer/rendering_method.mobile="mobile"
+renderer/rendering_method.web="gl_compatibility"
+textures/vram_compression/import_etc2_astc=true
+textures/default_filters/use_nearest_mipmap_filter=true
+anti_aliasing/quality/msaa_3d=0
+anti_aliasing/quality/msaa_2d=0
+scaling_3d/mode=0
+scaling_3d/scale=1.0
+environment/defaults/default_clear_color=Color(0.05, 0.06, 0.09, 1)
+shader_compiler/shader_cache/enabled=true
+occlusion_culling/use_occlusion_culling=true
+lights_and_shadows/directional_shadow/size=2048
+
+[xr]
+
+; OpenXR is registered on every build; main.gd only calls initialize() when
+; running on an XR-capable feature (`--xr` user arg or the pico feature tag).
+openxr/enabled=true
+openxr/form_factor=0
+openxr/view_configuration=1
+openxr/reference_space=1
+openxr/startup_alert=false
+shaders/enabled=false
