@@ -49,8 +49,7 @@ export function buildSignedCatalog({
   const payload = {
     dsl: contract.DSL.catalog,
     version:
-      version ??
-      (existing && typeof existing.version === 'number' ? existing.version + 1 : 1),
+      version ?? (existing && typeof existing.version === 'number' ? existing.version + 1 : 1),
     generatedAt: new Date(nowMs).toISOString(),
     ttlSeconds: ttlSeconds ?? existing?.ttlSeconds ?? CATALOG_DEFAULT_TTL,
     packs,

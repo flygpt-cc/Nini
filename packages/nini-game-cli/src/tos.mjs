@@ -76,7 +76,10 @@ export function encodeObjectKey(key) {
 }
 
 function formatAmzDate(date) {
-  const iso = date.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
+  const iso = date
+    .toISOString()
+    .replace(/[-:]/g, '')
+    .replace(/\.\d{3}Z$/, 'Z');
   return iso; // YYYYMMDDTHHMMSSZ
 }
 
@@ -94,7 +97,9 @@ export function signPutObject({
   service = 's3',
 }) {
   const bytes = typeof body === 'string' ? Buffer.from(body, 'utf8') : Buffer.from(body);
-  const endpoint = /^https?:\/\//.test(config.endpoint) ? config.endpoint : `https://${config.endpoint}`;
+  const endpoint = /^https?:\/\//.test(config.endpoint)
+    ? config.endpoint
+    : `https://${config.endpoint}`;
   const base = endpoint.replace(/\/+$/, '');
   const url = `${base}/${encodeObjectKey(config.bucket)}/${encodeObjectKey(key)}`;
   const parsed = new URL(url);
@@ -109,7 +114,9 @@ export function signPutObject({
     'x-amz-date': amzDate,
   };
   const headerNames = Object.keys(headers).sort();
-  const canonicalHeaders = headerNames.map((name) => `${name}:${String(headers[name]).trim()}\n`).join('');
+  const canonicalHeaders = headerNames
+    .map((name) => `${name}:${String(headers[name]).trim()}\n`)
+    .join('');
   const signedHeaders = headerNames.join(';');
   const canonicalUri = parsed.pathname;
   const canonicalRequest = [
@@ -121,12 +128,7 @@ export function signPutObject({
     payloadHash,
   ].join('\n');
   const scope = `${dateStamp}/${config.region}/${service}/aws4_request`;
-  const stringToSign = [
-    'AWS4-HMAC-SHA256',
-    amzDate,
-    scope,
-    sha256Hex(canonicalRequest),
-  ].join('\n');
+  const stringToSign = ['AWS4-HMAC-SHA256', amzDate, scope, sha256Hex(canonicalRequest)].join('\n');
   const kDate = hmac(`AWS4${config.sk}`, dateStamp);
   const kRegion = hmac(kDate, config.region);
   const kService = hmac(kRegion, service);
@@ -148,11 +150,7 @@ export function signPutObject({
   };
 }
 
-export function createTosUploader({
-  config,
-  fetchImpl = fetch,
-  now = () => new Date(),
-}) {
+export function createTosUploader({ config, fetchImpl = fetch, now = () => new Date() }) {
   const uploaded = [];
   return {
     uploaded,

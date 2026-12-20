@@ -4,29 +4,12 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 import { loadContract } from './contract.mjs';
-import {
-  buildCatalogEntry,
-  buildSignedCatalog,
-  verifySignedCatalog,
-} from './catalog.mjs';
+import { buildCatalogEntry, buildSignedCatalog, verifySignedCatalog } from './catalog.mjs';
 import { loadKeyFile, signingKeyFrom, trustedKeysFrom, writeKeyFile } from './keys.mjs';
 import { signPackDirectory, validatePackDirectory } from './packdir.mjs';
-import {
-  createTosUploader,
-  joinKey,
-  loadTosConfig,
-  publicBase,
-  publicObjectUrl,
-} from './tos.mjs';
+import { createTosUploader, joinKey, loadTosConfig, publicBase, publicObjectUrl } from './tos.mjs';
 
-const BOOLEAN_FLAGS = new Set([
-  'dry-run',
-  'json',
-  'force',
-  'help',
-  'version',
-  'require-signature',
-]);
+const BOOLEAN_FLAGS = new Set(['dry-run', 'json', 'force', 'help', 'version', 'require-signature']);
 
 export const HELP = `nini-game — NGE pack validate / sign / publish / catalog tool
 
@@ -119,7 +102,10 @@ async function cmdKeygen(positional, options, io) {
   const keypair = contract.generateSigningKeypair();
   writeKeyFile(out, keypair);
   write(io, `generated demo signing key ${keypair.keyId} -> ${out}`);
-  write(io, 'NOTE: this is a local test/demo key file; keep production keys offline and out of the repo.');
+  write(
+    io,
+    'NOTE: this is a local test/demo key file; keep production keys offline and out of the repo.',
+  );
   return 0;
 }
 
@@ -269,7 +255,8 @@ async function cmdPublish(positional, options, io) {
   const catalogUrl = publicObjectUrl(base, catalogKey);
 
   if (options['dry-run']) {
-    const outFile = typeof options['catalog-out'] === 'string' ? options['catalog-out'] : 'catalog.json';
+    const outFile =
+      typeof options['catalog-out'] === 'string' ? options['catalog-out'] : 'catalog.json';
     writeFileSync(outFile, `${JSON.stringify(signedCatalog, null, 2)}\n`);
     if (options.json) {
       write(
@@ -307,8 +294,16 @@ async function cmdPublish(positional, options, io) {
     await uploader.putObject(key, bytes, contentType);
     uploaded.push(key);
   };
-  await uploadFile('manifest.json', readFileSync(path.join(dir, 'manifest.json')), 'application/json');
-  await uploadFile('manifest.sig', readFileSync(path.join(dir, 'manifest.sig')), 'application/json');
+  await uploadFile(
+    'manifest.json',
+    readFileSync(path.join(dir, 'manifest.json')),
+    'application/json',
+  );
+  await uploadFile(
+    'manifest.sig',
+    readFileSync(path.join(dir, 'manifest.sig')),
+    'application/json',
+  );
   const contentTypeFor = (filePath) => {
     if (filePath.endsWith('.json')) return 'application/json';
     if (filePath.endsWith('.glb')) return 'model/gltf-binary';
@@ -332,7 +327,11 @@ async function cmdPublish(positional, options, io) {
     uploaded,
   };
   if (options.json) write(io, JSON.stringify(summary, null, 2));
-  else write(io, `published ${manifest.id}@${manifest.version} (${uploaded.length} objects) -> ${catalogUrl}`);
+  else
+    write(
+      io,
+      `published ${manifest.id}@${manifest.version} (${uploaded.length} objects) -> ${catalogUrl}`,
+    );
   return 0;
 }
 
@@ -390,7 +389,10 @@ async function cmdCatalog(positional, options, io) {
   return 0;
 }
 
-export async function main(argv, io = { stdout: (s) => process.stdout.write(s), stderr: (s) => process.stderr.write(s) }) {
+export async function main(
+  argv,
+  io = { stdout: (s) => process.stdout.write(s), stderr: (s) => process.stderr.write(s) },
+) {
   const { positional, options } = parseArgs(argv);
   const command = positional.shift();
   if (!command || command === 'help' || options.help) {

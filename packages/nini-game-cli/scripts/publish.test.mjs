@@ -180,7 +180,17 @@ test('publish merges into an existing signed catalog and bumps its version', asy
   const catalog2 = path.join(work, 'catalog-merge-2.json');
 
   const first = await run(
-    ['publish', packA, '--key', keyPath, '--dry-run', '--catalog-out', catalog1, '--now', '2026-12-20T00:00:00Z'],
+    [
+      'publish',
+      packA,
+      '--key',
+      keyPath,
+      '--dry-run',
+      '--catalog-out',
+      catalog1,
+      '--now',
+      '2026-12-20T00:00:00Z',
+    ],
     { NINI_SHARE_TOS_CONFIG: undefined },
   );
   assert.equal(first.code, 0, first.stderr);
@@ -279,7 +289,11 @@ test('publish uploads pack objects + catalog with SigV4 to a Moto-style local en
         /^AWS4-HMAC-SHA256 Credential=TESTAKDEMO\/\d{8}\/cn-beijing\/s3\/aws4_request, SignedHeaders=[a-z0-9;-]+, Signature=[0-9a-f]{64}$/,
       );
       assert.ok(request.headers.authorization.includes('signedheaders=host') === false);
-      assert.ok(request.headers.authorization.includes('SignedHeaders=content-type;host;x-amz-acl;x-amz-content-sha256;x-amz-date'));
+      assert.ok(
+        request.headers.authorization.includes(
+          'SignedHeaders=content-type;host;x-amz-acl;x-amz-content-sha256;x-amz-date',
+        ),
+      );
     }
 
     const urls = mock.requests.map((request) => request.url);
@@ -301,7 +315,10 @@ test('publish uploads pack objects + catalog with SigV4 to a Moto-style local en
     );
     assert.equal(verified.ok, true, JSON.stringify(verified.issues));
     assert.equal(verified.value.payload.packs[0].packHash, hash);
-    assert.equal(verified.value.payload.packs[0].sizeBytes, files.reduce((s, f) => s + f.size, 0));
+    assert.equal(
+      verified.value.payload.packs[0].sizeBytes,
+      files.reduce((s, f) => s + f.size, 0),
+    );
     const manifestReq = mock.requests.find((request) => request.url.endsWith('/manifest.json'));
     assert.equal(manifestReq.sha256, sha256Hex(readFileSync(path.join(packDir, 'manifest.json'))));
   } finally {

@@ -38,11 +38,17 @@ function walkPackDir(root, dir = root, out = []) {
 
 export function readPackDirectory(root) {
   if (!existsSync(root)) {
-    return { files: [], issues: [{ path: 'pack', code: 'not_found', message: `pack directory not found: ${root}` }] };
+    return {
+      files: [],
+      issues: [{ path: 'pack', code: 'not_found', message: `pack directory not found: ${root}` }],
+    };
   }
   const stat = lstatSync(root);
   if (!stat.isDirectory()) {
-    return { files: [], issues: [{ path: 'pack', code: 'not_directory', message: `not a directory: ${root}` }] };
+    return {
+      files: [],
+      issues: [{ path: 'pack', code: 'not_directory', message: `not a directory: ${root}` }],
+    };
   }
   const issues = [];
   const files = walkPackDir(root);
@@ -77,18 +83,29 @@ export function verifyPackSignature(contract, manifest, sigDocument, trustedKeys
   if (!payload || typeof payload !== 'object' || payload.dsl !== SIG_DSL) {
     return {
       ok: false,
-      issues: [{ path: 'manifest.sig', code: 'bad_payload', message: `signature payload dsl must be ${SIG_DSL}` }],
+      issues: [
+        {
+          path: 'manifest.sig',
+          code: 'bad_payload',
+          message: `signature payload dsl must be ${SIG_DSL}`,
+        },
+      ],
     };
   }
   const expected = manifestSignaturePayload(contract, manifest);
-  if (payload.packHash !== expected.packHash || payload.id !== expected.id || payload.version !== expected.version) {
+  if (
+    payload.packHash !== expected.packHash ||
+    payload.id !== expected.id ||
+    payload.version !== expected.version
+  ) {
     return {
       ok: false,
       issues: [
         {
           path: 'manifest.sig',
           code: 'signature_mismatch',
-          message: 'manifest.sig payload does not match manifest.json (tampered or stale signature)',
+          message:
+            'manifest.sig payload does not match manifest.json (tampered or stale signature)',
         },
       ],
     };
@@ -124,18 +141,34 @@ function validatePackConfigDocument(contract, manifest, files) {
   try {
     raw = JSON.parse(Buffer.from(bytes).toString('utf8'));
   } catch {
-    issues.push({ path: configDecl.path, code: 'bad_json', message: 'pack config is not valid JSON' });
+    issues.push({
+      path: configDecl.path,
+      code: 'bad_json',
+      message: 'pack config is not valid JSON',
+    });
     return issues;
   }
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-    issues.push({ path: configDecl.path, code: 'bad_config', message: 'pack config must be an object' });
+    issues.push({
+      path: configDecl.path,
+      code: 'bad_config',
+      message: 'pack config must be an object',
+    });
     return issues;
   }
   if (raw.dsl !== PKG_CONFIG_DSL) {
-    issues.push({ path: `${configDecl.path}.dsl`, code: 'bad_dsl', message: `expected ${PKG_CONFIG_DSL}` });
+    issues.push({
+      path: `${configDecl.path}.dsl`,
+      code: 'bad_dsl',
+      message: `expected ${PKG_CONFIG_DSL}`,
+    });
   }
   if (raw.packId !== manifest.id) {
-    issues.push({ path: `${configDecl.path}.packId`, code: 'pack_mismatch', message: `packId must be ${manifest.id}` });
+    issues.push({
+      path: `${configDecl.path}.packId`,
+      code: 'pack_mismatch',
+      message: `packId must be ${manifest.id}`,
+    });
   }
   if (raw.version !== manifest.version) {
     issues.push({
@@ -180,18 +213,30 @@ export function validatePackDirectory(options) {
     return { ok: false, issues, files };
   }
   if (files.length > 2048) {
-    issues.push({ path: 'files', code: 'too_many_files', message: `pack directory has ${files.length} files` });
+    issues.push({
+      path: 'files',
+      code: 'too_many_files',
+      message: `pack directory has ${files.length} files`,
+    });
   }
   const manifestPath = path.join(dir, 'manifest.json');
   if (!existsSync(manifestPath)) {
-    issues.push({ path: 'manifest.json', code: 'missing_file', message: 'manifest.json is required' });
+    issues.push({
+      path: 'manifest.json',
+      code: 'missing_file',
+      message: 'manifest.json is required',
+    });
     return { ok: false, issues, files };
   }
   let manifestRaw;
   try {
     manifestRaw = JSON.parse(readFileSync(manifestPath, 'utf8'));
   } catch (error) {
-    issues.push({ path: 'manifest.json', code: 'bad_json', message: `invalid JSON: ${error.message}` });
+    issues.push({
+      path: 'manifest.json',
+      code: 'bad_json',
+      message: `invalid JSON: ${error.message}`,
+    });
     return { ok: false, issues, files };
   }
   const manifestCheck = contract.validatePack(manifestRaw, platform ? { platform } : {});
@@ -200,7 +245,9 @@ export function validatePackDirectory(options) {
     return { ok: false, issues, manifestRaw, files };
   }
   const manifest = manifestCheck.value;
-  const actual = contract.filesWithHashes(files.map((file) => ({ path: file.path, bytes: file.bytes })));
+  const actual = contract.filesWithHashes(
+    files.map((file) => ({ path: file.path, bytes: file.bytes })),
+  );
   const fileCheck = contract.validatePackFiles(manifest, actual);
   if (!fileCheck.ok) issues.push(...fileCheck.issues);
 
@@ -221,12 +268,18 @@ export function validatePackDirectory(options) {
       try {
         sigDocument = JSON.parse(readFileSync(sigPath, 'utf8'));
       } catch (error) {
-        issues.push({ path: 'manifest.sig', code: 'bad_json', message: `invalid JSON: ${error.message}` });
+        issues.push({
+          path: 'manifest.sig',
+          code: 'bad_json',
+          message: `invalid JSON: ${error.message}`,
+        });
       }
       if (sigDocument !== undefined) {
         const sigCheck = verifyPackSignature(contract, manifest, sigDocument, trustedKeys);
         if (!sigCheck.ok) {
-          issues.push(...sigCheck.issues.map((item) => ({ ...item, path: `manifest.sig:${item.path}` })));
+          issues.push(
+            ...sigCheck.issues.map((item) => ({ ...item, path: `manifest.sig:${item.path}` })),
+          );
         } else {
           signatureVerified = true;
         }

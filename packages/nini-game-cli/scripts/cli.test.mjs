@@ -63,7 +63,11 @@ test('validate accepts a good pack and reports every failure class', async () =>
   const tamperedResult = await run(['validate', tampered, '--json']);
   assert.equal(tamperedResult.code, 1);
   const tamperedBody = JSON.parse(tamperedResult.stdout);
-  assert.ok(tamperedBody.issues.some((item) => item.code === 'size_mismatch' || item.code === 'hash_mismatch'));
+  assert.ok(
+    tamperedBody.issues.some(
+      (item) => item.code === 'size_mismatch' || item.code === 'hash_mismatch',
+    ),
+  );
 
   // undeclared extra file is rejected
   const extra = path.join(work, 'pack-extra');
