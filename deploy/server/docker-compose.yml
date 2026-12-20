@@ -38,6 +38,9 @@ services:
       NINI_RELAY_PORT: "4097"
       NINI_RELAY_LOG_LEVEL: "INFO"
       NINI_RELAY_ADMIN_TOKEN: "${NINI_RELAY_ADMIN_TOKEN:-}"
+      # 微信公众号 JS-SDK 签名（/wx/jsconfig）；两者留空则该路由 404
+      NINI_RELAY_WX_APPID: "${NINI_RELAY_WX_APPID:-}"
+      NINI_RELAY_WX_SECRET: "${NINI_RELAY_WX_SECRET:-}"
     read_only: true
     tmpfs:
       - /tmp:size=16m

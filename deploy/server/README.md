@@ -39,8 +39,18 @@
 - `/s/<id>` 响应额外带只读安全头：`X-Robots-Tag: noindex, nofollow`、
   `X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`、
   `Referrer-Policy: no-referrer`、
-  `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; img-src https: data:`。
-  其它路径的头与缓存策略不变。
+  `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; img-src https: data:; script-src 'unsafe-inline' https://res.wx.qq.com; connect-src 'self'`。
+  其它路径的头与缓存策略不变。`script-src` / `connect-src` 只为微信卡片助手放行：
+  页面里唯一的内联脚本只在微信内置浏览器（UA 含 `MicroMessenger`）里加载
+  `res.wx.qq.com` 的 jweixin 并 fetch 同源 `/wx/jsconfig`，其余浏览器不加载。
+- `/wx/jsconfig` 走 `handle @wx` → `reverse_proxy 127.0.0.1:4097`（relay），
+  放在 SPA fallback 之前，否则会拿到 `/index.html`。必须放行，否则没法
+  给分享页签名：`?url=` 是分享页的完整地址（去掉 `#fragment`，WeChat 按原串哈希签名）。
+  relay 未配公众号凭据时回 404、URL 不在白名单回 400、超频回 429、微信侧失败回 502；
+  成功响应带 `Cache-Control: no-store`。需要 `NINI_RELAY_WX_APPID` +
+  `NINI_RELAY_WX_SECRET`（可选 `NINI_RELAY_WX_ALLOWED_HOSTS`，默认 `nini.flygpt.cc`；
+  `NINI_RELAY_WX_RATE_LIMIT_PER_MIN`，默认 120），两者都空时该路由回 404（分享页照常）。
+  除 `handle @wx` 之外，`nini.flygpt.cc` 的任何路由都不得指向 relay 端口（校验脚本会拦）。
 - 改 Caddyfile 前先跑仓库内校验（静态 + `caddy validate` + `adapt` + 真实容器的路由回归）：
 
   ```bash

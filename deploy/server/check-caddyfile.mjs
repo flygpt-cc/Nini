@@ -51,6 +51,12 @@ const caddyfilePath = resolve(args.find((a) => !a.startsWith('--')) ?? join(HERE
 const TOS_HOST = 'ark-auto-2106839359-cn-beijing-default-3203fef0ae0f0865.tos-cn-beijing.volces.com';
 const SHARE_ID = 'AAAAAAAAAAAAAAAAAAAAAA'; // 22 chars
 const MISSING_ID = 'BBBBBBBBBBBBBBBBBBBBBB'; // 22 chars, fake TOS answers 404
+// Share-page CSP: static HTML/styles, plus the WeChat-only card helper (one
+// inline script that loads res.wx.qq.com's jweixin and fetches /wx/jsconfig).
+const SHARE_CSP =
+  "default-src 'none'; style-src 'unsafe-inline'; img-src https: data:; " +
+  "script-src 'unsafe-inline' https://res.wx.qq.com; connect-src 'self'";
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 let passed = 0;
 function check(name, fn) {
@@ -82,6 +88,21 @@ function block(needle) {
 const nini = block('nini.flygpt.cc {');
 const relay = block('relay.flygpt.cc {');
 const demo = block('demo.flygpt.cc {');
+
+/** Body of `handle @<name> { ... }` inside the nini site (balanced braces). */
+function handleBody(name) {
+  const open = nini.indexOf(`handle @${name} {`);
+  assert.notEqual(open, -1, `missing handle @${name}`);
+  let depth = 0;
+  for (let i = nini.indexOf('{', open); i < nini.length; i += 1) {
+    if (nini[i] === '{') depth += 1;
+    else if (nini[i] === '}') {
+      depth -= 1;
+      if (depth === 0) return nini.slice(nini.indexOf('{', open) + 1, i);
+    }
+  }
+  throw new Error(`unbalanced braces in handle @${name}`);
+}
 
 check('Caddyfile braces are balanced', () => {
   let depth = 0;
@@ -115,7 +136,7 @@ check('share response carries the read-only security headers', () => {
     ['X-Content-Type-Options', /X-Content-Type-Options\s+nosniff/],
     ['X-Frame-Options', /X-Frame-Options\s+DENY/],
     ['Referrer-Policy', /Referrer-Policy\s+no-referrer/],
-    ['Content-Security-Policy', /Content-Security-Policy\s+"default-src 'none'; style-src 'unsafe-inline'; img-src https: data:"/],
+    ['Content-Security-Policy', new RegExp(`Content-Security-Policy\\s+"${escapeRe(SHARE_CSP)}"`)],
   ]) {
     assert.match(nini, pattern, `missing ${name}`);
   }
@@ -126,11 +147,13 @@ check('route order: share before SPA fallback, malformed /s 404 before fallback'
   const shareBadAt = nini.indexOf('handle @share_bad {');
   const dlAt = nini.indexOf('handle @dl {');
   const ngeAt = nini.indexOf('handle @nge {');
+  const wxAt = nini.indexOf('handle @wx {');
   const fallbackAt = nini.indexOf('try_files {path} /index.html');
   assert.ok(
-    shareAt > 0 && shareBadAt > 0 && dlAt > 0 && ngeAt > 0 && fallbackAt > 0,
+    shareAt > 0 && shareBadAt > 0 && dlAt > 0 && ngeAt > 0 && wxAt > 0 && fallbackAt > 0,
     'expected handles present',
   );
+  assert.ok(wxAt < fallbackAt, '@wx handle must precede SPA fallback');
   assert.ok(shareAt < fallbackAt, '@share handle must precede SPA fallback');
   assert.ok(shareBadAt < fallbackAt, '@share_bad handle must precede SPA fallback');
   assert.ok(dlAt < fallbackAt, '@dl handle must precede SPA fallback');
@@ -166,8 +189,21 @@ check('NGE web runtime is same-origin embeddable and has no SPA fallback', () =>
   assert.match(nini, /X-Frame-Options DENY/);
 });
 
-check('no relay reverse_proxy inside nini block; relay route untouched', () => {
-  assert.ok(!nini.includes('4097'), 'nini site must not proxy to relay (4097)');
+check('@wx proxies only /wx/jsconfig to relay; relay route untouched', () => {
+  assert.match(nini, /@wx\s+path\s+\/wx\/jsconfig\b/);
+  assert.ok(
+    nini.indexOf('handle @wx {') < nini.indexOf('try_files {path} /index.html'),
+    '@wx handle must precede SPA fallback',
+  );
+  const wx = handleBody('wx');
+  assert.match(wx, /reverse_proxy\s+127\.0\.0\.1:4097/);
+  assert.ok(!wx.includes('try_files'), '@wx must not fall back to index.html');
+  // every mention of the relay port in the nini site lives inside that one handle
+  assert.equal(
+    (nini.match(/4097/g) ?? []).length,
+    (wx.match(/4097/g) ?? []).length,
+    'only handle @wx may reach the relay (4097)',
+  );
   assert.ok(!/relay\.flygpt\.cc/.test(nini.slice(0, nini.indexOf('{'))), 'nini block must not mention relay host');
   assert.match(relay, /reverse_proxy\s+127\.0\.0\.1:4097/);
   assert.match(relay, /flush_interval\s+-1/);
@@ -233,7 +269,9 @@ const certDir = join(tmp, 'certs');
 const dataDir = join(tmp, 'data');
 const webDir = join(tmp, 'web');
 const tosRequests = [];
+const relayRequests = [];
 let fakeTos;
+let fakeRelay;
 let caddyContainer = null;
 let caddyPort = null;
 
@@ -262,6 +300,25 @@ function fakeTosServer() {
       }
     });
     fakeTos.listen(0, '127.0.0.1', () => resolveServer(fakeTos.address().port));
+  });
+}
+
+// Stand-in for the relay's `GET /wx/jsconfig` (`nini_relay.wechat`): Caddy must
+// forward path + query there unchanged and hand the JSON straight back.
+function fakeRelayServer() {
+  return new Promise((resolveServer) => {
+    const server = createServer((req, res) => {
+      relayRequests.push({ url: req.url, host: req.headers.host });
+      const body = JSON.stringify({ appId: 'wx-test', url: req.url });
+      res.writeHead(200, {
+        'Content-Type': 'application/json',
+        'Content-Length': String(body.length),
+        'Cache-Control': 'no-store',
+      });
+      res.end(body);
+    });
+    fakeRelay = server;
+    server.listen(0, '127.0.0.1', () => resolveServer(server.address().port));
   });
 }
 
@@ -413,7 +470,7 @@ try {
     assert.deepEqual(set['X-Content-Type-Options'], ['nosniff']);
     assert.deepEqual(set['X-Frame-Options'], ['DENY']);
     assert.deepEqual(set['Referrer-Policy'], ['no-referrer']);
-    assert.deepEqual(set['Content-Security-Policy'], ["default-src 'none'; style-src 'unsafe-inline'; img-src https: data:"]);
+    assert.deepEqual(set['Content-Security-Policy'], [SHARE_CSP]);
     assert.equal(rewriteH.uri, '/shares/{http.regexp.share.1}.html?');
     assert.equal(proxyH.upstreams[0].dial, `${TOS_HOST}:443`);
     assert.equal(proxyH.transport.protocol, 'http');
@@ -426,10 +483,14 @@ try {
     );
   });
 
-  check('adapted nini site has no relay/4097 reverse_proxy', () => {
-    const json = JSON.stringify(niniRoute);
-    assert.ok(!json.includes('4097'), 'nini route must not reach relay');
-    assert.ok(!json.includes('relay.flygpt.cc'), 'nini route must not reference relay host');
+  check('adapted nini site: only /wx/jsconfig reaches relay (4097)', () => {
+    assert.ok(!JSON.stringify(niniRoute).includes('relay.flygpt.cc'), 'nini route must not reference relay host');
+    const wxRoute = niniRoutes?.find((r) => JSON.stringify(r).includes('/wx/jsconfig'));
+    assert.ok(wxRoute, '@wx route missing');
+    assert.ok(niniRoutes.indexOf(wxRoute) < niniRoutes.indexOf(fallbackRoute), '@wx must precede SPA fallback');
+    assert.ok(JSON.stringify(wxRoute).includes('127.0.0.1:4097'), '@wx must proxy to the relay');
+    const others = JSON.stringify(niniRoutes.filter((r) => r !== wxRoute));
+    assert.ok(!others.includes('4097'), 'only /wx/jsconfig may reach the relay');
   });
 
   check('adapted NGE web route: delete X-Frame-Options, frame-ancestors self, file_server before fallback', () => {
@@ -449,6 +510,7 @@ try {
 
   // ---------------------------- 4. runtime routing --------------------------
   const tosPort = await fakeTosServer();
+  const relayPort = await fakeRelayServer();
   const testCfg = structuredClone(adapted);
   const testServer = testCfg.apps.http.servers.srv0;
   testServer.listen = [':80']; // plain HTTP inside the container: no auto-HTTPS/ACME
@@ -462,6 +524,9 @@ try {
         if (String(u.dial).includes('tos-cn-beijing.volces.com')) {
           u.dial = `host.docker.internal:${tosPort}`;
           delete o.transport; // fake TOS is plain HTTP; TLS assertion is in layer 3
+        }
+        if (String(u.dial) === '127.0.0.1:4097') {
+          u.dial = `host.docker.internal:${relayPort}`; // fake relay on the host
         }
       }
     }
@@ -505,7 +570,7 @@ try {
     assert.equal(h['x-content-type-options'], 'nosniff');
     assert.equal(h['x-frame-options'], 'DENY');
     assert.equal(h['referrer-policy'], 'no-referrer');
-    assert.equal(h['content-security-policy'], "default-src 'none'; style-src 'unsafe-inline'; img-src https: data:");
+    assert.equal(h['content-security-policy'], SHARE_CSP);
     // TOS sends `attachment`; the browser would download the page instead of rendering it.
     assert.equal(h['content-disposition'], undefined);
   });
@@ -521,6 +586,18 @@ try {
   check('malformed /s/test -> 404 (not SPA index.html)', () => {
     assert.equal(shareBad.status, 404);
     assert.ok(!shareBad.body.includes('INDEX-SHELL'));
+  });
+
+  const shareUrl = encodeURIComponent(`https://nini.flygpt.cc/s/${SHARE_ID}`);
+  const wx = await httpGet(caddyPort, 'nini.flygpt.cc', `/wx/jsconfig?url=${shareUrl}`);
+  check('GET /wx/jsconfig -> forwarded to relay with query intact (not SPA index.html)', () => {
+    assert.equal(wx.status, 200);
+    assert.match(wx.body, /"appId":"wx-test"/);
+    assert.equal(wx.headers['cache-control'], 'no-store');
+    const hit = relayRequests.find((r) => r.url.startsWith('/wx/jsconfig?'));
+    assert.ok(hit, `relay did not see /wx/jsconfig: ${JSON.stringify(relayRequests)}`);
+    assert.equal(hit.url, `/wx/jsconfig?url=${shareUrl}`);
+    assert.equal(hit.host, 'nini.flygpt.cc');
   });
 
   const root = await httpGet(caddyPort, 'nini.flygpt.cc', '/');
@@ -576,6 +653,7 @@ try {
 } finally {
   if (caddyContainer) run('docker', ['rm', '-f', caddyContainer]);
   if (fakeTos) fakeTos.close();
+  if (fakeRelay) fakeRelay.close();
   rmSync(tmp, { recursive: true, force: true });
 }
 

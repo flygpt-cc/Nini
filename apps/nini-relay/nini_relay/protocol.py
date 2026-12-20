@@ -74,6 +74,7 @@ E_UNKNOWN_TYPE = "unknown_type"
 E_UNSUPPORTED_BINARY = "unsupported_binary"
 E_FRAME_TOO_BIG = "frame_too_big"
 E_HEARTBEAT_TIMEOUT = "heartbeat_timeout"
+E_WECHAT_ERROR = "wechat_error"  # HTTP only: WeChat refused the token / ticket
 
 # --- websocket close codes --------------------------------------------------
 

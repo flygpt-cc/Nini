@@ -9,9 +9,11 @@ The returned URL is ``<public base>/s/<id>`` (default base
 
 Safety rules:
 
-* the HTML is static: no script, no client data, and the page body loads no
-  external asset; the only absolute URLs are WeChat / Open Graph link-card
-  metadata (`og:url` and the brand `og:image` under `public_base()`);
+* the HTML is static: no client data, and the page body loads no external
+  asset except inside WeChat (the JS-SDK from `res.wx.qq.com`, plus a
+  same-origin `GET /wx/jsconfig` for the card signature). Other absolute URLs
+  are only WeChat / Open Graph link-card metadata (`og:url` and the brand
+  `og:image` under `public_base()`);
 * message text is rendered as Markdown (markdown-it-py, GFM tables /
   strikethrough / autolinks) with raw HTML **disabled**, so every tag in the
   text stays escaped text; links go through markdown-it's ``validateLink``
@@ -74,6 +76,13 @@ SHARE_OG_IMAGE_HEIGHT = 630
 #: to this many characters (WeChat shows one grey line under the card title).
 SHARE_DESCRIPTION_CHARS = 120
 SHARE_DESCRIPTION_FALLBACK = "Nini 对话分享 · 点击查看完整内容"
+#: WeChat in-app browser JS-SDK: loaded by the share page *only* when the UA is
+#: WeChat, so the card title / description / thumbnail can be pinned (see
+#: `_WX_SHARE_SCRIPT`). Nothing breaks when the relay has no 公众号 credentials:
+#: the signature endpoint answers 404 and the script stays silent.
+SHARE_WX_SDK_URL = "https://res.wx.qq.com/open/js/jweixin-1.6.0.js"
+#: Same-origin signature endpoint (`nini.flygpt.cc/wx/jsconfig` → local relay).
+SHARE_WX_JSCONFIG_PATH = "/wx/jsconfig"
 SHARE_TOS_CONFIG_ENV = "NINI_SHARE_TOS_CONFIG"
 SHARE_PUBLIC_BASE_ENV = "NINI_SHARE_PUBLIC_BASE"
 DEFAULT_TOS_CONFIG = Path.home() / ".local" / "share" / "skill-workstation" / "kb.json"
@@ -289,6 +298,55 @@ footer { margin-top: 20px; padding-top: 12px; border-top: 1px solid #d8dee4;
 }
 """.strip()
 
+#: Inline WeChat card script: only inside WeChat (`MicroMessenger`), load the
+#: JS-SDK, fetch the same-origin signature for `location.href` (fragment
+#: stripped — WeChat hashes the URL verbatim), then pin the chat / moments
+#: card to the page's own title / description / og:image. Any failure (not
+#: configured, offline, no signature) leaves the default card untouched.
+_WX_SHARE_SCRIPT = f"""<script>
+(function () {{
+  if (!/MicroMessenger/i.test(navigator.userAgent)) return;
+  var link = location.href.split('#')[0];
+  function meta(name) {{
+    var el = document.querySelector('meta[property="' + name + '"],meta[name="' + name + '"]');
+    return el ? el.getAttribute('content') || '' : '';
+  }}
+  var s = document.createElement('script');
+  s.src = '{SHARE_WX_SDK_URL}';
+  s.onload = function () {{
+    fetch('{SHARE_WX_JSCONFIG_PATH}?url=' + encodeURIComponent(link), {{ cache: 'no-store' }})
+      .then(function (r) {{ return r.ok ? r.json() : null; }})
+      .then(function (cfg) {{
+        if (!cfg || !cfg.signature || typeof wx === 'undefined') return;
+        wx.config({{
+          debug: false,
+          appId: cfg.appId,
+          timestamp: cfg.timestamp,
+          nonceStr: cfg.nonceStr,
+          signature: cfg.signature,
+          jsApiList: ['updateAppMessageShareData', 'updateTimelineShareData']
+        }});
+        wx.ready(function () {{
+          var card = {{
+            title: document.title,
+            desc: meta('description'),
+            link: link,
+            imgUrl: meta('og:image')
+          }};
+          if (wx.updateAppMessageShareData) wx.updateAppMessageShareData(card);
+          if (wx.updateTimelineShareData) {{
+            wx.updateTimelineShareData({{
+              title: card.title, link: card.link, imgUrl: card.imgUrl
+            }});
+          }}
+        }});
+      }})
+      .catch(function () {{}});
+  }};
+  document.head.appendChild(s);
+}})();
+</script>"""
+
 #: Markdown → HTML. Raw HTML stays *disabled* so message text can never inject
 #: tags; ``linkify`` turns bare URLs into links like the web client's GFM
 #: renderer (needs the optional ``linkify-it-py``). Created lazily so a daemon
@@ -355,8 +413,9 @@ def render_html(
 
     ``url`` / ``image_url`` fill the link-card metadata: WeChat reads Open Graph
     (plus ``<meta name="description">``) when a shared link is pasted into a chat
-    and draws a card from title + description + thumbnail. The page body itself
-    still loads nothing external.
+    and draws a card from title + description + thumbnail. Inside WeChat the page
+    also loads the JS-SDK and pins the card (see `_WX_SHARE_SCRIPT`); elsewhere
+    it stays script-free.
     """
     escaped_title = html.escape(title)
     escaped_description = html.escape(_card_description(entries))
@@ -421,6 +480,7 @@ def render_html(
         [
             "<footer>由 Nini 分享</footer>",
             "</main>",
+            _WX_SHARE_SCRIPT,
             "</body>",
             "</html>",
         ]

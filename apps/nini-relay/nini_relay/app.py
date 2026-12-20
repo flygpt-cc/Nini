@@ -31,6 +31,7 @@ from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Request, WebSocket
 from fastapi.exceptions import RequestValidationError
@@ -85,6 +86,7 @@ from nini_relay.protocol import (
     E_RATE_LIMITED,
     E_UNKNOWN_TYPE,
     E_UNSUPPORTED_BINARY,
+    E_WECHAT_ERROR,
     T_CLOSE,
     T_FRAME,
     T_OPEN,
@@ -108,6 +110,7 @@ from nini_relay.registry import (
     random_legacy_code,
 )
 from nini_relay.settings import Settings
+from nini_relay.wechat import WeChatClient, WeChatError
 
 _SAFE_CODE_HASH_LEN = 8
 
@@ -118,6 +121,9 @@ class RelayContext:
     registry: Registry
     limiter: SlidingWindowLimiter
     metrics: RelayMetrics
+    # `None` unless `NINI_RELAY_WX_APPID` + `NINI_RELAY_WX_SECRET` are both set.
+    wx: WeChatClient | None = None
+    wx_limiter: SlidingWindowLimiter | None = None
 
 
 class PairingRequest(BaseModel):
@@ -168,6 +174,12 @@ def create_app(settings: Settings | None = None, registry: Registry | None = Non
         registry=registry,
         limiter=SlidingWindowLimiter(settings.rate_limit_per_min, settings.rate_limit_window),
         metrics=RelayMetrics(),
+        wx=(
+            WeChatClient(settings.wx_appid, settings.wx_secret)
+            if settings.wx_appid and settings.wx_secret
+            else None
+        ),
+        wx_limiter=SlidingWindowLimiter(settings.wx_rate_limit_per_min, settings.rate_limit_window),
     )
 
     @asynccontextmanager
@@ -266,6 +278,46 @@ def create_app(settings: Settings | None = None, registry: Registry | None = Non
             prometheus_text(snapshot),
             headers={**admin_headers, "Content-Type": "text/plain; version=0.0.4; charset=utf-8"},
         )
+
+    # -- WeChat JS-SDK signature (public share pages) ----------------------
+    @app.get("/wx/jsconfig")
+    async def wx_jsconfig(request: Request, url: str = "") -> Response:
+        """Sign one share-page URL for `wx.config` (see `nini_relay.wechat`).
+
+        Same-origin on purpose: Caddy proxies `nini.flygpt.cc/wx/jsconfig` here,
+        so the share page needs no CORS and the ticket never leaves the relay.
+        404 when unconfigured, 400 for a URL outside `wx_allowed_hosts`, 429
+        past the per-IP signature budget, 502 when WeChat refuses the ticket.
+        """
+        if ctx.wx is None:
+            return _admin_404()
+        target = url.strip()
+        if not _wx_url_allowed(target, settings):
+            return JSONResponse(
+                status_code=400,
+                content=error(E_BAD_REQUEST, "url must be a page on an allowed host"),
+            )
+        if ctx.wx_limiter is not None:
+            allowed, retry_after = ctx.wx_limiter.allow(_client_ip(request, settings))
+            if not allowed:
+                return JSONResponse(
+                    status_code=429,
+                    headers={"Retry-After": str(max(1, math.ceil(retry_after)))},
+                    content=error(E_RATE_LIMITED, "too many requests"),
+                )
+        try:
+            payload = await ctx.wx.jsconfig(target)
+        except WeChatError as exc:
+            log_event("wx.jsconfig.failed", level=logging.WARNING, reason=str(exc)[:200])
+            return JSONResponse(
+                status_code=502, content=error(E_WECHAT_ERROR, "wechat api unavailable")
+            )
+        except Exception as exc:  # noqa: BLE001 - network failure fetching the ticket
+            log_event("wx.jsconfig.failed", level=logging.WARNING, reason=type(exc).__name__)
+            return JSONResponse(
+                status_code=502, content=error(E_WECHAT_ERROR, "wechat api unavailable")
+            )
+        return JSONResponse(payload, headers={"Cache-Control": "no-store"})
 
     # -- pairing (machine side, HTTP) --------------------------------------
     @app.post("/v1/pairing/register")
@@ -1109,6 +1161,30 @@ def _client_ip(obj: Any, settings: Settings) -> str:
     client = getattr(obj, "client", None)
     host = getattr(client, "host", None) if client else None
     return host or "unknown"
+
+
+def _wx_url_allowed(url: str, settings: Settings) -> bool:
+    """`url` is an `https` page on `wx_allowed_hosts`, with no `#fragment`.
+
+    The signature covers the exact string (WeChat hashes it verbatim), so the
+    relay accepts only what it would sign anyway — never `http`, a userinfo
+    host trick, or another origin riding on the app's ticket.
+    """
+    if not url or "#" in url or any(c.isspace() for c in url):
+        return False
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return False
+    host = (parts.hostname or "").lower()
+    return (
+        parts.scheme == "https"
+        and port in (None, 443)
+        and parts.username is None
+        and parts.password is None
+        and host in settings.wx_allowed_hosts
+    )
 
 
 def _keys_equal(expected: str, received: str) -> bool:

@@ -212,9 +212,15 @@ def test_share_message_uploads_escaped_single_message_html(
     assert ">user<" in html
     assert "由 Nini 分享" in html
     assert "NOT IN THIS SHARE" not in html
-    assert "<script" not in html
+    # The page is static except for the WeChat-only card helper: exactly one
+    # script, no user text inside it, and no other external asset.
+    assert html.count("<script") == 1
+    script = html.split("<script>", 1)[1]
+    assert "MicroMessenger" in script
+    assert "alert(1)" not in script
+    assert "NOT IN THIS SHARE" not in script
     assert "<link" not in html
-    assert "src=" not in html
+    assert "<img" not in html
 
 
 def test_share_session_includes_visible_text_only_and_escapes(
@@ -282,10 +288,12 @@ def test_share_session_includes_visible_text_only_and_escapes(
     assert ">user<" in html
     assert ">assistant<" in html
     assert str(workspace) not in html
-    # No absolute URL in the rendered body: the only ones live in <head> as
-    # link-card metadata (og:url / og:image under the public base).
+    # No absolute URL in the rendered content: the only ones live in <head> as
+    # link-card metadata (og:url / og:image under the public base) and in the
+    # WeChat-only helper script (the JS-SDK URL).
     body = html.split("</head>", 1)[1]
-    assert "http://" not in body and "https://" not in body
+    without_wx = body.replace(share_api._WX_SHARE_SCRIPT, "")
+    assert "http://" not in without_wx and "https://" not in without_wx
 
 
 def test_share_sets_link_card_metadata(
@@ -330,6 +338,40 @@ def test_share_sets_link_card_metadata(
     assert f'<meta name="description" content="{text}">' in head
 
 
+def test_share_includes_wechat_js_sdk_card_script(
+    client: TestClient,
+    app: Any,
+    isolated_share_env: Path,
+    tos: FakeTos,
+    public_acl: str,
+) -> None:
+    """Inside WeChat the page pins the share card via the JS-SDK; elsewhere it is inert."""
+    _write_kb(isolated_share_env)
+    session_id, runtime = _seed(client, app, title="微信卡片标题")
+    _add_message(runtime, session_id, "m1", "user", parts=[("text", "卡片描述", None)])
+
+    response = client.post("/api/share", json={"session_id": session_id})
+    assert response.status_code == 200, response.text
+    html = tos.puts[0]["content"].decode("utf-8")
+
+    script = html.split("<script>", 1)[1].split("</script>", 1)[0]
+    # Guarded by the WeChat in-app browser UA; breaks out otherwise.
+    assert "MicroMessenger" in script
+    assert "jweixin-1.6.0.js" in script
+    assert share_api.SHARE_WX_SDK_URL in script
+    # Same-origin signature endpoint, URL passed verbatim (fragment stripped).
+    assert share_api.SHARE_WX_JSCONFIG_PATH in script
+    assert "location.href.split('#')[0]" in script
+    assert "wx.config" in script
+    assert "updateAppMessageShareData" in script
+    assert "updateTimelineShareData" in script
+    # Card fields come from the page metadata, never from message text.
+    assert "微信卡片标题" not in script
+    assert "卡片描述" not in script
+    # Nothing loads the SDK for other browsers: only the guarded script tag.
+    assert html.count("res.wx.qq.com") == 1
+
+
 def test_share_link_card_description_falls_back_and_escapes(
     client: TestClient,
     app: Any,
@@ -358,9 +400,11 @@ def test_share_link_card_description_falls_back_and_escapes(
     assert empty.status_code == 200
     empty_html = tos.puts[0]["content"].decode("utf-8")
     assert f'content="{share_api.SHARE_DESCRIPTION_FALLBACK}"' in empty_html
-    # A direct render without a url keeps the metadata out instead of guessing.
+    # A direct render without a url keeps the metadata out instead of guessing
+    # (the WeChat helper script only *reads* those tags, so check the head).
     bare = share_api.render_html("t", [], [])
-    assert "og:url" not in bare and "og:image" not in bare
+    bare_head = bare.split("</head>", 1)[0]
+    assert "og:url" not in bare_head and "og:image" not in bare_head
 
 
 def test_share_renders_message_markdown_safely(

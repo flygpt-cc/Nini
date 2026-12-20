@@ -31,6 +31,15 @@ def _env_bool(name: str, default: bool) -> bool:
     return raw.strip().lower() in {"1", "true", "yes", "on"}
 
 
+def _env_hosts(name: str, default: tuple[str, ...]) -> tuple[str, ...]:
+    """Comma-separated host allow-list; unset/blank keeps the default."""
+    raw = os.environ.get(name)
+    if raw is None or not raw.strip():
+        return default
+    hosts = tuple(h.strip().lower() for h in raw.split(",") if h.strip())
+    return hosts or default
+
+
 @dataclass(frozen=True, slots=True)
 class Settings:
     """Tunables. Tests build these directly; production reads `NINI_RELAY_*`."""
@@ -78,6 +87,17 @@ class Settings:
     # unconfigured relay never advertises that it has one. Non-empty requires
     # `Authorization: Bearer <token>` (never `?token=`).
     admin_token: str = ""
+    # WeChat JS-SDK signing for the public share pages (`/wx/jsconfig`). Both
+    # `wx_appid` and `wx_secret` must be set; otherwise the route answers 404
+    # (same pattern as `admin_token`). `wx_allowed_hosts` is the allow-list of
+    # hosts whose page URLs may be signed — never sign the whole internet with
+    # the app's ticket.
+    wx_appid: str = ""
+    wx_secret: str = ""
+    wx_allowed_hosts: tuple[str, ...] = ("nini.flygpt.cc",)
+    # Signature requests per IP per minute: a page view mints one signature, so
+    # this is separate from (and more generous than) the connection limiter.
+    wx_rate_limit_per_min: int = 120
 
     def __post_init__(self) -> None:
         if self.max_message_bytes is None:
@@ -123,4 +143,12 @@ class Settings:
             access_log=_env_bool("NINI_RELAY_ACCESS_LOG", defaults["access_log"]),
             share_peer=_env_bool(SHARE_PEER_ENV, defaults["share_peer"]),
             admin_token=os.environ.get("NINI_RELAY_ADMIN_TOKEN", defaults["admin_token"]),
+            wx_appid=os.environ.get("NINI_RELAY_WX_APPID", defaults["wx_appid"]),
+            wx_secret=os.environ.get("NINI_RELAY_WX_SECRET", defaults["wx_secret"]),
+            wx_allowed_hosts=_env_hosts(
+                "NINI_RELAY_WX_ALLOWED_HOSTS", defaults["wx_allowed_hosts"]
+            ),
+            wx_rate_limit_per_min=_env_int(
+                "NINI_RELAY_WX_RATE_LIMIT_PER_MIN", defaults["wx_rate_limit_per_min"]
+            ),
         )
