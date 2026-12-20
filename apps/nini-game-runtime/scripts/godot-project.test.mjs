@@ -388,6 +388,92 @@ test('T1343 常山赵子龙·单骑救主 pack: data-only, portrait gameplay, OF
   }
 });
 
+test('T1344 NgeAudioSynth plays synthesized PCM through browser WebAudio on Web, native path intact', () => {
+  const bridgeText = readSrc('src/nge/audio_web_bridge.gd');
+  const synthText = readSrc('src/nge/audio_synth.gd');
+  // engine-side JS helper (never pack data): WebAudio graph + gesture unlock
+  for (const marker of [
+    'class_name NgeAudioWebBridge',
+    'AudioContext',
+    'webkitAudioContext',
+    'createGain',
+    'createBufferSource',
+    'createBuffer',
+    'copyToChannel',
+    'ctx.destination',
+    'src.loop = true',
+    'src.loop = false',
+    'c.resume()',
+    'pointerdown',
+    'touchstart',
+    'mousedown',
+    'keydown',
+    'capture: true',
+    'passive: true',
+    'atob',
+    'window.__ngeAudio',
+    'window.__ngeAudioPcm',
+    'window.__ngeAudioEnsure',
+    'Marshalls.raw_to_base64',
+    'Engine.get_singleton("JavaScriptBridge")',
+  ]) {
+    assert.ok(bridgeText.includes(marker), `audio_web_bridge.gd missing ${marker}`);
+  }
+  // mute -> 0 gain, pause silences BGM, gains clamped (no clipping blow-up)
+  assert.ok(bridgeText.includes('var master = s.muted ? 0 : s.master'));
+  assert.ok(bridgeText.includes('(s.unlocked && s.musicEnabled && !s.paused)'));
+  assert.ok(bridgeText.includes('Math.min(1.5'));
+  // no dynamic code / non-literal load in the bridge file
+  const bridgeScan = scanGdscript(bridgeText);
+  assert.equal(bridgeScan.dynamicCode, false);
+  assert.equal(bridgeScan.nonLiteralLoad, false);
+  assert.equal(bridgeText.includes('load('), false);
+  // every bridge entry point is guarded for Web (no-op elsewhere)
+  assert.ok(bridgeText.includes('OS.has_feature("web")'));
+  for (const fn of ['install', 'ensure_running', 'set_pcm', 'configure', 'sync_bgm', 'stop_bgm', 'play_sfx']) {
+    assert.ok(bridgeText.includes(`static func ${fn}(`), `NgeAudioWebBridge.${fn} missing`);
+  }
+  // audio_synth: native AudioStreamPlayer path untouched, Web path behind the bridge
+  for (const marker of [
+    'AudioStreamPlayer.new()',
+    '_bgm_player.play()',
+    'linear_to_db(maxf(0.0001, _master * _music_gain))',
+    '_bgm_player.playing and not _bgm_player.stream_paused',
+    'NgeAudioWebBridge.install()',
+    'NgeAudioWebBridge.ensure_running()',
+    'NgeAudioWebBridge.set_pcm("bgm", _bgm_stream.data, SR)',
+    'NgeAudioWebBridge.sync_bgm()',
+    'NgeAudioWebBridge.play_sfx(key)',
+    'NgeAudioWebBridge.stop_bgm()',
+    'func _web_audio_active() -> bool:',
+    'return OS.has_feature("web") and _web_installed',
+  ]) {
+    assert.ok(synthText.includes(marker), `audio_synth.gd missing ${marker}`);
+  }
+  for (const fn of [
+    'setup',
+    'apply_config',
+    'unlock',
+    'set_muted',
+    'set_paused',
+    'set_music_enabled',
+    'set_sfx_enabled',
+    'play_bgm',
+    'stop_bgm',
+    'play_sfx',
+    'is_unlocked',
+    'is_bgm_playing',
+    'bgm_stream',
+    'sfx_stream',
+    'stats',
+    'render_bgm_samples',
+    'samples_to_pcm16',
+    'render_sfx_samples',
+  ]) {
+    assert.ok(synthText.includes(`func ${fn}(`), `NgeAudioSynth.${fn} missing`);
+  }
+});
+
 function packsDirForTest() {
   return path.join(runtimeRoot, 'builtin_packs');
 }

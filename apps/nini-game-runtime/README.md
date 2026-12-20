@@ -23,6 +23,7 @@ src/nge/scene_loader.gd     nge.scene/1 JSON -> Godot nodes (primitives, lights,
 src/nge/behaviors.gd        Whitelisted behavior interpreter (spin/bob/orbit/pulse/...)
 src/nge/action_game.gd      Data-driven portrait action game (长坂坡·单骑救主): story/waves/boss/HUD/procedural art
 src/nge/audio_synth.gd      Procedural hard-techno BGM + SFX synthesizer (AudioStreamWAV, no audio assets)
+src/nge/audio_web_bridge.gd Web-only browser WebAudio playback of that PCM (window.__ngeAudio; native path untouched)
 src/nge/config_store.gd     schema default < pack default < remote < local (+ last-good)
 src/nge/save_store.gd       nge.save/1 + nge.replay/1 canonical hash chain
 src/nge/perf_governor.gd    Refresh rate choice, budget verdicts, degrade ladder
@@ -139,8 +140,13 @@ loaded by assigning the bytes to `FontFile.data` — HUD (`ui/hud.json`), config
   hats, 16th hats, clap/snare + fill, acid + Reese bass, dark stabs, industrial
   riser) and 14 hard-techno SFX (attack/hit/kill/hurt/dodge/pickup/baby_rescue/
   sword_pickup/boss_spawn/boss_phase/zhangfei/victory/defeat/ui) into
-  `AudioStreamWAV` buffers from the pack's `audio` JSON. Web audio starts on the
-  first touch/mouse/key gesture; mute/pause/config switches act on it live.
+  `AudioStreamWAV` buffers from the pack's `audio` JSON. Desktop / PICO play
+  them through `AudioStreamPlayer`. On Web, Godot 4.8's own AudioWorklet mixer
+  outputs all-zero chunks (T1344), so `NgeAudioWebBridge` ships the same PCM16
+  (base64) to `window.__ngeAudio`: an `AudioContext` created/resumed inside the
+  first touch/mouse/key gesture, an `AudioBuffer` per buffer (44.1 kHz mono), a
+  looping `AudioBufferSourceNode` for the BGM and one-shot sources for SFX; the
+  `muted`/`paused`/`music`/`sfx`/gain switches act on it live.
 * **HostBridge**: `game.event started` → periodic `game.state` (adds `phase`,
   `result`, `hp/maxHp`, `progress`, `kills`, `score`, `hasBaby`, `hasSword`,
   `bossHp/bossMaxHp/bossPhase`, `player [x,y,0]`, `audioUnlocked`, `bgmPlaying`,

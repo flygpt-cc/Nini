@@ -486,4 +486,18 @@ func _test_audio() -> void:
 	_check("audio pause pauses BGM", not audio.is_bgm_playing() and audio.is_paused())
 	audio.set_paused(false)
 	_check("audio resume plays BGM again", audio.is_bgm_playing())
+	# T1344: the Web WebAudio bridge must be a safe no-op off Web (the native
+	# AudioStreamPlayer path above stays in charge on desktop / PICO).
+	var web_install := NgeAudioWebBridge.install()
+	var web_ensure := NgeAudioWebBridge.ensure_running()
+	_check("web audio bridge install/ensure are no-ops off Web", not web_install and not web_ensure)
+	var web_pcm := NgeAudioWebBridge.set_pcm("bgm", PackedByteArray([0, 0]))
+	var web_cfg := NgeAudioWebBridge.configure(0.92, 0.72, 0.9, false, false, true, true, true)
+	var web_sync := NgeAudioWebBridge.sync_bgm()
+	var web_stop := NgeAudioWebBridge.stop_bgm()
+	var web_sfx := NgeAudioWebBridge.play_sfx("attack")
+	_check(
+		"web audio bridge transport is a no-op off Web",
+		not web_pcm and not web_cfg and not web_sync and not web_stop and not web_sfx
+	)
 	_dispose(game)
