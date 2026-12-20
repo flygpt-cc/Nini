@@ -51,6 +51,8 @@
   `NINI_RELAY_WX_SECRET`（可选 `NINI_RELAY_WX_ALLOWED_HOSTS`，默认 `nini.flygpt.cc`；
   `NINI_RELAY_WX_RATE_LIMIT_PER_MIN`，默认 120），两者都空时该路由回 404（分享页照常）。
   除 `handle @wx` 之外，`nini.flygpt.cc` 的任何路由都不得指向 relay 端口（校验脚本会拦）。
+  `relay.flygpt.cc/wx/jsconfig` 在 Caddy 里直接 `respond 404`，不转发给 relay：
+  签名入口只有分享页同源的 `nini.flygpt.cc` 一个。
 - 改 Caddyfile 前先跑仓库内校验（静态 + `caddy validate` + `adapt` + 真实容器的路由回归）：
 
   ```bash

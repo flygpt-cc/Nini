@@ -207,6 +207,9 @@ check('@wx proxies only /wx/jsconfig to relay; relay route untouched', () => {
   assert.ok(!/relay\.flygpt\.cc/.test(nini.slice(0, nini.indexOf('{'))), 'nini block must not mention relay host');
   assert.match(relay, /reverse_proxy\s+127\.0\.0\.1:4097/);
   assert.match(relay, /flush_interval\s+-1/);
+  // /wx/jsconfig is nini.flygpt.cc only; the relay host must not also sign URLs.
+  assert.match(relay, /@wx\s+path\s+\/wx\/jsconfig\b/);
+  assert.match(relay, /respond\s+@wx\s+404/);
 });
 
 check('existing /dl, /assets, index.html and global headers preserved', () => {
@@ -434,12 +437,22 @@ try {
   const ngeRoute = niniRoutes?.find((r) => Array.isArray(r?.match) && r.match.some((m) => m.path?.[0] === '/games/nge/web/*') && r.handle?.some((h) => h.handler === 'subroute'));
   const fallbackRoute = niniRoutes?.find((r) => r.handle?.some((h) => JSON.stringify(h).includes('try_files')));
 
-  check('adapted relay route is untouched (127.0.0.1:4097)', () => {
+  check('adapted relay route is untouched (127.0.0.1:4097), /wx/jsconfig 404 there', () => {
     assert.ok(relayRoute, 'relay route missing');
-    const rp = relayRoute.handle[0].routes[0].handle[0];
-    assert.equal(rp.handler, 'reverse_proxy');
+    const routes = relayRoute.handle[0].routes;
+    const rp = routes.map((r) => r.handle?.[0]).find((h) => h?.handler === 'reverse_proxy');
+    assert.ok(rp, 'relay reverse_proxy missing');
     assert.equal(rp.upstreams[0].dial, '127.0.0.1:4097');
     assert.equal(rp.flush_interval, -1);
+    assert.ok(!rp.match, 'relay reverse_proxy must stay unmatched (all paths)');
+    const blockWx = routes.find((r) => JSON.stringify(r).includes('/wx/jsconfig'));
+    assert.ok(blockWx, 'relay route must answer /wx/jsconfig itself');
+    assert.equal(blockWx.handle?.[0]?.handler, 'static_response');
+    assert.equal(String(blockWx.handle[0].status_code), '404');
+    assert.ok(
+      routes.indexOf(blockWx) < routes.indexOf(routes.find((r) => r.handle?.[0] === rp)),
+      '/wx/jsconfig 404 must precede the relay proxy',
+    );
   });
 
   check('adapted share route: regex, order before /dl and SPA fallback', () => {
@@ -598,6 +611,15 @@ try {
     assert.ok(hit, `relay did not see /wx/jsconfig: ${JSON.stringify(relayRequests)}`);
     assert.equal(hit.url, `/wx/jsconfig?url=${shareUrl}`);
     assert.equal(hit.host, 'nini.flygpt.cc');
+  });
+
+  const wxRelayHost = await httpGet(caddyPort, 'relay.flygpt.cc', `/wx/jsconfig?url=${shareUrl}`);
+  check('GET /wx/jsconfig on relay.flygpt.cc -> 404, never reaches the relay', () => {
+    assert.equal(wxRelayHost.status, 404);
+    assert.ok(
+      !relayRequests.some((r) => r.host === 'relay.flygpt.cc'),
+      `relay host must not reach the relay process: ${JSON.stringify(relayRequests)}`,
+    );
   });
 
   const root = await httpGet(caddyPort, 'nini.flygpt.cc', '/');

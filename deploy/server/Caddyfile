@@ -146,6 +146,10 @@ demo.flygpt.cc {
 }
 
 relay.flygpt.cc {
+	# 微信 JS-SDK 签名只在 nini.flygpt.cc（分享页同源）；relay 域名下不提供，
+	# 否则会多出一个对外可调的签名入口。
+	@wx path /wx/jsconfig
+	respond @wx 404
 	reverse_proxy 127.0.0.1:4097 {
 		flush_interval -1
 	}
