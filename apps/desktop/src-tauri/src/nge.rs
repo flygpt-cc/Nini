@@ -298,7 +298,8 @@ pub fn nini_desktop_nge_launch(
 }
 
 /// The first `host.hello` frame the desktop host writes to the runtime's stdin.
-/// Kept here (not inline in the command) so the byte shape is pinned by a test.
+/// Kept for the stdio bridge wiring; the byte shape is pinned by a unit test.
+#[allow(dead_code)]
 pub fn host_hello_line() -> String {
     json!({
         "t": "host.hello",
@@ -313,6 +314,7 @@ pub fn host_hello_line() -> String {
 
 /// Read at most one line from a child stdout without blocking forever — the
 /// launch smoke helper used by tests (and available for a diagnostic command).
+#[allow(dead_code)]
 pub fn read_line_lossy<R: Read>(mut reader: R) -> String {
     let mut buf = [0u8; 512];
     let mut out = Vec::new();
