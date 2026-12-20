@@ -1,0 +1,19 @@
+{
+  "dsl": "nge.data/1",
+  "packId": "com.nini.game.zhaoyun-rescue",
+  "title": "常山赵子龙·单骑救主",
+  "story": "取材自《三国演义》长坂坡单骑救主（公有领域）",
+  "font": {
+    "family": "Noto Sans SC",
+    "file": "fonts/NotoSansSC-Zhaoyun.bin",
+    "subset": "OFL 子集（仅包含本游戏用字与 ASCII；原始 OTF 字节以 .bin 存放，运行时写入 FontFile.data）",
+    "license": "SIL Open Font License 1.1",
+    "source": "https://github.com/notofonts/noto-cjk/tree/main/Sans/SubsetOTF/SC",
+    "copyright": "Copyright 2014-2021 Adobe (http://www.adobe.com/), with Reserved Font Name 'Source'."
+  },
+  "audio": {
+    "style": "hard techno",
+    "bpm": 158,
+    "synthesis": "NGE runtime procedural GDScript synthesizer (no external audio assets)"
+  }
+}
