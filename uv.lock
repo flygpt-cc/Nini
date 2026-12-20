@@ -17,6 +17,7 @@ members = [
     "nini-client",
     "nini-computer-use",
     "nini-core",
+    "nini-game-room",
     "nini-protocol",
     "nini-relay",
     "nini-service",
@@ -744,6 +745,23 @@ requires-dist = [
 ]
 
 [[package]]
+name = "nini-game-room"
+version = "0.1.0"
+source = { editable = "apps/nini-game-room" }
+dependencies = [
+    { name = "fastapi" },
+    { name = "uvicorn", extra = ["standard"] },
+    { name = "websockets" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "fastapi", specifier = ">=0.115" },
+    { name = "uvicorn", extras = ["standard"], specifier = ">=0.32" },
+    { name = "websockets", specifier = ">=13" },
+]
+
+[[package]]
 name = "nini-protocol"
 version = "0.8.0"
 source = { editable = "packages/nini-protocol" }
@@ -825,6 +843,7 @@ dependencies = [
     { name = "nini-client" },
     { name = "nini-computer-use" },
     { name = "nini-core" },
+    { name = "nini-game-room" },
     { name = "nini-protocol" },
     { name = "nini-relay" },
     { name = "nini-service" },
@@ -851,6 +870,7 @@ requires-dist = [
     { name = "nini-client", editable = "packages/nini-client" },
     { name = "nini-computer-use", editable = "apps/nini-computer-use" },
     { name = "nini-core", editable = "packages/nini-core" },
+    { name = "nini-game-room", editable = "apps/nini-game-room" },
     { name = "nini-protocol", editable = "packages/nini-protocol" },
     { name = "nini-relay", editable = "apps/nini-relay" },
     { name = "nini-service", editable = "apps/nini-service" },
