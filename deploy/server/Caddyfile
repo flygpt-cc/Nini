@@ -1,7 +1,8 @@
 # Nini 生产 Caddy 配置（/opt/nini/Caddyfile）
 #
 # 域名：
-#   nini.flygpt.cc    → 静态控制台（/srv/nini）；/s/<id> 由 TOS 对象直出
+#   nini.flygpt.cc    → / 官网落地页（home.html）；/console 控制台（/srv/nini）；
+#                       /s/<id> 由 TOS 对象直出
 #   relay.flygpt.cc   → 中继（127.0.0.1:4097）
 #   api.flygpt.cc     → 另一服务（127.0.0.1:8443，上游自带 TLS，非本栈托管）
 #
@@ -39,7 +40,18 @@ nini.flygpt.cc {
 		@assets path /assets/*
 		@dl path /dl/*
 		@nge path /games/nge/web/*
-		@shell path / /index.html
+		# T1345：根路径 `/` 是官网落地页（home.html），控制台迁到 `/console`。
+		# `/home.html` 直接访问也返回落地页（由 @home 的 rewrite 统一处理）。
+		@home path / /home.html
+		# 控制台 SPA：`/console` 与 `/console/*` 回退到 index.html，URL 不跳转，
+		# 所以刷新 `/console/connect`、`/console/settings` 都直达控制台。
+		@console path /console /console/*
+		# 迁移前的控制台根路径入口 → 301 到 /console（保留 query）
+		@legacy_console path /connect /insights /settings /search
+		# 控制台 shell 文件本身（直接访问 /index.html）
+		# 控制台 shell 与官网入口都不吃缓存：shell 引用带 hash 的 bundle，缓存的
+		# 旧 index.html 会把访客钉在旧构建上；官网入口也要能立刻更新。
+		@shell path / /home.html /console /console/* /index.html
 		# 公开分享页 https://nini.flygpt.cc/s/<22 位 id>
 		# 只认 22 位随机 id（^[A-Za-z0-9_-]{22}$）；对象在 TOS 私有桶里，
 		# 仅分享对象本身 public-read，桶内其它对象（如 kb/）仍私有。
@@ -126,9 +138,30 @@ nini.flygpt.cc {
 			reverse_proxy 127.0.0.1:4097
 		}
 
-		# 其余路径（含前端路由）走 SPA fallback
-		handle {
+		# 旧控制台入口（/connect /insights /settings /search）→ /console/...（保留 query）
+		# 不把控制台 shell 返回到根路径；未列出的旧路径落到末尾 fallback（官网）。
+		handle @legacy_console {
+			redir * /console{uri} permanent
+		}
+
+		# 官网落地页：`/` 与 `/home.html` 都返回 home.html（200 text/html，no-cache）。
+		handle @home {
+			rewrite * /home.html
+			file_server
+		}
+
+		# 控制台 SPA fallback：/console、/console/connect、/console/settings 等
+		# 都返回控制台 index.html，URL 不跳转。
+		handle @console {
 			try_files {path} /index.html
+			file_server
+		}
+
+		# 其余路径：真实静态文件（/install.sh、/latest.json、/SHA256SUMS、/brand/*、
+		# /index.html、/ios.html 等）照常返回；未知路径回官网落地页，绝不返回
+		# 控制台 shell（旧控制台路径已在上面 301 到 /console）。
+		handle {
+			try_files {path} /home.html
 			file_server
 		}
 	}
@@ -142,7 +175,7 @@ nini.flygpt.cc {
 }
 
 demo.flygpt.cc {
-	redir https://nini.flygpt.cc/?mock=1{uri} permanent
+	redir https://nini.flygpt.cc/console/?mock=1{uri} permanent
 }
 
 relay.flygpt.cc {
