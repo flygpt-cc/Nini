@@ -195,6 +195,9 @@ def test_share_message_uploads_escaped_single_message_html(
     assert put["bucket"] == "test-bucket"
     assert put["key"] == f"shares/{body['id']}.html"
     assert put["content_type"] == "text/html; charset=utf-8"
+    # TOS defaults a missing Content-Disposition to `attachment` (browsers would
+    # download the share page instead of rendering it); the upload must pin inline.
+    assert put["kwargs"].get("content_disposition") == "inline"
     assert put["acl"] == public_acl
     html = put["content"].decode("utf-8")
     assert "<!doctype html>" in html
@@ -266,18 +269,62 @@ def test_share_session_includes_visible_text_only_and_escapes(
     assert body["kind"] == "session"
     assert body["title"] == "会话标题"
     html = tos.puts[0]["content"].decode("utf-8")
+    # Raw HTML stays escaped even though the text goes through the Markdown renderer.
     assert "第一行\n第二行 &lt;img src=x onerror=1&gt;" in html
     assert "<img src=x" not in html
     assert "可见回答" in html
     assert "SECRET_REASONING" not in html
     assert "rm -rf /" not in html
     assert "SECRET_SYSTEM_PROMPT" not in html
-    assert "white-space: pre-wrap" in html
+    assert "<p>" in html
+    assert ".text p {" in html
     # Roles are labelled; content is escaped; session paths never travel.
     assert ">user<" in html
     assert ">assistant<" in html
     assert str(workspace) not in html
     assert "http://" not in html and "https://" not in html
+
+
+def test_share_renders_message_markdown_safely(
+    client: TestClient,
+    app: Any,
+    isolated_share_env: Path,
+    tos: FakeTos,
+    public_acl: str,
+) -> None:
+    _write_kb(isolated_share_env)
+    session_id, runtime = _seed(client, app)
+    body_text = (
+        "**粗体** 和 ~~删除~~ 和 `inline`\n\n"
+        "```python\nprint(1)\n```\n\n"
+        "- 一\n- 二\n\n"
+        "| a | b |\n|---|---|\n| 1 | 2 |\n\n"
+        "见 https://example.com/x 和 [坏](javascript:alert(1)) "
+        "以及 <img src=x onerror=alert(1)>"
+    )
+    _add_message(runtime, session_id, "m1", "assistant", parts=[("text", body_text, None)])
+
+    response = client.post("/api/share", json={"session_id": session_id, "message_id": "m1"})
+    assert response.status_code == 200, response.text
+    html = tos.puts[0]["content"].decode("utf-8")
+
+    # Markdown structures render as HTML instead of literal syntax.
+    assert "<strong>粗体</strong>" in html
+    assert "<s>删除</s>" in html
+    assert "<code>inline</code>" in html
+    assert '<pre><code class="language-python">print(1)' in html
+    assert "<li>一</li>" in html
+    assert "<table>" in html and "<th>a</th>" in html
+    assert '<a href="https://example.com/x">https://example.com/x</a>' in html
+    assert "**粗体**" not in html
+    assert "~~删除~~" not in html
+
+    # Safety: raw HTML stays escaped and javascript: never becomes an href.
+    assert "&lt;img src=x onerror=alert(1)&gt;" in html
+    assert "<img src=x" not in html
+    assert "javascript:" in html  # kept as literal text, not a link
+    assert 'href="javascript:' not in html
+    assert "white-space: pre-wrap" not in html
 
 
 def test_share_title_precedence(

@@ -10,8 +10,10 @@ The returned URL is ``<public base>/s/<id>`` (default base
 Safety rules:
 
 * the HTML is static: no script, no external asset, no client data;
-* every text is HTML-escaped (``html.escape``), newlines kept via
-  ``white-space: pre-wrap``;
+* message text is rendered as Markdown (markdown-it-py, GFM tables /
+  strikethrough / autolinks) with raw HTML **disabled**, so every tag in the
+  text stays escaped text; links go through markdown-it's ``validateLink``
+  (``javascript:`` / ``vbscript:`` / ``file:`` never become ``href``);
 * only ``user`` / ``assistant`` messages and only their ``text`` parts are
   rendered — reasoning, tool calls, file parts and system rows never travel;
 * the body is capped at :data:`SHARE_MAX_TEXT_BYTES` and a session share keeps
@@ -229,8 +231,34 @@ h1 { font-size: 1.25rem; margin: 0 0 16px; word-break: break-word; }
 .meta { display: flex; gap: 8px; align-items: baseline; margin-bottom: 6px;
   font-size: 0.78rem; color: #57606a; }
 .role { font-weight: 600; text-transform: uppercase; letter-spacing: 0.02em; }
-.text { white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere;
-  margin: 0; font-size: 0.95rem; }
+.text { word-break: break-word; overflow-wrap: anywhere; margin: 0;
+  font-size: 0.95rem; }
+.text > :first-child { margin-top: 0; }
+.text > :last-child { margin-bottom: 0; }
+.text p { margin: 0.45em 0; }
+.text ul, .text ol { margin: 0.4em 0; padding-left: 1.35em; }
+.text li { margin: 0.15em 0; }
+.text h1, .text h2, .text h3, .text h4, .text h5, .text h6 {
+  margin: 0.8em 0 0.35em; line-height: 1.3; }
+.text h1 { font-size: 1.35em; }
+.text h2 { font-size: 1.2em; }
+.text h3 { font-size: 1.05em; }
+.text h4, .text h5, .text h6 { font-size: 1em; }
+.text a { color: #0969da; text-underline-offset: 2px; }
+.text code { background: #eff1f3; border-radius: 4px; padding: 1px 5px;
+  font-size: 0.9em; }
+.text pre { background: #eff1f3; border: 1px solid #d8dee4; border-radius: 8px;
+  padding: 10px 12px; overflow-x: auto; margin: 0.55em 0; }
+.text pre code { background: none; padding: 0; font-size: 0.82em;
+  line-height: 1.5; }
+.text blockquote { margin: 0.5em 0; padding-left: 10px;
+  border-left: 3px solid #d0d7de; color: #57606a; }
+.text table { border-collapse: collapse; margin: 0.5em 0; font-size: 0.85em;
+  display: block; max-width: 100%; overflow-x: auto; }
+.text th, .text td { border: 1px solid #d8dee4; padding: 4px 8px;
+  text-align: left; }
+.text hr { border: 0; border-top: 1px solid #d8dee4; margin: 0.8em 0; }
+.text img { max-width: 100%; }
 .notice { background: #fff8c5; border: 1px solid #d4a72c; border-radius: 8px;
   padding: 8px 12px; margin: 0 0 12px; font-size: 0.85rem; }
 .empty { color: #57606a; font-size: 0.9rem; }
@@ -242,8 +270,47 @@ footer { margin-top: 20px; padding-top: 12px; border-top: 1px solid #d8dee4;
   .meta, .empty, footer { color: #8b949e; }
   footer { border-color: #30363d; }
   .notice { background: #2d2410; border-color: #9e6a03; color: #f0e3b8; }
+  .text a { color: #58a6ff; }
+  .text code, .text pre { background: #161b22; border-color: #30363d; }
+  .text blockquote { border-color: #30363d; color: #8b949e; }
+  .text th, .text td { border-color: #30363d; }
+  .text hr { border-color: #30363d; }
 }
 """.strip()
+
+#: Markdown → HTML. Raw HTML stays *disabled* so message text can never inject
+#: tags; ``linkify`` turns bare URLs into links like the web client's GFM
+#: renderer (needs the optional ``linkify-it-py``). Created lazily so a daemon
+#: without the wheel still boots (the share route then returns 503).
+_MARKDOWN: Any = None
+
+
+def _markdown() -> Any:
+    global _MARKDOWN
+    if _MARKDOWN is None:
+        try:
+            from markdown_it import MarkdownIt
+        except ImportError:
+            raise _not_configured(
+                "分享功能未配置：服务端缺少 markdown 依赖（markdown-it-py>=3）。"
+            ) from None
+        options: dict[str, Any] = {"html": False, "breaks": False, "linkify": False}
+        try:
+            import linkify_it  # noqa: F401
+        except ImportError:
+            pass
+        else:
+            options["linkify"] = True
+        md = MarkdownIt("commonmark", options).enable(["table", "strikethrough"])
+        if options["linkify"]:
+            md.enable("linkify")
+        _MARKDOWN = md
+    return _MARKDOWN
+
+
+def _render_markdown(text: str) -> str:
+    """Render one message body to HTML; raw HTML in the text stays escaped."""
+    return _markdown().render(text)
 
 
 def render_html(
@@ -251,7 +318,7 @@ def render_html(
     entries: list[tuple[Message, str]],
     notices: list[str],
 ) -> str:
-    """The self-contained read-only page (every dynamic value HTML-escaped)."""
+    """The self-contained read-only page (title/notices escaped, text Markdown)."""
     parts: list[str] = [
         "<!doctype html>",
         '<html lang="zh">',
@@ -280,7 +347,7 @@ def render_html(
             f'<time datetime="{html.escape(stamp)}">{html.escape(stamp)}</time>'
             "</div>"
         )
-        parts.append(f'<div class="text">{html.escape(text)}</div>')
+        parts.append(f'<div class="text">{_render_markdown(text)}</div>')
         parts.append("</article>")
     parts.extend(
         [
@@ -330,6 +397,9 @@ async def create_share(request: Request, body: ShareIn) -> dict[str, Any]:
             key,
             content=document.encode("utf-8"),
             content_type=SHARE_CONTENT_TYPE,
+            # TOS 对没存 Content-Disposition 的对象回 `attachment`，浏览器会下载
+            # 而不是渲染；显式存 `inline`，与 Caddy 的 header_down 双保险。
+            content_disposition="inline",
             acl=acl,
         )
     except ApiError:

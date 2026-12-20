@@ -32,6 +32,10 @@ dependencies = [
     # T1335: public share snapshots are uploaded to the workstation TOS bucket
     # (lazy import in `share_api.py`, so a missing wheel never blocks boot).
     "tos>=2.9,<3",
+    # Share pages render message text as Markdown server-side (lazy import in
+    # `share_api.py`). The `linkify` extra turns bare URLs into links like the
+    # web client's GFM renderer; the code still tolerates a missing linkify-it-py.
+    "markdown-it-py[linkify]>=3,<5",
 ]
 
 [project.urls]
