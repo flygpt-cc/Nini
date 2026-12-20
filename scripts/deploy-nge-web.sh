@@ -234,9 +234,11 @@ else
   mv "${staging}" "${root}"
 fi
 
-ls -1dt "${root}.bak-"* 2>/dev/null | awk -v keep="${keep}" 'NR > keep' | while IFS= read -r dir; do
-  [ -n "${dir}" ] && rm -rf -- "${dir}"
-done
+if ls -1dt "${root}.bak-"* >/dev/null 2>&1; then
+  ls -1dt "${root}.bak-"* | awk -v keep="${keep}" 'NR > keep' | while IFS= read -r dir; do
+    [ -n "${dir}" ] && rm -rf -- "${dir}"
+  done
+fi
 printf 'time=%s\nmode=deploy\n' "${ts}" > "${root}.deploy-last" 2>/dev/null || true
 
 echo "DEPLOY_OK root=${root} backup=${backup}"
