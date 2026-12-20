@@ -76,6 +76,10 @@ SHARE_OG_IMAGE_HEIGHT = 630
 #: to this many characters (WeChat shows one grey line under the card title).
 SHARE_DESCRIPTION_CHARS = 120
 SHARE_DESCRIPTION_FALLBACK = "Nini 对话分享 · 点击查看完整内容"
+#: Page title (tab title / WeChat card title): the opening words of the *body*,
+#: i.e. the first visible message text, cut to this many characters. Session
+#: titles are machine-generated or stale, so the transcript leads instead.
+SHARE_TITLE_CHARS = 40
 #: WeChat in-app browser JS-SDK: loaded by the share page *only* when the UA is
 #: WeChat, so the card title / description / thumbnail can be pinned (see
 #: `_WX_SHARE_SCRIPT`). Nothing breaks when the relay has no 公众号 credentials:
@@ -186,9 +190,18 @@ def _field(row: Any, name: str) -> Any:
     return getattr(row, name, None)
 
 
-def _share_title(requested: str | None, session: Any) -> str:
+def _share_title(requested: str | None, session: Any, entries: list[tuple[Message, str]]) -> str:
+    """Title precedence: caller-supplied → body's opening text → session title.
+
+    The body leads over the session title because a session title is often a
+    placeholder («新会话») or was written for the sidebar, not for a stranger
+    opening the link.
+    """
     if isinstance(requested, str) and requested.strip():
         return requested.strip()
+    opening = _plain_excerpt(entries, SHARE_TITLE_CHARS, "")
+    if opening:
+        return opening
     session_title = _field(session, "title")
     if isinstance(session_title, str) and session_title.strip():
         return session_title.strip()
@@ -385,20 +398,26 @@ def _render_markdown(text: str) -> str:
 _CARD_TAG_RE = re.compile(r"<[^>]*>")
 
 
-def _card_description(entries: list[tuple[Message, str]]) -> str:
-    """WeChat / Open Graph card description: first visible text, one line, trimmed.
+def _plain_excerpt(entries: list[tuple[Message, str]], limit: int, fallback: str) -> str:
+    """First visible text, collapsed to one line and cut to ``limit`` chars.
 
-    Built from the rendered Markdown with the tags stripped, so the card never
-    shows raw syntax (`**bold**`, `#`, ``` fences) in the grey description line.
+    Built from the rendered Markdown with the tags stripped, so the reader never
+    sees raw syntax (`**bold**`, `#`, ``` fences). Shared by the card
+    description and the page title (the latter uses a shorter limit).
     """
     for _, text in entries:
         plain = html.unescape(_CARD_TAG_RE.sub(" ", _render_markdown(text)))
         collapsed = " ".join(plain.split())
         if collapsed:
-            if len(collapsed) > SHARE_DESCRIPTION_CHARS:
-                return collapsed[: SHARE_DESCRIPTION_CHARS - 1].rstrip() + "\u2026"
+            if len(collapsed) > limit:
+                return collapsed[: limit - 1].rstrip() + "\u2026"
             return collapsed
-    return SHARE_DESCRIPTION_FALLBACK
+    return fallback
+
+
+def _card_description(entries: list[tuple[Message, str]]) -> str:
+    """WeChat / Open Graph card description: the page title's longer sibling."""
+    return _plain_excerpt(entries, SHARE_DESCRIPTION_CHARS, SHARE_DESCRIPTION_FALLBACK)
 
 
 def render_html(
@@ -506,7 +525,7 @@ async def create_share(request: Request, body: ShareIn) -> dict[str, Any]:
     selected, messages_truncated = _select_messages(messages, body.message_id)
     entries, text_truncated = _fit_budget(selected)
 
-    title = _share_title(body.title, session)
+    title = _share_title(body.title, session, entries)
     notices: list[str] = []
     if messages_truncated:
         notices.append(f"已截断：仅显示最近 {SHARE_MAX_MESSAGES} 条消息。")

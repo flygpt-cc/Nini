@@ -273,8 +273,12 @@ def test_share_session_includes_visible_text_only_and_escapes(
     assert response.status_code == 200, response.text
     body = response.json()
     assert body["kind"] == "session"
-    assert body["title"] == "会话标题"
+    # The title is the body's opening text, not the session title.
+    assert body["title"] == "第一行 第二行 <img src=x onerror=1>"
     html = tos.puts[0]["content"].decode("utf-8")
+    assert "<title>第一行 第二行 &lt;img src=x onerror=1&gt;</title>" in html
+    assert "<h1>第一行 第二行 &lt;img src=x onerror=1&gt;</h1>" in html
+    assert "会话标题" not in html
     # Raw HTML stays escaped even though the text goes through the Markdown renderer.
     assert "第一行\n第二行 &lt;img src=x onerror=1&gt;" in html
     assert "<img src=x" not in html
@@ -321,7 +325,13 @@ def test_share_sets_link_card_metadata(
     head = html.split("</head>", 1)[0]
 
     assert f'<meta property="og:url" content="{body["url"]}">' in head
-    assert 'content="标题 &quot;引号&quot; &amp; &lt;b&gt;"' in head
+    # og:title is the body's opening text cut at SHARE_TITLE_CHARS, escaped.
+    expected_title = "第一行 第二行 " + "长" * (share_api.SHARE_TITLE_CHARS - 9) + "\u2026"
+    assert body["title"] == expected_title
+    assert len(expected_title) == share_api.SHARE_TITLE_CHARS
+    assert f'<meta property="og:title" content="{expected_title}">' in head
+    assert f"<title>{expected_title}</title>" in head
+    assert "标题 &quot;引号&quot;" not in head
     assert f'<meta property="og:image" content="{FUTURE}/brand/og-image-1200x630.png">' in head
     assert '<meta property="og:image:width" content="1200">' in head
     assert '<meta property="og:image:height" content="630">' in head
@@ -456,18 +466,25 @@ def test_share_title_precedence(
     session_id, runtime = _seed(client, app, title="会话标题")
     _add_message(runtime, session_id, "m1", "user", parts=[("text", "hi", None)])
 
-    by_session = client.post("/api/share", json={"session_id": session_id}).json()
-    assert by_session["title"] == "会话标题"
+    # The body's opening text leads over the session title.
+    by_body = client.post("/api/share", json={"session_id": session_id}).json()
+    assert by_body["title"] == "hi"
 
+    # An explicit request title still wins over both.
     by_request = client.post(
         "/api/share", json={"session_id": session_id, "message_id": "m1", "title": "请求标题"}
     ).json()
     assert by_request["title"] == "请求标题"
 
-    # A missing session title falls back to the product name.
-    blank_id, blank_runtime = _seed(client, app, title="   ")
-    _add_message(blank_runtime, blank_id, "m1", "user", parts=[("text", "hi", None)])
-    fallback = client.post("/api/share", json={"session_id": blank_id}).json()
+    # No visible text at all → the session title, and then the product name.
+    blank_id, blank_runtime = _seed(client, app, title="会话标题")
+    _add_message(blank_runtime, blank_id, "m1", "user", parts=[("text", "   ", None)])
+    by_session = client.post("/api/share", json={"session_id": blank_id}).json()
+    assert by_session["title"] == "会话标题"
+
+    untitled_id, untitled_runtime = _seed(client, app, title="   ")
+    _add_message(untitled_runtime, untitled_id, "m1", "user", parts=[("text", "", None)])
+    fallback = client.post("/api/share", json={"session_id": untitled_id}).json()
     assert fallback["title"] == "Nini 分享"
 
 
