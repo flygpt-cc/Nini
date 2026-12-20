@@ -8,14 +8,14 @@
     <title>Nini — Agent 留在你的机器上，会话跟着你走</title>
     <meta
       name="description"
-      content="Nini 是你已经在跑的那个 coding agent 的远程控制面：一个本地 daemon 独占会话、事件、工具调用、审批、文件与 PTY；CLI、网页、手机、macOS 都只是客户端。MIT 许可，中继端到端加密。"
+      content="Nini 是你已经在用的 coding agent 的随身控制面：Agent 留在你自己的电脑上继续跑，手机、网页和桌面随时接上同一场会话——看进度、回消息、点批准。MIT 开源，端到端加密，代码和模型 key 留在本机。"
     />
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="Nini" />
     <meta property="og:title" content="Nini — Agent 留在你的机器上，会话跟着你走" />
     <meta
       property="og:description"
-      content="你已经在跑的那个 coding agent 的远程控制面。断线按 seq 续传，审批可按一次、一轮或整个会话授权，NAT 后经只看得到密文的中继接入。"
+      content="人离开电脑，任务不停：在手机上接着看进度、回消息、批准命令。代码留在你的机器上，中继只看得到密文。MIT 开源。"
     />
     <meta property="og:url" content="https://nini.flygpt.cc/" />
     <meta property="og:image" content="https://nini.flygpt.cc/brand/og-image-1200x630.png" />
@@ -25,7 +25,7 @@
     <meta name="twitter:title" content="Nini — Agent 留在你的机器上，会话跟着你走" />
     <meta
       name="twitter:description"
-      content="一个本地 daemon 独占会话；CLI、网页、手机、macOS 都是瘦客户端。MIT 许可。"
+      content="Agent 留在你的电脑上继续跑，会话跟着你走：手机、网页、桌面接着看进度、回消息、点批准。MIT 开源。"
     />
     <meta name="twitter:image" content="https://nini.flygpt.cc/brand/og-image-1200x630.png" />
     <link rel="icon" href="/brand/favicon-32.png" sizes="32x32" type="image/png" />
@@ -34,18 +34,21 @@
     <style>
       :root {
         --bg: #0b0b10;
-        --bg-soft: #11111a;
-        --panel: #15151f;
-        --panel-2: #1b1b28;
+        --bg-soft: #101018;
+        --panel: #14141f;
+        --panel-2: #1a1a28;
         --border: #2a2a3d;
-        --text: #e8e9f0;
-        --muted: #9da0b6;
+        --border-strong: #3a3a58;
+        --text: #eef0f6;
+        --muted: #a6a9bf;
+        --fine: #979ab2;
         --accent: #5b5bf5;
+        --accent-2: #8b8bff;
         --accent-soft: rgba(91, 91, 245, 0.14);
         --green: #3ddc97;
         --amber: #f2c14e;
-        --radius: 16px;
-        --max: 1120px;
+        --radius: 18px;
+        --max: 1140px;
         --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;
         --sans: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Noto Sans SC', 'Segoe UI',
           Roboto, 'Helvetica Neue', Arial, sans-serif;
@@ -57,6 +60,7 @@
 
       html {
         scroll-behavior: smooth;
+        scroll-padding-top: 84px;
       }
 
       body {
@@ -68,6 +72,7 @@
         line-height: 1.7;
         -webkit-font-smoothing: antialiased;
         text-rendering: optimizeLegibility;
+        overflow-x: hidden;
       }
 
       a {
@@ -79,6 +84,12 @@
         height: auto;
       }
 
+      :focus-visible {
+        outline: 2px solid var(--accent-2);
+        outline-offset: 3px;
+        border-radius: 6px;
+      }
+
       .wrap {
         width: 100%;
         max-width: var(--max);
@@ -86,13 +97,29 @@
         padding: 0 24px;
       }
 
+      .skip-link {
+        position: absolute;
+        left: -9999px;
+        top: 12px;
+        z-index: 50;
+        padding: 10px 16px;
+        border-radius: 10px;
+        background: var(--accent);
+        color: #fff;
+        font-weight: 600;
+      }
+
+      .skip-link:focus {
+        left: 16px;
+      }
+
       /* ------------------------------------------------------------ nav */
       .nav {
         position: sticky;
         top: 0;
         z-index: 20;
-        background: rgba(11, 11, 16, 0.88);
-        backdrop-filter: blur(10px);
+        background: rgba(11, 11, 16, 0.84);
+        backdrop-filter: blur(12px);
         border-bottom: 1px solid var(--border);
       }
 
@@ -123,13 +150,14 @@
       .nav-links {
         display: flex;
         align-items: center;
-        gap: 22px;
+        gap: 24px;
         font-size: 14px;
         color: var(--muted);
       }
 
       .nav-links a {
         text-decoration: none;
+        transition: color 0.15s ease;
       }
 
       .nav-links a:hover,
@@ -140,36 +168,33 @@
       .nav-links .nav-cta {
         color: #fff;
         background: var(--accent);
-        padding: 8px 14px;
+        padding: 9px 15px;
         border-radius: 10px;
         font-weight: 600;
       }
 
-      .nav-links .nav-cta:hover {
+      .nav-links .nav-cta:hover,
+      .nav-links .nav-cta:focus-visible {
         background: #6d6df7;
         color: #fff;
       }
 
-      @media (max-width: 860px) {
+      @media (max-width: 900px) {
         .nav-links a:not(.nav-cta) {
           display: none;
         }
       }
 
-      /* ---------------------------------------------------------- common */
+      /* --------------------------------------------------------- common */
       section {
-        padding: 88px 0;
+        padding: 92px 0;
         border-bottom: 1px solid var(--border);
       }
 
-      section:last-of-type {
-        border-bottom: 0;
-      }
-
       .eyebrow {
-        margin: 0 0 12px;
-        color: var(--accent);
-        font-size: 13px;
+        margin: 0 0 14px;
+        color: var(--accent-2);
+        font-size: 12.5px;
         font-weight: 700;
         letter-spacing: 0.14em;
         text-transform: uppercase;
@@ -177,22 +202,30 @@
 
       h1 {
         margin: 0 0 20px;
-        font-size: clamp(34px, 5.4vw, 58px);
-        line-height: 1.12;
+        font-size: clamp(30px, 4.1vw, 48px);
+        line-height: 1.15;
         letter-spacing: -0.03em;
       }
 
+      .h1-line {
+        display: inline-block;
+        white-space: nowrap;
+      }
+
       h2 {
-        margin: 0 0 18px;
-        font-size: clamp(26px, 3.6vw, 38px);
-        line-height: 1.2;
+        margin: 0 0 16px;
+        font-size: clamp(26px, 3.2vw, 36px);
+        line-height: 1.22;
         letter-spacing: -0.02em;
+        text-wrap: balance;
       }
 
       h3 {
-        margin: 0 0 10px;
-        font-size: 20px;
+        margin: 0 0 8px;
+        font-size: 19px;
         line-height: 1.35;
+        letter-spacing: -0.01em;
+        text-wrap: balance;
       }
 
       p {
@@ -200,8 +233,9 @@
       }
 
       .lead {
-        font-size: clamp(17px, 2vw, 20px);
-        color: #cfd1e0;
+        font-size: clamp(17px, 1.9vw, 20px);
+        line-height: 1.65;
+        color: #d3d5e4;
       }
 
       .muted {
@@ -210,19 +244,28 @@
 
       .fine {
         font-size: 13px;
-        color: var(--muted);
+        color: var(--fine);
+      }
+
+      .section-head {
+        max-width: 760px;
+        margin-bottom: 40px;
+      }
+
+      .section-head p:last-child {
+        margin-bottom: 0;
       }
 
       .codeblock {
-        margin: 0 0 18px;
+        margin: 0;
         padding: 16px 18px;
         overflow-x: auto;
-        background: #0f0f17;
+        background: #0d0d15;
         border: 1px solid var(--border);
-        border-radius: 12px;
+        border-radius: 14px;
         font-family: var(--mono);
-        font-size: 13px;
-        line-height: 1.7;
+        font-size: 12.5px;
+        line-height: 1.85;
         color: #d8d9e8;
       }
 
@@ -238,28 +281,30 @@
         justify-content: center;
         gap: 8px;
         padding: 12px 20px;
-        border: 1px solid var(--border);
+        border: 1px solid var(--border-strong);
         border-radius: 12px;
-        background: var(--panel);
+        background: var(--panel-2);
         color: var(--text);
         font-weight: 600;
         font-size: 15px;
         text-decoration: none;
         transition:
           border-color 0.15s ease,
-          background 0.15s ease;
+          background 0.15s ease,
+          transform 0.15s ease;
       }
 
       .btn:hover,
       .btn:focus-visible {
-        border-color: #45456b;
-        background: var(--panel-2);
+        border-color: #55557d;
+        background: #202030;
       }
 
       .btn.primary {
         background: var(--accent);
         border-color: var(--accent);
         color: #fff;
+        box-shadow: 0 10px 28px rgba(91, 91, 245, 0.32);
       }
 
       .btn.primary:hover,
@@ -277,19 +322,23 @@
         flex-wrap: wrap;
         align-items: center;
         gap: 12px;
-        margin: 26px 0 16px;
+        margin: 28px 0 20px;
       }
 
       .card {
-        background: var(--panel);
+        background: linear-gradient(180deg, rgba(255, 255, 255, 0.025), transparent 42%), var(--panel);
         border: 1px solid var(--border);
         border-radius: var(--radius);
-        padding: 24px;
+        padding: 26px;
       }
 
       .grid {
         display: grid;
         gap: 18px;
+      }
+
+      .grid-2 {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
       }
 
       .grid-3 {
@@ -300,322 +349,847 @@
         grid-template-columns: repeat(4, minmax(0, 1fr));
       }
 
-      @media (max-width: 980px) {
-        .grid-3,
+      @media (max-width: 1000px) {
         .grid-4 {
           grid-template-columns: repeat(2, minmax(0, 1fr));
         }
+        .grid-3 {
+          grid-template-columns: 1fr 1fr;
+        }
+        .grid-3 > :last-child {
+          grid-column: 1 / -1;
+        }
       }
 
-      @media (max-width: 640px) {
+      @media (max-width: 720px) {
         section {
           padding: 64px 0;
         }
+        .wrap {
+          padding: 0 18px;
+        }
+        .grid-2,
         .grid-3,
         .grid-4 {
           grid-template-columns: 1fr;
         }
-        .wrap {
-          padding: 0 18px;
+        .grid-3 > :last-child {
+          grid-column: auto;
+        }
+        .section-head {
+          margin-bottom: 28px;
         }
       }
 
       /* ------------------------------------------------------------ hero */
       .hero {
-        padding-top: 72px;
+        position: relative;
+        overflow: hidden;
+        padding: 76px 0 96px;
+        background:
+          radial-gradient(70% 60% at 82% 12%, rgba(91, 91, 245, 0.22), transparent 62%),
+          radial-gradient(46% 46% at 8% 88%, rgba(61, 220, 151, 0.08), transparent 70%);
       }
 
       .hero-grid {
         display: grid;
-        grid-template-columns: minmax(0, 1.08fr) minmax(0, 0.92fr);
-        gap: 44px;
+        grid-template-columns: minmax(0, 1.04fr) minmax(0, 0.96fr);
+        gap: 48px;
         align-items: center;
       }
 
-      @media (max-width: 980px) {
+      @media (max-width: 1000px) {
         .hero-grid {
           grid-template-columns: 1fr;
+          gap: 36px;
         }
       }
 
-      .hero .fineprint {
-        margin: 14px 0 26px;
-        font-size: 13px;
-        color: var(--muted);
+      .hero .lead {
+        max-width: 560px;
       }
 
-      .mock-stage {
-        position: relative;
-        display: grid;
-        gap: 14px;
-        padding: 20px;
-        border-radius: 22px;
-        border: 1px solid var(--border);
-        background:
-          radial-gradient(120% 90% at 90% 0%, rgba(91, 91, 245, 0.2), transparent 55%),
-          radial-gradient(90% 80% at 0% 100%, rgba(61, 220, 151, 0.12), transparent 55%), var(--bg-soft);
-      }
-
-      .device-label {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 8px;
-        margin-bottom: 8px;
-        font-size: 12px;
-        color: var(--muted);
-      }
-
-      .device-label strong {
-        color: var(--text);
-        font-size: 13px;
-      }
-
-      .device {
-        background: var(--panel);
-        border: 1px solid var(--border);
-        border-radius: 14px;
-        padding: 14px;
-      }
-
-      .device.phone {
-        max-width: 300px;
-        margin-left: auto;
-        border-radius: 22px;
-      }
-
-      .msg {
-        border: 1px solid var(--border);
-        border-radius: 10px;
-        padding: 10px 12px;
-        font-size: 13px;
-        line-height: 1.55;
-        background: #101019;
-        margin-bottom: 10px;
-      }
-
-      .msg:last-child {
-        margin-bottom: 0;
-      }
-
-      .msg.user {
-        background: #161629;
-        border-color: #30305a;
-      }
-
-      .msg .who {
-        display: block;
-        margin-bottom: 4px;
-        font-size: 11px;
-        color: var(--muted);
-        letter-spacing: 0.04em;
-      }
-
-      .permission {
-        border: 1px solid #47475f;
-        border-radius: 12px;
-        padding: 12px;
-        background: #13131d;
-      }
-
-      .permission .perm-title {
-        font-size: 13px;
-        font-weight: 600;
-        margin-bottom: 6px;
-      }
-
-      .permission .perm-code {
-        font-family: var(--mono);
-        font-size: 12px;
-        color: #c8c9da;
-        background: #0d0d14;
-        border-radius: 8px;
-        padding: 8px 10px;
-        margin-bottom: 10px;
-        overflow-x: auto;
-        white-space: pre;
-      }
-
-      .perm-actions {
+      .trust {
         display: flex;
         flex-wrap: wrap;
         gap: 8px;
+        margin: 0 0 26px;
+        padding: 0;
+        list-style: none;
       }
 
-      .perm-btn {
-        padding: 6px 10px;
-        border-radius: 8px;
+      .trust li {
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        padding: 6px 11px;
+        border-radius: 999px;
         border: 1px solid var(--border);
+        background: rgba(255, 255, 255, 0.03);
+        color: #d2d4e3;
+        font-size: 12.5px;
+        white-space: nowrap;
+      }
+
+      .trust li::before {
+        content: '';
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        background: var(--green);
+        flex: none;
+      }
+
+      .hero-terminal {
+        max-width: 560px;
+      }
+
+      .terminal-label {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        margin: 0 0 8px;
         font-size: 12px;
-        color: var(--text);
-        background: var(--panel-2);
+        color: var(--fine);
       }
 
-      .perm-btn.primary {
-        background: var(--accent);
-        border-color: var(--accent);
-        color: #fff;
-      }
-
-      .session-id {
-        margin-top: 10px;
-        font-family: var(--mono);
-        font-size: 11px;
-        color: var(--muted);
-        text-align: right;
-      }
-
-      /* ------------------------------------------------------- evidence */
-      .evidence {
-        margin: 14px 0 0;
-        padding: 10px 12px;
-        border-left: 3px solid var(--green);
-        background: rgba(61, 220, 151, 0.07);
-        border-radius: 0 8px 8px 0;
-        font-size: 13px;
-        color: #c7e9d9;
-      }
-
-      .closing {
-        margin-top: 26px;
-        font-size: 17px;
-        color: #cfd1e0;
-      }
-
-      /* ---------------------------------------------------------- table */
-      .table-wrap {
-        overflow-x: auto;
+      /* -------------------------------------------------------- mockup */
+      .stage {
+        position: relative;
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+        padding: 20px;
+        border-radius: 24px;
         border: 1px solid var(--border);
-        border-radius: var(--radius);
-        background: var(--panel);
+        background:
+          radial-gradient(110% 80% at 100% 0%, rgba(91, 91, 245, 0.2), transparent 58%),
+          radial-gradient(90% 70% at 0% 100%, rgba(61, 220, 151, 0.1), transparent 60%), var(--bg-soft);
+        box-shadow: 0 30px 80px rgba(0, 0, 0, 0.4);
       }
 
-      table {
-        width: 100%;
-        min-width: 680px;
-        border-collapse: collapse;
-        font-size: 14px;
+      .win {
+        overflow: hidden;
+        border-radius: 16px;
+        border: 1px solid var(--border);
+        background: #12121c;
+        box-shadow: 0 18px 44px rgba(0, 0, 0, 0.36);
       }
 
-      th,
-      td {
-        padding: 12px 16px;
-        text-align: left;
-        vertical-align: top;
+      .win-bar {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 11px 14px;
         border-bottom: 1px solid var(--border);
+        background: #171724;
       }
 
-      th {
-        color: var(--muted);
-        font-size: 12px;
-        letter-spacing: 0.06em;
-        text-transform: uppercase;
-        background: #12121b;
+      .traffic {
+        display: inline-flex;
+        gap: 6px;
+        flex: none;
       }
 
-      tr:last-child td {
-        border-bottom: 0;
+      .traffic i {
+        width: 9px;
+        height: 9px;
+        border-radius: 50%;
+        background: #3a3a52;
       }
 
-      td:first-child {
+      .traffic i:nth-child(1) {
+        background: #ff5f57;
+      }
+
+      .traffic i:nth-child(2) {
+        background: #febc2e;
+      }
+
+      .traffic i:nth-child(3) {
+        background: #28c840;
+      }
+
+      .win-title {
+        flex: 1;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        font-size: 12.5px;
+        font-weight: 600;
+        color: #d6d8e8;
+      }
+
+      .pill {
+        flex: none;
+        padding: 3px 9px;
+        border-radius: 999px;
+        font-size: 11px;
         font-weight: 600;
         white-space: nowrap;
       }
 
-      .diagram {
+      .pill.live {
+        color: #8bf2c6;
+        background: rgba(61, 220, 151, 0.12);
+        border: 1px solid rgba(61, 220, 151, 0.3);
+      }
+
+      .pill.amber {
+        color: #ffd77a;
+        background: rgba(242, 193, 78, 0.12);
+        border: 1px solid rgba(242, 193, 78, 0.32);
+      }
+
+      .win-body {
+        display: grid;
+        gap: 10px;
+        padding: 16px;
+      }
+
+      .bubble {
+        padding: 10px 12px;
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        background: #101019;
+        font-size: 13px;
+        line-height: 1.55;
+        color: #dde0ee;
+      }
+
+      .bubble.user {
+        background: #191930;
+        border-color: #33335e;
+      }
+
+      .who {
+        display: block;
+        margin-bottom: 3px;
+        font-size: 11px;
+        color: var(--fine);
+        letter-spacing: 0.03em;
+      }
+
+      .tool-row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 10px 12px;
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        background: #0d0d15;
+        font-size: 12px;
+      }
+
+      .tool-ic {
+        flex: none;
+        font-family: var(--mono);
+        color: var(--accent-2);
+      }
+
+      .tool-cmd {
+        flex: 1;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        font-family: var(--mono);
+        color: #d5d7e8;
+      }
+
+      .wait {
+        flex: none;
+        color: #ffd77a;
+        font-size: 11px;
+        font-weight: 600;
+      }
+
+      .progress {
         display: flex;
         flex-wrap: wrap;
         align-items: center;
+        gap: 6px 8px;
+        font-size: 11.5px;
+        color: var(--fine);
+      }
+
+      .progress .sep {
+        width: 14px;
+        height: 1px;
+        background: var(--border-strong);
+      }
+
+      .progress .done {
+        color: #8bf2c6;
+      }
+
+      .progress .current {
+        color: #fff;
+        font-weight: 600;
+      }
+
+      .phone {
+        align-self: flex-end;
+        width: 252px;
+        padding: 8px;
+        border-radius: 26px;
+        border: 1px solid #414168;
+        background: #171722;
+        box-shadow: 0 24px 56px rgba(0, 0, 0, 0.6);
+      }
+
+      .phone-body {
+        display: grid;
         gap: 10px;
-        margin-top: 18px;
-        padding: 16px;
-        border: 1px dashed var(--border);
-        border-radius: 12px;
-        font-size: 13px;
+        padding: 12px 12px 14px;
+        border-radius: 18px;
+        background: #101018;
+      }
+
+      .phone-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        font-size: 12px;
+        font-weight: 600;
+        color: #e3e5f2;
+      }
+
+      .perm-label {
+        margin-bottom: 6px;
+        font-size: 11px;
+        color: var(--fine);
+      }
+
+      .perm-code {
+        margin-bottom: 8px;
+        padding: 8px 10px;
+        border-radius: 9px;
+        background: #0b0b12;
+        border: 1px solid var(--border);
+        font-family: var(--mono);
+        font-size: 11px;
+        color: #d0d2e2;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .perm-actions {
+        display: grid;
+        grid-template-columns: 1fr 1fr 1fr;
+        gap: 5px;
+      }
+
+      .pbtn {
+        padding: 6px 4px;
+        border-radius: 8px;
+        border: 1px solid var(--border-strong);
+        background: var(--panel-2);
+        color: #dfe1ef;
+        font-size: 10.5px;
+        text-align: center;
+        white-space: nowrap;
+      }
+
+      .pbtn.primary {
+        background: var(--accent);
+        border-color: var(--accent);
+        color: #fff;
+        font-weight: 600;
+      }
+
+      .phone-foot {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 10.5px;
+        color: var(--fine);
+      }
+
+      .phone-foot::before {
+        content: '';
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        background: var(--green);
+        flex: none;
+      }
+
+      @media (max-width: 640px) {
+        .stage {
+          padding: 14px;
+        }
+        .phone {
+          align-self: center;
+          width: min(260px, 100%);
+        }
+        .tool-row {
+          flex-wrap: wrap;
+        }
+        .tool-cmd {
+          white-space: normal;
+          overflow-wrap: anywhere;
+        }
+      }
+
+      /* --------------------------------------------------------- scenes */
+      .scenes {
+        background: var(--bg-soft);
+      }
+
+      .scene-card {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+
+      .scene-tag {
+        align-self: flex-start;
+        padding: 3px 9px;
+        border-radius: 999px;
+        background: rgba(91, 91, 245, 0.14);
+        border: 1px solid rgba(91, 91, 245, 0.32);
+        color: #c3c3ff;
+        font-size: 11.5px;
+        font-weight: 600;
+        letter-spacing: 0.04em;
+      }
+
+      .scene-card h3 {
+        font-size: 18px;
+      }
+
+      .scene-card p {
+        margin: 0;
+        font-size: 14.5px;
         color: var(--muted);
+      }
+
+      .scene-answer {
+        padding-top: 12px;
+        border-top: 1px solid var(--border);
+        color: #cfd2e2 !important;
+      }
+
+      .scene-answer strong {
+        color: #8bf2c6;
+        font-weight: 600;
+      }
+
+      /* ---------------------------------------------------- capabilities */
+      .cap-card {
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+      }
+
+      .cap-num {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 38px;
+        height: 38px;
+        border-radius: 12px;
+        background: var(--accent-soft);
+        border: 1px solid rgba(91, 91, 245, 0.35);
+        color: #c6c6ff;
+        font-family: var(--mono);
+        font-size: 13px;
+        font-weight: 700;
+      }
+
+      .cap-card h3 {
+        font-size: 21px;
+      }
+
+      .cap-card p {
+        margin: 0;
+        color: var(--muted);
+        font-size: 14.5px;
+      }
+
+      .cap-fine {
+        margin-top: auto;
+        padding-top: 12px;
+        border-top: 1px solid var(--border);
+        font-size: 12px;
+        color: var(--fine);
+      }
+
+      .cap-visual {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 6px;
+        padding: 12px;
+        border-radius: 12px;
+        border: 1px solid var(--border);
+        background: #0f0f18;
+        font-size: 12px;
+        color: #c9cbdc;
       }
 
       .chip {
         display: inline-flex;
         align-items: center;
         gap: 6px;
-        padding: 5px 10px;
+        padding: 4px 9px;
         border-radius: 999px;
         border: 1px solid var(--border);
         background: var(--panel);
-        color: var(--text);
-        font-size: 12px;
+        color: #dfe1ef;
+        font-size: 11px;
         white-space: nowrap;
       }
 
       .chip.accent {
-        border-color: #3d3d7a;
+        border-color: rgba(91, 91, 245, 0.45);
         background: var(--accent-soft);
       }
 
       .chip.green {
-        border-color: #225c45;
+        border-color: rgba(61, 220, 151, 0.36);
         background: rgba(61, 220, 151, 0.1);
+        color: #9df3cf;
       }
 
       .arrow {
-        color: var(--muted);
+        color: var(--fine);
       }
 
-      /* --------------------------------------------------------- lists */
-      ul.bounds {
-        margin: 18px 0 0;
-        padding: 0;
-        list-style: none;
-        display: grid;
-        gap: 10px;
-      }
-
-      ul.bounds li {
-        position: relative;
-        padding-left: 22px;
-        color: #c3c5d8;
-        font-size: 14px;
-      }
-
-      ul.bounds li::before {
-        content: '';
-        position: absolute;
-        left: 4px;
-        top: 0.68em;
-        width: 7px;
-        height: 7px;
-        border-radius: 50%;
-        background: var(--amber);
-      }
-
-      .note {
-        margin-top: 18px;
-        padding: 14px 16px;
-        border: 1px solid var(--border);
-        border-radius: 12px;
+      /* -------------------------------------------------------- clients */
+      .clients {
         background: var(--bg-soft);
-        font-size: 13px;
-        color: var(--muted);
       }
 
-      .split {
+      .client-grid {
         display: grid;
-        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-        gap: 28px;
-        align-items: start;
+        grid-template-columns: repeat(5, minmax(0, 1fr));
+        gap: 14px;
       }
 
-      @media (max-width: 860px) {
-        .split {
+      @media (max-width: 1000px) {
+        .client-grid {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+      }
+
+      @media (max-width: 560px) {
+        .client-grid {
           grid-template-columns: 1fr;
         }
       }
 
-      /* -------------------------------------------------------- footer */
+      .client-card {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        padding: 20px;
+      }
+
+      .client-ico {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 40px;
+        height: 40px;
+        border-radius: 11px;
+        border: 1px solid var(--border-strong);
+        background: #11111b;
+        color: #cfd1e8;
+        font-family: var(--mono);
+        font-size: 12px;
+        font-weight: 700;
+      }
+
+      .client-card h3 {
+        margin: 0;
+        font-size: 16px;
+      }
+
+      .client-card p {
+        margin: 0;
+        font-size: 13px;
+        line-height: 1.6;
+        color: var(--muted);
+      }
+
+      .status {
+        align-self: flex-start;
+        margin-top: auto;
+        padding: 3px 9px;
+        border-radius: 999px;
+        font-size: 11px;
+        font-weight: 600;
+        white-space: nowrap;
+      }
+
+      .status.ok {
+        color: #8bf2c6;
+        background: rgba(61, 220, 151, 0.1);
+        border: 1px solid rgba(61, 220, 151, 0.3);
+      }
+
+      .status.src {
+        color: #c3c3ff;
+        background: var(--accent-soft);
+        border: 1px solid rgba(91, 91, 245, 0.34);
+      }
+
+      .status.dev {
+        color: #ffd77a;
+        background: rgba(242, 193, 78, 0.1);
+        border: 1px solid rgba(242, 193, 78, 0.3);
+      }
+
+      .clients-note {
+        margin: 20px 0 0;
+        font-size: 14px;
+        color: var(--muted);
+      }
+
+      /* ------------------------------------------------------- security */
+      .trust-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 16px;
+      }
+
+      @media (max-width: 760px) {
+        .trust-grid {
+          grid-template-columns: 1fr;
+        }
+      }
+
+      .trust-card {
+        display: flex;
+        gap: 14px;
+        padding: 22px;
+      }
+
+      .tick {
+        flex: none;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 28px;
+        height: 28px;
+        border-radius: 50%;
+        background: rgba(61, 220, 151, 0.12);
+        border: 1px solid rgba(61, 220, 151, 0.34);
+        color: var(--green);
+        font-size: 14px;
+        font-weight: 700;
+      }
+
+      .trust-card h3 {
+        font-size: 16px;
+        margin-bottom: 5px;
+      }
+
+      .trust-card p {
+        margin: 0;
+        font-size: 14px;
+        color: var(--muted);
+      }
+
+      details.bounds {
+        margin-top: 22px;
+        border: 1px solid var(--border);
+        border-radius: 14px;
+        background: var(--bg-soft);
+      }
+
+      details.bounds summary {
+        cursor: pointer;
+        padding: 16px 20px;
+        font-size: 14px;
+        font-weight: 600;
+        color: #d5d7e6;
+        list-style: none;
+      }
+
+      details.bounds summary::-webkit-details-marker {
+        display: none;
+      }
+
+      details.bounds summary::before {
+        content: '+';
+        display: inline-block;
+        width: 18px;
+        color: var(--muted);
+        font-family: var(--mono);
+      }
+
+      details.bounds[open] summary::before {
+        content: '−';
+      }
+
+      details.bounds summary:hover {
+        color: #fff;
+      }
+
+      .bounds-body {
+        padding: 0 20px 20px;
+        border-top: 1px solid var(--border);
+      }
+
+      ul.bounds-list {
+        margin: 16px 0 0;
+        padding: 0;
+        list-style: none;
+        display: grid;
+        gap: 9px;
+      }
+
+      ul.bounds-list li {
+        position: relative;
+        padding-left: 20px;
+        color: #bfc2d6;
+        font-size: 13.5px;
+        line-height: 1.65;
+      }
+
+      ul.bounds-list li::before {
+        content: '';
+        position: absolute;
+        left: 4px;
+        top: 0.66em;
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        background: var(--amber);
+      }
+
+      .security-foot {
+        margin: 18px 0 0;
+        font-size: 13px;
+        color: var(--fine);
+      }
+
+      .security-foot a {
+        color: #c3c3ff;
+      }
+
+      /* -------------------------------------------------------- quickstart */
+      .quick {
+        background:
+          radial-gradient(60% 70% at 100% 0%, rgba(91, 91, 245, 0.16), transparent 60%),
+          var(--bg-soft);
+      }
+
+      .quick-grid {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1.02fr);
+        gap: 40px;
+        align-items: start;
+      }
+
+      @media (max-width: 900px) {
+        .quick-grid {
+          grid-template-columns: 1fr;
+          gap: 26px;
+        }
+      }
+
+      .steps {
+        margin: 0;
+        padding: 0;
+        list-style: none;
+        display: grid;
+        gap: 18px;
+      }
+
+      .steps li {
+        display: flex;
+        gap: 14px;
+      }
+
+      .step-n {
+        flex: none;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 28px;
+        height: 28px;
+        border-radius: 50%;
+        background: var(--accent);
+        color: #fff;
+        font-size: 13px;
+        font-weight: 700;
+      }
+
+      .steps h3 {
+        margin: 2px 0 4px;
+        font-size: 16px;
+      }
+
+      .steps p {
+        margin: 0;
+        font-size: 14px;
+        color: var(--muted);
+      }
+
+      .code-card {
+        border: 1px solid var(--border);
+        border-radius: 16px;
+        background: #0d0d15;
+        overflow: hidden;
+      }
+
+      .code-card-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        padding: 10px 16px;
+        border-bottom: 1px solid var(--border);
+        background: #111119;
+        font-size: 12px;
+        color: var(--fine);
+      }
+
+      .code-card .codeblock {
+        border: 0;
+        border-radius: 0;
+        background: transparent;
+      }
+
+      .import-note {
+        margin: 22px 0 0;
+        padding: 16px 18px;
+        border: 1px solid var(--border);
+        border-radius: 14px;
+        background: rgba(255, 255, 255, 0.025);
+        font-size: 14px;
+        color: var(--muted);
+      }
+
+      .import-note strong {
+        color: var(--text);
+      }
+
+      .import-note code {
+        padding: 1px 6px;
+        border-radius: 6px;
+        background: #0d0d15;
+        border: 1px solid var(--border);
+        font-family: var(--mono);
+        font-size: 12.5px;
+        color: #d5d7e8;
+      }
+
+      .quick .fine {
+        margin-top: 18px;
+      }
+
+      /* ---------------------------------------------------------- footer */
       footer {
         padding: 40px 0 48px;
-        color: var(--muted);
+        color: var(--fine);
         font-size: 13px;
       }
 
@@ -637,14 +1211,15 @@
         text-decoration: none;
       }
 
-      .footer-links a:hover {
+      .footer-links a:hover,
+      .footer-links a:focus-visible {
         color: var(--text);
       }
 
       .footer-disclaimer {
-        margin-top: 18px;
+        margin: 18px 0 0;
         font-size: 12px;
-        color: #7f8298;
+        color: #8e91a8;
       }
 
       @media (prefers-reduced-motion: reduce) {
@@ -658,6 +1233,8 @@
     </style>
   </head>
   <body>
+    <a class="skip-link" href="#main">跳到正文</a>
+
     <header class="nav">
       <div class="wrap nav-inner">
         <a class="brand" href="/" aria-label="Nini 首页">
@@ -665,413 +1242,400 @@
           <span>nini</span>
         </a>
         <nav class="nav-links" aria-label="主导航">
-          <a href="#why">为什么</a>
-          <a href="#capabilities">三个能力</a>
-          <a href="#clients">五端矩阵</a>
+          <a href="#scenes">场景</a>
+          <a href="#capabilities">核心体验</a>
+          <a href="#clients">五端</a>
           <a href="#security">安全</a>
-          <a href="#opencode">与 opencode</a>
-          <a href="#status">状态与许可</a>
+          <a href="#start">快速开始</a>
           <a class="nav-cta" href="/console">进入控制台</a>
         </nav>
       </div>
     </header>
 
-    <main>
+    <main id="main">
       <!-- 1. Hero -->
-      <section class="hero" id="hero">
+      <section class="hero" id="hero" aria-labelledby="hero-title">
         <div class="wrap hero-grid">
           <div>
-            <p class="eyebrow">Remote control for coding agents</p>
-            <h1>Agent 留在你的机器上，会话跟着你走。</h1>
+            <p class="eyebrow">Coding agent 的随身控制面</p>
+            <h1 id="hero-title">
+              <span class="h1-line">Agent 留在你的机器上，</span
+              ><span class="h1-line">会话跟着你走。</span>
+            </h1>
             <p class="lead">
-              Nini 是你已经在跑的那个 coding agent 的远程控制面。一个本地 daemon
-              独占会话、事件、工具调用、审批、文件与 PTY；CLI、网页、手机、macOS
-              都只是客户端。断线按 <code>seq</code> 续传，审批可按一次、一轮或整个会话授权，NAT
-              后经只看得到密文的中继接入。
+              在手机上接着看进度、回消息、点批准——不用守着电脑，也不用把代码搬到云端。Nini
+              不要求你换 agent，只给它加一层随身的控制面。
             </p>
             <div class="actions">
               <a class="btn primary" href="/console">进入控制台</a>
               <a class="btn" href="/install.sh">一条命令安装</a>
-              <a class="btn ghost" href="#clients">看五端矩阵</a>
-              <a class="btn ghost" href="/console/?mock=1">Mock 体验</a>
+              <a class="btn ghost" href="/console/?mock=1">先看 Mock 演示</a>
             </div>
-            <p class="fineprint">MIT 许可 · 默认只绑 127.0.0.1 · 中继端到端加密 · 模型 key 自带</p>
-            <pre class="codeblock"><code>curl -fsSL https://raw.githubusercontent.com/flygpt-cc/Nini/main/scripts/install-cli.sh | bash -s -- --from-git
+            <ul class="trust" aria-label="核心特性">
+              <li>MIT 开源</li>
+              <li>代码留在本机</li>
+              <li>中继只看密文</li>
+              <li>模型 key 自带</li>
+            </ul>
+            <div class="hero-terminal">
+              <p class="terminal-label"><span>终端 · 三步跑起来</span><span>复制即可</span></p>
+              <pre class="codeblock"><code>curl -fsSL https://raw.githubusercontent.com/flygpt-cc/Nini/main/scripts/install-cli.sh | bash -s -- --from-git
 nini serve --detach --workspace ~/code/your-project
 nini status</code></pre>
+            </div>
           </div>
 
-          <div class="mock-stage" aria-label="macOS 桌面端与 iPhone 审批弹窗示意，同一 session id">
-            <div>
-              <div class="device-label">
-                <strong>macOS 桌面端</strong>
-                <span>内嵌 Web 控制台</span>
+          <div
+            class="stage"
+            role="img"
+            aria-label="产品示意：桌面窗口里同一场会话正在运行测试并等待批准，手机上的 Nini 弹出同一条审批，可以允许这次、本轮都允许或选择更多授权。"
+          >
+            <div class="win">
+              <div class="win-bar">
+                <span class="traffic" aria-hidden="true"><i></i><i></i><i></i></span>
+                <span class="win-title">会话 · 整理登录页报错文案</span>
+                <span class="pill live">运行中</span>
               </div>
-              <div class="device">
-                <div class="msg user">
-                  <span class="who">你</span>
-                  读一下 README，告诉我这个项目是做什么的
+              <div class="win-body">
+                <div class="bubble user">
+                  <span class="who">你 · 10:42</span>
+                  把登录页的报错文案统一一下，再跑一遍测试。
                 </div>
-                <div class="msg">
-                  <span class="who">assistant · 工具调用</span>
-                  正在读取 README.md… 随后在同一会话里等待审批。
+                <div class="bubble">
+                  <span class="who">Nini · 正在处理</span>
+                  已更新 2 个文件，正在运行测试…
+                </div>
+                <div class="tool-row">
+                  <span class="tool-ic" aria-hidden="true">&gt;_</span>
+                  <span class="tool-cmd">bash · pnpm -C apps/web test</span>
+                  <span class="wait">等待批准</span>
+                </div>
+                <div class="progress">
+                  <span class="done">读取文件</span>
+                  <span class="sep" aria-hidden="true"></span>
+                  <span class="done">修改 2 个文件</span>
+                  <span class="sep" aria-hidden="true"></span>
+                  <span class="current">运行测试</span>
+                  <span class="sep" aria-hidden="true"></span>
+                  <span>汇报结果</span>
                 </div>
               </div>
             </div>
-            <div>
-              <div class="device-label">
-                <strong>iPhone 审批弹窗</strong>
-                <span>同一会话 · 同一事件流</span>
-              </div>
-              <div class="device phone">
-                <div class="permission">
-                  <div class="perm-title">允许执行这个工具调用？</div>
-                  <div class="perm-code">bash · pnpm -C apps/web test</div>
+
+            <div class="phone">
+              <div class="phone-body">
+                <div class="phone-head">
+                  <span>需要你的批准</span>
+                  <span class="pill amber">1 条待处理</span>
+                </div>
+                <div>
+                  <div class="perm-label">想执行命令</div>
+                  <div class="perm-code">pnpm -C apps/web test</div>
                   <div class="perm-actions">
-                    <span class="perm-btn primary">允许</span>
-                    <span class="perm-btn">本轮都允许</span>
-                    <span class="perm-btn">更多授权</span>
+                    <span class="pbtn primary">允许</span>
+                    <span class="pbtn">本轮都允许</span>
+                    <span class="pbtn">更多授权</span>
                   </div>
                 </div>
-                <div class="session-id">session ses_7f3a · seq 42</div>
+                <div class="phone-foot">同一场会话 · 进度同步</div>
               </div>
             </div>
           </div>
         </div>
       </section>
 
-      <!-- 2. 为什么不是又一个 agent -->
-      <section id="why">
+      <!-- 2. 场景痛点 -->
+      <section class="scenes" id="scenes" aria-labelledby="scenes-title">
         <div class="wrap">
-          <h2>它不替你决定，也不要求你搬家</h2>
-          <div class="grid grid-3">
-            <article class="card">
-              <h3>它不占有你的工作</h3>
-              <p class="muted">
-                Nini 不要求你换 agent。它自带一个最小 runtime（agent
-                循环、工具、权限），让整套栈可以独立跑；但产品是控制面：它把你已有的会话暴露出来，一个
-                daemon 持有状态，所有客户端读同一条事件流。agent 可以是 opencode、你自己的脚本，或内置
-                runtime。
-              </p>
-            </article>
-            <article class="card">
-              <h3>它不要求每一步都确认</h3>
-              <p class="muted">
-                工具审批不是「全部允许 / 全部拒绝」的二选一。一次授权可以只覆盖当前调用、当前回合，或整个会话；服务端按作用域自动放行，并记为
-                <code>by=policy</code>，不再重复打扰你。
-              </p>
-            </article>
-            <article class="card">
-              <h3>它不要求你搬家</h3>
-              <p class="muted">
-                文件、shell、模型 key 和历史都留在原处。<code>nini import opencode</code>
-                把已有会话与配置搬过来，重复导入不会产生重复数据；provider 可以从 opencode 或
-                cc-switch 导入。
-              </p>
-            </article>
+          <div class="section-head">
+            <p class="eyebrow">你大概也遇到过</p>
+            <h2 id="scenes-title">活还没干完，人已经离开电脑了</h2>
+            <p class="lead">
+              Agent 在终端里跑得挺顺，可你总得守着它：一离开，进度看不到；卡在审批，整件事停住。
+            </p>
           </div>
-          <p class="closing">
-            它不是云端 IDE，不是专家市场，也不是模型网关。它是你已有 agent 的控制面。
-          </p>
-        </div>
-      </section>
-
-      <!-- 3. 三个能力 -->
-      <section id="capabilities">
-        <div class="wrap">
-          <h2>三个能力</h2>
-          <div class="grid grid-3">
-            <article class="card">
-              <p class="eyebrow">能力一 · 状态归属</p>
-              <h3>会话、事件、文件、PTY 都在你的 daemon 里</h3>
-              <p class="muted">
-                <code>nini-service</code> 是唯一状态源：会话、消息、part、事件、工具调用、权限决议、文件树
-                / 内容 / diff、PTY、provider 与 MCP 进程都在这里，落本地 sqlite。客户端冷启动先取一次快照，再用
-                <code>?since=&lt;last_seq&gt;</code> 接 WS；消息先取尾部，再往上翻页。杀掉任何客户端再重启，业务状态都不会丢，因为客户端本来就不持有它。
-              </p>
-              <div class="diagram" aria-hidden="true">
-                <span class="chip">CLI</span>
-                <span class="chip">Web</span>
-                <span class="chip">手机</span>
-                <span class="arrow">→ 断点后同一段事件 →</span>
-                <span class="chip green">seq 1..N</span>
-              </div>
-              <p class="evidence">三端 E2E 第 8 步：断线重连后 0 缺帧、0 重复（2026-12-03，8/8 步）。</p>
-            </article>
-
-            <article class="card">
-              <p class="eyebrow">能力二 · 审批可授权</p>
-              <h3>批一次、批一轮，或批整个会话</h3>
-              <p class="muted">
-                <code>read</code> / <code>grep</code> / <code>glob</code> 不问；<code>write</code> /
-                <code>edit</code> / <code>bash</code> 要审批。请求广播到所有在线端，答案带作用域：<code
-                  >once</code
-                >
-                只批当前调用，<code>turn</code> 本回合内同一工具自动放行，<code>session</code>
-                本会话内同一工具自动放行；另有「本轮全部允许」覆盖本回合所有工具。命中作用域时 daemon
-                直接放行并发出 <code>permission.resolved{by:&quot;policy&quot;}</code>；超时拒绝是
-                <code>by:&quot;system&quot;, reason:&quot;timeout&quot;</code>，不会伪装成人类批准。
-              </p>
-              <p class="evidence">
-                重复审批 4 次 POST，只产生 1 个决议、1 次工具调用（2026-12-03，<code>e2e_dedupe</code> 第 4 步）。
-              </p>
-            </article>
-
-            <article class="card">
-              <p class="eyebrow">能力三 · 连接可证明</p>
-              <h3>没有公网 IP，也能连；relay 只看得到密文</h3>
-              <p class="muted">
-                service 主动外联 relay，不需要入站端口。客户端用 10 位 Crockford
-                配对码接入（默认 300s，可同时接多个客户端），或用 7 天 <code>client_token</code>
-                重连。daemon 与客户端端到端加密，relay 只转发不透明密文，不解析 payload、不持久化内容、不存
-                IP。PTY 也走同一条加密通道。
-              </p>
-              <div class="diagram" aria-hidden="true">
-                <span class="chip">手机</span>
-                <span class="arrow">→</span>
-                <span class="chip accent">relay（只见密文）</span>
-                <span class="arrow">→</span>
-                <span class="chip green">你的机器</span>
-              </div>
-              <p class="evidence">
-                relay 侧 22 个 payload，0 个包含 prompt、事件名或配对码；篡改密文直接失败，没有明文回退（2026-12-03，13/13 检查）。
-              </p>
-            </article>
-          </div>
-        </div>
-      </section>
-
-      <!-- 4. 五端矩阵 -->
-      <section id="clients">
-        <div class="wrap">
-          <h2>一个 daemon，一份协议，五个端</h2>
-          <p class="lead">
-            <code>nini-service</code> 是唯一状态源，默认只监听回环地址。五个用户可见端读同一条事件流；relay
-            不是端，只是无状态转发器。
-          </p>
-          <div class="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th scope="col">端</th>
-                  <th scope="col">能做什么</th>
-                  <th scope="col">传输</th>
-                  <th scope="col">现状</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr>
-                  <td>CLI / TUI</td>
-                  <td>会话、流式、审批、脚本化 <code>--json</code>；全屏 TUI 与 opencode 键位对齐</td>
-                  <td>直连或中继</td>
-                  <td>可用</td>
-                </tr>
-                <tr>
-                  <td>Web</td>
-                  <td>会话、流式、审批、文件 / diff、终端</td>
-                  <td>直连或中继（REST 降级为 WS RPC）</td>
-                  <td>从源码可用</td>
-                </tr>
-                <tr>
-                  <td>iOS</td>
-                  <td>会话、流式、审批、文件只读</td>
-                  <td>直连或中继</td>
-                  <td>开发构建；无商店包</td>
-                </tr>
-                <tr>
-                  <td>Android</td>
-                  <td>同一份 Expo 代码</td>
-                  <td>直连或中继</td>
-                  <td>开发构建；无商店包</td>
-                </tr>
-                <tr>
-                  <td>macOS</td>
-                  <td>内嵌 Web 控制台；托盘、通知、快捷键、深链</td>
-                  <td>复用 Web</td>
-                  <td>调试构建；未签名</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-          <div class="diagram">
-            <span class="chip">五个端</span>
-            <span class="arrow">→ 直连 / 中继 →</span>
-            <span class="chip accent">nini-service（唯一状态源：会话 / 事件 / 工具 / 审批 / 文件 / PTY / sqlite）</span>
-            <span class="arrow">→</span>
-            <span class="chip">模型端点（OpenAI 兼容）</span>
-          </div>
-        </div>
-      </section>
-
-      <!-- 5. 安全 -->
-      <section id="security">
-        <div class="wrap">
-          <h2>默认关得比较紧，边界写在明面上</h2>
           <div class="grid grid-4">
-            <article class="card">
-              <h3>只绑回环</h3>
-              <p class="muted">
-                <code>nini serve</code> 默认 <code>127.0.0.1</code>。要远程就连 relay，不需要把端口暴露到公网。绑
-                <code>0.0.0.0</code> 时启动会打印警告和带 token 的访问地址。
+            <article class="card scene-card">
+              <span class="scene-tag">场景 01</span>
+              <h3>长任务跑到一半，你出门了</h3>
+              <p>重构、跑测试、批量改文件，刚起头就得赶地铁。</p>
+              <p class="scene-answer">
+                <strong>任务继续在你自己电脑上跑。</strong>手机或网页打开，进度、消息、文件改动都在眼前。
               </p>
             </article>
-            <article class="card">
-              <h3>工作区边界</h3>
-              <p class="muted">
-                文件 API 与工具路径会 <code>resolve()</code>
-                后限制在工作区内，越界 403；写入带 <code>expected_hash</code> 乐观锁，文件在别处被改过返回
-                409，不静默覆盖。注意：这不是 OS 沙箱，<code>bash</code> 以你的用户权限运行。
+            <article class="card scene-card">
+              <span class="scene-tag">场景 02</span>
+              <h3>审批卡着，整件事停在那</h3>
+              <p>它就差一句「能不能执行」，而你不在电脑前。</p>
+              <p class="scene-answer">
+                <strong>批准直接弹到你手机上。</strong>允许这次、本轮都允许，或本会话都允许，由你决定。
               </p>
             </article>
-            <article class="card">
-              <h3>中继只见密文</h3>
-              <p class="muted">
-                端到端加密；relay 只保存路由所需的配对码指纹与机器标识，不解析、不持久化内容、不存
-                IP。配对码默认 300s 有效，可同时接入多个客户端。
+            <article class="card scene-card">
+              <span class="scene-tag">场景 03</span>
+              <h3>电脑不在身边，只想补一句</h3>
+              <p>开会间隙想起个细节，想让它顺手一起改掉。</p>
+              <p class="scene-answer">
+                <strong>打开网页或手机，接着同一场会话说。</strong>不用远程桌面，也不用把电脑背身上。
               </p>
             </article>
-            <article class="card">
-              <h3>本地可审计</h3>
-              <p class="muted">
-                事件、消息、权限决定都落本地 sqlite；审批事件带 <code>by</code>
-                与时间戳，可从客户端事件流回看，也可直接查 sqlite。
+            <article class="card scene-card">
+              <span class="scene-tag">场景 04</span>
+              <h3>换台设备，会话又找不到了</h3>
+              <p>终端一关、网络一断，刚才聊到哪儿全没了。</p>
+              <p class="scene-answer">
+                <strong>会话留在你机器上。</strong>网页、手机、桌面、命令行打开都是同一场，断线回来接着看。
               </p>
             </article>
           </div>
-          <h3 style="margin-top: 30px">边界（同样重要）</h3>
-          <ul class="bounds">
-            <li>持有配对码或 <code>client_token</code> 的人就是合法客户端，能接入并解密；把配对码当密码。</li>
-            <li>连接内没有 PFS 轮换；密码层没有帧计数器 / 重放拒绝；relay 可以丢帧、延迟、断连。</li>
-            <li>E2E 不防端点失陷（恶意进程、被攻陷的手机、被篡改的构建）。</li>
-            <li>Web 端读取超过 2 MiB 的文件不渲染，会提示改用 CLI 或桌面端。</li>
-            <li>V1 没有团队账号、角色或按用户隔离；拿到同一 token / 配对码的人权限相同。</li>
-          </ul>
-          <p class="note">
+        </div>
+      </section>
+
+      <!-- 3. 核心体验 / 三个能力 -->
+      <section id="capabilities" aria-labelledby="capabilities-title">
+        <div class="wrap">
+          <div class="section-head">
+            <p class="eyebrow">核心体验</p>
+            <h2 id="capabilities-title">三个改变，干活不再被电脑拴住</h2>
+            <p class="lead">人走，任务不走；该问的才问；在哪都能连，隐私留在你手里。</p>
+          </div>
+          <div class="grid grid-3">
+            <article class="card cap-card">
+              <span class="cap-num">01</span>
+              <h3>人走，任务不走</h3>
+              <p>
+                任务在你自己电脑上继续跑，不用把代码或会话交到云端。手机、网页、桌面打开的是同一场会话：进度、消息、文件改动都在。网络断了也没关系，回来接着看——断线重连实测 0 缺帧、0 重复。
+              </p>
+              <div class="cap-visual" aria-hidden="true">
+                <span class="chip green">电脑 · 继续运行</span>
+                <span class="arrow">→</span>
+                <span class="chip accent">手机 · 同一进度</span>
+              </div>
+              <p class="cap-fine">关掉任意客户端再打开，会话状态不会丢。</p>
+            </article>
+
+            <article class="card cap-card">
+              <span class="cap-num">02</span>
+              <h3>该问的才问，不打断节奏</h3>
+              <p>
+                读文件、搜代码这类只读操作不打扰你；写文件、执行命令才请求批准。批准范围你选：只批这一次、这一轮同类操作自动放行，或整个会话内自动放行；也可以只对当前这一轮全部放行。超时不会替你点同意。
+              </p>
+              <div class="cap-visual" aria-hidden="true">
+                <span class="chip">允许 · 只批这一次</span>
+                <span class="chip accent">本轮都允许</span>
+                <span class="chip green">本会话都允许</span>
+              </div>
+              <p class="cap-fine">「本轮」到本轮结束失效；「本会话」持续到会话删除或服务重启。</p>
+            </article>
+
+            <article class="card cap-card">
+              <span class="cap-num">03</span>
+              <h3>在哪都能连，隐私留在你手里</h3>
+              <p>
+                不用公网 IP，也不用做端口映射。装好后用临时配对码把手机、网页或另一台设备接进来，配对码默认 5 分钟有效；接入过的设备 7 天内可免配对重连。全程端到端加密，中继只转发密文，看不到你的对话和文件内容。
+              </p>
+              <div class="cap-visual" aria-hidden="true">
+                <span class="chip">你的手机</span>
+                <span class="arrow">→</span>
+                <span class="chip accent">中继 · 只见密文</span>
+                <span class="arrow">→</span>
+                <span class="chip green">你的电脑</span>
+              </div>
+              <p class="cap-fine">不用在路由器上开端口；你的机器主动连出去，中继只负责转发。</p>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <!-- 4. 五端体验 -->
+      <section class="clients" id="clients" aria-labelledby="clients-title">
+        <div class="wrap">
+          <div class="section-head">
+            <p class="eyebrow">五端体验</p>
+            <h2 id="clients-title">五个端，同一场会话</h2>
+            <p class="lead">
+              不用五个都装，挑你手边的用。打开任何一端，读到的都是同一份进度与审批。
+            </p>
+          </div>
+          <div class="client-grid">
+            <article class="card client-card">
+              <span class="client-ico" aria-hidden="true">CLI</span>
+              <h3>命令行 / 终端界面</h3>
+              <p>在终端里开会话、流式看回答、审批，也能脚本化输出。</p>
+              <span class="status ok">可用</span>
+            </article>
+            <article class="card client-card">
+              <span class="client-ico" aria-hidden="true">WEB</span>
+              <h3>网页控制台</h3>
+              <p>浏览器里看会话、回消息、审批，查看文件改动和终端。</p>
+              <span class="status src">从源码可用</span>
+            </article>
+            <article class="card client-card">
+              <span class="client-ico" aria-hidden="true">iOS</span>
+              <h3>iPhone</h3>
+              <p>看进度、回消息、点批准，只读查看文件。</p>
+              <span class="status dev">开发构建 · 暂无商店包</span>
+            </article>
+            <article class="card client-card">
+              <span class="client-ico" aria-hidden="true">AND</span>
+              <h3>Android</h3>
+              <p>与 iPhone 同一套代码，同样能看进度、回消息、审批。</p>
+              <span class="status dev">开发构建 · 暂无商店包</span>
+            </article>
+            <article class="card client-card">
+              <span class="client-ico" aria-hidden="true">MAC</span>
+              <h3>macOS 桌面</h3>
+              <p>内嵌网页控制台，带托盘、通知、快捷键和深链。</p>
+              <span class="status dev">调试构建 · 未签名</span>
+            </article>
+          </div>
+          <p class="clients-note">
+            Windows 暂未支持；移动端暂无应用商店包与系统推送。当前是早期版本，可用状态与限制都写在页脚边界说明里。
+          </p>
+        </div>
+      </section>
+
+      <!-- 5. 安全与透明 -->
+      <section id="security" aria-labelledby="security-title">
+        <div class="wrap">
+          <div class="section-head">
+            <p class="eyebrow">安全与透明</p>
+            <h2 id="security-title">代码和密钥留在你手里，边界也写在明面上</h2>
+            <p class="lead">默认关得比较紧；你能拿到的东西，中继拿不到。</p>
+          </div>
+          <div class="trust-grid">
+            <article class="card trust-card">
+              <span class="tick" aria-hidden="true">✓</span>
+              <div>
+                <h3>代码、文件和模型 key 不离开你的电脑</h3>
+                <p>
+                  Nini 不在云上跑你的代码；服务默认只监听本机（127.0.0.1），模型 key 由你自己提供。
+                </p>
+              </div>
+            </article>
+            <article class="card trust-card">
+              <span class="tick" aria-hidden="true">✓</span>
+              <div>
+                <h3>默认不暴露端口</h3>
+                <p>
+                  需要远程时，由你的电脑主动连出到中继，不用公网 IP、不用端口映射，也不用在路由器上开口子。
+                </p>
+              </div>
+            </article>
+            <article class="card trust-card">
+              <span class="tick" aria-hidden="true">✓</span>
+              <div>
+                <h3>中继只看到密文</h3>
+                <p>
+                  你的设备和电脑之间端到端加密；中继只转发密文，不解析对话内容、不保存消息、不记录 IP。
+                </p>
+              </div>
+            </article>
+            <article class="card trust-card">
+              <span class="tick" aria-hidden="true">✓</span>
+              <div>
+                <h3>MIT 开源，可自审、可自建</h3>
+                <p>
+                  全部客户端与中继代码都在 GitHub 上，以 MIT 许可发布；想自己审查或自己部署中继都可以。
+                </p>
+              </div>
+            </article>
+          </div>
+
+          <details class="bounds">
+            <summary>边界说明（同样重要，点开看）</summary>
+            <div class="bounds-body">
+              <ul class="bounds-list">
+                <li>
+                  持有配对码或登录令牌的人就是合法客户端，能接入并解密——请把配对码当密码保管。
+                </li>
+                <li>
+                  工作区边界约束的是文件操作与工具路径：越界会被拒绝，文件在别处被改过时不会静默覆盖。但它不是操作系统级沙箱，执行命令时以你的用户权限运行。
+                </li>
+                <li>
+                  连接内没有前向保密（PFS）轮换，密码层没有帧内重放保护；中继可以丢帧、延迟或断开连接。
+                </li>
+                <li>端到端加密不防端点失陷（例如设备被恶意软件控制或构建被篡改）。</li>
+                <li>网页端读取超过 2 MiB 的文件不渲染，请改用命令行或桌面端查看。</li>
+                <li>
+                  当前没有团队账号、角色或按用户隔离，也没有云同步：拿到同一令牌或配对码的人权限相同。托管中继尚未开放，客户端与中继都可自建。
+                </li>
+                <li>
+                  移动端为开发构建，暂无商店包与推送；macOS 应用为调试构建、未签名未公证；Windows 暂未支持。
+                </li>
+              </ul>
+            </div>
+          </details>
+          <p class="security-foot">
             安全是取舍，不是口号。完整威胁模型见仓库
-            <a href="https://github.com/flygpt-cc/Nini/blob/main/docs/adr/0002-relay-security.md"
-              ><code>docs/adr/0002-relay-security.md</code></a
-            >。
+            <a href="https://github.com/flygpt-cc/Nini/blob/main/docs/adr/0002-relay-security.md">docs/adr/0002-relay-security.md</a>。
           </p>
         </div>
       </section>
 
-      <!-- 6. 与 opencode 的关系 -->
-      <section id="opencode">
+      <!-- 6. 快速开始 -->
+      <section class="quick" id="start" aria-labelledby="start-title">
         <div class="wrap">
-          <h2>不换工具，只加一层控制面</h2>
-          <div class="split">
+          <div class="section-head">
+            <p class="eyebrow">快速开始</p>
+            <h2 id="start-title">今晚就能试，不用先迁移</h2>
+            <p class="lead">用现有仓库开一场会话，三步就好；想保留 opencode 历史，也能先预览再导入。</p>
+          </div>
+          <div class="quick-grid">
+            <ol class="steps">
+              <li>
+                <span class="step-n">1</span>
+                <div>
+                  <h3>装好命令行工具</h3>
+                  <p>一条命令安装 Nini CLI（需要先装好 uv）。</p>
+                </div>
+              </li>
+              <li>
+                <span class="step-n">2</span>
+                <div>
+                  <h3>启动服务并指定工作区</h3>
+                  <p>用 <code>nini status</code> 确认它在跑；你的代码一直留在本机原处。</p>
+                </div>
+              </li>
+              <li>
+                <span class="step-n">3</span>
+                <div>
+                  <h3>打开控制台或配对手机</h3>
+                  <p>
+                    点「进入控制台」在本机或经中继接入；想用手机，运行
+                    <code>nini pair</code> 生成配对码，默认 5 分钟有效。
+                  </p>
+                </div>
+              </li>
+            </ol>
+
             <div>
-              <p class="muted">
-                Nini 不是 opencode 的 fork，也不内嵌 opencode。它可以把 opencode
-                的会话、消息与本地 MCP 配置导入进来；provider 可以从 opencode 或 cc-switch
-                导入；密钥默认不落盘。TUI 的 action ID 与默认键位对齐 opencode 的 keymap（MIT），实现独立。如果你想用
-                opencode 的终端界面，可以在 Nini 的 PTY 里运行它，同时由 Nini 持有会话状态与审批。
-              </p>
-              <p class="muted">
-                Nini 不复制 opencode 的托管免费模型，也不声称自己是更好的 agent。如果你只在一个终端前工作、从不离开，opencode
-                本身就够用。Nini 面向的是「agent 要继续跑，而人已经在别处」的场景。
-              </p>
-            </div>
-            <div class="table-wrap">
-              <table>
-                <thead>
-                  <tr>
-                    <th scope="col"></th>
-                    <th scope="col">opencode</th>
-                    <th scope="col">Nini</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr>
-                    <td>中心</td>
-                    <td>agent 本身</td>
-                    <td>你已有 agent 与会话的控制面</td>
-                  </tr>
-                  <tr>
-                    <td>状态叙事</td>
-                    <td>未把状态归属作为一级叙事</td>
-                    <td>daemon 独占状态，五端瘦客户端</td>
-                  </tr>
-                  <tr>
-                    <td>审批</td>
-                    <td>permissions 是能力点之一</td>
-                    <td><code>once</code> / <code>turn</code> / <code>session</code> 三档 + <code>by=policy</code></td>
-                  </tr>
-                  <tr>
-                    <td>迁移</td>
-                    <td>自有生态</td>
-                    <td>导入 opencode 会话与配置，幂等</td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <!-- 7. 状态与许可 -->
-      <section id="status">
-        <div class="wrap">
-          <h2>早期版本，数字和边界都写在明面上</h2>
-          <p class="muted">
-            版本 <code>0.1.0</code>。2026-12-03 实测：Python 测试 1115 passed（97.19s）；三端中继 E2E 8/8
-            步（4.8s）；中继加密 13/13、22 个 payload 0 泄露；中继 PTY 11 项检查；opencode 导入 685 会话 /
-            108,994 消息（映射 100,797 条）14.9s。Web 真链路 49/49 记录于 2026-12-02。
-          </p>
-          <p class="muted">
-            已知限制：Windows 未支持；移动端只有 Expo 工程、无商店包、无推送；macOS 应用未签名、未公证；没有团队账号与云同步；relay
-            无 PFS 轮换与帧内重放保护；TUI 的 diff / 终端面板是 stub。
-          </p>
-          <div class="grid grid-3" style="margin-top: 22px">
-            <div class="card">
-              <h3>许可</h3>
-              <p class="muted">
-                MIT。全部客户端与 relay 可自建；托管 relay 尚未开放，不写价格、免费额度或 SLA。
-              </p>
-            </div>
-            <div class="card">
-              <h3>没有的数字</h3>
-              <p class="muted">没有用户量、增长率、市场规模数字；没有可披露数据就不写。</p>
-            </div>
-            <div class="card">
-              <h3>源码与问题</h3>
-              <p class="muted">
-                代码与协议文档在
-                <a href="https://github.com/flygpt-cc/Nini">github.com/flygpt-cc/Nini</a>
-                。欢迎从源码构建与自建 relay。
-              </p>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <!-- 8. 底部 CTA -->
-      <section id="start">
-        <div class="wrap">
-          <h2>今晚就能试，不用先迁移</h2>
-          <p class="lead">
-            装好 uv，跑一条安装命令，起一个 daemon，用现有仓库开一场会话。想验证中继，就在本机起一个
-            relay，拿配对码从手机连回来；想保留 opencode 历史，就先跑一次
-            <code>nini import opencode --dry-run</code>。
-          </p>
-          <pre class="codeblock"><code>curl -fsSL https://raw.githubusercontent.com/flygpt-cc/Nini/main/scripts/install-cli.sh | bash -s -- --from-git
+              <div class="code-card">
+                <div class="code-card-head">
+                  <span>终端</span>
+                  <span>约 1 分钟</span>
+                </div>
+                <pre class="codeblock"><code>curl -fsSL https://raw.githubusercontent.com/flygpt-cc/Nini/main/scripts/install-cli.sh | bash -s -- --from-git
 nini serve --detach --workspace ~/code/your-project
-nini run "读一下 README，告诉我这个项目是做什么的"
+nini status
 nini pair</code></pre>
-          <div class="actions">
-            <a class="btn primary" href="/console">进入控制台</a>
-            <a class="btn" href="/install.sh">开始使用</a>
-            <a class="btn ghost" href="https://github.com/flygpt-cc/Nini">GitHub 仓库</a>
-            <a
-              class="btn ghost"
-              href="https://github.com/flygpt-cc/Nini/blob/main/docs/protocol/contract-v1.md"
-              >阅读协议文档</a
-            >
+              </div>
+              <p class="import-note">
+                <strong>不换工具，也不要求你搬家。</strong>
+                已有 opencode 会话、MCP 配置和模型 provider 可以导入，重复导入不会产生重复数据；先跑
+                <code>nini import opencode --dry-run</code> 预览，再正式导入。想继续用终端里的
+                opencode 也可以，由 Nini 托管会话与审批。
+              </p>
+              <div class="actions">
+                <a class="btn primary" href="/console">进入控制台</a>
+                <a class="btn ghost" href="/console/?mock=1">先看 Mock 演示</a>
+                <a class="btn ghost" href="https://github.com/flygpt-cc/Nini">GitHub 仓库</a>
+              </div>
+              <p class="fine">
+                当前版本 0.1.0，早期项目：移动端暂无商店包、macOS 应用未签名、Windows 暂未支持。已知限制见上方边界说明与仓库文档。
+              </p>
+            </div>
           </div>
-          <p class="fine">
-            Nini 是早期项目：1115 项 Python 测试、三端 E2E 8/8、中继加密 13/13。已知限制写在文档里，不藏在
-            FAQ 末尾。
-          </p>
         </div>
       </section>
     </main>
@@ -1089,6 +1653,8 @@ nini pair</code></pre>
             <a href="/install.sh">安装脚本</a>
             <a href="https://github.com/flygpt-cc/Nini">GitHub</a>
             <a href="https://github.com/flygpt-cc/Nini/blob/main/LICENSE">MIT 许可</a>
+            <a href="https://github.com/flygpt-cc/Nini/blob/main/docs/adr/0002-relay-security.md">安全文档</a>
+            <a href="https://github.com/flygpt-cc/Nini/blob/main/docs/protocol/contract-v1.md">协议文档</a>
           </nav>
         </div>
         <p class="footer-disclaimer">
