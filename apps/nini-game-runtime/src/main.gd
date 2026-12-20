@@ -462,9 +462,11 @@ func _finish(outcome: String) -> void:
 	_save_progress()
 	running = false
 	bridge.send(NgeBridge.game_exit("complete", outcome))
+	get_tree().quit()
 
 func _exit_game(reason: String) -> void:
 	if running:
 		_save_progress()
 	running = false
 	bridge.send(NgeBridge.game_exit(reason))
+	get_tree().quit()

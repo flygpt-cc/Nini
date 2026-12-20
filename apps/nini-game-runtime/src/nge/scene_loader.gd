@@ -83,7 +83,7 @@ static func _build_environment(scene: Dictionary) -> Environment:
 	env.background_mode = Environment.BG_COLOR
 	env.background_color = _color(scene.get("background", null), Color(0.05, 0.06, 0.09))
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	var ambient := scene.get("ambient", {})
+	var ambient: Variant = scene.get("ambient", {})
 	if typeof(ambient) == TYPE_DICTIONARY:
 		env.ambient_light_color = _color(ambient.get("color", null), Color.WHITE)
 		env.ambient_light_energy = float(ambient.get("energy", 0.6))
