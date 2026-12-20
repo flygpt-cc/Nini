@@ -779,6 +779,152 @@
         font-weight: 600;
       }
 
+      /* ---------------------------------------------------------- vision */
+      .vision {
+        background:
+          radial-gradient(70% 60% at 85% 0%, rgba(91, 91, 245, 0.18), transparent 62%),
+          radial-gradient(52% 50% at 5% 100%, rgba(61, 220, 151, 0.1), transparent 68%),
+          var(--bg-soft);
+      }
+
+      .vision-head {
+        max-width: 860px;
+      }
+
+      .vision-path {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px 10px;
+        margin: 0 0 26px;
+        padding: 14px 16px;
+        border: 1px solid var(--border);
+        border-radius: 14px;
+        background: #0f0f18;
+        font-size: 13px;
+        color: #c9cbdc;
+      }
+
+      .vision-node {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 6px 12px;
+        border-radius: 999px;
+        border: 1px solid var(--border);
+        background: var(--panel);
+        color: #dfe1ef;
+        font-size: 12.5px;
+        line-height: 1.5;
+      }
+
+      .vision-node.accent {
+        border-color: rgba(91, 91, 245, 0.45);
+        background: var(--accent-soft);
+        color: #d5d5ff;
+      }
+
+      .vision-node.green {
+        border-color: rgba(61, 220, 151, 0.36);
+        background: rgba(61, 220, 151, 0.1);
+        color: #9df3cf;
+      }
+
+      .vision-card {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+
+      .vision-card-top {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+      }
+
+      .vision-num {
+        flex: none;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 36px;
+        height: 36px;
+        border-radius: 11px;
+        background: var(--accent-soft);
+        border: 1px solid rgba(91, 91, 245, 0.35);
+        color: #c6c6ff;
+        font-family: var(--mono);
+        font-size: 12.5px;
+        font-weight: 700;
+      }
+
+      .vision-tag {
+        align-self: flex-start;
+        padding: 3px 10px;
+        border-radius: 999px;
+        background: rgba(91, 91, 245, 0.14);
+        border: 1px solid rgba(91, 91, 245, 0.32);
+        color: #c3c3ff;
+        font-size: 11.5px;
+        font-weight: 600;
+        letter-spacing: 0.04em;
+      }
+
+      .vision-card h3 {
+        font-size: 20px;
+      }
+
+      .vision-card p {
+        margin: 0;
+        font-size: 14.5px;
+        color: var(--muted);
+      }
+
+      .vision-chips {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        margin-top: auto;
+        padding-top: 14px;
+        border-top: 1px solid var(--border);
+      }
+
+      .vision-chips .chip {
+        white-space: normal;
+      }
+
+      .vision-note {
+        margin: 22px 0 0;
+        padding: 14px 18px;
+        border: 1px solid var(--border);
+        border-radius: 14px;
+        background: rgba(255, 255, 255, 0.02);
+        font-size: 13px;
+        line-height: 1.7;
+        color: var(--fine);
+      }
+
+      .vision-note strong {
+        color: #cfd2e2;
+        font-weight: 600;
+      }
+
+      @media (max-width: 960px) {
+        .vision-path {
+          display: grid;
+          grid-template-columns: 1fr;
+          gap: 8px;
+          padding: 12px;
+        }
+        .vision-path .arrow {
+          display: none;
+        }
+        .vision-node {
+          justify-content: center;
+          text-align: center;
+        }
+      }
+
       /* ---------------------------------------------------- capabilities */
       .cap-card {
         display: flex;
@@ -1249,6 +1395,7 @@
         </a>
         <nav class="nav-links" aria-label="主导航">
           <a href="#scenes">场景</a>
+          <a href="#vision">愿景</a>
           <a href="#capabilities">核心体验</a>
           <a href="#clients">五端</a>
           <a href="#security">安全</a>
@@ -1397,7 +1544,114 @@ nini status</code></pre>
         </div>
       </section>
 
-      <!-- 3. 核心体验 / 三个能力 -->
+      <!-- 3. 愿景 / 产品全景 -->
+      <section class="vision" id="vision" aria-labelledby="vision-title">
+        <div class="wrap">
+          <div class="section-head vision-head">
+            <p class="eyebrow">愿景 · 产品全景</p>
+            <h2 id="vision-title">从一台个人 PC，长出你的私有化数字资产服务</h2>
+            <p class="lead">
+              娱乐、创作、智能体对话，都从你自己的电脑出发。code agent 是技术底座，game agent、build
+              agent 等智能体围绕个人 PC，带来无限生产力与独家内容体验——Nini
+              正在构建的，是一个私有化数字资产服务，也是新的互联网模式。
+            </p>
+          </div>
+
+          <div class="vision-path" aria-hidden="true">
+            <span class="vision-node">个人 PC · 你的资产</span>
+            <span class="arrow">→</span>
+            <span class="vision-node accent">Code Agent · 技术底座</span>
+            <span class="arrow">→</span>
+            <span class="vision-node">Build / Game Agent · 作品与内容</span>
+            <span class="arrow">→</span>
+            <span class="vision-node green">新的互联网模式</span>
+          </div>
+
+          <div class="grid grid-2 vision-grid">
+            <article class="card vision-card">
+              <div class="vision-card-top">
+                <span class="vision-num">01</span>
+                <span class="vision-tag">技术底座</span>
+              </div>
+              <h3>Code Agent · 技术底座</h3>
+              <p>
+                code agent 是技术底座。会话、工具、执行环境、权限审批、多端接入都发生在你自己的
+                PC 上，所有智能体共用这一套本机能力；底座在自己手里，能力可以一层层长出来。
+              </p>
+              <div class="vision-chips">
+                <span class="chip accent">会话</span>
+                <span class="chip">工具</span>
+                <span class="chip">执行环境</span>
+                <span class="chip">权限审批</span>
+                <span class="chip green">多端接入</span>
+              </div>
+            </article>
+
+            <article class="card vision-card">
+              <div class="vision-card-top">
+                <span class="vision-num">02</span>
+                <span class="vision-tag">创作引擎</span>
+              </div>
+              <h3>Build Agent / Game Agent · 把想法变成作品</h3>
+              <p>
+                从写代码、搭建应用，到制作可玩的游戏与互动内容，让个人也能持续生产作品。已经打底的包括网页控制台里的娱乐
+                / 创作入口、NGE 游戏运行时与「常山赵子龙·单骑救主」竖版游戏；build agent、game
+                agent 正从这些真实能力出发，逐步构建。
+              </p>
+              <div class="vision-chips">
+                <span class="chip green">NGE 游戏运行时</span>
+                <span class="chip">常山赵子龙·单骑救主</span>
+                <span class="chip">创作产线</span>
+                <span class="chip accent">正在构建</span>
+              </div>
+            </article>
+
+            <article class="card vision-card">
+              <div class="vision-card-top">
+                <span class="vision-num">03</span>
+                <span class="vision-tag">资产归属</span>
+              </div>
+              <h3>娱乐 · 创作 · 智能体对话 · 私有化数字资产</h3>
+              <p>
+                对话、作品、游戏、素材、配置与进度，都沉淀在你自己的 PC
+                上，归你所有。不是租用云端工作台，而是私有化数字资产服务：随时可带走、可离线、可自建。
+              </p>
+              <div class="vision-chips">
+                <span class="chip">娱乐</span>
+                <span class="chip">创作</span>
+                <span class="chip">智能体对话</span>
+                <span class="chip green">归你所有</span>
+              </div>
+            </article>
+
+            <article class="card vision-card">
+              <div class="vision-card-top">
+                <span class="vision-num">04</span>
+                <span class="vision-tag">新模式</span>
+              </div>
+              <h3>新的互联网模式 · 围绕个人 PC 的智能体生态</h3>
+              <p>
+                个人既是消费者，也是创造者。code agent、build agent、game
+                agent 等智能体围绕个人 PC 协作，把无限生产力与独家内容体验还给个人，开启新的互联网模式。
+              </p>
+              <div class="vision-chips">
+                <span class="chip accent">消费者 = 创造者</span>
+                <span class="chip">无限生产力</span>
+                <span class="chip green">独家内容体验</span>
+              </div>
+            </article>
+          </div>
+
+          <p class="vision-note">
+            <strong>这是一条正在构建的路线。</strong>
+            今天的落地基础：CLI、网页控制台、手机与 macOS 桌面（部分仍是开发构建）、NGE
+            游戏运行时与「常山赵子龙·单骑救主」、创作产线；Build Agent、Game Agent
+            与更完整的智能体生态仍在路上，会逐步长到同一套本机底座上。
+          </p>
+        </div>
+      </section>
+
+      <!-- 4. 核心体验 / 三个能力 -->
       <section id="capabilities" aria-labelledby="capabilities-title">
         <div class="wrap">
           <div class="section-head">
@@ -1453,7 +1707,7 @@ nini status</code></pre>
         </div>
       </section>
 
-      <!-- 4. 五端体验 -->
+      <!-- 5. 五端体验 -->
       <section class="clients" id="clients" aria-labelledby="clients-title">
         <div class="wrap">
           <div class="section-head">
@@ -1501,7 +1755,7 @@ nini status</code></pre>
         </div>
       </section>
 
-      <!-- 5. 安全与透明 -->
+      <!-- 6. 安全与透明 -->
       <section id="security" aria-labelledby="security-title">
         <div class="wrap">
           <div class="section-head">
@@ -1579,7 +1833,7 @@ nini status</code></pre>
         </div>
       </section>
 
-      <!-- 6. 快速开始 -->
+      <!-- 7. 快速开始 -->
       <section class="quick" id="start" aria-labelledby="start-title">
         <div class="wrap">
           <div class="section-head">

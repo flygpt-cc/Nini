@@ -17,6 +17,11 @@
  * `PTY`, `seq`, `sqlite`, relay payloads, E2E/test numbers) are out of the
  * page copy. This file keeps the static/safety floor and asserts the new
  * product structure.
+ *
+ * T1347 adds the vision / product-panorama section (`#vision`): one private
+ * digital-asset service on a personal PC, code agent as the technical base,
+ * game/build agents around the PC, new internet model. It stays a vision —
+ * the honest note names what ships today and what is still being built.
  */
 
 import assert from 'node:assert/strict';
@@ -127,6 +132,36 @@ test('scenario pain-point section has the four user-language scene cards', () =>
   ]) {
     assert.ok(text.includes(phrase), `missing scenario copy: ${phrase}`);
   }
+});
+
+test('vision section sets out the product panorama: private digital assets on a personal PC', () => {
+  assert.match(html, /<section[^>]*id="vision"/);
+  assert.match(html, /<a href="#vision">愿景<\/a>/, 'nav must link to the vision section');
+  assert.ok(text.includes('从一台个人 PC，长出你的私有化数字资产服务'), 'missing vision headline');
+  for (const phrase of [
+    '私有化数字资产服务',
+    '娱乐、创作、智能体对话',
+    'code agent 是技术底座',
+    'game agent、build agent 等智能体围绕个人 PC',
+    '无限生产力',
+    '独家内容体验',
+    '新的互联网模式',
+    // four panorama cards (tag + title)
+    'Code Agent · 技术底座',
+    'Build Agent / Game Agent · 把想法变成作品',
+    '娱乐 · 创作 · 智能体对话 · 私有化数字资产',
+    '新的互联网模式 · 围绕个人 PC 的智能体生态',
+    // only real, shipped capabilities are cited as the foundation
+    'NGE 游戏运行时',
+    '常山赵子龙·单骑救主',
+    '创作产线',
+  ]) {
+    assert.ok(text.includes(phrase), `missing vision copy: ${phrase}`);
+  }
+  // Honest framing: a direction still being built, not a claim that the
+  // game/build agent ecosystem already shipped.
+  assert.ok(text.includes('这是一条正在构建的路线'));
+  assert.ok(text.includes('会逐步长到同一套本机底座上'));
 });
 
 test('core experience section presents the three product capabilities', () => {
