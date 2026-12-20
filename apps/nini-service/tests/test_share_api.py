@@ -95,6 +95,7 @@ def isolated_share_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     config = tmp_path / "kb.json"
     monkeypatch.setenv("NINI_SHARE_TOS_CONFIG", str(config))
     monkeypatch.delenv("NINI_SHARE_PUBLIC_BASE", raising=False)
+    monkeypatch.delenv("NINI_SHARE_CF_BEACON_TOKEN", raising=False)
     return config
 
 
@@ -212,9 +213,11 @@ def test_share_message_uploads_escaped_single_message_html(
     assert ">user<" in html
     assert "由 Nini 分享" in html
     assert "NOT IN THIS SHARE" not in html
-    # The page is static except for the WeChat-only card helper: exactly one
-    # script, no user text inside it, and no other external asset.
-    assert html.count("<script") == 1
+    # The page is static except for two scripts: the WeChat-only card helper
+    # and the deferred Cloudflare Web Analytics beacon in <head>. No user text
+    # inside either, and no other external asset.
+    assert html.count("<script") == 2
+    assert html.count("<script>") == 1
     script = html.split("<script>", 1)[1]
     assert "MicroMessenger" in script
     assert "alert(1)" not in script
@@ -380,6 +383,80 @@ def test_share_includes_wechat_js_sdk_card_script(
     assert "卡片描述" not in script
     # Nothing loads the SDK for other browsers: only the guarded script tag.
     assert html.count("res.wx.qq.com") == 1
+
+
+def test_share_includes_cloudflare_web_analytics_beacon_in_head(
+    client: TestClient,
+    app: Any,
+    isolated_share_env: Path,
+    tos: FakeTos,
+    public_acl: str,
+) -> None:
+    """Every share page reports to the same Cloudflare Web Analytics site as
+    the rest of nini.flygpt.cc."""
+    _write_kb(isolated_share_env)
+    session_id, runtime = _seed(client, app)
+    _add_message(runtime, session_id, "m1", "user", parts=[("text", "正文 SECRET_TEXT", None)])
+
+    response = client.post("/api/share", json={"session_id": session_id})
+    assert response.status_code == 200, response.text
+    html = tos.puts[0]["content"].decode("utf-8")
+    head = html.split("</head>", 1)[0]
+
+    assert share_api.SHARE_CF_BEACON_TOKEN == "a90a214e0bc64ffe84a59f7c7497dccf"
+    tag = (
+        '<script defer src="https://static.cloudflareinsights.com/beacon.min.js" '
+        'data-cf-beacon=\'{"token": "a90a214e0bc64ffe84a59f7c7497dccf"}\'></script>'
+    )
+    assert tag in head
+    assert html.count("static.cloudflareinsights.com") == 1
+    # The beacon is a plain deferred external script: no inline code, no user text.
+    beacon = head.split("<script defer", 1)[1].split("</script>", 1)[0]
+    assert "SECRET_TEXT" not in beacon
+    # It sits in <head>, so the body still has no absolute URL outside the WeChat helper.
+    assert "cloudflareinsights" not in html.split("</head>", 1)[1]
+
+
+def test_share_cf_beacon_env_override_and_token_validation(
+    client: TestClient,
+    app: Any,
+    isolated_share_env: Path,
+    tos: FakeTos,
+    public_acl: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`$NINI_SHARE_CF_BEACON_TOKEN` overrides the site token; empty disables;
+    bad tokens are dropped."""
+    _write_kb(isolated_share_env)
+    session_id, runtime = _seed(client, app)
+    _add_message(runtime, session_id, "m1", "user", parts=[("text", "text", None)])
+
+    def render() -> str:
+        response = client.post("/api/share", json={"session_id": session_id})
+        assert response.status_code == 200, response.text
+        return tos.puts[-1]["content"].decode("utf-8")
+
+    monkeypatch.setenv("NINI_SHARE_CF_BEACON_TOKEN", "")
+    html = render()
+    assert "cloudflareinsights" not in html
+    assert "<script defer" not in html
+
+    monkeypatch.setenv("NINI_SHARE_CF_BEACON_TOKEN", "  custom_token-1  ")
+    html = render()
+    assert 'data-cf-beacon=\'{"token": "custom_token-1"}\'' in html
+    assert share_api.SHARE_CF_BEACON_TOKEN not in html
+
+    # A token with quote/tag characters can never break out of the attribute.
+    monkeypatch.setenv("NINI_SHARE_CF_BEACON_TOKEN", "x'><script>alert(1)</script>")
+    html = render()
+    assert "cloudflareinsights" not in html
+    assert "alert(1)" not in html
+
+    # Module constant is the fallback when the env var is absent.
+    monkeypatch.delenv("NINI_SHARE_CF_BEACON_TOKEN", raising=False)
+    monkeypatch.setattr(share_api, "SHARE_CF_BEACON_TOKEN", "const-token")
+    html = render()
+    assert 'data-cf-beacon=\'{"token": "const-token"}\'' in html
 
 
 def test_share_link_card_description_falls_back_and_escapes(

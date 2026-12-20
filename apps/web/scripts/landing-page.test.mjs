@@ -6,8 +6,9 @@
  *
  * Root `/` now serves the landing page (Caddy `@home` → `/home.html`) while the
  * console lives under `/console`. The page is copied verbatim from `public/`
- * into `dist/` by Vite, stays offline-openable (inline CSS, no external fonts,
- * scripts, trackers or CDNs), and its copy comes from `docs/marketing/WEBSITE.md`.
+ * into `dist/` by Vite, stays offline-openable (inline CSS, no external fonts
+ * or CDNs; the only script is the deferred Cloudflare Web Analytics beacon), and
+ * its copy comes from `docs/marketing/WEBSITE.md`.
  */
 
 import assert from 'node:assert/strict';
@@ -127,9 +128,22 @@ test('primary CTAs link to /console, /install.sh and the GitHub repo', () => {
   );
 });
 
-test('no external http(s) resource is loaded (hyperlinks excepted)', () => {
-  // Offline-first: the page has no scripts, no stylesheets and no remote images.
-  assert.ok(!/<script\b/i.test(html), 'landing page must not ship scripts');
+test('the only script is the deferred Cloudflare Web Analytics beacon', () => {
+  // Analytics contract: one external, deferred beacon carrying the shared
+  // nini.flygpt.cc site token — no inline scripts, no other CDN, no trackers.
+  const scripts = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)];
+  assert.equal(scripts.length, 1, 'landing page ships exactly one <script>');
+  const [attrs, body] = scripts[0].slice(1);
+  assert.equal(body.trim(), '', 'beacon must be an external script, no inline code');
+  assert.match(attrs, /\bdefer\b/, 'beacon must not block rendering');
+  assert.match(attrs, /\bsrc="https:\/\/static\.cloudflareinsights\.com\/beacon\.min\.js"/);
+  assert.match(attrs, /\bdata-cf-beacon='\{"token": "a90a214e0bc64ffe84a59f7c7497dccf"\}'/);
+  assert.ok(html.indexOf('<script') < html.indexOf('</head>'), 'beacon lives in <head>');
+});
+
+test('no external http(s) resource is loaded (hyperlinks and the beacon excepted)', () => {
+  // Offline-first: no stylesheets and no remote images; the beacon test above
+  // is the only exception for scripts.
   assert.ok(!/<iframe\b/i.test(html), 'landing page must not embed iframes');
 
   const styleBlocks = [...html.matchAll(/<style>([\s\S]*?)<\/style>/g)].map((m) => m[1]);

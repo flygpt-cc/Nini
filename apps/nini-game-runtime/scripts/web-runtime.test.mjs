@@ -136,6 +136,20 @@ test('build-web-runtime.sh is executable, syntax-valid and exports the Web prese
   assert.ok(web, 'export_presets.cfg has no Web preset');
   assert.equal(web.exportPath, 'build/web/index.html');
   assert.equal(web.options['variant/thread_support'], 'false');
+  // Cloudflare Web Analytics: the exported page under nini.flygpt.cc/games/nge/web/
+  // reports to the same site counter as the rest of nini.flygpt.cc. Godot
+  // injects html/head_include verbatim into <head> of the exported index.html.
+  const headInclude = web.options['html/head_include'] ?? '';
+  assert.ok(
+    headInclude.includes('https://static.cloudflareinsights.com/beacon.min.js'),
+    'Web preset must load the Cloudflare beacon',
+  );
+  assert.ok(headInclude.includes('defer'), 'beacon must be deferred');
+  assert.ok(
+    headInclude.includes('data-cf-beacon') &&
+      headInclude.includes('a90a214e0bc64ffe84a59f7c7497dccf'),
+    'beacon must carry the nini.flygpt.cc site token',
+  );
   const presetBlock = /\[preset\.\d+\]\s*\nname="Web"[\s\S]*?\[preset\.\d+\.options\]/.exec(
     read('export_presets.cfg'),
   );

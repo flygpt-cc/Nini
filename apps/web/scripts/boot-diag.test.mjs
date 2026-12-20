@@ -173,6 +173,23 @@ test('index.html bootstrap wires diagnostics, watchdog and desktop log bridge', 
   assert.match(firstInline, /__NINI_DIAG__/, 'diagnostic bootstrap must be the first inline script');
 });
 
+test('index.html loads the Cloudflare beacon in browsers only, never in the desktop shell', () => {
+  const beacon = inlineScripts(indexHtml).find((source) => source.includes('beacon.min.js'));
+  assert.ok(beacon, 'analytics beacon loader inline script missing');
+  assert.match(
+    beacon,
+    /if \(window\.__TAURI_INTERNALS__ \|\| window\.__TAURI__\) return;/,
+    'the Tauri desktop shell must skip the website beacon',
+  );
+  assert.match(beacon, /s\.src = 'https:\/\/static\.cloudflareinsights\.com\/beacon\.min\.js'/);
+  assert.match(beacon, /data-cf-beacon/);
+  assert.match(beacon, /a90a214e0bc64ffe84a59f7c7497dccf/);
+  assert.match(beacon, /document\.head\.appendChild\(s\)/);
+  // A blocked or slow beacon CDN must not look like a failed boot.
+  const bootstrap = inlineScripts(indexHtml).find((source) => source.includes('__NINI_DIAG__'));
+  assert.match(bootstrap, /indexOf\('static\.cloudflareinsights\.com'\)/);
+});
+
 /* -------------------------------------------------------------------------- */
 /* 3. main.tsx boot handshake                                                   */
 /* -------------------------------------------------------------------------- */

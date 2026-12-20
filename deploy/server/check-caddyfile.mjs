@@ -64,10 +64,13 @@ const TOS_HOST = 'ark-auto-2106839359-cn-beijing-default-3203fef0ae0f0865.tos-cn
 const SHARE_ID = 'AAAAAAAAAAAAAAAAAAAAAA'; // 22 chars
 const MISSING_ID = 'BBBBBBBBBBBBBBBBBBBBBB'; // 22 chars, fake TOS answers 404
 // Share-page CSP: static HTML/styles, plus the WeChat-only card helper (one
-// inline script that loads res.wx.qq.com's jweixin and fetches /wx/jsconfig).
+// inline script that loads res.wx.qq.com's jweixin and fetches /wx/jsconfig)
+// and the Cloudflare Web Analytics beacon (static.cloudflareinsights.com
+// script, posting to cloudflareinsights.com/cdn-cgi/rum).
 const SHARE_CSP =
   "default-src 'none'; style-src 'unsafe-inline'; img-src https: data:; " +
-  "script-src 'unsafe-inline' https://res.wx.qq.com; connect-src 'self'";
+  "script-src 'unsafe-inline' https://res.wx.qq.com https://static.cloudflareinsights.com; " +
+  "connect-src 'self' https://cloudflareinsights.com";
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 let passed = 0;

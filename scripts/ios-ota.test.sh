@@ -41,6 +41,17 @@ expect physical "" "generic/platform=iOS"
 # A device name (not a UDID) cannot be targeted.
 expect physical "jerry's iPhone" "generic/platform=iOS"
 
+# Both generated install pages carry the site-wide Cloudflare Web Analytics
+# beacon (same token as home.html / console / share pages), so installs are
+# counted too. Static check: the real HTML is only written during an OTA build.
+beacon_hits=$(grep -c 'static\.cloudflareinsights\.com/beacon\.min\.js' "$OTA" || true)
+if [ "$beacon_hits" = "2" ]; then
+  echo "ok   install pages: both heredocs carry the Cloudflare beacon ($beacon_hits hits)"
+else
+  echo "FAIL install pages: expected 2 beacon tags in ios-ota.sh, found $beacon_hits" >&2
+  FAILED=1
+fi
+
 if [ "$FAILED" != "0" ]; then
   echo "destination tests: FAILED" >&2
   exit 1

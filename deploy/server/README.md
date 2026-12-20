@@ -28,7 +28,8 @@
 
 - `/` 与 `/home.html` → `home.html`（`apps/web/public/home.html` 的构建产物）：静态官网落地页，
   200 `text/html`，`Cache-Control: no-cache, must-revalidate`，**不再返回控制台 index.html**。
-  落地页离线可开（CSS 内联、无外部字体/追踪/CDN），主导航与首屏 CTA 的「进入控制台」指向
+  落地页离线可开（CSS 内联、无外部字体/CDN；唯一外部脚本是 Cloudflare Web Analytics
+  beacon，见下「Cloudflare 数据统计」），主导航与首屏 CTA 的「进入控制台」指向
   `/console`，安装按钮指向 `/install.sh`，另有 `/console/?mock=1` 无后端体验入口。
 - `/console` 与 `/console/*` → 控制台 `index.html`（`try_files {path} /index.html`，SPA fallback，
   URL 不跳转）：`/console`、`/console/connect`、`/console/insights`、`/console/settings`、
@@ -40,6 +41,22 @@
   真实静态文件（`/install.sh`、`/latest.json`、`/SHA256SUMS`、`/brand/*`、`/assets/*`、
   `/dl/*`、`/games/nge/web/*`、`/index.html` 等）照常按原规则服务。
 - `demo.flygpt.cc` 301 → `https://nini.flygpt.cc/console/?mock=1{uri}`。
+
+### Cloudflare 数据统计（nini.flygpt.cc 全站）
+
+同一份 Cloudflare Web Analytics beacon（站点令牌 `a90a214e0bc64ffe84a59f7c7497dccf`，
+公开值）覆盖 `nini.flygpt.cc` 的每个 HTML 页面：
+
+| 页面 | 来源 | 写在哪里 |
+| --- | --- | --- |
+| `/`、`/home.html`（及未知路径回退） | `apps/web/public/home.html` | `<head>` 里的 `defer` beacon |
+| `/console`、`/console/*`、`/index.html` | `apps/web/index.html` | ES5 内联加载器：浏览器里动态插入；Tauri 桌面壳跳过（不是网站页面），资源加载失败不计入启动诊断 |
+| `/s/<id>` | `apps/nini-service/nini_service/share_api.py` | `render_html` 在 `<head>` 插入；`NINI_SHARE_CF_BEACON_TOKEN` 可覆盖或清空，Caddy CSP 已放行 |
+| `/ios.html`、`/dl/ios/<slug>/index.html` | `scripts/ios-ota.sh` | 两个安装页各带一条 `defer` beacon |
+| `/games/nge/web/index.html` | `apps/nini-game-runtime/export_presets.cfg` | Web preset 的 `html/head_include`，导出时注入 `<head>` |
+
+不是 HTML 的路径（`/install.sh`、`*.json`、`/brand/*`、ipa/wasm 等）不加。已经生成的
+TOS 分享对象与旧的 `/dl/ios/<slug>/` 快照是历史产物，不会回溯改写（新分享/新构建自带）。
 
 ### 公开分享页 `/s/<id>`
 
@@ -58,10 +75,12 @@
 - `/s/<id>` 响应额外带只读安全头：`X-Robots-Tag: noindex, nofollow`、
   `X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`、
   `Referrer-Policy: no-referrer`、
-  `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; img-src https: data:; script-src 'unsafe-inline' https://res.wx.qq.com; connect-src 'self'`。
-  其它路径的头与缓存策略不变。`script-src` / `connect-src` 只为微信卡片助手放行：
-  页面里唯一的内联脚本只在微信内置浏览器（UA 含 `MicroMessenger`）里加载
-  `res.wx.qq.com` 的 jweixin 并 fetch 同源 `/wx/jsconfig`，其余浏览器不加载。
+  `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; img-src https: data:; script-src 'unsafe-inline' https://res.wx.qq.com https://static.cloudflareinsights.com; connect-src 'self' https://cloudflareinsights.com`。
+  其它路径的头与缓存策略不变。`script-src` / `connect-src` 只为两个脚本放行：
+  内联的微信卡片助手只在微信内置浏览器（UA 含 `MicroMessenger`）里加载
+  `res.wx.qq.com` 的 jweixin 并 fetch 同源 `/wx/jsconfig`；`<head>` 里的
+  `static.cloudflareinsights.com/beacon.min.js` 是 Cloudflare Web Analytics
+  （上报到 `cloudflareinsights.com/cdn-cgi/rum`）。其余来源一律 `'none'`。
 - `/wx/jsconfig` 走 `handle @wx` → `reverse_proxy 127.0.0.1:4097`（relay），
   放在 SPA fallback 之前，否则会拿到 `/index.html`。必须放行，否则没法
   给分享页签名：`?url=` 是分享页的完整地址（去掉 `#fragment`，WeChat 按原串哈希签名）。

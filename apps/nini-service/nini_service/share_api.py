@@ -11,9 +11,13 @@ Safety rules:
 
 * the HTML is static: no client data, and the page body loads no external
   asset except inside WeChat (the JS-SDK from `res.wx.qq.com`, plus a
-  same-origin `GET /wx/jsconfig` for the card signature). Other absolute URLs
-  are only WeChat / Open Graph link-card metadata (`og:url` and the brand
-  `og:image` under `public_base()`);
+  same-origin `GET /wx/jsconfig` for the card signature) and the Cloudflare
+  Web Analytics beacon in `<head>` (one deferred script from
+  `static.cloudflareinsights.com` carrying :data:`SHARE_CF_BEACON_TOKEN`; the
+  same counter as the landing page / console; empty
+  `$NINI_SHARE_CF_BEACON_TOKEN` removes it). Other absolute URLs are only
+  WeChat / Open Graph link-card metadata (`og:url` and the brand `og:image`
+  under `public_base()`);
 * message text is rendered as Markdown (markdown-it-py, GFM tables /
   strikethrough / autolinks) with raw HTML **disabled**, so every tag in the
   text stays escaped text; links go through markdown-it's ``validateLink``
@@ -87,6 +91,17 @@ SHARE_TITLE_CHARS = 40
 SHARE_WX_SDK_URL = "https://res.wx.qq.com/open/js/jweixin-1.6.0.js"
 #: Same-origin signature endpoint (`nini.flygpt.cc/wx/jsconfig` → local relay).
 SHARE_WX_JSCONFIG_PATH = "/wx/jsconfig"
+#: Cloudflare Web Analytics (RUM) site token for nini.flygpt.cc: the same
+#: counter as the landing page / console (`apps/web`), the iPhone install pages
+#: (`scripts/ios-ota.sh`) and the NGE game page (`apps/nini-game-runtime`).
+#: The token is public by design — it ships inside every page. The Caddy CSP
+#: for /s/<id> allows exactly `static.cloudflareinsights.com` (script) +
+#: `cloudflareinsights.com` (connect), so enabling the beacon needs no Caddy
+#: change. `$NINI_SHARE_CF_BEACON_TOKEN` overrides it; an empty string turns
+#: the tag off (self-hosted forks).
+SHARE_CF_BEACON_TOKEN = "a90a214e0bc64ffe84a59f7c7497dccf"
+SHARE_CF_BEACON_TOKEN_ENV = "NINI_SHARE_CF_BEACON_TOKEN"
+SHARE_CF_BEACON_URL = "https://static.cloudflareinsights.com/beacon.min.js"
 SHARE_TOS_CONFIG_ENV = "NINI_SHARE_TOS_CONFIG"
 SHARE_PUBLIC_BASE_ENV = "NINI_SHARE_PUBLIC_BASE"
 DEFAULT_TOS_CONFIG = Path.home() / ".local" / "share" / "skill-workstation" / "kb.json"
@@ -360,6 +375,39 @@ _WX_SHARE_SCRIPT = f"""<script>
 }})();
 </script>"""
 
+
+def cf_beacon_token() -> str:
+    """Cloudflare Web Analytics site token (``$NINI_SHARE_CF_BEACON_TOKEN``).
+
+    Defaults to the nini.flygpt.cc site token; setting the variable to an empty
+    string ships share pages without the beacon (self-hosted forks).
+    """
+    if SHARE_CF_BEACON_TOKEN_ENV in os.environ:
+        return os.environ[SHARE_CF_BEACON_TOKEN_ENV].strip()
+    return SHARE_CF_BEACON_TOKEN
+
+
+def _cf_beacon_script() -> str:
+    """Cloudflare Web Analytics beacon tag, or ``""`` when no token is set.
+
+    A plain (non-inline) deferred script in `<head>`: it sends one pageview for
+    the share page to the same Cloudflare Web Analytics site as the landing
+    page / console. The token is interpolated as JSON-ish text inside
+    single-quoted `data-cf-beacon`; only `[A-Za-z0-9_-]` tokens are accepted so
+    a stray quote (or a misconfigured env value) can never break out of the
+    attribute.
+    """
+    token = cf_beacon_token()
+    if not token:
+        return ""
+    if not all(ch.isalnum() or ch in "_-" for ch in token):
+        return ""
+    return (
+        f'<script defer src="{SHARE_CF_BEACON_URL}" '
+        f'data-cf-beacon=\'{{"token": "{token}"}}\'></script>'
+    )
+
+
 #: Markdown → HTML. Raw HTML stays *disabled* so message text can never inject
 #: tags; ``linkify`` turns bare URLs into links like the web client's GFM
 #: renderer (needs the optional ``linkify-it-py``). Created lazily so a daemon
@@ -433,8 +481,9 @@ def render_html(
     ``url`` / ``image_url`` fill the link-card metadata: WeChat reads Open Graph
     (plus ``<meta name="description">``) when a shared link is pasted into a chat
     and draws a card from title + description + thumbnail. Inside WeChat the page
-    also loads the JS-SDK and pins the card (see `_WX_SHARE_SCRIPT`); elsewhere
-    it stays script-free.
+    also loads the JS-SDK and pins the card (see `_WX_SHARE_SCRIPT`); every page
+    carries the Cloudflare Web Analytics beacon in `<head>` when a token is set
+    (`_cf_beacon_script`).
     """
     escaped_title = html.escape(title)
     escaped_description = html.escape(_card_description(entries))
@@ -472,6 +521,13 @@ def render_html(
         [
             f"<title>{escaped_title}</title>",
             f"<style>{_CSS}</style>",
+        ]
+    )
+    beacon = _cf_beacon_script()
+    if beacon:
+        head.append(beacon)
+    head.extend(
+        [
             "</head>",
             "<body>",
             "<main>",

@@ -84,14 +84,16 @@ nini.flygpt.cc {
 		# header 覆盖本路由外层的 Referrer-Policy）。
 		# CSP：正文样式仍只有内联 CSS；微信卡片助手是页内唯一内联脚本，
 		# 只有微信内置浏览器会加载 res.wx.qq.com 的 jweixin 并 fetch 同源
-		# /wx/jsconfig（connect-src 'self'）。其余来源一律 'none'。
+		# /wx/jsconfig（connect-src 'self'）；其余唯一外部脚本是 Cloudflare
+		# Web Analytics 的 beacon（static.cloudflareinsights.com，上报到
+		# cloudflareinsights.com）。其余来源一律 'none'。
 		handle @share {
 			header {
 				X-Robots-Tag "noindex, nofollow"
 				X-Content-Type-Options nosniff
 				X-Frame-Options DENY
 				Referrer-Policy no-referrer
-				Content-Security-Policy "default-src 'none'; style-src 'unsafe-inline'; img-src https: data:; script-src 'unsafe-inline' https://res.wx.qq.com; connect-src 'self'"
+				Content-Security-Policy "default-src 'none'; style-src 'unsafe-inline'; img-src https: data:; script-src 'unsafe-inline' https://res.wx.qq.com https://static.cloudflareinsights.com; connect-src 'self' https://cloudflareinsights.com"
 			}
 			# /s/<id> → TOS 对象 /shares/<id>.html（去掉查询串，对象键唯一）
 			rewrite * /shares/{re.share.1}.html?

@@ -454,6 +454,7 @@ EOF
 cat > "$TMP/index.html" <<EOF
 <!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>安装 $APP_TITLE $VERSION</title>
+<script defer src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{"token": "a90a214e0bc64ffe84a59f7c7497dccf"}'></script>
 <body style="font-family:-apple-system;background:#000;color:#eee;text-align:center;padding:48px 24px">
 <h1>$APP_TITLE $VERSION</h1>
 <p style="color:#aaa;font-size:15px">构建号 $BUILD_NUMBER · commit $SHORT_SHA<br>构建时间 $BUILT_HUMAN ($TZ_LABEL)<br>有效期至 $EXPIRES_HUMAN ($TZ_LABEL)</p>
@@ -520,6 +521,7 @@ if [ "$NO_POINTER" = "0" ]; then
 <!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>安装 Nini</title>
 <meta name="robots" content="noindex">
+<script defer src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{"token": "a90a214e0bc64ffe84a59f7c7497dccf"}'></script>
 <body style="font-family:-apple-system;background:#000;color:#eee;text-align:center;padding:48px 24px">
 <h1 id="title">Nini</h1>
 <p id="meta" style="color:#aaa;font-size:15px;min-height:4.2em">正在读取最新构建…</p>
