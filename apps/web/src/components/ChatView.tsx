@@ -85,6 +85,7 @@ import { EchoNotice } from './EchoNotice';
 import { CopyButton } from './CopyButton';
 import { copyText as copyToClipboard } from '../lib/clipboard';
 import {
+  openSharePage,
   parseShareLink,
   shareCreateRequest,
   shareErrorMessage,
@@ -2111,12 +2112,15 @@ function useMessageShare(sessionId: string | null, messageId: string) {
         return;
       }
       setLink(parsed);
+      // 打开公开页本身（接收者看到的那一页）；被弹窗拦截时分享条仍在，
+      // 并提示用下面的链接复制打开。
+      if (!openSharePage(parsed.url)) notify(t('share.openBlocked'), 'error');
     } catch (err) {
       reportError(shareErrorMessage(err));
     } finally {
       setBusy(null);
     }
-  }, [busy, client, link, messageId, reportError, sessionId]);
+  }, [busy, client, link, messageId, notify, reportError, sessionId]);
 
   const copy = useCallback(async () => {
     if (!link) return;

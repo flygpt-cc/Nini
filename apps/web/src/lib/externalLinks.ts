@@ -78,6 +78,14 @@ function browserOpen(url: string): void {
 }
 
 /**
+ * True inside the Tauri desktop webview, where there are no tabs and a link
+ * has to be handed to the OS browser through the opener bridge.
+ */
+export function hasSystemOpener(): boolean {
+  return typeof tauriOpener()?.openUrl === 'function';
+}
+
+/**
  * Open `url` in the system browser (desktop) or a new tab (browser).
  *
  * The opener call is best-effort: a denied capability or a missing plugin is

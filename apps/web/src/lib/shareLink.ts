@@ -11,12 +11,18 @@
  *   DELETE /api/share/{id}    (no body)
  *     → 200 { ok: true, id }
  *
- * Everything here is dependency-free (`./i18n` is pure too), so
- * `apps/web/scripts/share-link.test.mjs` compiles it and drives it in node.
- * The component never builds a URL or translates an error code by hand.
+ * Everything here is dependency-free (`./i18n` and `./externalLinks` are pure
+ * too), so `apps/web/scripts/share-link.test.mjs` compiles it and drives it in
+ * node. The component never builds a URL or translates an error code by hand.
+ *
+ * After the POST the console shows the public page in a new tab
+ * (`openSharePage`): that page is what the recipient sees, so there is nothing
+ * to render inline — the compact bar stays for copy / revoke, and it is the
+ * whole fallback when the popup blocker refuses the tab.
  */
 
 import { t } from './i18n';
+import { hasSystemOpener, openExternal } from './externalLinks';
 
 /** The parsed 200 envelope, with optional daemon fields degraded. */
 export interface ShareLink {
@@ -55,6 +61,43 @@ export function shareCreateRequest(sessionId: string, messageId: string): ShareR
 /** `DELETE /api/share/{id}` — no body, the id is the path segment. */
 export function shareRevokeRequest(id: string): ShareRequest {
   return { method: 'DELETE', path: `/api/share/${encodeURIComponent(id)}` };
+}
+
+/**
+ * Show the public page for a freshly created link in a new page.
+ *
+ * The link points at the public `/s/<id>` page — the very page the recipient
+ * opens — so the console hands it to a new tab (desktop webview: the OS
+ * browser through the opener bridge) instead of rendering it inline.
+ *
+ * Returns `false` when no page was opened: the browser's popup blocker
+ * refused `window.open` (it returns `null`), or the environment has no tabs.
+ * The caller keeps the inline bar (copy / revoke) and says so.
+ */
+export function openSharePage(url: string): boolean {
+  const target = url.trim();
+  if (!target) return false;
+  if (hasSystemOpener()) {
+    openExternal(target);
+    return true;
+  }
+  if (typeof window === 'undefined' || typeof window.open !== 'function') return false;
+  let page: Window | null;
+  try {
+    // Deliberately without `noopener`: passing it makes window.open return
+    // `null` on success too, which would hide the blocked signal. Sever the
+    // handle right after instead so the page still cannot reach the console.
+    page = window.open(target, '_blank');
+  } catch {
+    return false;
+  }
+  if (!page) return false;
+  try {
+    page.opener = null;
+  } catch {
+    /* a cross-origin handle may refuse — the tab itself is already open */
+  }
+  return true;
 }
 
 function text(value: unknown): string {

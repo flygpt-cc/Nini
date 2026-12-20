@@ -7805,6 +7805,10 @@ export const MESSAGES: Record<string, Entry> = {
   'share.revoke': { zh: '撤销分享', en: 'Revoke share' },
   'share.revoking': { zh: '撤销中…', en: 'Revoking…' },
   'share.copied': { zh: '已复制链接', en: 'Link copied' },
+  'share.openBlocked': {
+    zh: '浏览器拦截了新页面，请用下方链接复制打开',
+    en: 'The browser blocked the new tab — copy the link below instead',
+  },
   'share.copyFailed': {
     zh: '复制失败，请手动复制链接',
     en: 'Copy failed — copy the link manually',

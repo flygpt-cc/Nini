@@ -37,7 +37,8 @@ const build = await compileForNode(
 );
 const share = await build.load('lib/shareLink.js');
 const i18n = await build.load('lib/i18n.js');
-const { parseShareLink, shareCreateRequest, shareErrorMessage, shareRevokeRequest } = share;
+const { openSharePage, parseShareLink, shareCreateRequest, shareErrorMessage, shareRevokeRequest } =
+  share;
 const { setLang, t } = i18n;
 
 test.after(() => build.cleanup());
@@ -178,6 +179,81 @@ test('share labels and errors have English counterparts', () => {
   assert.equal(t('share.copied'), '已复制链接');
   assert.equal(t('share.revoked'), '已撤销分享');
   assert.equal(t('share.error.offline'), '还没有连上守护进程，无法分享');
+  assert.match(t('share.openBlocked'), /拦截/);
+});
+
+/* -------------------------------------- 3b. opening the public page */
+
+const PUBLIC_URL = 'https://nini.flygpt.cc/s/AbCdEfGhIjKlMnOpQrStUv';
+
+function withWindow(stub, run) {
+  const had = Object.prototype.hasOwnProperty.call(globalThis, 'window');
+  const previous = globalThis.window;
+  globalThis.window = stub;
+  try {
+    return run();
+  } finally {
+    if (had) globalThis.window = previous;
+    else delete globalThis.window;
+  }
+}
+
+test('openSharePage returns false when there is no window (or no window.open)', () => {
+  assert.equal(openSharePage(PUBLIC_URL), false, 'node: no window → nothing opened');
+  assert.equal(withWindow({}, () => openSharePage(PUBLIC_URL)), false, 'no window.open → false');
+  assert.equal(withWindow({ open: () => ({}) }, () => openSharePage('  ')), false, 'blank url');
+});
+
+test('openSharePage opens the public page in a new tab and severs the opener handle', () => {
+  const calls = [];
+  const opened = { opener: 'still-linked' };
+  const ok = withWindow(
+    {
+      open: (...args) => {
+        calls.push(args);
+        return opened;
+      },
+    },
+    () => openSharePage(PUBLIC_URL),
+  );
+  assert.equal(ok, true);
+  // No `noopener` feature string: it makes window.open return null on success,
+  // which would hide the "blocked" signal. The handle is nulled instead.
+  assert.deepEqual(calls, [[PUBLIC_URL, '_blank']]);
+  assert.equal(opened.opener, null, 'the opened page cannot reach back into the console');
+});
+
+test('openSharePage reports a blocked tab so the inline bar is the fallback', () => {
+  const blocked = withWindow({ open: () => null }, () => openSharePage(PUBLIC_URL));
+  assert.equal(blocked, false, 'popup blocker → window.open returns null');
+
+  const throws = withWindow(
+    {
+      open: () => {
+        throw new Error('popup blocked');
+      },
+    },
+    () => openSharePage(PUBLIC_URL),
+  );
+  assert.equal(throws, false, 'a throwing window.open is a blocked tab, not a crash');
+});
+
+test('openSharePage hands the link to the OS browser inside the desktop webview', () => {
+  const openedUrls = [];
+  let windowOpenCalled = false;
+  const ok = withWindow(
+    {
+      __TAURI__: { opener: { openUrl: (url) => (openedUrls.push(url), Promise.resolve()) } },
+      open: () => {
+        windowOpenCalled = true;
+        return null;
+      },
+    },
+    () => openSharePage(PUBLIC_URL),
+  );
+  assert.equal(ok, true);
+  assert.deepEqual(openedUrls, [PUBLIC_URL], 'desktop webview has no tabs → OS browser');
+  assert.equal(windowOpenCalled, false, 'window.open is never used when the opener bridge exists');
 });
 
 /* --------------------------------------------------------- 4. wiring */
@@ -235,4 +311,16 @@ test('ChatView exposes the share entry next to copy and a compact share bar', ()
     barIndex < chatView.indexOf('<div className="msg-body">'),
     'share bar renders above the message body, never inside it',
   );
+});
+
+test('ChatView shows the public page in a new tab after POST /api/share', () => {
+  // The page the recipient opens IS the new tab: right after the 200 envelope
+  // is stored, ChatView opens `parsed.url` through the helper (never a raw
+  // window.open in the component), and says so when the tab is blocked.
+  const setLinkIndex = chatView.indexOf('setLink(parsed)');
+  const openIndex = chatView.indexOf('openSharePage(parsed.url)');
+  assert.ok(setLinkIndex > 0, 'the link is still stored for the compact bar');
+  assert.ok(openIndex > setLinkIndex, 'the tab opens from the created link');
+  assert.match(chatView, /if \(!openSharePage\(parsed\.url\)\) notify\(t\('share\.openBlocked'\)/);
+  assert.doesNotMatch(chatView, /window\.open\(/, 'opening stays in lib/shareLink');
 });
