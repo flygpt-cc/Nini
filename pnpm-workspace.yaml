@@ -2,7 +2,10 @@ packages:
   - apps/web
   - apps/mobile
   - apps/desktop
+  - apps/nini-game-runtime
   - packages/nini-sdk-ts
   - packages/nini-client-data
   - packages/nini-game-runtime
+  - packages/nini-game-contract
+  - packages/nini-game-cli
   - packages/nini-creative
