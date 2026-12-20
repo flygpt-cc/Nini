@@ -144,6 +144,12 @@ test('build-web-runtime.sh is executable, syntax-valid and exports the Web prese
     false,
     'Web preset must not exclude builtin_packs from the pck',
   );
+  // T1342: OpenXR Vendors has no web.wasm32 library; shipping it in the pck
+  // made Godot log "No GDExtension library found ... (web.wasm32)" on boot.
+  assert.ok(
+    presetBlock[0].includes('exclude_filter="builtin_packs/**/*.md,addons/**"'),
+    'Web preset must exclude addons/** (OpenXR Vendors) from the pck',
+  );
 });
 
 test('build output is gitignored and README documents Web build / embed / deploy', () => {
