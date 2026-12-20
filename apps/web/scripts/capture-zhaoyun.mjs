@@ -1,0 +1,904 @@
+#!/usr/bin/env node
+/**
+ * T1343 — real-browser evidence for 《常山赵子龙·单骑救主》 (portrait action pack
+ * + hard-techno audio) in the Web console and on the standalone Godot page.
+ *
+ *   NGE_WEB_DIR=<export dir> SCREENSHOT_DIR=<dir> \
+ *     NINI_E2E_ALLOW_HIGH_SWAP=1 node apps/web/scripts/capture-zhaoyun.mjs
+ *
+ * Requires:
+ *   * a Godot Web export (apps/nini-game-runtime/scripts/build-web-runtime.sh),
+ *     default NGE_WEB_DIR=apps/nini-game-runtime/build/web;
+ *   * `apps/web/dist` (run `pnpm -C apps/web build` first);
+ *   * local Chrome (CHROME_BIN or the usual macOS/Linux paths).
+ *
+ * Checks
+ *   A. standalone page `index.html?pack=com.nini.game.zhaoyun-rescue&mode=play`
+ *      in a 390x844 viewport: WebGL canvas boots, renders a 9:16 letterboxed
+ *      720x1280 stage (dark bars above/below, content only in the 390x693 band),
+ *      screenshot;
+ *   B. host page (`apps/web/dist`, `?mock=1&tab=entertainment&lang=zh`, 390x844):
+ *      the third visual card「常山赵子龙·单骑救主」opens a portrait player
+ *      (`data-orientation="portrait"`, `.nge-player--portrait`, 9:16 iframe
+ *      ≈390x693 centred), runtime.hello → host.launch → running, game.state
+ *      exposes the action fields (phase/hp/progress/kills/player/hasBaby/bossHp/
+ *      fontLoaded); a real mouse click unlocks Web audio (`audioUnlocked` +
+ *      `bgmPlaying`, `audio_unlocked` event); W/A/S/D + Space/Shift/P/M keyboard
+ *      input moves the player, kills wave-1 enemies, dodges, pauses and mutes;
+ *      CDP touch events drive the virtual joystick and the 刺 attack button;
+ *      closing sends host.stop; no uncaught exception / fatal console error
+ *      (engine WARNINGs allowed, audio errors fatal);
+ *   C. screenshots land in SCREENSHOT_DIR (defaults to the tmp screenshot dir).
+ *
+ * This script is NOT part of the `e2e-*.mjs` tier lists (it needs the 31 MB
+ * wasm export and software WebGL); run it manually / from the T1343 report.
+ */
+
+import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import {
+  assertMemoryHeadroom,
+  chromeBinary,
+  connectCdp,
+  freePort,
+  httpJson,
+  log,
+  sleep,
+} from './lib/e2e-harness.mjs';
+import { screenshots } from './screenshot-out.mjs';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const WEB_DIR = path.resolve(HERE, '..');
+const REPO_ROOT = path.resolve(WEB_DIR, '../..');
+const DIST = path.join(WEB_DIR, 'dist');
+const RUNTIME_DIR = path.resolve(
+  process.env.NGE_WEB_DIR || path.join(REPO_ROOT, 'apps/nini-game-runtime/build/web'),
+);
+const OUT = screenshots(WEB_DIR);
+const PACK_ID = 'com.nini.game.zhaoyun-rescue';
+const NARROW = { width: 390, height: 844 };
+const LOGICAL = { width: 720, height: 1280 };
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.ico': 'image/x-icon',
+  '.woff2': 'font/woff2',
+  '.json': 'application/json',
+  '.map': 'application/json',
+  '.wasm': 'application/wasm',
+  '.pck': 'application/octet-stream',
+};
+
+const results = [];
+function check(name, ok, detail) {
+  results.push({ name, ok, detail });
+  log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? `  — ${detail}` : ''}`);
+  return ok;
+}
+
+async function shoot(cdp, sessionId, name) {
+  const { data } = await cdp.send('Page.captureScreenshot', { format: 'png' }, sessionId);
+  const file = path.join(OUT, name);
+  await writeFile(file, Buffer.from(data, 'base64'));
+  log(`· screenshot: ${file}`);
+  return file;
+}
+
+/** Serves the console at `/` (SPA fallback) and the runtime at `/games/nge/web/`. */
+async function startNgeServer({ port, runtimeDir }) {
+  const server = createServer(async (req, res) => {
+    const url = new URL(req.url || '/', 'http://local');
+    const pathname = decodeURIComponent(url.pathname);
+    if (pathname.startsWith('/games/nge/web/')) {
+      const relative = pathname.slice('/games/nge/web/'.length) || 'index.html';
+      const file = path.join(runtimeDir, relative);
+      if (!file.startsWith(runtimeDir)) {
+        res.writeHead(403).end('forbidden');
+        return;
+      }
+      try {
+        const info = await stat(file);
+        if (!info.isFile()) throw new Error('not a file');
+        const data = await readFile(file);
+        res.writeHead(200, {
+          'content-type': MIME[path.extname(file)] || 'application/octet-stream',
+          'cache-control': 'no-store',
+        });
+        res.end(data);
+      } catch {
+        res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' }).end('not found');
+      }
+      return;
+    }
+    let filePath = path.join(DIST, pathname);
+    if (!filePath.startsWith(DIST)) {
+      res.writeHead(403).end('forbidden');
+      return;
+    }
+    try {
+      const info = await stat(filePath);
+      if (info.isDirectory()) filePath = path.join(filePath, 'index.html');
+      await readFile(filePath);
+    } catch {
+      filePath = path.join(DIST, 'index.html');
+    }
+    try {
+      const data = await readFile(filePath);
+      res.writeHead(200, { 'content-type': MIME[path.extname(filePath)] || 'application/octet-stream' });
+      res.end(data);
+    } catch {
+      res.writeHead(500).end('dist missing — run pnpm -C apps/web build');
+    }
+  });
+  await new Promise((resolve) => server.listen(port, '127.0.0.1', resolve));
+  server.unref();
+  return server;
+}
+
+/** Headless Chrome WITH software WebGL (the shared harness passes --disable-gpu). */
+async function startWebglChrome() {
+  assertMemoryHeadroom();
+  const port = await freePort();
+  const userDataDir = await mkdtemp(path.join(os.tmpdir(), 'nini-zhaoyun-chrome-'));
+  const proc = spawn(
+    chromeBinary(),
+    [
+      '--headless=new',
+      '--no-first-run',
+      '--no-default-browser-check',
+      '--disable-background-networking',
+      '--disable-background-timer-throttling',
+      '--disable-renderer-backgrounding',
+      '--disable-dev-shm-usage',
+      '--window-size=1280,900',
+      '--lang=zh-CN',
+      '--accept-lang=zh-CN,zh',
+      '--use-gl=angle',
+      '--use-angle=swiftshader',
+      '--enable-unsafe-swiftshader',
+      '--ignore-gpu-blocklist',
+      '--enable-webgl',
+      '--autoplay-policy=document-user-activation-required',
+      `--remote-debugging-port=${port}`,
+      `--user-data-dir=${userDataDir}`,
+      'about:blank',
+    ],
+    { stdio: ['ignore', 'pipe', 'pipe'] },
+  );
+  let stderr = '';
+  proc.stderr.on('data', (chunk) => {
+    stderr += chunk.toString();
+  });
+  const deadline = Date.now() + 20000;
+  for (;;) {
+    try {
+      const { status, body } = await httpJson(`http://127.0.0.1:${port}/json/version`);
+      if (status === 200 && body.webSocketDebuggerUrl) {
+        return { proc, userDataDir, wsUrl: body.webSocketDebuggerUrl };
+      }
+    } catch {
+      /* not up yet */
+    }
+    if (Date.now() > deadline) {
+      try {
+        proc.kill('SIGKILL');
+      } catch {
+        /* gone */
+      }
+      throw new Error(`chrome did not start: ${stderr.slice(-400)}`);
+    }
+    await sleep(200);
+  }
+}
+
+/** Page with CDP evaluate/waitFor + optional pre-navigation script + console capture. */
+async function openRecordedPage(cdp, { url, viewport, preloadScript, logs, mobile = false }) {
+  const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank' });
+  const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
+  await cdp.send('Page.enable', {}, sessionId);
+  await cdp.send('Runtime.enable', {}, sessionId);
+  await cdp.send('Log.enable', {}, sessionId);
+  await cdp.send(
+    'Emulation.setDeviceMetricsOverride',
+    { width: viewport.width, height: viewport.height, deviceScaleFactor: 1, mobile },
+    sessionId,
+  );
+  if (mobile) {
+    await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 }, sessionId);
+  }
+  if (preloadScript) {
+    await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: preloadScript }, sessionId);
+  }
+  const evaluate = async (expression) => {
+    const result = await cdp.send(
+      'Runtime.evaluate',
+      { expression, awaitPromise: true, returnByValue: true, userGesture: true },
+      sessionId,
+    );
+    if (result.exceptionDetails) {
+      throw new Error(result.exceptionDetails.exception?.description || 'evaluate failed');
+    }
+    return result.result?.value;
+  };
+  const waitFor = async (expression, timeout = 15000) => {
+    const deadline = Date.now() + timeout;
+    for (;;) {
+      const value = await evaluate(expression).catch(() => undefined);
+      if (value) return value;
+      if (Date.now() > deadline) return undefined;
+      await sleep(150);
+    }
+  };
+  await cdp.send('Page.navigate', { url }, sessionId);
+  return {
+    targetId,
+    sessionId,
+    evaluate,
+    waitFor,
+    send: (method, params = {}) => cdp.send(method, params, sessionId),
+    logs: () => logs[sessionId] ?? [],
+  };
+}
+
+const HOST_RECORDER = `(() => {
+  window.__zh = { inbound: [], states: [], events: [], outbound: [] };
+  // Track AudioContext instances created by the Godot web shell (incl. the
+  // iframe) so we can prove the browser context actually resumes on gesture.
+  try {
+    const Orig = window.AudioContext || window.webkitAudioContext;
+    if (Orig && !window.__zhAudioWrapped) {
+      window.__zhAudioWrapped = true;
+      window.__zhAudioCtxs = [];
+      const Wrapped = function (...args) {
+        const ctx = new Orig(...args);
+        window.__zhAudioCtxs.push(ctx);
+        return ctx;
+      };
+      Wrapped.prototype = Orig.prototype;
+      Object.setPrototypeOf(Wrapped, Orig);
+      window.AudioContext = Wrapped;
+      if (window.webkitAudioContext) window.webkitAudioContext = Wrapped;
+    }
+  } catch (e) {}
+  window.addEventListener('message', (ev) => {
+    const d = ev.data;
+    if (!d || typeof d !== 'object' || typeof d.t !== 'string') return;
+    if (!(d.t.startsWith('runtime.') || d.t.startsWith('game.') || d.t.startsWith('perf.'))) return;
+    window.__zh.inbound.push({ t: d.t, name: d.name, origin: ev.origin });
+    if (d.t === 'game.state' && d.state) {
+      window.__zh.states.push(d.state);
+      if (window.__zh.states.length > 600) window.__zh.states.shift();
+    }
+    if (d.t === 'game.event') window.__zh.events.push({ name: d.name, payload: d.payload });
+  });
+  const desc = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'contentWindow');
+  if (desc && typeof desc.get === 'function') {
+    Object.defineProperty(HTMLIFrameElement.prototype, 'contentWindow', {
+      configurable: true,
+      get() {
+        const win = desc.get.call(this);
+        if (win && !win.__zhPostPatched) {
+          try {
+            win.__zhPostPatched = true;
+            const original = win.postMessage.bind(win);
+            win.postMessage = function (msg, targetOrigin, transfer) {
+              try {
+                if (msg && typeof msg === 'object' && typeof msg.t === 'string' && msg.t.startsWith('host.')) {
+                  window.__zh.outbound.push({ t: msg.t, msg, targetOrigin });
+                }
+              } catch (e) {}
+              return original(msg, targetOrigin, transfer);
+            };
+          } catch (e) {}
+        }
+        return win;
+      },
+    });
+  }
+})();`;
+
+const latestStateExpr = `(() => {
+  const states = window.__zh && window.__zh.states;
+  if (!states || !states.length) return null;
+  return states[states.length - 1];
+})()`;
+
+const main = async () => {
+  if (!existsSync(path.join(DIST, 'index.html'))) {
+    throw new Error('apps/web/dist is missing — run: pnpm -C apps/web build');
+  }
+  if (!existsSync(path.join(RUNTIME_DIR, 'index.html'))) {
+    throw new Error(`NGE Web export missing at ${RUNTIME_DIR} — run apps/nini-game-runtime/scripts/build-web-runtime.sh`);
+  }
+  await mkdir(OUT, { recursive: true });
+
+  const port = await freePort();
+  const server = await startNgeServer({ port, runtimeDir: RUNTIME_DIR });
+  const base = `http://127.0.0.1:${port}`;
+  const chrome = await startWebglChrome();
+
+  const logs = {};
+  const cdp = await connectCdp(chrome.wsUrl, (message) => {
+    const sessionId = message.sessionId || 'global';
+    const bucket = (logs[sessionId] = logs[sessionId] || { errors: [], exceptions: [], console: [] });
+    if (message.method === 'Runtime.exceptionThrown') {
+      const details = message.params?.exceptionDetails;
+      bucket.exceptions.push(details?.exception?.description || details?.text || 'exception');
+    } else if (message.method === 'Runtime.consoleAPICalled') {
+      const text = (message.params?.args || []).map((arg) => arg.value ?? arg.description ?? '').join(' ');
+      bucket.console.push({ type: message.params?.type, text });
+      if (message.params?.type === 'error') bucket.errors.push(text);
+    } else if (message.method === 'Log.entryAdded') {
+      const entry = message.params?.entry;
+      if (entry && entry.level === 'error') bucket.errors.push(`${entry.source || 'log'}: ${entry.text}`);
+    }
+  });
+
+  const keyEvent = async (page, type, { code, key, vk }) => {
+    await page.send('Input.dispatchKeyEvent', {
+      type,
+      code,
+      key,
+      windowsVirtualKeyCode: vk,
+      nativeVirtualKeyCode: vk,
+    });
+  };
+  const tapKey = async (page, info, holdMs = 60) => {
+    await keyEvent(page, 'keyDown', info);
+    await sleep(holdMs);
+    await keyEvent(page, 'keyUp', info);
+  };
+  const KEYS = {
+    w: { code: 'KeyW', key: 'w', vk: 87 },
+    a: { code: 'KeyA', key: 'a', vk: 65 },
+    s: { code: 'KeyS', key: 's', vk: 83 },
+    d: { code: 'KeyD', key: 'd', vk: 68 },
+    space: { code: 'Space', key: ' ', vk: 32 },
+    shift: { code: 'ShiftLeft', key: 'Shift', vk: 16 },
+    p: { code: 'KeyP', key: 'p', vk: 80 },
+    m: { code: 'KeyM', key: 'm', vk: 77 },
+  };
+
+  try {
+    /* ------------------------------------------------------------ A. standalone */
+    log('\n=== A. standalone portrait page (?pack=com.nini.game.zhaoyun-rescue, 390x844) ===');
+    const standalone = await openRecordedPage(cdp, {
+      url: `${base}/games/nge/web/index.html?pack=${PACK_ID}&mode=play`,
+      viewport: NARROW,
+      logs,
+      mobile: true,
+    });
+    const started = await standalone.waitFor(
+      `(() => {
+        const canvas = document.querySelector('#canvas');
+        if (!canvas) return null;
+        if (document.querySelector('#status')) return null;
+        const gl = canvas.getContext('webgl2') || canvas.getContext('webgl');
+        if (!canvas.width || !canvas.height || !gl) return null;
+        return {
+          width: canvas.width,
+          height: canvas.height,
+          cssWidth: Math.round(canvas.getBoundingClientRect().width),
+          cssHeight: Math.round(canvas.getBoundingClientRect().height),
+          renderer: gl.getParameter(gl.RENDERER),
+          version: gl.getParameter(gl.VERSION),
+        };
+      })()`,
+      120000,
+    );
+    check(
+      'A1 standalone portrait page boots Godot (canvas + WebGL, loading overlay removed)',
+      Boolean(started) && started.width === 390 && started.height === 844,
+      started
+        ? `${started.width}x${started.height} (css ${started.cssWidth}x${started.cssHeight}) ${started.version} / ${started.renderer}`
+        : 'timeout waiting for canvas + WebGL + #status removed',
+    );
+    await sleep(1200);
+    const letterbox = await standalone.evaluate(`(() => {
+      const canvas = document.querySelector('#canvas');
+      const gl = canvas && (canvas.getContext('webgl2') || canvas.getContext('webgl'));
+      if (!gl) return null;
+      const w = canvas.width;
+      const h = canvas.height;
+      const sample = (x, y) => {
+        const px = new Uint8Array(4);
+        gl.readPixels(x, y, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+        return [...px];
+      };
+      // GL origin is bottom-left: screen top row = h-1, screen bottom = 0.
+      const top = sample(Math.floor(w / 2), h - 2);
+      const bottom = sample(Math.floor(w / 2), 1);
+      const center = sample(Math.floor(w / 2), Math.floor(h / 2));
+      const bandTopEdge = sample(Math.floor(w / 2), h - 1 - 76);
+      const band = [];
+      for (let y = h - 1; y >= h - 130; y -= 1) band.push(sample(Math.floor(w / 2), y));
+      const isBg = (px) => Math.abs(px[0] - top[0]) + Math.abs(px[1] - top[1]) + Math.abs(px[2] - top[2]) <= 6;
+      let barRows = 0;
+      for (const px of band) { if (isBg(px)) barRows += 1; else break; }
+      // average colour of the middle content band vs the top bar
+      const avg = (pts) => pts.reduce((acc, px) => [acc[0]+px[0], acc[1]+px[1], acc[2]+px[2]], [0,0,0]).map((v) => Math.round(v / pts.length));
+      const content = [];
+      for (let i = 0; i < 24; i += 1) content.push(sample(Math.floor(w * (0.15 + 0.03 * i)), Math.floor(h * 0.5)));
+      return { w, h, top, bottom, center, bandTopEdge, barRows, contentAvg: avg(content), expectedBarRows: Math.round((844 - 390 * 16 / 9) / 2) };
+    })()`);
+    const barOk = letterbox && Math.abs(letterbox.barRows - letterbox.expectedBarRows) <= 10;
+    const contentVisible = letterbox && letterbox.contentAvg.some((v) => v > 12);
+    check(
+      'A2 standalone renders a centred 9:16 stage (dark letterbox bars, content in the 390x693 band)',
+      Boolean(letterbox) && barOk && contentVisible && letterbox.barRows >= 60 && letterbox.barRows <= 90,
+      letterbox
+        ? `barRows=${letterbox.barRows} (expected≈${letterbox.expectedBarRows}) top=${JSON.stringify(letterbox.top)} bottom=${JSON.stringify(letterbox.bottom)} center=${JSON.stringify(letterbox.center)} contentAvg=${JSON.stringify(letterbox.contentAvg)}`
+        : 'readPixels failed',
+    );
+    const standaloneLogs = standalone.logs();
+    check(
+      'A3 standalone page has no uncaught JS exception',
+      standaloneLogs.exceptions.length === 0,
+      standaloneLogs.exceptions.slice(0, 3).join(' | ') || 'none',
+    );
+    const standaloneFatal = standaloneLogs.errors.filter((line) => !/WARNING:|_print_warning|GL_INVALID_OPERATION/.test(line));
+    check(
+      'A4 standalone page logs no fatal console error',
+      standaloneFatal.length === 0,
+      standaloneFatal.slice(0, 3).join(' | ') || 'none',
+    );
+    await shoot(cdp, standalone.sessionId, 't1343-standalone-portrait.png');
+    await cdp.send('Target.closeTarget', { targetId: standalone.targetId });
+
+    /* ------------------------------------------------------- B. iframe host page */
+    log('\n=== B. web console portrait player (390x844, ?mock=1&tab=entertainment) ===');
+    const host = await openRecordedPage(cdp, {
+      url: `${base}/?mock=1&tab=entertainment&lang=zh`,
+      viewport: NARROW,
+      preloadScript: HOST_RECORDER,
+      logs,
+      mobile: true,
+    });
+    const card = await host.waitFor(
+      `(() => {
+        const el = document.querySelector('[data-testid="entertainment-visual-${PACK_ID}"]');
+        if (!el) return null;
+        return { text: el.textContent || '', cards: document.querySelectorAll('[data-testid="entertainment-visual-list"] > li > button').length };
+      })()`,
+      20000,
+    );
+    check(
+      'B1 entertainment home shows the 3rd portrait card「常山赵子龙·单骑救主」',
+      Boolean(card) && card.text.includes('常山赵子龙') && card.text.includes('单骑救主') && card.cards === 3,
+      card ? `cards=${card.cards} text="${card.text.slice(0, 40)}"` : 'timeout',
+    );
+    await host.evaluate(`document.querySelector('[data-testid="entertainment-visual-${PACK_ID}"]').click()`);
+    const opened = await host.waitFor(
+      `(() => {
+        const player = document.querySelector('[data-testid="nge-player"]');
+        const frame = document.querySelector('[data-testid="nge-player-frame"]');
+        if (!player || !frame) return null;
+        const r = frame.getBoundingClientRect();
+        const bodyEl = document.querySelector('.nge-player-body');
+        const br = bodyEl ? bodyEl.getBoundingClientRect() : null;
+        const doc = document.documentElement;
+        return {
+          phase: player.dataset.phase,
+          orientation: player.dataset.orientation,
+          frameOrientation: frame.dataset.orientation,
+          className: player.className,
+          src: frame.getAttribute('src'),
+          sandbox: frame.getAttribute('sandbox'),
+          allow: frame.getAttribute('allow'),
+          title: frame.getAttribute('title'),
+          rect: { x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) },
+          body: br ? { x: Math.round(br.x), y: Math.round(br.y), width: Math.round(br.width), height: Math.round(br.height) } : null,
+          scrollWidth: doc.scrollWidth,
+          clientWidth: doc.clientWidth,
+          viewportHeight: window.innerHeight,
+        };
+      })()`,
+      15000,
+    );
+    const rect = opened?.rect || {};
+    const bodyRect = opened?.body || null;
+    const expectedHeight = Math.round((390 * 16) / 9);
+    const bandTop = bodyRect ? rect.y - bodyRect.y : 0;
+    const bandBottom = bodyRect ? bodyRect.y + bodyRect.height - (rect.y + rect.height) : 0;
+    check(
+      'B2 portrait card opens VisualGamePlayer (data-orientation=portrait, .nge-player--portrait, pack iframe)',
+      Boolean(opened) &&
+        opened.orientation === 'portrait' &&
+        opened.frameOrientation === 'portrait' &&
+        opened.className.includes('nge-player--portrait') &&
+        opened.src.startsWith(`/games/nge/web/index.html?pack=${PACK_ID}`) &&
+        opened.src.includes('mode=play') &&
+        opened.src.includes('bridge=web') &&
+        opened.sandbox === 'allow-scripts allow-same-origin' &&
+        opened.allow === 'fullscreen; autoplay' &&
+        typeof opened.title === 'string' &&
+        opened.title.includes('常山赵子龙·单骑救主'),
+      opened ? `${opened.src} | class=${opened.className} | title=${opened.title}` : 'timeout',
+    );
+    check(
+      'B3 iframe is a centred 9:16 stage in the player body (390x693, equal letterbox bands, no horizontal scroll)',
+      Boolean(opened) &&
+        Boolean(bodyRect) &&
+        rect.width >= 380 &&
+        Math.abs(rect.width - 390) <= 3 &&
+        Math.abs(rect.height - expectedHeight) <= 5 &&
+        Math.abs(rect.width / rect.height - 9 / 16) <= 0.01 &&
+        Math.abs(bandTop - bandBottom) <= 2 &&
+        Math.abs(bodyRect.width - 390) <= 2 &&
+        opened.scrollWidth <= opened.clientWidth + 1,
+      opened
+        ? `rect=${JSON.stringify(rect)} body=${JSON.stringify(bodyRect)} ratio=${(rect.width / rect.height).toFixed(4)} expectedH=${expectedHeight} bands=${bandTop}/${bandBottom} scroll=${opened.scrollWidth}/${opened.clientWidth}`
+        : 'timeout',
+    );
+
+    const running = await host.waitFor(
+      `(() => {
+        const player = document.querySelector('[data-testid="nge-player"]');
+        const states = window.__zh && window.__zh.states;
+        if (!player || player.dataset.phase !== 'running' || !states || !states.length) return null;
+        const state = states[states.length - 1];
+        return {
+          phase: player.dataset.phase,
+          orientation: player.dataset.orientation,
+          inbound: window.__zh.inbound,
+          outbound: window.__zh.outbound.map((item) => ({ t: item.t, msg: item.msg, targetOrigin: item.targetOrigin })),
+          events: window.__zh.events.map((item) => item.name),
+          state,
+        };
+      })()`,
+      120000,
+    );
+    const inboundTypes = new Set((running?.inbound || []).map((m) => m.t));
+    const outbound = running?.outbound || [];
+    check(
+      'B4 player reaches data-phase="running" (runtime.hello → host.launch → started/game.state)',
+      Boolean(running) &&
+        inboundTypes.has('runtime.hello') &&
+        inboundTypes.has('game.state') &&
+        inboundTypes.has('game.event') &&
+        (running.events || []).includes('started'),
+      running
+        ? `inbound=${[...inboundTypes].join(',')} events=${[...new Set(running.events || [])].slice(0, 10).join(',')}`
+        : 'timeout',
+    );
+    check(
+      'B5 host replied host.hello (web) + host.launch {packId: zhaoyun-rescue, mode: play}',
+      outbound.some((item) => item.t === 'host.hello' && item.msg.protocol === 'nini.hostbridge/1' && item.msg.host === 'web') &&
+        outbound.some(
+          (item) => item.t === 'host.launch' && item.msg.packId === PACK_ID && item.msg.mode === 'play',
+        ),
+      outbound.map((item) => `${item.t}(${item.msg.packId || item.msg.host || ''})`).join(',') || 'none',
+    );
+    const s0 = running?.state || {};
+    check(
+      'B6 game.state exposes action fields (phase/hp/maxHp/progress/kills/player/hasBaby/bossHp/boss/result/font/audio)',
+      s0.phase === 'playing' &&
+        s0.hp === 120 &&
+        s0.maxHp === 120 &&
+        typeof s0.progress === 'number' &&
+        s0.progress > 0.01 &&
+        s0.kills === 0 &&
+        Array.isArray(s0.player) &&
+        s0.player.length === 3 &&
+        s0.hasBaby === false &&
+        s0.hasSword === false &&
+        s0.bossHp === 0 &&
+        s0.result === '' &&
+        s0.orientation === 'portrait' &&
+        s0.logicalWidth === 720 &&
+        s0.logicalHeight === 1280 &&
+        s0.fontLoaded === true,
+      JSON.stringify({
+        phase: s0.phase, hp: s0.hp, maxHp: s0.maxHp, progress: s0.progress, kills: s0.kills,
+        player: s0.player, hasBaby: s0.hasBaby, hasSword: s0.hasSword, bossHp: s0.bossHp,
+        result: s0.result, orientation: s0.orientation, fontLoaded: s0.fontLoaded,
+        audioUnlocked: s0.audioUnlocked, bgmPlaying: s0.bgmPlaying,
+      }),
+    );
+
+    // Real mouse click inside the iframe: first gesture unlocks Web audio.
+    const frameRect = await host.evaluate(`(() => {
+      const r = document.querySelector('[data-testid="nge-player-frame"]').getBoundingClientRect();
+      return { x: r.x, y: r.y, width: r.width, height: r.height };
+    })()`);
+    const clickX = frameRect.x + frameRect.width / 2;
+    const clickY = frameRect.y + frameRect.height * 0.45;
+    await host.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: clickX, y: clickY, button: 'left', clickCount: 1 });
+    await host.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: clickX, y: clickY, button: 'left', clickCount: 1 });
+    const audioOn = await host.waitFor(
+      `(() => {
+        const states = window.__zh.states;
+        if (!states.length) return null;
+        const s = states[states.length - 1];
+        const src = document.querySelector('[data-testid="nge-player-frame"]');
+        let ctxStates = null;
+        try {
+          const win = src && src.contentWindow;
+          const ctxs = (win && win.__zhAudioCtxs) || [];
+          ctxStates = ctxs.map((ctx) => ({ state: ctx.state, sampleRate: ctx.sampleRate, currentTime: Math.round(ctx.currentTime * 100) / 100 }));
+        } catch (e) { ctxStates = ['err:' + e.message]; }
+        if (!s.audioUnlocked) return null;
+        return {
+          audioUnlocked: s.audioUnlocked,
+          bgmPlaying: s.bgmPlaying,
+          muted: s.muted,
+          ctxStates,
+          events: window.__zh.events.map((item) => item.name),
+          sfxPlays: s.sfxPlays,
+          bpm: s.bpm,
+        };
+      })()`,
+      15000,
+    );
+    const ctxRunning = Array.isArray(audioOn?.ctxStates) &&
+      audioOn.ctxStates.some((ctx) => typeof ctx === 'object' && ctx.state === 'running');
+    check(
+      'B7 first user gesture unlocks Web audio (AudioContext running, audioUnlocked + bgmPlaying, event audio_unlocked)',
+      Boolean(audioOn) &&
+        audioOn.audioUnlocked === true &&
+        audioOn.bgmPlaying === true &&
+        audioOn.muted === false &&
+        ctxRunning &&
+        (audioOn.events || []).includes('audio_unlocked') &&
+        audioOn.bpm === 158,
+      audioOn
+        ? `audioCtx=${JSON.stringify(audioOn.ctxStates)} bpm=${audioOn.bpm} sfxPlays=${audioOn.sfxPlays} events=${[...new Set(audioOn.events || [])].join(',')}`
+        : 'timeout',
+    );
+    await host.evaluate(`(() => {
+      try {
+        const doc = document.querySelector('[data-testid="nge-player-frame"]').contentDocument;
+        const canvas = doc && doc.getElementById('canvas');
+        if (canvas && canvas.focus) canvas.focus();
+      } catch (e) {}
+      return true;
+    })()`);
+
+    // Keyboard W: move forward (world +y) and trigger wave 1.
+    const beforeMove = await host.evaluate(latestStateExpr);
+    await keyEvent(host, 'keyDown', KEYS.w);
+    await sleep(1200);
+    await keyEvent(host, 'keyUp', KEYS.w);
+    const afterMove = await host.waitFor(
+      `(() => {
+        const s = window.__zh.states[window.__zh.states.length - 1];
+        if (!s || !Array.isArray(s.player)) return null;
+        if (s.player[1] <= ${Number(beforeMove?.player?.[1] ?? 140)} + 180) return null;
+        return { state: s, events: window.__zh.events.map((item) => item.name) };
+      })()`,
+      6000,
+    );
+    check(
+      'B8 keyboard W moves the player forward (game.state player[1] + progress + wave_started)',
+      Boolean(afterMove) &&
+        afterMove.state.progress > (beforeMove?.progress ?? 0) + 0.03 &&
+        afterMove.events.includes('wave_started'),
+      afterMove
+        ? `player=${JSON.stringify(afterMove.state.player)} progress=${afterMove.state.progress} wave=${afterMove.state.waveIndex} enemies=${afterMove.state.enemies} events=${[...new Set(afterMove.events)].slice(-6).join(',')}`
+        : `timeout (before=${JSON.stringify(beforeMove?.player)})`,
+    );
+
+    // Space attacks while wave-1 soldiers walk into the spear: expect kills.
+    const killsBefore = afterMove?.state?.kills ?? 0;
+    let killed = false;
+    for (let i = 0; i < 10 && !killed; i += 1) {
+      await tapKey(host, KEYS.space, 70);
+      await sleep(280);
+      const s = await host.evaluate(latestStateExpr);
+      if (s && typeof s.kills === 'number' && s.kills > killsBefore) killed = true;
+    }
+    const afterKills = await host.evaluate(`(() => {
+      const s = window.__zh.states[window.__zh.states.length - 1];
+      return { state: s, events: window.__zh.events.map((item) => item.name) };
+    })()`);
+    check(
+      'B9 Space attack kills wave-1 enemies (kills/score increase, attack/hit/enemy_killed events)',
+      Boolean(afterKills) &&
+        afterKills.state.kills > killsBefore &&
+        afterKills.state.score > 0 &&
+        afterKills.events.includes('attack') &&
+        afterKills.events.includes('hit') &&
+        afterKills.events.includes('enemy_killed'),
+      afterKills
+        ? `kills=${afterKills.state.kills} score=${afterKills.state.score} hp=${afterKills.state.hp} events=${[...new Set(afterKills.events)].slice(-10).join(',')}`
+        : 'timeout',
+    );
+
+    // Shift dodge → dodge event.
+    await tapKey(host, KEYS.shift, 70);
+    const dodged = await host.waitFor(`window.__zh.events.some((item) => item.name === 'dodge')`, 5000);
+    check('B10 Shift dodge dispatches a dodge event', Boolean(dodged), dodged ? 'dodge event seen' : 'timeout');
+
+    // P pause / resume, M mute / unmute (state + events).
+    await tapKey(host, KEYS.p, 70);
+    const paused = await host.waitFor(
+      `(() => {
+        const s = window.__zh.states[window.__zh.states.length - 1];
+        return s && s.phase === 'paused' && s.paused === true
+          ? { hp: s.hp, progress: s.progress, events: window.__zh.events.map((e) => e.name) }
+          : null;
+      })()`,
+      5000,
+    );
+    const frozen = await sleep(500).then(() => host.evaluate(latestStateExpr));
+    check(
+      'B11 P pauses the simulation (phase paused, progress frozen, paused event)',
+      Boolean(paused) && frozen && Math.abs(frozen.progress - paused.progress) < 0.001 && paused.events.includes('paused'),
+      paused ? `progress=${paused.progress} later=${frozen?.progress} events=${paused.events.slice(-4).join(',')}` : 'timeout',
+    );
+    await tapKey(host, KEYS.p, 70);
+    const resumed = await host.waitFor(
+      `(() => {
+        const s = window.__zh.states[window.__zh.states.length - 1];
+        return s && s.phase === 'playing' && s.paused === false && window.__zh.events.some((e) => e.name === 'resumed')
+          ? { hp: s.hp }
+          : null;
+      })()`,
+      5000,
+    );
+    check('B12 P resumes (phase playing, resumed event)', Boolean(resumed), resumed ? 'playing' : 'timeout');
+    await tapKey(host, KEYS.m, 70);
+    const muted = await host.waitFor(
+      `(() => {
+        const s = window.__zh.states[window.__zh.states.length - 1];
+        return s && s.muted === true && s.bgmPlaying === false && window.__zh.events.some((e) => e.name === 'muted')
+          ? { muted: s.muted, bgmPlaying: s.bgmPlaying }
+          : null;
+      })()`,
+      5000,
+    );
+    await tapKey(host, KEYS.m, 70);
+    const unmuted = await host.waitFor(
+      `(() => {
+        const s = window.__zh.states[window.__zh.states.length - 1];
+        return s && s.muted === false && s.bgmPlaying === true && window.__zh.events.some((e) => e.name === 'unmuted')
+          ? { muted: s.muted, bgmPlaying: s.bgmPlaying }
+          : null;
+      })()`,
+      5000,
+    );
+    check(
+      'B13 M mutes (bgmPlaying false) and unmutes again (muted/unmuted events)',
+      Boolean(muted) && Boolean(unmuted),
+      muted ? `muted:${JSON.stringify(muted)} → unmuted:${JSON.stringify(unmuted)}` : 'timeout',
+    );
+
+    // Touch: drag the virtual joystick up, then tap the 刺 button.
+    const touchPoint = async (lx, ly) => {
+      const r = await host.evaluate(`(() => {
+        const r = document.querySelector('[data-testid="nge-player-frame"]').getBoundingClientRect();
+        return { x: r.x, y: r.y, width: r.width, height: r.height };
+      })()`);
+      const scale = Math.min(r.width / LOGICAL.width, r.height / LOGICAL.height);
+      const ox = r.x + (r.width - LOGICAL.width * scale) / 2;
+      const oy = r.y + (r.height - LOGICAL.height * scale) / 2;
+      return { x: ox + lx * scale, y: oy + ly * scale };
+    };
+    const beforeTouch = await host.evaluate(latestStateExpr);
+    const joyStart = await touchPoint(150, 1080);
+    const joyUp = await touchPoint(150, 985);
+    await host.send('Input.dispatchTouchEvent', {
+      type: 'touchStart',
+      touchPoints: [{ x: Math.round(joyStart.x), y: Math.round(joyStart.y), id: 1 }],
+    });
+    await sleep(80);
+    await host.send('Input.dispatchTouchEvent', {
+      type: 'touchMove',
+      touchPoints: [{ x: Math.round(joyUp.x), y: Math.round(joyUp.y), id: 1 }],
+    });
+    await sleep(1000);
+    const duringTouch = await host.evaluate(latestStateExpr);
+    await host.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    check(
+      'B14 touch joystick drag moves the player forward',
+      Boolean(duringTouch) &&
+        Array.isArray(duringTouch.player) &&
+        duringTouch.player[1] > (beforeTouch?.player?.[1] ?? 0) + 100,
+      duringTouch && beforeTouch
+        ? `player ${JSON.stringify(beforeTouch.player)} → ${JSON.stringify(duringTouch.player)} progress=${duringTouch.progress}`
+        : 'no state',
+    );
+    const attacksBefore = await host.evaluate(`window.__zh.events.filter((e) => e.name === 'attack').length`);
+    const atkPt = await touchPoint(596, 1108);
+    await host.send('Input.dispatchTouchEvent', {
+      type: 'touchStart',
+      touchPoints: [{ x: Math.round(atkPt.x), y: Math.round(atkPt.y), id: 2 }],
+    });
+    await sleep(90);
+    await host.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    const touchAttack = await host.waitFor(
+      `window.__zh.events.filter((e) => e.name === 'attack').length > ${attacksBefore}`,
+      5000,
+    );
+    check(
+      'B15 touch 刺 attack button dispatches an attack event',
+      Boolean(touchAttack),
+      touchAttack ? `attack events ${attacksBefore} → ${await host.evaluate(`window.__zh.events.filter((e) => e.name === 'attack').length`)}` : 'timeout',
+    );
+    await shoot(cdp, host.sessionId, 't1343-player-portrait-running.png');
+
+    // Close: host.stop + unmount, back to the entertainment home.
+    await host.evaluate(`document.querySelector('[data-testid="nge-player-close"]').click()`);
+    const closed = await host.waitFor(
+      `(() => {
+        const player = document.querySelector('[data-testid="nge-player"]');
+        const home = document.querySelector('[data-testid="entertainment-home"]');
+        const outbound = (window.__zh.outbound || []).map((item) => item.t);
+        return !player && home ? { outbound } : null;
+      })()`,
+      10000,
+    );
+    check(
+      'B16 close sends host.stop and unmounts the iframe (entertainment home back)',
+      Boolean(closed) && (closed.outbound || []).includes('host.stop'),
+      closed ? `outbound=${(closed.outbound || []).join(',')}` : 'timeout',
+    );
+    await shoot(cdp, host.sessionId, 't1343-player-closed.png');
+
+    const hostLogs = host.logs();
+    check(
+      'B17 host page has no uncaught JS exception',
+      hostLogs.exceptions.length === 0,
+      hostLogs.exceptions.slice(0, 3).join(' | ') || 'none',
+    );
+    const fatalErrors = [...standaloneFatal, ...hostLogs.errors.filter((line) => !/WARNING:|_print_warning|GL_INVALID_OPERATION/.test(line))];
+    const audioErrors = fatalErrors.filter((line) => /audio|audiocontext|notallowed|play\(\)/i.test(line));
+    check(
+      'B18 no fatal console error and no audio error in host/iframe',
+      fatalErrors.length === 0 && audioErrors.length === 0,
+      fatalErrors.length ? fatalErrors.slice(0, 4).join(' | ') : 'none',
+    );
+
+    // Console summary (kept in the log for the report).
+    const allErrors = Object.entries(logs).flatMap(([sessionId, bucket]) =>
+      bucket.errors.map((text) => `[${sessionId}] ${text}`),
+    );
+    const allExceptions = Object.entries(logs).flatMap(([sessionId, bucket]) =>
+      bucket.exceptions.map((text) => `[${sessionId}] ${text}`),
+    );
+    log(`\nconsole errors seen (${allErrors.length}):`);
+    for (const line of allErrors.slice(0, 12)) log(`  ${line}`);
+    log(`uncaught exceptions seen (${allExceptions.length}):`);
+    for (const line of allExceptions.slice(0, 12)) log(`  ${line}`);
+  } finally {
+    try {
+      cdp.close();
+    } catch {
+      /* already closed */
+    }
+    try {
+      chrome.proc.kill('SIGKILL');
+    } catch {
+      /* already gone */
+    }
+    try {
+      await rm(chrome.userDataDir, { recursive: true, force: true });
+    } catch {
+      /* best effort */
+    }
+    server.close();
+  }
+
+  const failed = results.filter((item) => !item.ok).length;
+  log(`\nT1343 capture: ${results.length - failed} passed, ${failed} failed, ${results.length} total`);
+  return failed === 0 ? 0 : 1;
+};
+
+main()
+  .then((code) => {
+    process.exitCode = code;
+  })
+  .catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+  });

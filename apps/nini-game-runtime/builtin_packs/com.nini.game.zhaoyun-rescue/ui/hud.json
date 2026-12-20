@@ -1,0 +1,146 @@
+{
+  "dsl": "nge.ui/1",
+  "name": "zhaoyun-hud",
+  "elements": [
+    {
+      "id": "title",
+      "kind": "label",
+      "text": "常山赵子龙·单骑救主",
+      "bind": "title",
+      "anchor": "top-left"
+    },
+    {
+      "id": "hp",
+      "kind": "bar",
+      "text": "气血 {hp}/{maxHp}",
+      "bind": "hp",
+      "anchor": "top-left"
+    },
+    {
+      "id": "progress",
+      "kind": "bar",
+      "text": "长坂坡进度 {progressPct}%",
+      "bind": "progress",
+      "anchor": "top"
+    },
+    {
+      "id": "kills",
+      "kind": "label",
+      "text": "击杀 {kills}",
+      "bind": "kills",
+      "anchor": "top-right"
+    },
+    {
+      "id": "score",
+      "kind": "label",
+      "text": "分数 {score}",
+      "bind": "score",
+      "anchor": "top-right"
+    },
+    {
+      "id": "baby",
+      "kind": "label",
+      "text": "阿斗：未救",
+      "bind": "baby",
+      "anchor": "left"
+    },
+    {
+      "id": "babyCarried",
+      "kind": "label",
+      "text": "阿斗：已背负",
+      "bind": "babyCarried",
+      "anchor": "left"
+    },
+    {
+      "id": "sword",
+      "kind": "label",
+      "text": "青釭剑：未得",
+      "bind": "sword",
+      "anchor": "left"
+    },
+    {
+      "id": "swordOwned",
+      "kind": "label",
+      "text": "青釭剑：在手",
+      "bind": "swordOwned",
+      "anchor": "left"
+    },
+    {
+      "id": "boss",
+      "kind": "bar",
+      "text": "{bossName} · {bossPhase}",
+      "bind": "boss",
+      "anchor": "top"
+    },
+    {
+      "id": "dialogue",
+      "kind": "banner",
+      "text": "",
+      "bind": "dialogue",
+      "anchor": "bottom"
+    },
+    {
+      "id": "pause",
+      "kind": "button",
+      "text": "暂停",
+      "bind": "pause",
+      "anchor": "top-right"
+    },
+    {
+      "id": "resume",
+      "kind": "button",
+      "text": "继续",
+      "bind": "resume",
+      "anchor": "top-right"
+    },
+    {
+      "id": "mute",
+      "kind": "button",
+      "text": "静音",
+      "bind": "mute",
+      "anchor": "top-right"
+    },
+    {
+      "id": "unmute",
+      "kind": "button",
+      "text": "开音",
+      "bind": "unmute",
+      "anchor": "top-right"
+    },
+    {
+      "id": "paused",
+      "kind": "banner",
+      "text": "已暂停 · 按 P 继续",
+      "bind": "paused",
+      "anchor": "center"
+    },
+    {
+      "id": "result",
+      "kind": "banner",
+      "text": "{resultTitle}",
+      "bind": "result",
+      "anchor": "center"
+    },
+    {
+      "id": "restart",
+      "kind": "button",
+      "text": "再战长坂",
+      "bind": "restart",
+      "anchor": "center"
+    },
+    {
+      "id": "attack",
+      "kind": "button",
+      "text": "刺",
+      "bind": "attack",
+      "anchor": "bottom-right"
+    },
+    {
+      "id": "dodge",
+      "kind": "button",
+      "text": "闪",
+      "bind": "dodge",
+      "anchor": "bottom-right"
+    }
+  ]
+}

@@ -14,6 +14,8 @@ import type { CardKind } from './catalog';
 
 export type VisualPlatform = 'pico' | 'ios' | 'android' | 'web' | 'desktop';
 export type VisualLaunchMode = 'play' | 'room' | 'spectate';
+/** Player aspect: portrait cards render a centred 9:16 stage (T1343). */
+export type VisualOrientation = 'landscape' | 'portrait';
 
 export interface VisualGameCard {
   /** Catalogue key (`nge:<packId>`), never collides with a text pack id. */
@@ -27,6 +29,8 @@ export interface VisualGameCard {
   platforms: VisualPlatform[];
   packHash: string;
   entry: VisualLaunchMode;
+  /** Optional; omitted cards are `'landscape'` (the original T1342 player). */
+  orientation?: VisualOrientation;
 }
 
 export interface VisualLaunchMessage {
@@ -72,10 +76,28 @@ export const VISUAL_CARDS: readonly VisualGameCard[] = [
     packHash: '08639cb8619e6ed8c7715072f0adfc7df54fb57727c9caa9264359a25616df8b',
     entry: 'play',
   },
+  {
+    id: 'nge:com.nini.game.zhaoyun-rescue',
+    packId: 'com.nini.game.zhaoyun-rescue',
+    kind: 'visual',
+    title: '常山赵子龙·单骑救主',
+    oneLiner: '长坂坡竖版动作闯关 · Hard Techno 音效',
+    gameFormat: 'nge.pack/1',
+    version: '1.0.0',
+    platforms: ['pico', 'desktop', 'web'],
+    packHash: '32c388267df3b213bd8dfac342b3776ec907e3c58f239955c6fa2e8af8894bcf',
+    entry: 'play',
+    orientation: 'portrait',
+  },
 ];
 
 const PACK_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const PLATFORMS: readonly VisualPlatform[] = ['pico', 'ios', 'android', 'web', 'desktop'];
+
+/** Cards without an explicit orientation are landscape (T1342 behaviour). */
+export function visualOrientation(card: VisualGameCard): VisualOrientation {
+  return card.orientation ?? 'landscape';
+}
 
 export function visualCards(): VisualGameCard[] {
   return VISUAL_CARDS.map((card) => ({ ...card, platforms: [...card.platforms] }));

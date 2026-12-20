@@ -4,13 +4,17 @@
  *
  *   node apps/nini-game-runtime/scripts/smoke-headless.mjs
  *
- * Requires Godot 4 (GODOT_BIN or `godot` on PATH). Runs three steps and exits
+ * Requires Godot 4 (GODOT_BIN or `godot` on PATH). Runs four steps and exits
  * non-zero if any of them fails:
  *   1. `godot --headless --import` (project parses, scripts compile, no errors)
  *   2. `scripts/smoke_test.gd` (pack/config/scene/behaviors/save/replay/perf/bridge)
- *   3. HostBridge stdio round-trip against the main scene: host.hello ->
- *      runtime.hello, host.ping -> runtime.pong, game.state frames, host.stop
- *      -> game.exit + clean process exit.
+ *   2b. `scripts/action_game_test.gd` (T1343 portrait action pack: deterministic
+ *      gameplay, story beats, boss phases, restart/pause, hard techno audio)
+ *   3. HostBridge stdio round-trips against the main scene for both
+ *      `com.nini.demo.blocks` and `com.nini.game.zhaoyun-rescue`: host.hello ->
+ *      runtime.hello, host.ping -> runtime.pong, game.state frames (the action
+ *      pack also exposes phase/hp/progress/kills/player), host.pause/resume and
+ *      host.stop -> game.exit + clean process exit.
  *
  * The Node unit tests (`npm test`) stay Godot-free for CI; this script is the
  * "Godot is installed" verification.
@@ -86,8 +90,24 @@ console.log(`godot version: ${version}`);
   console.log(`smoke_test.gd: ok (passed=${summary[1]} failed=${summary[2]})`);
 }
 
+// 2b. action_game_test.gd ---------------------------------------------------
+{
+  const result = spawnSync(
+    godot,
+    ['--headless', '--path', runtimeRoot, '-s', 'res://scripts/action_game_test.gd'],
+    { encoding: 'utf8', timeout: 180_000 },
+  );
+  const output = `${result.stdout ?? ''}\n${result.stderr ?? ''}`;
+  const summary = /ACTION SUMMARY passed=(\d+) failed=(\d+)/.exec(output);
+  if (result.status !== 0 || !summary || summary[2] !== '0') {
+    console.error(output);
+    fail(`action_game_test.gd failed (status ${result.status})`);
+  }
+  console.log(`action_game_test.gd: ok (passed=${summary[1]} failed=${summary[2]})`);
+}
+
 // 3. HostBridge stdio round-trip -------------------------------------------
-function runStdioRoundTrip() {
+function runStdioRoundTrip({ pack, checkActionState = false }) {
   return new Promise((resolve, reject) => {
     const args = [
       '--headless',
@@ -95,7 +115,7 @@ function runStdioRoundTrip() {
       runtimeRoot,
       '--',
       '--pack',
-      'res://builtin_packs/com.nini.demo.blocks',
+      pack,
       '--mode',
       'play',
       '--bridge',
@@ -115,21 +135,37 @@ function runStdioRoundTrip() {
     const timer = setTimeout(() => {
       child.kill('SIGKILL');
       finish(new Error('stdio round-trip timed out'));
-    }, 25_000);
+    }, 30_000);
     child.stderr.on('data', (chunk) => {
       stderr += chunk.toString();
     });
-    let sentStop = false;
-    const maybeStop = () => {
-      if (sentStop) return;
+    let phase = 'waiting';
+    const send = (obj) => child.stdin.write(`${JSON.stringify(obj)}\n`);
+    const maybeAdvance = () => {
       const pong = seen.some((msg) => msg.t === 'runtime.pong' && msg.ts === 1234);
       const states = seen.filter((msg) => msg.t === 'game.state').length;
-      if (pong && states >= 2) {
-        sentStop = true;
+      if (phase === 'waiting' && pong && states >= 2) {
+        if (checkActionState) {
+          phase = 'pause';
+          send({ t: 'host.pause' });
+        } else {
+          phase = 'stop';
+          send({ t: 'host.stop' });
+        }
+      } else if (
+        phase === 'pause' &&
+        seen.some((msg) => msg.t === 'game.event' && msg.name === 'paused')
+      ) {
+        phase = 'resume';
+        send({ t: 'host.resume' });
+      } else if (
+        phase === 'resume' &&
+        seen.some((msg) => msg.t === 'game.event' && msg.name === 'resumed')
+      ) {
+        phase = 'stop';
         send({ t: 'host.stop' });
       }
     };
-    const send = (obj) => child.stdin.write(`${JSON.stringify(obj)}\n`);
     const rl = readline.createInterface({ input: child.stdout });
     rl.on('line', (line) => {
       const trimmed = line.trim();
@@ -141,7 +177,7 @@ function runStdioRoundTrip() {
         return;
       }
       seen.push(msg);
-      maybeStop();
+      maybeAdvance();
     });
     child.on('error', (error) => finish(error));
     child.on('exit', (code, signal) => {
@@ -156,19 +192,61 @@ function runStdioRoundTrip() {
       );
       const hasStarted = seen.some((msg) => msg.t === 'game.event' && msg.name === 'started');
       const hasPong = seen.some((msg) => msg.t === 'runtime.pong' && msg.ts === 1234);
-      const states = seen.filter((msg) => msg.t === 'game.state').length;
+      const stateMsgs = seen.filter((msg) => msg.t === 'game.state');
+      const states = stateMsgs.length;
       const hasExit = seen.some((msg) => msg.t === 'game.exit' && msg.reason === 'host_stop');
-      if (code === 0 && hasHello && hasStarted && hasPong && states >= 2 && hasExit) {
+      let actionStateOk = true;
+      let actionDetail = '';
+      if (checkActionState) {
+        const last = stateMsgs.length ? stateMsgs[stateMsgs.length - 1].state || {} : {};
+        const hasFields =
+          typeof last.phase === 'string' &&
+          last.phase === 'playing' &&
+          typeof last.hp === 'number' &&
+          typeof last.maxHp === 'number' &&
+          typeof last.progress === 'number' &&
+          typeof last.kills === 'number' &&
+          Array.isArray(last.player) &&
+          last.player.length === 3 &&
+          typeof last.hasBaby === 'boolean' &&
+          typeof last.bossHp === 'number' &&
+          typeof last.result === 'string' &&
+          typeof last.audioUnlocked === 'boolean' &&
+          typeof last.fontLoaded === 'boolean';
+        const hasPaused = seen.some((msg) => msg.t === 'game.event' && msg.name === 'paused');
+        const hasResumed = seen.some((msg) => msg.t === 'game.event' && msg.name === 'resumed');
+        actionStateOk = hasFields && hasPaused && hasResumed;
+        actionDetail = ` phases=${[hasFields, hasPaused, hasResumed].join('/')} last=${JSON.stringify({
+          phase: last.phase,
+          hp: last.hp,
+          progress: last.progress,
+          kills: last.kills,
+          player: last.player,
+          hasBaby: last.hasBaby,
+          bossHp: last.bossHp,
+          fontLoaded: last.fontLoaded,
+          audioUnlocked: last.audioUnlocked,
+        })}`;
+      }
+      if (
+        code === 0 &&
+        hasHello &&
+        hasStarted &&
+        hasPong &&
+        states >= 2 &&
+        hasExit &&
+        actionStateOk
+      ) {
         console.log(
-          `stdio round-trip: ok (${types.length} frames: ${[...new Set(types)].join(', ')})`,
+          `stdio round-trip ${pack}: ok (${types.length} frames: ${[...new Set(types)].join(', ')})${actionDetail}`,
         );
         finish();
       } else {
         finish(
           new Error(
-            `stdio round-trip failed: exit=${code} signal=${signal} hello=${hasHello} ` +
+            `stdio round-trip failed for ${pack}: exit=${code} signal=${signal} hello=${hasHello} ` +
               `started=${hasStarted} pong=${hasPong} states=${states} exit=${hasExit} ` +
-              `types=${types.join(',')} stderr=${stderr.slice(0, 400)}`,
+              `actionState=${actionStateOk}${actionDetail} types=${types.join(',')} stderr=${stderr.slice(0, 400)}`,
           ),
         );
       }
@@ -185,7 +263,11 @@ function runStdioRoundTrip() {
 }
 
 try {
-  await runStdioRoundTrip();
+  await runStdioRoundTrip({ pack: 'res://builtin_packs/com.nini.demo.blocks' });
+  await runStdioRoundTrip({
+    pack: 'res://builtin_packs/com.nini.game.zhaoyun-rescue',
+    checkActionState: true,
+  });
 } catch (error) {
   fail(error.message);
 }

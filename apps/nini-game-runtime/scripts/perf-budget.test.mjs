@@ -238,7 +238,7 @@ test('scene budget flags every over-budget dimension and the built-in scenes pas
   assert.match(postFx.join(' '), /post-fx 3 > 2/);
 
   // the two built-in demo packs must fit the budget on every entity they ship
-  for (const id of ['com.nini.demo.blocks', 'com.nini.demo.vr-screen']) {
+  for (const id of ['com.nini.demo.blocks', 'com.nini.demo.vr-screen', 'com.nini.game.zhaoyun-rescue']) {
     const sceneDoc = JSON.parse(
       readFileSync(path.join(runtimeRoot, 'builtin_packs', id, 'scenes', 'main.json'), 'utf8'),
     );

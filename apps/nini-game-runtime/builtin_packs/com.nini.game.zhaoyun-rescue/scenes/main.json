@@ -1,0 +1,976 @@
+{
+  "dsl": "nge.scene/1",
+  "name": "zhaoyun-rescue",
+  "dimension": "2d",
+  "background": "#07080d",
+  "camera": {
+    "position": [
+      0,
+      0,
+      10
+    ],
+    "target": [
+      0,
+      0,
+      0
+    ],
+    "size": 13.6
+  },
+  "ambient": {
+    "color": "#ffe8c8",
+    "energy": 0.55
+  },
+  "entities": [
+    {
+      "id": "stage_marker",
+      "position": [
+        0,
+        0,
+        0
+      ],
+      "tags": [
+        "stage",
+        "placeholder"
+      ]
+    }
+  ],
+  "rules": {
+    "seed": 1343,
+    "bounds": 3.6,
+    "win_score": 0,
+    "time_limit_s": 0,
+    "collect_score": 0
+  },
+  "gameplay": {
+    "kind": "action_zhaoyun",
+    "version": 1,
+    "orientation": "portrait",
+    "logicalSize": [
+      720,
+      1280
+    ],
+    "title": "常山赵子龙·单骑救主",
+    "subtitle": "长坂坡 · 单骑救主",
+    "font": "fonts/NotoSansSC-Zhaoyun.bin",
+    "theme": {
+      "skyTop": "#0a0c18",
+      "skyBottom": "#2a1018",
+      "moon": "#f4e7c3",
+      "ember": "#ff7a2d",
+      "ink": "#0a0b10",
+      "ground": "#181019",
+      "groundFar": "#2a1520",
+      "blood": "#c62a2a",
+      "armor": "#f2f4fa",
+      "cape": "#d42a2a",
+      "gold": "#f2c14e",
+      "enemy": "#8a2b2b",
+      "enemyFar": "#5d1d24",
+      "boss": "#6b2a9e",
+      "spear": "#c9ced9",
+      "fire": "#ffb347",
+      "hudBg": "#0b0d14",
+      "hudLine": "#e7c58a",
+      "text": "#f5f1e8",
+      "muted": "#b9b2a4",
+      "hp": "#e03636",
+      "hpBg": "#3a1418",
+      "progress": "#f2c14e",
+      "baby": "#ffe9b8",
+      "sword": "#7fe3ff",
+      "arrow": "#ffd27a",
+      "shadow": "#05060a"
+    },
+    "stage": {
+      "name": "长坂坡",
+      "bridgeName": "长坂桥",
+      "length": 6400,
+      "laneWidth": 720,
+      "margin": 48,
+      "start": [
+        360,
+        140
+      ],
+      "scrollAnchor": 0.62,
+      "bridgeStart": 5600
+    },
+    "player": {
+      "maxHp": 120,
+      "speed": 300,
+      "attackDamage": 26,
+      "attackRange": 175,
+      "attackArcDeg": 115,
+      "attackCooldown": 0.3,
+      "attackWindup": 0.05,
+      "attackHitTime": 0.08,
+      "attackRecover": 0.22,
+      "dodgeSpeed": 780,
+      "dodgeTime": 0.2,
+      "dodgeCooldown": 0.6,
+      "hurtInvulnerable": 0.9,
+      "babyDamageScale": 1.15,
+      "swordDamageScale": 1.75,
+      "radius": 26,
+      "knockback": 90,
+      "hitShake": 0.22
+    },
+    "difficulty": {
+      "easy": {
+        "enemyHp": 0.75,
+        "enemyDamage": 0.6,
+        "scoreScale": 0.8
+      },
+      "normal": {
+        "enemyHp": 1.0,
+        "enemyDamage": 1.0,
+        "scoreScale": 1.0
+      },
+      "hard": {
+        "enemyHp": 1.3,
+        "enemyDamage": 1.4,
+        "scoreScale": 1.5
+      }
+    },
+    "enemies": {
+      "cao_soldier": {
+        "name": "曹兵",
+        "kind": "melee",
+        "hp": 26,
+        "speed": 135,
+        "damage": 10,
+        "attackRange": 62,
+        "attackCooldown": 1.1,
+        "radius": 26,
+        "score": 10,
+        "color": "#8a2b2b"
+      },
+      "cao_archer": {
+        "name": "曹弓兵",
+        "kind": "archer",
+        "hp": 20,
+        "speed": 95,
+        "damage": 9,
+        "keepMin": 250,
+        "keepMax": 430,
+        "shootCooldown": 1.9,
+        "projectileSpeed": 420,
+        "projectileDamage": 9,
+        "radius": 24,
+        "score": 14,
+        "color": "#a05a2c"
+      },
+      "cao_cavalry": {
+        "name": "曹骑兵",
+        "kind": "cavalry",
+        "hp": 46,
+        "speed": 172,
+        "damage": 14,
+        "chargeRange": 320,
+        "chargeSpeed": 540,
+        "chargeDuration": 0.45,
+        "chargeCooldown": 2.2,
+        "radius": 32,
+        "score": 24,
+        "color": "#6b1f1f"
+      },
+      "cao_elite": {
+        "name": "曹军精锐",
+        "kind": "melee",
+        "hp": 72,
+        "speed": 108,
+        "damage": 16,
+        "attackRange": 76,
+        "attackCooldown": 1.3,
+        "radius": 33,
+        "score": 32,
+        "color": "#4b1540"
+      },
+      "xiahou_en": {
+        "name": "夏侯恩",
+        "kind": "carrier",
+        "hp": 150,
+        "speed": 142,
+        "damage": 15,
+        "attackRange": 88,
+        "attackCooldown": 1.0,
+        "radius": 36,
+        "score": 80,
+        "drop": "qinggang_sword",
+        "color": "#2d5f9e"
+      }
+    },
+    "boss": {
+      "id": "zhang_he",
+      "name": "张郃",
+      "hp": 520,
+      "speed": 150,
+      "radius": 46,
+      "score": 300,
+      "contactDamage": 18,
+      "meleeRange": 132,
+      "meleeCooldown": 1.15,
+      "chargeSpeed": 640,
+      "chargeDuration": 0.5,
+      "chargeCooldown": 3.2,
+      "chargeMinDistance": 190,
+      "projectileSpeed": 380,
+      "projectileDamage": 12,
+      "phases": [
+        {
+          "atHpPct": 100,
+          "name": "试探",
+          "volleyCount": 0,
+          "volleyCooldown": 0.0,
+          "summon": 0,
+          "summonCooldown": 0.0,
+          "speedScale": 1.0
+        },
+        {
+          "atHpPct": 66,
+          "name": "弓阵",
+          "volleyCount": 5,
+          "volleyCooldown": 2.4,
+          "summon": 0,
+          "summonCooldown": 0.0,
+          "speedScale": 1.15,
+          "zhangfeiArrive": true
+        },
+        {
+          "atHpPct": 33,
+          "name": "困兽",
+          "volleyCount": 7,
+          "volleyCooldown": 1.8,
+          "summon": 2,
+          "summonCooldown": 5.0,
+          "speedScale": 1.35
+        }
+      ]
+    },
+    "zhangfei": {
+      "name": "张飞",
+      "strikeDamage": 26,
+      "strikeInterval": 3.2,
+      "lines": [
+        "张飞：燕人张翼德在此！谁敢与我决一死战！",
+        "张飞：子龙快走，某来断后！"
+      ]
+    },
+    "pickups": {
+      "baby": {
+        "name": "阿斗",
+        "radius": 80,
+        "score": 100,
+        "text": "抱起阿斗"
+      },
+      "qinggang_sword": {
+        "name": "青釭剑",
+        "radius": 80,
+        "score": 120,
+        "text": "获得青釭剑"
+      }
+    },
+    "story": [
+      {
+        "id": "lady_mi",
+        "type": "npc",
+        "triggerY": 1850,
+        "x": 180,
+        "name": "糜夫人",
+        "dialog": [
+          "糜夫人：赵将军，妾身难随大军，阿斗便托付于你！",
+          "赵云：夫人放心，云纵使肝脑涂地，必护少主周全！"
+        ],
+        "grant": "baby",
+        "announce": "糜夫人托付阿斗",
+        "sfx": "baby_rescue",
+        "autoPickupAfterY": 1910
+      },
+      {
+        "id": "xiahou_en",
+        "type": "spawn",
+        "triggerY": 3250,
+        "x": 470,
+        "enemy": "xiahou_en",
+        "announce": "夏侯恩携青釭剑拦路",
+        "dialog": [
+          "夏侯恩：常山赵子龙？青釭剑在此，拿命来！",
+          "赵云：青釭宝剑，合该归我！"
+        ],
+        "sfx": "boss_phase"
+      },
+      {
+        "id": "zhanghe",
+        "type": "boss",
+        "triggerY": 5650,
+        "spawn": [
+          360,
+          6030
+        ],
+        "boss": "zhang_he",
+        "announce": "长坂桥 · 张郃",
+        "dialog": [
+          "张郃：赵云，长坂桥便是你的葬身之地！",
+          "赵云：挡我救主者，死！"
+        ],
+        "sfx": "boss_spawn",
+        "zhangfeiAtPhase": 1
+      }
+    ],
+    "waves": [
+      {
+        "id": "w1",
+        "triggerY": 420,
+        "spawns": [
+          {
+            "type": "cao_soldier",
+            "offsets": [
+              [
+                -140,
+                120
+              ],
+              [
+                0,
+                190
+              ],
+              [
+                140,
+                120
+              ]
+            ]
+          }
+        ]
+      },
+      {
+        "id": "w2",
+        "triggerY": 900,
+        "spawns": [
+          {
+            "type": "cao_soldier",
+            "offsets": [
+              [
+                -170,
+                140
+              ],
+              [
+                170,
+                140
+              ]
+            ]
+          },
+          {
+            "type": "cao_archer",
+            "offsets": [
+              [
+                -70,
+                330
+              ],
+              [
+                90,
+                350
+              ]
+            ]
+          }
+        ]
+      },
+      {
+        "id": "w3",
+        "triggerY": 1400,
+        "spawns": [
+          {
+            "type": "cao_soldier",
+            "offsets": [
+              [
+                -140,
+                140
+              ],
+              [
+                0,
+                210
+              ],
+              [
+                140,
+                140
+              ]
+            ]
+          },
+          {
+            "type": "cao_elite",
+            "offsets": [
+              [
+                0,
+                300
+              ]
+            ]
+          }
+        ]
+      },
+      {
+        "id": "w4",
+        "triggerY": 2250,
+        "spawns": [
+          {
+            "type": "cao_soldier",
+            "offsets": [
+              [
+                -180,
+                150
+              ],
+              [
+                180,
+                150
+              ],
+              [
+                0,
+                220
+              ]
+            ]
+          },
+          {
+            "type": "cao_cavalry",
+            "offsets": [
+              [
+                -120,
+                350
+              ],
+              [
+                120,
+                350
+              ]
+            ]
+          }
+        ]
+      },
+      {
+        "id": "w5",
+        "triggerY": 2700,
+        "spawns": [
+          {
+            "type": "cao_archer",
+            "offsets": [
+              [
+                -150,
+                330
+              ],
+              [
+                150,
+                330
+              ]
+            ]
+          },
+          {
+            "type": "cao_elite",
+            "offsets": [
+              [
+                -80,
+                180
+              ],
+              [
+                90,
+                180
+              ]
+            ]
+          }
+        ]
+      },
+      {
+        "id": "w6",
+        "triggerY": 3800,
+        "spawns": [
+          {
+            "type": "cao_soldier",
+            "offsets": [
+              [
+                -170,
+                140
+              ],
+              [
+                170,
+                140
+              ],
+              [
+                0,
+                200
+              ]
+            ]
+          },
+          {
+            "type": "cao_cavalry",
+            "offsets": [
+              [
+                -130,
+                350
+              ],
+              [
+                130,
+                350
+              ]
+            ]
+          }
+        ]
+      },
+      {
+        "id": "w7",
+        "triggerY": 4300,
+        "spawns": [
+          {
+            "type": "cao_archer",
+            "offsets": [
+              [
+                -160,
+                340
+              ],
+              [
+                0,
+                390
+              ],
+              [
+                160,
+                340
+              ]
+            ]
+          },
+          {
+            "type": "cao_elite",
+            "offsets": [
+              [
+                -90,
+                170
+              ],
+              [
+                90,
+                170
+              ]
+            ]
+          }
+        ]
+      },
+      {
+        "id": "w8",
+        "triggerY": 4800,
+        "spawns": [
+          {
+            "type": "cao_soldier",
+            "offsets": [
+              [
+                -180,
+                140
+              ],
+              [
+                180,
+                140
+              ],
+              [
+                0,
+                210
+              ],
+              [
+                -90,
+                290
+              ]
+            ]
+          },
+          {
+            "type": "cao_cavalry",
+            "offsets": [
+              [
+                -130,
+                370
+              ],
+              [
+                130,
+                370
+              ]
+            ]
+          },
+          {
+            "type": "cao_elite",
+            "offsets": [
+              [
+                0,
+                330
+              ]
+            ]
+          }
+        ]
+      }
+    ],
+    "dialogue": {
+      "lineSeconds": 2.4,
+      "announceSeconds": 2.6
+    },
+    "result": {
+      "victory": {
+        "title": "单骑救主",
+        "subtitle": "赵子龙怀抱阿斗，血染征袍，杀出重围！",
+        "button": "再战长坂"
+      },
+      "defeat": {
+        "title": "救主未成",
+        "subtitle": "曹军合围，常山赵子龙力战而竭……",
+        "button": "重振旗鼓"
+      }
+    },
+    "restart": {
+      "key": "R",
+      "label": "再战长坂"
+    },
+    "audio": {
+      "style": "hard-techno",
+      "bpm": 158,
+      "beatsPerBar": 4,
+      "bars": 4,
+      "stepsPerBeat": 4,
+      "musicVolume": 0.72,
+      "sfxVolume": 0.9,
+      "masterVolume": 0.92,
+      "rootNote": 33,
+      "kickSteps": [
+        0,
+        4,
+        8,
+        12,
+        16,
+        20,
+        24,
+        28,
+        32,
+        36,
+        40,
+        44,
+        48,
+        52,
+        56,
+        60
+      ],
+      "kickAccent": [
+        1.0,
+        0.92,
+        0.96,
+        0.92,
+        1.0,
+        0.92,
+        0.96,
+        0.94,
+        1.0,
+        0.92,
+        0.96,
+        0.92,
+        1.0,
+        0.94,
+        1.0,
+        0.96
+      ],
+      "openHatSteps": [
+        2,
+        6,
+        10,
+        14,
+        18,
+        22,
+        26,
+        30,
+        34,
+        38,
+        42,
+        46,
+        50,
+        54,
+        58,
+        62
+      ],
+      "clapSteps": [
+        4,
+        12,
+        20,
+        28,
+        36,
+        44,
+        52,
+        60
+      ],
+      "snareFillSteps": [
+        61,
+        62,
+        63
+      ],
+      "hatPattern": [
+        0.62,
+        0.3,
+        0.12,
+        0.26,
+        0.45,
+        0.3,
+        0.12,
+        0.26,
+        0.62,
+        0.3,
+        0.12,
+        0.48,
+        0.45,
+        0.3,
+        0.12,
+        0.48,
+        0.62,
+        0.3,
+        0.12,
+        0.26,
+        0.45,
+        0.3,
+        0.12,
+        0.26,
+        0.62,
+        0.3,
+        0.12,
+        0.48,
+        0.45,
+        0.3,
+        0.12,
+        0.48,
+        0.62,
+        0.3,
+        0.12,
+        0.26,
+        0.45,
+        0.3,
+        0.12,
+        0.26,
+        0.62,
+        0.3,
+        0.12,
+        0.48,
+        0.45,
+        0.3,
+        0.12,
+        0.48,
+        0.62,
+        0.3,
+        0.12,
+        0.26,
+        0.45,
+        0.3,
+        0.12,
+        0.26,
+        0.62,
+        0.3,
+        0.12,
+        0.48,
+        0.45,
+        0.3,
+        0.12,
+        0.48
+      ],
+      "bassPattern": [
+        0,
+        0,
+        12,
+        0,
+        7,
+        0,
+        12,
+        0,
+        0,
+        0,
+        12,
+        0,
+        10,
+        12,
+        7,
+        0,
+        0,
+        0,
+        12,
+        0,
+        7,
+        0,
+        12,
+        3,
+        0,
+        5,
+        12,
+        0,
+        10,
+        7,
+        12,
+        0,
+        0,
+        12,
+        0,
+        12,
+        7,
+        0,
+        15,
+        0,
+        0,
+        12,
+        0,
+        12,
+        10,
+        12,
+        7,
+        0,
+        0,
+        0,
+        12,
+        0,
+        7,
+        3,
+        12,
+        0,
+        0,
+        5,
+        12,
+        10,
+        7,
+        12,
+        15,
+        12
+      ],
+      "acidCutoffBase": 0.055,
+      "acidCutoffEnv": 0.55,
+      "acidResonance": 0.32,
+      "reeseDetune": 0.009,
+      "stabs": [
+        {
+          "step": 0,
+          "notes": [
+            0,
+            7,
+            12
+          ],
+          "length": 0.45
+        },
+        {
+          "step": 6,
+          "notes": [
+            3,
+            10
+          ],
+          "length": 0.3
+        },
+        {
+          "step": 10,
+          "notes": [
+            0,
+            7,
+            10
+          ],
+          "length": 0.35
+        },
+        {
+          "step": 16,
+          "notes": [
+            0,
+            7,
+            12
+          ],
+          "length": 0.45
+        },
+        {
+          "step": 22,
+          "notes": [
+            3,
+            10
+          ],
+          "length": 0.3
+        },
+        {
+          "step": 26,
+          "notes": [
+            0,
+            7,
+            10
+          ],
+          "length": 0.35
+        },
+        {
+          "step": 30,
+          "notes": [
+            12,
+            15
+          ],
+          "length": 0.25
+        },
+        {
+          "step": 32,
+          "notes": [
+            0,
+            7,
+            12
+          ],
+          "length": 0.45
+        },
+        {
+          "step": 38,
+          "notes": [
+            3,
+            10
+          ],
+          "length": 0.3
+        },
+        {
+          "step": 42,
+          "notes": [
+            0,
+            7,
+            10
+          ],
+          "length": 0.35
+        },
+        {
+          "step": 48,
+          "notes": [
+            0,
+            7,
+            12
+          ],
+          "length": 0.45
+        },
+        {
+          "step": 54,
+          "notes": [
+            3,
+            10
+          ],
+          "length": 0.3
+        },
+        {
+          "step": 58,
+          "notes": [
+            0,
+            7,
+            10
+          ],
+          "length": 0.35
+        },
+        {
+          "step": 62,
+          "notes": [
+            12,
+            15
+          ],
+          "length": 0.25
+        }
+      ],
+      "riser": {
+        "startStep": 56,
+        "endStep": 64
+      },
+      "sfx": {
+        "attack": "attack",
+        "hit": "hit",
+        "kill": "kill",
+        "hurt": "hurt",
+        "dodge": "dodge",
+        "pickup": "pickup",
+        "baby_rescue": "baby_rescue",
+        "sword_pickup": "sword_pickup",
+        "boss_spawn": "boss_spawn",
+        "boss_phase": "boss_phase",
+        "zhangfei": "zhangfei",
+        "victory": "victory",
+        "defeat": "defeat",
+        "ui": "ui"
+      }
+    }
+  }
+}

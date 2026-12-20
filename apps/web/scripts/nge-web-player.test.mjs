@@ -100,7 +100,8 @@ const { createElement } = require('react');
 const contract = loadContract();
 const CARD = visual.visualCards().find((card) => card.packId === 'com.nini.demo.blocks');
 const BLOCKS = visual.visualCards()[0];
-assert.ok(CARD && BLOCKS, 'built-in visual cards missing');
+const ZHAOYUN = visual.visualCards().find((card) => card.packId === 'com.nini.game.zhaoyun-rescue');
+assert.ok(CARD && BLOCKS && ZHAOYUN, 'built-in visual cards missing');
 
 /* ------------------------------------------------------------------ 1. URL */
 
@@ -484,6 +485,10 @@ test('VisualGamePlayer renders the iframe contract (title, sandbox, allow, hands
   assert.match(html, /data-testid="nge-player"/);
   assert.match(html, /data-phase="loading"/);
   assert.match(html, /data-pack="com\.nini\.demo\.blocks"/);
+  // T1343: old landscape cards are unchanged (no --portrait modifier)
+  assert.match(html, /class="nge-player"/);
+  assert.match(html, /data-orientation="landscape"/);
+  assert.equal(html.includes('nge-player--portrait'), false);
   assert.match(html, /<iframe/);
   assert.match(html, /data-testid="nge-player-frame"/);
   assert.match(html, /sandbox="allow-scripts allow-same-origin"/);
@@ -507,6 +512,32 @@ test('VisualGamePlayer renders the iframe contract (title, sandbox, allow, hands
     }),
   );
   assert.match(cross, /src="http:\/\/127\.0\.0\.1:8080\/games\/nge\/web\/index\.html\?pack=/);
+});
+
+test('T1343 portrait card: 9:16 player markup + CSS (old landscape CSS untouched)', () => {
+  const html = renderToStaticMarkup(
+    createElement(VisualGamePlayer, {
+      card: ZHAOYUN,
+      baseUrl: '/games/nge/web/index.html',
+      onClose() {},
+    }),
+  );
+  assert.match(html, /class="nge-player nge-player--portrait"/);
+  assert.match(html, /data-orientation="portrait"/);
+  assert.match(html, /data-pack="com\.nini\.game\.zhaoyun-rescue"/);
+  assert.match(html, /title="视觉游戏：常山赵子龙·单骑救主"/);
+  assert.match(
+    html,
+    /src="\/games\/nge\/web\/index\.html\?pack=com\.nini\.game\.zhaoyun-rescue&amp;mode=play&amp;bridge=web&amp;origin=http%3A%2F%2Flocalhost"/,
+  );
+  const css = readFileSync(path.join(webRoot, 'src/index.css'), 'utf8');
+  assert.match(css, /\.nge-player--portrait \.nge-player-body \{[^}]*container-type: size;/);
+  assert.match(css, /\.nge-player--portrait \.nge-player-frame \{[^}]*aspect-ratio: 9 \/ 16;/);
+  assert.match(css, /\.nge-player--portrait \.nge-player-frame \{[^}]*width: min\(100cqw, calc\(100cqh \* 9 \/ 16\)\);/);
+  // portrait rules only use design tokens (no raw colour literals)
+  const portraitBlock = css.slice(css.indexOf('.nge-player--portrait .nge-player-body'));
+  assert.equal(/#[0-9a-fA-F]{3,8}\b/.test(portraitBlock), false, 'portrait CSS must not hard-code colours');
+  assert.equal(/rgb\(/.test(portraitBlock), false, 'portrait CSS must not hard-code rgb colours');
 });
 
 test('EntertainmentPane opens VisualGamePlayer on visual card pick (no placeholder notice)', () => {

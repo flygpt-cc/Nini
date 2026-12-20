@@ -72,7 +72,7 @@ Mock 数据只在内存里，刷新页面即重置。
 
 ## 娱乐页的 NGE 视觉游戏（T1342）
 
-窄屏娱乐页里 `kind: 'visual'` 的卡（`com.nini.demo.blocks`、`com.nini.demo.vr-screen`）点开后会打开全屏
+窄屏娱乐页里 `kind: 'visual'` 的卡（`com.nini.demo.blocks`、`com.nini.demo.vr-screen` 横屏；`com.nini.game.zhaoyun-rescue` 竖版 9:16 居中，T1343）点开后会打开全屏
 的 `VisualGamePlayer`，用同源 iframe 加载 Godot Web 运行时并走 `nini.hostbridge/1` 握手：
 
 - iframe 地址：`VITE_NGE_WEB_BASE`（构建时注入，默认 `/games/nge/web/index.html`），实际请求

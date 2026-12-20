@@ -1,0 +1,122 @@
+{
+  "dsl": "nge.pack/1",
+  "id": "com.nini.game.zhaoyun-rescue",
+  "version": "1.0.0",
+  "title": "常山赵子龙·单骑救主",
+  "entry": "scenes/main.json",
+  "engineVersion": "1.0.0",
+  "createdAt": "2026-12-21T00:00:00.000Z",
+  "files": [
+    {
+      "path": "scenes/main.json",
+      "size": 18199,
+      "sha256": "32d9f5867dd16a514fd39c2afe255b8a7788d0389f0d1f8e0dd17d25d2185057",
+      "kind": "scene",
+      "platform": "all"
+    },
+    {
+      "path": "config/package.json",
+      "size": 197,
+      "sha256": "029c2dff81b6decb3982c63543b77922c5eb7b1cbbefd989ed51ea4658fe261c",
+      "kind": "config",
+      "platform": "all"
+    },
+    {
+      "path": "ui/hud.json",
+      "size": 2869,
+      "sha256": "c2c1026cda0f5cc50dd8975a1affc8e27e6165995d3031f9084cd6365c2f501f",
+      "kind": "ui",
+      "platform": "all"
+    },
+    {
+      "path": "fonts/NotoSansSC-Zhaoyun.bin",
+      "size": 100068,
+      "sha256": "66f14a3bcd39b872d8c589a97483d99be675595d1647562e88878cc789ed29e1",
+      "kind": "data",
+      "platform": "all"
+    },
+    {
+      "path": "data/credits.json",
+      "size": 803,
+      "sha256": "fdaaa11783ea7def2ce4f18304ea14298c1033bb386de729f0fa1ee1002e15fa",
+      "kind": "data",
+      "platform": "all"
+    }
+  ],
+  "platforms": {
+    "pico": {
+      "quality": "low",
+      "shadow": false,
+      "maxTextureDimension": 512,
+      "maxPostFx": 0,
+      "targetRefreshRate": 120,
+      "files": [
+        "scenes/main.json",
+        "config/package.json",
+        "ui/hud.json",
+        "fonts/NotoSansSC-Zhaoyun.bin",
+        "data/credits.json"
+      ]
+    },
+    "desktop": {
+      "quality": "medium",
+      "shadow": true,
+      "maxTextureDimension": 512,
+      "maxPostFx": 2,
+      "targetRefreshRate": 120,
+      "files": [
+        "scenes/main.json",
+        "config/package.json",
+        "ui/hud.json",
+        "fonts/NotoSansSC-Zhaoyun.bin",
+        "data/credits.json"
+      ]
+    },
+    "web": {
+      "quality": "medium",
+      "shadow": false,
+      "maxTextureDimension": 512,
+      "maxPostFx": 0,
+      "targetRefreshRate": 90,
+      "files": [
+        "scenes/main.json",
+        "config/package.json",
+        "ui/hud.json",
+        "fonts/NotoSansSC-Zhaoyun.bin",
+        "data/credits.json"
+      ]
+    }
+  },
+  "configSchema": {
+    "difficulty": {
+      "type": "enum",
+      "enum": [
+        "easy",
+        "normal",
+        "hard"
+      ],
+      "default": "normal"
+    },
+    "music": {
+      "type": "bool",
+      "default": true
+    },
+    "sfx": {
+      "type": "bool",
+      "default": true
+    },
+    "bpm": {
+      "type": "int",
+      "min": 152,
+      "max": 162,
+      "default": 158
+    }
+  },
+  "configDefaults": {
+    "difficulty": "normal",
+    "music": true,
+    "sfx": true,
+    "bpm": 158
+  },
+  "behaviorCount": 0
+}

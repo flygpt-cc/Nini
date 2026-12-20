@@ -165,8 +165,13 @@ static func _build_entity(entity: Dictionary, allow_shadow: bool) -> Node3D:
 	return node
 
 ## Build `scene` under `root`. Returns:
-## `{ok, issues, entities: {id: Node3D}, player: Node3D|null, rules: Dictionary}`
-static func load_scene(root: Node3D, scene: Dictionary, platform: String, allow_shadow: bool) -> Dictionary:
+## `{ok, issues, entities: {id: Node3D}, player: Node3D|null, rules: Dictionary, gameplay: NgeActionGame|null}`
+##
+## A scene may carry a `gameplay` block (`{"kind": "action_zhaoyun", ...}`). It is
+## still data only: `NgeActionGame` interprets the JSON numbers, waves, story
+## beats and audio patterns — no pack code is loaded. Old scenes without the
+## block are built exactly as before (`gameplay` is null).
+static func load_scene(root: Node3D, scene: Dictionary, platform: String, allow_shadow: bool, pack_dir: String = "") -> Dictionary:
 	var issues: Array = []
 	if scene.get("dsl", NgeConstants.SCENE_DSL) != NgeConstants.SCENE_DSL:
 		issues.append("scene dsl must be %s" % NgeConstants.SCENE_DSL)
@@ -175,10 +180,12 @@ static func load_scene(root: Node3D, scene: Dictionary, platform: String, allow_
 	if typeof(entities_raw) != TYPE_ARRAY or entities_raw.is_empty():
 		issues.append("scene.entities must be a non-empty array")
 	if not issues.is_empty():
-		return {"ok": false, "issues": issues, "entities": {}, "player": null, "rules": {}}
+		return {"ok": false, "issues": issues, "entities": {}, "player": null, "rules": {}, "gameplay": null}
 
 	for child in root.get_children():
 		if child.name != "NgeBridge":
+			child.set_process(false)
+			child.set_process_input(false)
 			child.queue_free()
 
 	var world := Node3D.new()
@@ -208,12 +215,39 @@ static func load_scene(root: Node3D, scene: Dictionary, platform: String, allow_
 			is_player = true
 		if is_player and player == null:
 			player = node
-	var rules: Variant = scene.get("rules", {})
+	var rules_variant: Variant = scene.get("rules", {})
+	var rules: Dictionary = rules_variant if typeof(rules_variant) == TYPE_DICTIONARY else {}
+	var gameplay: NgeActionGame = null
+	var gameplay_raw: Variant = scene.get("gameplay", null)
+	if typeof(gameplay_raw) == TYPE_DICTIONARY and str(gameplay_raw.get("kind", "")) == "action_zhaoyun":
+		gameplay = _build_gameplay(root, gameplay_raw, rules, pack_dir)
 	return {
 		"ok": true,
 		"issues": [],
 		"entities": entities,
 		"player": player,
-		"rules": rules if typeof(rules) == TYPE_DICTIONARY else {},
+		"rules": rules,
 		"platform": platform,
+		"gameplay": gameplay,
 	}
+
+## Add the portrait action-game layer (`NgeActionGame` Control on a CanvasLayer)
+## for a scene that declares a `gameplay` block. Later `host.launch` reloads
+## free this layer together with the previous world.
+static func _build_gameplay(root: Node3D, gameplay: Dictionary, rules: Dictionary, pack_dir: String) -> NgeActionGame:
+	var layer := CanvasLayer.new()
+	layer.name = "ActionLayer"
+	layer.layer = 10
+	root.add_child(layer)
+	var game := NgeActionGame.new()
+	game.name = "NgeActionGame"
+	layer.add_child(game)
+	game.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	game.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var seed_value := int(rules.get("seed", 1343))
+	var font_rel := str(gameplay.get("font", ""))
+	var font_path := ""
+	if not font_rel.is_empty() and not pack_dir.is_empty():
+		font_path = pack_dir.path_join(font_rel)
+	game.setup(gameplay, seed_value, font_path)
+	return game

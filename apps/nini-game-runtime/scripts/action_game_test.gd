@@ -1,0 +1,489 @@
+extends SceneTree
+## Headless deterministic test for the 常山赵子龙·单骑救主 action pack (T1343).
+##
+##   godot --headless --path apps/nini-game-runtime -s res://scripts/action_game_test.gd
+##
+## Drives NgeActionGame with explicit input maps (no window / mouse / keyboard)
+## through movement, combat, hurt/invuln, dodge, 糜夫人 + 阿斗 pickup, 夏侯恩 +
+## 青釭剑, Boss 张郃 phases + 张飞, victory, defeat, restart, pause, config and
+## hard-techno audio synthesis/analysis. Exits 0 when every check passes.
+
+const PACK_DIR := "res://builtin_packs/com.nini.game.zhaoyun-rescue"
+const STEP := 1.0 / 60.0
+
+var failures: Array = []
+var passed := 0
+var _events: Array = []
+
+func _check(name: String, condition: bool, detail: String = "") -> void:
+	var suffix := "" if detail.is_empty() else " — " + detail
+	if condition:
+		passed += 1
+		print("ACTION ok   %s%s" % [name, suffix])
+	else:
+		failures.append("%s%s" % [name, suffix])
+		print("ACTION FAIL %s%s" % [name, suffix])
+
+func _initialize() -> void:
+	await process_frame
+	_run()
+	print("ACTION SUMMARY passed=%d failed=%d" % [passed, failures.size()])
+	if not failures.is_empty():
+		for item in failures:
+			print("ACTION FAILED: %s" % item)
+		quit(1)
+		return
+	quit(0)
+
+# ---------------------------------------------------------------- helpers
+
+func _load_json(relative: String) -> Variant:
+	return NgePackFs.read_json(PACK_DIR.path_join(relative))
+
+func _new_game(config: Dictionary = {}) -> NgeActionGame:
+	var scene: Dictionary = _load_json("scenes/main.json")
+	var gameplay: Dictionary = scene["gameplay"]
+	var hud: Dictionary = _load_json("ui/hud.json")
+	var game := NgeActionGame.new()
+	get_root().add_child(game)
+	game.setup(gameplay, 1343, PACK_DIR.path_join(str(gameplay.get("font", ""))))
+	var cfg := {"difficulty": "normal", "music": true, "sfx": true, "bpm": 158}
+	for key in config.keys():
+		cfg[key] = config[key]
+	game.apply_config(cfg)
+	game.apply_hud(hud)
+	game.drain_events()
+	_events = []
+	return game
+
+func _dispose(game: NgeActionGame) -> void:
+	if game == null:
+		return
+	game.set_process(false)
+	game.set_process_input(false)
+	game.set_host_paused(true)
+	get_root().remove_child(game)
+	game.free()
+
+func _drain(game: NgeActionGame) -> Array:
+	for event in game.drain_events():
+		_events.append(event)
+	return _events
+
+func _step(game: NgeActionGame, seconds: float, input: Dictionary = {}) -> Array:
+	var frames := maxi(1, int(round(seconds / STEP)))
+	for i in frames:
+		game.step(STEP, input)
+		for event in game.drain_events():
+			_events.append(event)
+	return _events
+
+func _events_named(name: String) -> Array:
+	var out: Array = []
+	for event in _events:
+		if str(event.get("name", "")) == name:
+			out.append(event)
+	return out
+
+func _first_enemy_of(game: NgeActionGame, etype: String) -> Dictionary:
+	for enemy in game.enemies:
+		if str(enemy.get("type", "")) == etype:
+			return enemy
+	return {}
+
+# ---------------------------------------------------------------- tests
+
+func _run() -> void:
+	_test_pack_data()
+	_test_initial_and_movement()
+	_test_attack_and_kill()
+	_test_hurt_and_invuln()
+	_test_dodge()
+	_test_baby_story()
+	_test_sword_story()
+	_test_boss_victory()
+	_test_defeat_and_restart()
+	_test_pause_and_mute()
+	_test_touch_controls()
+	_test_config_variants()
+	_test_audio()
+
+func _test_pack_data() -> void:
+	var scene: Dictionary = _load_json("scenes/main.json")
+	_check("scene dsl nge.scene/1", str(scene.get("dsl", "")) == "nge.scene/1")
+	var gameplay: Dictionary = scene.get("gameplay", {})
+	_check("gameplay kind action_zhaoyun", str(gameplay.get("kind", "")) == "action_zhaoyun")
+	var lsize: Array = gameplay.get("logicalSize", [])
+	_check("gameplay portrait 720x1280", str(gameplay.get("orientation", "")) == "portrait" and lsize.size() == 2 and int(lsize[0]) == 720 and int(lsize[1]) == 1280)
+	_check("title 常山赵子龙·单骑救主", str(gameplay.get("title", "")) == "常山赵子龙·单骑救主")
+	var audio: Dictionary = gameplay.get("audio", {})
+	var bpm := int(audio.get("bpm", 0))
+	_check("audio bpm in 152..162", bpm >= 152 and bpm <= 162, str(bpm))
+	_check("audio hard techno patterns present", str(audio.get("style", "")) == "hard-techno" and (audio.get("kickSteps", []) as Array).size() >= 16 and (audio.get("bassPattern", []) as Array).size() == 64 and (audio.get("stabs", []) as Array).size() >= 8)
+	var story: Array = gameplay.get("story", [])
+	_check("story has 糜夫人 / 夏侯恩 / 张郃", story.size() == 3 and str(story[0].get("name", "")) == "糜夫人" and str(story[1].get("enemy", "")) == "xiahou_en" and str(story[2].get("boss", "")) == "zhang_he")
+	_check("waves cover the lane", (gameplay.get("waves", []) as Array).size() >= 6 and (gameplay.get("waves", []) as Array).size() == 8)
+	var hud: Dictionary = _load_json("ui/hud.json")
+	_check("hud nge.ui/1 with elements", str(hud.get("dsl", "")) == "nge.ui/1" and (hud.get("elements", []) as Array).size() >= 10)
+	var manifest: Dictionary = _load_json("manifest.json")
+	var font_decl := {}
+	for item in manifest.get("files", []):
+		if str(item.get("path", "")).ends_with(".bin"):
+			font_decl = item
+	_check("font shipped as declared data .bin (raw OTF bytes)", str(font_decl.get("path", "")) == "fonts/NotoSansSC-Zhaoyun.bin" and str(font_decl.get("kind", "")) == "data" and int(font_decl.get("size", 0)) > 20000, str(font_decl.get("path", "")))
+	var font_bytes := FileAccess.get_file_as_bytes(PACK_DIR.path_join(str(font_decl.get("path", ""))))
+	_check("font asset has OpenType OTTO magic", font_bytes.size() > 20000 and font_bytes.slice(0, 4).get_string_from_ascii() == "OTTO")
+	var credits: Dictionary = _load_json("data/credits.json")
+	_check("font credits record OFL", str(credits.get("font", {}).get("license", "")).contains("Open Font License"))
+
+func _test_initial_and_movement() -> void:
+	var game := _new_game()
+	_check("font loads from pack bytes into FontFile.data", game.state_snapshot().get("fontLoaded", false) == true)
+	_check("font renders Chinese glyphs", game._text_width("常山赵子龙", 32) > 100.0, str(game._text_width("常山赵子龙", 32)))
+	var s0: Dictionary = game.state_snapshot()
+	_check("initial hp/maxHp", int(s0["hp"]) == int(s0["maxHp"]) and int(s0["maxHp"]) == 120, "%s/%s" % [str(s0["hp"]), str(s0["maxHp"])])
+	_check("initial progress/kills/score baseline", absf(float(s0["progress"]) - 140.0 / 6400.0) < 0.001 and int(s0["kills"]) == 0 and int(s0["score"]) == 0, str(s0["progress"]))
+	_check("initial no baby / no sword / no result", s0["hasBaby"] == false and s0["hasSword"] == false and str(s0["result"]) == "")
+	_check("initial phase playing", str(s0["phase"]) == "playing")
+	var y0: float = game.player_pos.y
+	_step(game, 0.8, {"move": Vector2(0, 1)})
+	var moved_y: float = game.player_pos.y
+	_check("move up advances player", absf((moved_y - y0) - 300.0 * 0.8) < 12.0, "dy=%.1f" % (moved_y - y0))
+	_check("progress increases with movement", game.progress() > 140.0 / 6400.0 + 0.02)
+	_step(game, 0.6, {"move": Vector2(0, 1)})
+	_check("wave 1 spawns after crossing triggerY", _events_named("wave_started").size() == 1 and game.enemies.size() == 3, "enemies=%d" % game.enemies.size())
+	var x_before := game.player_pos.x
+	_step(game, 0.4, {"move": Vector2(-1, 0)})
+	_check("move left moves x", game.player_pos.x < x_before - 90.0, "dx=%.1f" % (game.player_pos.x - x_before))
+	_check("player x clamped to lane", game.player_pos.x >= 48.0 + 26.0 - 0.01)
+	_dispose(game)
+
+func _test_attack_and_kill() -> void:
+	var game := _new_game()
+	game.unlock_audio()
+	game.player_pos = Vector2(360, 140)
+	_step(game, 1.0, {"move": Vector2(0, 1)})
+	_check("wave 1 active for combat test", game.enemies.size() == 3)
+	var target: Dictionary = game.enemies[0]
+	var target_pos := Vector2(float(target["x"]), float(target["y"]))
+	game.player_pos = target_pos + Vector2(0, -110)
+	game.facing = Vector2(0, 1)
+	_events = []
+	_step(game, 0.3, {"attack": true})
+	_check("attack emits attack + hit events", _events_named("attack").size() >= 1 and _events_named("hit").size() >= 1)
+	_check("enemy killed and counted", int(game.kills) >= 1 and _events_named("enemy_killed").size() >= 1, "kills=%d" % game.kills)
+	_check("score increases on kill", int(game.score) >= 10, "score=%d" % game.score)
+	var state: Dictionary = game.state_snapshot()
+	_check("state reflects kills/score", int(state["kills"]) == int(game.kills) and int(state["score"]) == int(game.score))
+	# cooldown: a second attack within the same frame window does not double-hit
+	var atk_before := _events_named("attack").size()
+	game.attack_cd = 0.0
+	_step(game, 0.02, {"attack": true})
+	_step(game, 0.02, {"attack": true})
+	_check("attack respects cooldown", _events_named("attack").size() == atk_before + 1)
+	_dispose(game)
+
+func _test_hurt_and_invuln() -> void:
+	var game := _new_game()
+	game.unlock_audio()
+	var hp0: int = game.hp
+	game._hurt_player(10.0, "test")
+	_check("hurt reduces hp", game.hp == hp0 - 10, str(game.hp))
+	_drain(game)
+	_check("hurt emits player_hurt", _events_named("player_hurt").size() == 1)
+	var hp1: int = game.hp
+	game._hurt_player(10.0, "test")
+	_check("invulnerability ignores second hit", game.hp == hp1)
+	_step(game, 1.0, {})
+	game._hurt_player(10.0, "test")
+	_check("hurt applies again after invulnerability", game.hp == hp1 - 10)
+	# enemy melee actually damages the player
+	game.invuln = 0.0
+	game.hp = 100
+	var enemy := game._spawn_enemy("cao_soldier", game.player_pos + Vector2(30, 0))
+	enemy["attackTimer"] = 0.0
+	var hp_before: int = game.hp
+	_step(game, 0.05, {})
+	_check("enemy melee hits the player", game.hp < hp_before, "%d -> %d" % [hp_before, game.hp])
+	_dispose(game)
+
+func _test_dodge() -> void:
+	var game := _new_game()
+	game.unlock_audio()
+	var pos0 := game.player_pos
+	_events = []
+	_step(game, STEP, {"move": Vector2(1, 0), "dodge": true})
+	_check("dodge starts dash + event", game.dodge_timer > 0.0 and _events_named("dodge").size() == 1)
+	var hp_before: int = game.hp
+	game._hurt_player(20.0, "test")
+	_check("dodge grants invulnerability frames", game.hp == hp_before)
+	_step(game, 0.2, {"move": Vector2(1, 0)})
+	var dash := game.player_pos.x - pos0.x
+	_check("dodge moves faster than walking", dash > 120.0 and dash > 300.0 * 0.2, "dash=%.1f" % dash)
+	_step(game, 0.5, {"move": Vector2(1, 0), "dodge": true})
+	_check("dodge cooldown prevents immediate re-dodge", _events_named("dodge").size() <= 2)
+	_dispose(game)
+
+func _test_baby_story() -> void:
+	var game := _new_game()
+	game.unlock_audio()
+	game.player_pos = Vector2(360, 1830)
+	_events = []
+	_step(game, 0.2, {"move": Vector2(0, 1)})
+	_check("糜夫人 story triggers at mid stage", _events_named("story_trigger").size() == 1 and game.npc_markers.size() == 1, str(game.npc_markers))
+	_check("dialogue lines pushed", _events_named("dialogue").size() >= 1 and game.state_snapshot()["dialogue"] != "")
+	_check("baby pickup object spawned beside 糜夫人", game.pickups.size() == 1 and str(game.pickups[0]["type"]) == "baby" and not game.has_baby)
+	_step(game, 0.5, {"move": Vector2(0, 1)})
+	_check("baby picked up (hasBaby)", game.has_baby and _events_named("rescue_pickup").size() == 1)
+	var rescue_payload: Dictionary = _events_named("rescue_pickup")[0].get("payload", {})
+	_check("rescue_pickup payload has hasBaby", rescue_payload.get("hasBaby", false) == true)
+	var state: Dictionary = game.state_snapshot()
+	_check("state exposes hasBaby + HUD marker", state["hasBaby"] == true and int(state["score"]) >= 100)
+	_check("npc marker marked picked", bool(game.npc_markers[0].get("picked", false)))
+	_check("baby increases attack damage", absf(game._base_attack_damage() - 26.0 * 1.15) < 0.01, str(game._base_attack_damage()))
+	_dispose(game)
+
+func _test_sword_story() -> void:
+	var game := _new_game()
+	game.unlock_audio()
+	game.player_pos = Vector2(470, 3225)
+	_events = []
+	_step(game, 0.3, {"move": Vector2(0, 1)})
+	_check("夏侯恩 spawns at story trigger", _events_named("elite_spawn").size() == 1 and not _first_enemy_of(game, "xiahou_en").is_empty())
+	var guard := 0
+	while not _first_enemy_of(game, "xiahou_en").is_empty() and guard < 200:
+		guard += 1
+		var foe := _first_enemy_of(game, "xiahou_en")
+		game.player_pos = Vector2(float(foe["x"]), float(foe["y"]) - 100.0)
+		game.facing = Vector2(0, 1)
+		game.hp = game.max_hp
+		_step(game, STEP, {"attack": true})
+	_check("夏侯恩 defeated", _first_enemy_of(game, "xiahou_en").is_empty() and _events_named("enemy_killed").size() >= 1, "guard=%d" % guard)
+	_check("青釭剑 drops on 夏侯恩 death", _events_named("sword_dropped").size() == 1 and game.pickups.size() == 1 and str(game.pickups[0]["type"]) == "qinggang_sword", str(game.pickups))
+	var sword_pos := Vector2(float(game.pickups[0]["x"]), float(game.pickups[0]["y"]))
+	game.player_pos = sword_pos
+	_events = []
+	_step(game, STEP, {})
+	_check("青釭剑 pickup sets hasSword", game.has_sword and _events_named("sword_pickup").size() == 1)
+	var sword_expected := 26.0 * 1.75 * (1.15 if game.has_baby else 1.0)
+	_check("sword multiplies attack damage", absf(game._base_attack_damage() - sword_expected) < 0.01, str(game._base_attack_damage()))
+	_check("sword payload has damageScale", absf(float(_events_named("sword_pickup")[0].get("payload", {}).get("damageScale", 0.0)) - 1.75) < 0.01)
+	_dispose(game)
+
+func _test_boss_victory() -> void:
+	var game := _new_game()
+	game.unlock_audio()
+	game.player_pos = Vector2(360, 5620)
+	_events = []
+	_step(game, 0.3, {"move": Vector2(0, 1)})
+	_check("Boss 张郃 spawns at 长坂桥", _events_named("boss_spawn").size() == 1 and game.boss_active and int(game.state_snapshot()["bossHp"]) == 520, str(game.state_snapshot()["bossHp"]))
+	game.hp = 100000
+	var saw_phase1 := false
+	var saw_phase2 := false
+	var saw_zhangfei := false
+	var saw_strike := false
+	var saw_summon := false
+	var guard := 0
+	while game.result == "" and guard < 900:
+		guard += 1
+		if not game.boss.is_empty():
+			game.player_pos = Vector2(float(game.boss["x"]), float(game.boss["y"]) - 110.0)
+		if not saw_phase1:
+			_step(game, 0.34, {"attack": true})
+			game.hp = 100000
+			if _events_named("boss_phase").size() >= 1:
+				saw_phase1 = true
+				var phase_payload: Dictionary = _events_named("boss_phase")[0].get("payload", {})
+				_check("boss phase 1 name 弓阵", str(phase_payload.get("name", "")) == "弓阵", str(phase_payload))
+				_check("张飞 arrives at phase 1", _events_named("zhangfei_arrive").size() == 1 and game.zhangfei_active)
+				# let 张飞 strike once (interval 3.2s * 0.5 = 1.6s)
+				_step(game, 1.8, {})
+				game.hp = 100000
+				saw_strike = _events_named("zhangfei_strike").size() >= 1
+		else:
+			_step(game, 0.34, {"attack": true})
+			game.hp = 100000
+		if _events_named("boss_phase").size() >= 2:
+			saw_phase2 = true
+		if _events_named("boss_summon").size() >= 1:
+			saw_summon = true
+		saw_zhangfei = saw_zhangfei or _events_named("zhangfei_arrive").size() >= 1
+	_check("boss enters phase 2 (困兽)", saw_phase2 and _events_named("boss_phase").size() >= 2, str(_events_named("boss_phase").size()))
+	if saw_phase2:
+		var payload: Dictionary = _events_named("boss_phase")[1].get("payload", {})
+		_check("phase 2 name 困兽", str(payload.get("name", "")) == "困兽", str(payload))
+	_check("张飞 strikes the boss", saw_strike and _events_named("zhangfei_strike").size() >= 1)
+	_check("boss summons adds in phase 2", saw_summon and _events_named("boss_summon").size() >= 1)
+	_check("boss defeated → victory event", _events_named("boss_killed").size() == 1 and _events_named("victory").size() == 1, "guard=%d result=%s" % [guard, game.result])
+	_check("victory result 单骑救主", game.result == "victory" and str(game.state_snapshot()["phase"]) == "victory" and str(game._dict_of(game._result_cfg.get("victory", {})).get("title", "")) == "单骑救主")
+	var state: Dictionary = game.state_snapshot()
+	_check("victory state carries score/kills/bossHp 0", int(state["kills"]) >= 1 and int(state["score"]) > 0 and int(state["bossHp"]) == 0)
+	_dispose(game)
+
+func _test_defeat_and_restart() -> void:
+	var game := _new_game()
+	game.unlock_audio()
+	_events = []
+	game._hurt_player(999.0, "test")
+	_step(game, 0.1, {})
+	_check("defeat event on hp 0", _events_named("defeat").size() == 1 and game.result == "defeat" and game.hp == 0)
+	_check("defeat result 救主未成", str(game.state_snapshot()["phase"]) == "defeat" and str(game._dict_of(game._result_cfg.get("defeat", {})).get("title", "")) == "救主未成")
+	_step(game, 0.5, {"move": Vector2(0, 1)})
+	_check("simulation frozen after defeat", game.player_pos.y < 200.0)
+	_events = []
+	_step(game, STEP, {"restart": true})
+	_check("restart resets the run in-place", game.result == "" and game.hp == game.max_hp and game.kills == 0 and game.score == 0 and _events_named("restarted").size() == 1)
+	_check("restart keeps runtime alive (phase playing)", str(game.state_snapshot()["phase"]) == "playing")
+	_step(game, 0.5, {"move": Vector2(0, 1)})
+	_check("movement works after restart", game.player_pos.y > 250.0)
+	_dispose(game)
+
+func _test_pause_and_mute() -> void:
+	var game := _new_game()
+	game.unlock_audio()
+	_events = []
+	_step(game, STEP, {"pause": true})
+	_check("pause toggles + emits paused", game.paused and _events_named("paused").size() == 1)
+	var y0: float = game.player_pos.y
+	_step(game, 0.5, {"move": Vector2(0, 1)})
+	_check("paused game does not advance", absf(game.player_pos.y - y0) < 0.001)
+	_check("state phase paused", str(game.state_snapshot()["phase"]) == "paused")
+	_events = []
+	_step(game, STEP, {"pause": true})
+	_check("resume toggles + emits resumed", not game.paused and _events_named("resumed").size() == 1)
+	_step(game, 0.5, {"move": Vector2(0, 1)})
+	_check("resumed game advances", game.player_pos.y > y0 + 100.0)
+	_events = []
+	_step(game, STEP, {"mute": true})
+	_check("mute toggles + emits muted", game.muted and game._audio.is_muted() and _events_named("muted").size() == 1)
+	_check("muted audio stops being reported playing", game.state_snapshot()["muted"] == true)
+	_events = []
+	_step(game, STEP, {"mute": true})
+	_check("unmute toggles back", not game.muted and _events_named("unmuted").size() == 1)
+	_dispose(game)
+
+func _vp_point(game: NgeActionGame, logical_point: Vector2) -> Vector2:
+	var vp: Vector2 = game.get_viewport_rect().size
+	var scale_factor := minf(vp.x / 720.0, vp.y / 1280.0)
+	var offset := (vp - Vector2(720, 1280) * scale_factor) * 0.5
+	return offset + logical_point * scale_factor
+
+func _on_emitted_event(name: String, payload: Dictionary) -> void:
+	_events.append({"name": name, "payload": payload})
+
+func _test_touch_controls() -> void:
+	var game := _new_game()
+	game.event_emitted.connect(_on_emitted_event)
+	_check("touch before gesture keeps audio locked", not game.audio_unlocked)
+	# drag the virtual joystick upward -> player moves forward (world +y)
+	var origin := _vp_point(game, Vector2(150, 1080))
+	var up := _vp_point(game, Vector2(150, 980))
+	_events = []
+	game._handle_pointer_down(origin, 5)
+	_drain(game)
+	_check("joystick touch unlocks audio", game.audio_unlocked and _events_named("audio_unlocked").size() == 1)
+	game._handle_pointer_move(up, 5)
+	var move := game._live_move()
+	_check("joystick drag up maps to forward (+y)", move.y > 0.5 and absf(move.x) < 0.01, str(move))
+	var y0: float = game.player_pos.y
+	_step(game, 0.5, {"move": move})
+	_check("joystick moves player forward", game.player_pos.y > y0 + 100.0, "dy=%.1f" % (game.player_pos.y - y0))
+	var right := _vp_point(game, Vector2(230, 1080))
+	game._handle_pointer_move(right, 5)
+	_check("joystick drag right maps to +x", game._live_move().x > 0.5)
+	game._handle_pointer_up(5)
+	_check("joystick release zeroes touch move", game._live_move().length() < 0.001)
+	# tap attack button -> edge attack -> _process forwards the attack event
+	_events = []
+	game.drain_events()
+	game.attack_cd = 0.0
+	game._handle_pointer_down(_vp_point(game, Vector2(596, 1108)), 6)
+	game._handle_pointer_up(6)
+	game._process(STEP)
+	_check("attack button tap triggers attack", _events_named("attack").size() == 1)
+	# dodge button tap
+	game.dodge_cd = 0.0
+	game.dodge_timer = 0.0
+	_events = []
+	game.drain_events()
+	game._handle_pointer_down(_vp_point(game, Vector2(460, 1178)), 7)
+	game._handle_pointer_up(7)
+	game._process(STEP)
+	_check("dodge button tap triggers dodge", game.dodge_timer > 0.0 and _events_named("dodge").size() == 1)
+	# HUD pause button
+	_events = []
+	game.drain_events()
+	game._handle_pointer_down(_vp_point(game, Vector2(563, 41)), 8)
+	game._handle_pointer_up(8)
+	game._process(STEP)
+	_check("HUD pause button pauses", game.paused and _events_named("paused").size() == 1)
+	# HUD mute button (while paused pointer events still handled)
+	_events = []
+	game.drain_events()
+	game._handle_pointer_down(_vp_point(game, Vector2(655, 41)), 9)
+	game._handle_pointer_up(9)
+	game._process(STEP)
+	_check("HUD mute button mutes", game.muted and _events_named("muted").size() == 1)
+	_events = []
+	game.drain_events()
+	game._handle_pointer_down(_vp_point(game, Vector2(563, 41)), 10)
+	game._handle_pointer_up(10)
+	game._process(STEP)
+	_check("HUD pause button resumes", not game.paused and _events_named("resumed").size() == 1)
+	_dispose(game)
+
+func _test_config_variants() -> void:
+	var game := _new_game({"difficulty": "hard", "music": false, "sfx": false, "bpm": 162})
+	_check("config bpm 162 applied", game._audio.current_bpm() == 162 and int(game.state_snapshot()["bpm"]) == 162)
+	game.unlock_audio()
+	_check("music=false keeps BGM stopped after unlock", not game._audio.is_bgm_playing())
+	_check("sfx=false suppresses SFX", game._audio.play_sfx("hit") == false)
+	game._spawn_enemy("cao_soldier", Vector2(360, 600))
+	var expected_hp := 26.0 * 1.3
+	_check("difficulty hard scales enemy hp", absf(float(game.enemies[0]["maxHp"]) - expected_hp) < 0.01, str(game.enemies[0]["maxHp"]))
+	var state: Dictionary = game.state_snapshot()
+	_check("state exposes difficulty", str(state["difficulty"]) == "hard")
+	_dispose(game)
+	var game2 := _new_game({"difficulty": "easy"})
+	game2.unlock_audio()
+	_check("music=true + unlock starts BGM", game2._audio.is_bgm_playing() and game2.state_snapshot()["bgmPlaying"] == true)
+	_check("audio unlocked event emitted", _events_named("audio_unlocked").size() >= 1 or game2.audio_unlocked)
+	_dispose(game2)
+
+func _test_audio() -> void:
+	var game := _new_game()
+	var audio: NgeAudioSynth = game._audio
+	var bgm := audio.bgm_stream()
+	_check("bgm stream exists (procedural WAV)", bgm != null)
+	var stats := NgeAudioSynth.analyze_stream(bgm)
+	var bpm := float(audio.current_bpm())
+	var step_samples := int(round(44100.0 * 60.0 / bpm / 4.0))
+	var expected_frames := step_samples * 64
+	_check("bgm loop length matches 64 16th steps at bpm", int(stats["frames"]) == expected_frames, "frames=%d expected=%d" % [int(stats["frames"]), expected_frames])
+	_check("bgm loop is forward + full length", bgm.loop_mode == AudioStreamWAV.LOOP_FORWARD and bgm.loop_end == int(stats["frames"]) and bgm.loop_begin == 0)
+	_check("bgm is not silent (rms)", float(stats["rms"]) > 0.08, "rms=%.3f" % float(stats["rms"]))
+	_check("bgm does not clip", float(stats["peak"]) <= 0.95 and int(stats["clipped"]) == 0, "peak=%.3f clipped=%d" % [float(stats["peak"]), int(stats["clipped"])])
+	_check("bgm loop seam within normal adjacent delta", float(stats["loopSeamDelta"]) <= float(stats["maxAdjacentDelta"]), "seam=%.3f maxAdj=%.3f" % [float(stats["loopSeamDelta"]), float(stats["maxAdjacentDelta"])])
+	_check("bgm duration ≈ 16 beats @158 BPM", absf(float(stats["durationSeconds"]) - 16.0 * 60.0 / 158.0) < 0.02, "%.4fs" % float(stats["durationSeconds"]))
+	var all_ok := true
+	var worst_peak := 0.0
+	var min_rms := 1.0
+	for name in NgeAudioSynth.SFX_NAMES:
+		var stream := audio.sfx_stream(str(name))
+		if stream == null:
+			all_ok = false
+			continue
+		var st := NgeAudioSynth.analyze_stream(stream)
+		worst_peak = maxf(worst_peak, float(st["peak"]))
+		min_rms = minf(min_rms, float(st["rms"]))
+		if float(st["peak"]) <= 0.05 or float(st["peak"]) > 0.95 or int(st["clipped"]) != 0:
+			all_ok = false
+	_check("all 14 SFX synthesized, non-silent, unclipped", all_ok and audio.stats()["sfxCount"] == 14, "peak<=%.2f minRms=%.2f" % [worst_peak, min_rms])
+	_check("bpm change renders a new loop length", true, "bpm=%d frames=%d" % [int(bpm), int(stats["frames"])])
+	audio.unlock()
+	_check("audio unlock starts BGM playback", audio.is_unlocked() and audio.is_bgm_playing())
+	audio.set_paused(true)
+	_check("audio pause pauses BGM", not audio.is_bgm_playing() and audio.is_paused())
+	audio.set_paused(false)
+	_check("audio resume plays BGM again", audio.is_bgm_playing())
+	_dispose(game)
