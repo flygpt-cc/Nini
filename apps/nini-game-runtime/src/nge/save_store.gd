@@ -98,7 +98,7 @@ static func validate_save(doc: Variant) -> Dictionary:
 		issues.append("tick must be a non-negative integer")
 	if not issues.is_empty():
 		return {"ok": false, "issues": issues}
-	var body := doc.duplicate()
+	var body: Dictionary = doc.duplicate()
 	body.erase("hash")
 	var expected := compute_save_hash(body)
 	if expected != str(doc.get("hash", "")):

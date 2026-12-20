@@ -32,10 +32,10 @@ func _exit_tree() -> void:
 
 func stop() -> void:
 	_running = false
-	if _thread != null:
-		if _thread.is_started():
-			_thread.wait_to_finish()
-		_thread = null
+	# The stdio reader thread is normally blocked in OS.read_string_from_stdin().
+	# Waiting for it here would hang shutdown whenever the host keeps stdin open
+	# (the process is exiting anyway; the OS reclaims the thread).
+	_thread = null
 
 # ---------------------------------------------------------------- transports
 
@@ -171,6 +171,8 @@ static func validate_message(raw: Variant, direction: String = "any") -> Diction
 					issues.append("roomCode must be 6 digits")
 			if str(msg.get("mode", "")) == "room" and not msg.has("roomCode"):
 				issues.append("room mode needs a roomCode")
+		"host.pause", "host.resume", "host.stop":
+			pass
 		"host.ping", "runtime.pong":
 			if not _is_integral(msg.get("ts", null)):
 				issues.append("ts must be a number")
@@ -187,6 +189,8 @@ static func validate_message(raw: Variant, direction: String = "any") -> Diction
 		"game.exit":
 			if typeof(msg.get("reason", null)) != TYPE_STRING:
 				issues.append("reason is required")
+		_:
+			issues.append("unknown bridge message type: %s" % type)
 	return {"ok": issues.is_empty(), "issues": issues}
 
 # ---------------------------------------------------------------- ingest/send

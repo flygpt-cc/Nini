@@ -4,7 +4,8 @@
   "private": true,
   "description": "NGE v3 Godot 4 runtime host project (data-driven .ngepack scenes, HostBridge, perf governor, room client)",
   "scripts": {
-    "test": "node scripts/godot-project.test.mjs && node scripts/perf-budget.test.mjs"
+    "test": "node scripts/godot-project.test.mjs && node scripts/perf-budget.test.mjs",
+    "smoke:headless": "node scripts/smoke-headless.mjs"
   },
   "engines": {
     "node": ">=20"

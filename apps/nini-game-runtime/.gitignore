@@ -1,0 +1,8 @@
+# Godot import cache
+.godot/
+
+# Local OpenXR Vendors addon (fetched by scripts/fetch-openxr-vendors.sh)
+addons/
+
+# Godot-generated Android Gradle build template (extracted from android_source.zip)
+android/

@@ -27,8 +27,14 @@ src/nge/perf_governor.gd    Refresh rate choice, budget verdicts, degrade ladder
 src/nge/room_client.gd      nini-game-room WebSocket client (create/join/relay/reconnect)
 builtin_packs/              Two signed-ready demo packs (validated by @nini/game-contract)
 scripts/build-pico-apk.sh   Godot --export-release + adb install with explicit prereq checks
+scripts/fetch-openxr-vendors.sh  fetch pinned godot_openxr_vendors addon into addons/ (gitignored)
+scripts/smoke_test.gd       Headless runtime smoke (packs/config/scene/behaviors/save/perf/bridge)
+scripts/smoke-headless.mjs  Runs import + smoke_test.gd + HostBridge stdio round-trip
 scripts/*.test.mjs          Static project + perf budget checks (Node, no Godot required)
 ```
+
+`addons/` (OpenXR Vendors binaries, ~49 MB), `android/` (Godot's generated
+Gradle build template) and `.godot/` are gitignored local build inputs.
 
 ## Run
 
@@ -45,6 +51,32 @@ godot --path apps/nini-game-runtime -- --pack <pack-dir> --mode room --room 1234
 
 User args after `--`: `--pack <dir>`, `--mode play|room|spectate`, `--room <6 digits>`,
 `--room-url <ws>`, `--bridge stdio`, `--xr` (force OpenXR init).
+
+### Headless smoke (Godot 4 required)
+
+```bash
+godot --headless --path apps/nini-game-runtime --import
+godot --headless --path apps/nini-game-runtime -s res://scripts/smoke_test.gd
+node apps/nini-game-runtime/scripts/smoke-headless.mjs
+```
+
+`smoke_test.gd` verifies both built-in packs (manifest + file sha256 + packHash,
+config merge + last-known-good, scene load + budget, behavior ticks + collect,
+save/replay hash chains, perf governor degrade ladder, HostBridge validation).
+`smoke-headless.mjs` also runs the import and a `--bridge stdio` round-trip
+(`host.hello` → `runtime.hello`, `host.ping` → `runtime.pong`, `game.state`,
+`host.stop` → `game.exit` + clean exit).
+
+### Toolchain pins (verified 2026-12-20)
+
+| Component        | Version / path                                                                                                                                                                                                            |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Godot            | 4.8.stable (`/Applications/Godot.app/Contents/MacOS/Godot`, `godot` symlink)                                                                                                                                              |
+| Export templates | `~/Library/Application Support/Godot/export_templates/4.8.stable/` — `android_debug.apk`, `android_release.apk`, `android_source.zip`, `macos.zip`, `web_nothreads_debug.zip`, `web_nothreads_release.zip`, `version.txt` |
+| OpenXR Vendors   | `5.2.1-stable` → `addons/godotopenxrvendors` via `scripts/fetch-openxr-vendors.sh`                                                                                                                                        |
+| JDK              | OpenJDK 17.0.2 (`~/Library/Java/JavaVirtualMachines/jdk-17.0.2.jdk/Contents/Home`)                                                                                                                                        |
+| Android SDK      | `/Users/jerry/Library/Android/sdk` (`ANDROID_HOME`) — build-tools 36.1.0, platforms 34–37.0, NDK 27.1/28.2                                                                                                                |
+| Gradle           | 8.14.5 (wrapper, cached under `~/.gradle/wrapper/dists/gradle-8.14.5-bin/`)                                                                                                                                               |
 
 ## Scene JSON (`nge.scene/1`)
 
@@ -90,11 +122,11 @@ direction / bad capability bits are rejected, never silently accepted.
 
 ## Perf (design §4)
 
-| Refresh | Frame | CPU | Render | GPU | Dropped |
-| --- | --- | --- | --- | --- | --- |
-| 120Hz | 8.33ms | 3.5ms | 2.5ms | 7.5ms | <1% |
-| 90Hz | 11.11ms | 4.5ms | 3.5ms | 10ms | <2% |
-| 72Hz | 13.89ms | 6ms | 4.5ms | 12ms | <3% |
+| Refresh | Frame   | CPU   | Render | GPU   | Dropped |
+| ------- | ------- | ----- | ------ | ----- | ------- |
+| 120Hz   | 8.33ms  | 3.5ms | 2.5ms  | 7.5ms | <1%     |
+| 90Hz    | 11.11ms | 4.5ms | 3.5ms  | 10ms  | <2%     |
+| 72Hz    | 13.89ms | 6ms   | 4.5ms  | 12ms  | <3%     |
 
 `perf_governor.gd` picks the highest supported rate ≤ 120Hz, accepts the pack's
 `platforms.<p>.targetRefreshRate` variant, and walks the degrade ladder
@@ -105,34 +137,48 @@ materials, ≤ 180 draw calls, ≤ 256 particles, ≤ 4 lights, ≤ 2 post-fx.
 ## PICO APK
 
 ```bash
-apps/nini-game-runtime/scripts/build-pico-apk.sh [--no-install] [--serial <adb-serial>]
+apps/nini-game-runtime/scripts/fetch-openxr-vendors.sh      # once: addons/godotopenxrvendors
+NGE_ANDROID_KEYSTORE=/path/to/release.keystore \
+NGE_ANDROID_KEY_ALIAS=nge \
+NGE_ANDROID_KEYSTORE_PASSWORD=... \
+  apps/nini-game-runtime/scripts/build-pico-apk.sh [--no-install] [--serial <adb-serial>]
 ```
 
-Requires Godot 4.3+ (`GODOT_BIN` or `godot`), matching Android export templates,
-Android SDK/NDK + JDK in Godot editor settings, the vendored
-`addons/godot_openxr_vendors` plugin, and a PICO headset for `adb install`.
-The script checks each prerequisite and fails with an explicit message instead
-of producing a half-built APK. Signing keystores stay on the build machine.
+Requires Godot 4 (`GODOT_BIN` or `godot`), matching Android export templates
+(release APK **and** `android_source.zip` for the Gradle build), Android
+SDK/NDK + JDK in Godot editor settings, the `addons/godotopenxrvendors` OpenXR
+Vendors addon, and a PICO headset for `adb install`. The script checks each
+prerequisite and fails with an explicit message instead of producing a
+half-built APK.
+
+Signing keystores never live in git: either configure `keystore/release` in a
+local (uncommitted) `export_presets.cfg`, or pass `NGE_ANDROID_KEYSTORE`,
+`NGE_ANDROID_KEY_ALIAS` and `NGE_ANDROID_KEYSTORE_PASSWORD`; the script injects
+them into the preset only for the duration of the export and restores the file
+afterwards (also on failure). Godot extracts `android/` (the Gradle build
+template) on the first Gradle export; its wrapper downloads Gradle 8.14.5.
 
 ## Remote packs never ship code
 
-* `pack_fs.gd` verifies the manifest, declared file sizes/sha256 and rejects
+- `pack_fs.gd` verifies the manifest, declared file sizes/sha256 and rejects
   undeclared files; the contract forbids executable/shader extensions.
-* `scene_loader.gd` + `behaviors.gd` never call `load()`, `GDScript.new()` or
+- `scene_loader.gd` + `behaviors.gd` never call `load()`, `GDScript.new()` or
   `Expression.new()`; `godot-project.test.mjs` fails the build if any script under
   `src/` starts doing so.
-* Saves are `nge.save/1` (packHash + packVersion + engineVersion + seed + tick +
+- Saves are `nge.save/1` (packHash + packVersion + engineVersion + seed + tick +
   snapshot) with the same canonical-JSON hash as `@nini/game-contract`; replays
   are `nge.replay/1` hash chains.
 
 ## Checks
 
 ```bash
-node scripts/test-all.mjs --filter apps/nini-game-runtime
+node scripts/test-all.mjs --filter apps/nini-game-runtime   # Node-only, CI/gate
+node apps/nini-game-runtime/scripts/smoke-headless.mjs      # needs Godot 4 on PATH
 ```
 
-Godot itself is **not** installed on the machine this task ran on, so these
-checks are static (project/scene/script structure, contract constant parity,
-built-in pack validation, perf-budget logic). Runtime execution, PICO export
-and on-device 120Hz profiling remain to be run on a machine with Godot + a PICO
-headset.
+The Node checks are static (project/scene/script structure, contract constant
+parity, built-in pack validation, perf-budget logic). The headless smoke script
+is the Godot-side verification (import, runtime modules, HostBridge stdio).
+Exports validated with Godot 4.8.stable: macOS Desktop, Web, PICO Android
+(`build-pico-apk.sh --no-install`). On-device OpenXR / 120Hz profiling still
+requires a PICO headset with `adb` connected.
