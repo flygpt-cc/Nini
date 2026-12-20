@@ -282,6 +282,8 @@ textarea {
 .shell {
   display: flex;
   flex-direction: column;
+  /* T1341: `dvh` is Safari 15.4+; the vh line is the fallback for older WKWebView. */
+  height: 100vh;
   height: 100dvh;
   overflow: hidden;
 }
@@ -4404,6 +4406,7 @@ textarea {
   right: var(--dock-pad);
   bottom: calc(100% - 6px);
   z-index: 34;
+  max-height: min(320px, 45vh);
   max-height: min(320px, 45dvh);
   overflow-y: auto;
   background: var(--bg-raised-2);
@@ -6342,6 +6345,7 @@ kbd {
 /* ---------------------------------------------------------------- connect */
 
 .connect {
+  min-height: 100vh;
   min-height: 100dvh;
   display: grid;
   place-items: center;
@@ -7018,6 +7022,7 @@ kbd {
     left: var(--dock-pad);
     right: var(--dock-pad);
     bottom: calc(100% - 4px);
+    max-height: min(280px, 40vh);
     max-height: min(280px, 40dvh);
     padding: 2px;
   }
@@ -7060,7 +7065,9 @@ kbd {
     top: auto;
     z-index: 29;
     width: auto;
+    height: min(75vh, calc(100vh - env(safe-area-inset-top, 0px) - 16px));
     height: min(75dvh, calc(100dvh - env(safe-area-inset-top, 0px) - 16px));
+    max-height: min(75vh, calc(100vh - env(safe-area-inset-top, 0px) - 16px));
     max-height: min(75dvh, calc(100dvh - env(safe-area-inset-top, 0px) - 16px));
     border-left: 0;
     border-top: 1px solid var(--line-strong);
@@ -7169,6 +7176,10 @@ kbd {
     width: 100%;
     max-width: none;
     max-height: calc(
+      100vh - var(--composer-dock-h, calc(var(--composer-h, 0px) + var(--context-bar-h, 0px))) -
+        12px
+    );
+    max-height: calc(
       100dvh - var(--composer-dock-h, calc(var(--composer-h, 0px) + var(--context-bar-h, 0px))) -
         12px
     );
@@ -7191,6 +7202,7 @@ kbd {
   }
 
   .modal-payload {
+    max-height: 28vh;
     max-height: 28dvh;
   }
 

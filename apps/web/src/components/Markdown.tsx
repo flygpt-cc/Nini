@@ -1,11 +1,11 @@
 import { memo } from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
-import remarkGfm from 'remark-gfm';
 
 import { codeCopyText } from '../lib/copySource';
+import remarkGfmCompat from '../lib/remarkGfmCompat';
 import { CopyButton } from './CopyButton';
 
-const REMARK_PLUGINS = [remarkGfm];
+const REMARK_PLUGINS = [remarkGfmCompat];
 
 /**
  * Every fenced block gets its own copy button.

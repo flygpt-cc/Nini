@@ -152,6 +152,15 @@ pub fn nini_desktop_open_logs(app: AppHandle) -> Result<(), String> {
     app.state::<AppState>().service().open_logs(&app)
 }
 
+/// T1341: a webview diagnostic line from the console's inline bootstrap or the
+/// desktop-injected diagnostics script (`web_diag.js`), written to
+/// `~/Library/Logs/Nini/desktop.log` (see `web_log`). Only `(level, message)`
+/// text is accepted — the page can never choose a path or read a secret back.
+#[tauri::command]
+pub fn nini_desktop_web_log(level: String, message: String) -> Result<(), String> {
+    crate::web_log::write_default(&level, &message)
+}
+
 // ------------------------------------------------------- windows and recents
 
 /// `{ mode, label, project, machine }` for the calling window. The web badge

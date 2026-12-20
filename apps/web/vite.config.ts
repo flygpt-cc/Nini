@@ -9,6 +9,17 @@ const REPO_ROOT = path.resolve(fileURLToPath(new URL('.', import.meta.url)), '..
 
 export default defineConfig({
   plugins: [react()],
+  build: {
+    // T1341: Vite 8's default target is `baseline-widely-available`
+    // (`safari16.4` + `chrome111` + …). Intel Macs still on older macOS ship an
+    // older WKWebView; the module bundle then fails to parse and the window is
+    // a silent white screen. Pin the build to Safari 14 / ES2020 (macOS 11 is
+    // the bundle's minimum system version) so the JS is lowered instead of
+    // relying on syntax newer than the webview. CSS target is pinned the same
+    // way; runtime APIs missing from Safari 14 are filled by `src/lib/polyfills.ts`.
+    target: ['es2020', 'safari14', 'ios14', 'chrome87', 'firefox78', 'edge88'],
+    cssTarget: ['safari14', 'ios14', 'chrome87', 'firefox78', 'edge88'],
+  },
   resolve: {
     // Array form with anchored regexes: `@nini/client-data` must not swallow the
     // `…/storage-sqlite` and `…/sqlite` subpaths (an object alias is a plain

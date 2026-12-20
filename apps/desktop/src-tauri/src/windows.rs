@@ -12,6 +12,7 @@
 //!   the in-process `nini-shell://` protocol (a local origin for Tauri IPC).
 
 use serde_json::{json, Value};
+use tauri::webview::{PageLoadEvent, PageLoadPayload};
 use tauri::{AppHandle, DragDropEvent, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_notification::NotificationExt;
@@ -225,6 +226,34 @@ fn reseed_client(window: &WebviewWindow, info: &WindowInfo, remote: &ClientRemot
     if let Err(error) = window.eval(&script) {
         eprintln!("[nini-desktop] cannot reseed client window: {error}");
     }
+}
+
+/// T1341: a URL shape that is safe to log — scheme://host/path, with the query
+/// reduced to `?…`. A query can carry a pairing code / token; it must never
+/// reach the persistent desktop log.
+pub(crate) fn describe_page_url(url: &url::Url) -> String {
+    let host = url.host_str().unwrap_or("");
+    let query = if url.query().is_some() { "?…" } else { "" };
+    format!("{}://{}{}{}", url.scheme(), host, url.path(), query)
+}
+
+/// T1341: record every page load of a shell window in the persistent log (and
+/// stderr). A load failure is visible as either a missing `page loaded` line
+/// after `page load started` or as an error line reported by the injected
+/// diagnostics script (`web_diag.js` → `nini_desktop_web_log`).
+fn log_page_load(window: &WebviewWindow, payload: &PageLoadPayload<'_>) {
+    let label = window.label();
+    let url = describe_page_url(payload.url());
+    let line = match payload.event() {
+        PageLoadEvent::Started => {
+            format!("[nini-desktop] page load started window={label} url={url}")
+        }
+        PageLoadEvent::Finished => {
+            format!("[nini-desktop] page loaded window={label} url={url}")
+        }
+    };
+    eprintln!("{line}");
+    let _ = crate::web_log::append_to(&crate::web_log::log_path(), "info", &line);
 }
 
 /// What a remote looks like in a log line — no token, no pairing code.
@@ -689,6 +718,8 @@ pub fn open_start_window(app: &AppHandle) -> String {
         .min_inner_size(560.0, 460.0)
         .center()
         .theme(None)
+        .initialization_script(crate::web_diag::script())
+        .on_page_load(|window, payload| log_page_load(&window, &payload))
         .build();
     match result {
         Ok(window) => {
@@ -771,8 +802,10 @@ fn create_console_window(
         // 主题交给页面：web 端解析出 light|dark 后通过 `set_theme` 通知窗口；
         // `None` 表示默认跟随系统，避免深色机器上启动瞬间闪一下。
         .theme(None)
+        .initialization_script(crate::web_diag::script())
         .initialization_script(&script)
-        .on_page_load(|window, _payload| {
+        .on_page_load(|window, payload| {
+            log_page_load(&window, &payload);
             // Only a client window replays a deep link; a host window must never
             // pick up a remote pairing.
             if window.label() != CLIENT_LABEL {
@@ -1014,6 +1047,8 @@ pub fn open_identity_window(app: &AppHandle, focus: Option<&str>) {
         .min_inner_size(560.0, 460.0)
         .center()
         .theme(Some(tauri::Theme::Dark))
+        .initialization_script(crate::web_diag::script())
+        .on_page_load(|window, payload| log_page_load(&window, &payload))
         .build();
     if let Err(error) = result {
         crate::tray::notify_error(app, tr(app.state::<AppState>().lang(), "error.openIdentity"), &error.to_string());
@@ -1042,6 +1077,8 @@ pub fn open_connectors_window(app: &AppHandle) {
         .min_inner_size(720.0, 520.0)
         .center()
         .theme(Some(tauri::Theme::Dark))
+        .initialization_script(crate::web_diag::script())
+        .on_page_load(|window, payload| log_page_load(&window, &payload))
         .build();
     if let Err(error) = result {
         crate::tray::notify_error(app, tr(app.state::<AppState>().lang(), "error.openConnectors"), &error.to_string());
@@ -1073,6 +1110,8 @@ pub fn open_screen_window(app: &AppHandle) {
         .min_inner_size(640.0, 480.0)
         .center()
         .theme(Some(tauri::Theme::Dark))
+        .initialization_script(crate::web_diag::script())
+        .on_page_load(|window, payload| log_page_load(&window, &payload))
         .build();
     if let Err(error) = result {
         crate::tray::notify_error(app, tr(app.state::<AppState>().lang(), "error.openScreen"), &error.to_string());
@@ -1101,6 +1140,8 @@ pub fn open_import_window(app: &AppHandle) {
         .min_inner_size(680.0, 560.0)
         .center()
         .theme(Some(tauri::Theme::Dark))
+        .initialization_script(crate::web_diag::script())
+        .on_page_load(|window, payload| log_page_load(&window, &payload))
         .build();
     if let Err(error) = result {
         crate::tray::notify_error(app, tr(app.state::<AppState>().lang(), "error.openImport"), &error.to_string());
@@ -1288,6 +1329,19 @@ mod tests {
             script.contains("localStorage.setItem('nini.web.connection.client', 'null')"),
             "the auto-connect path stays empty: {script}"
         );
+    }
+
+    #[test]
+    fn a_page_url_log_line_never_carries_a_query_or_token() {
+        let plain = url::Url::parse("nini-shell://localhost/start.html").unwrap();
+        assert_eq!(describe_page_url(&plain), "nini-shell://localhost/start.html");
+        let with_query =
+            url::Url::parse("nini-shell://localhost/identity.html?focus=secret&token=abc").unwrap();
+        let shown = describe_page_url(&with_query);
+        assert_eq!(shown, "nini-shell://localhost/identity.html?…");
+        assert!(!shown.contains("secret"));
+        assert!(!shown.contains("token"));
+        assert!(!shown.contains("abc"));
     }
 
     #[test]

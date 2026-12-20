@@ -24,6 +24,8 @@ mod settings;
 mod snapshot;
 mod state;
 mod tray;
+mod web_diag;
+mod web_log;
 mod windows;
 mod workspace;
 mod workspace_ops;
@@ -84,6 +86,7 @@ fn main() {
             commands::nini_desktop_service,
             commands::nini_desktop_new_window,
             commands::nini_desktop_open_logs,
+            commands::nini_desktop_web_log,
             commands::nini_desktop_mode,
             commands::nini_desktop_recent,
             commands::nini_desktop_pick_project,
