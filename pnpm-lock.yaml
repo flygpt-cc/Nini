@@ -131,6 +131,8 @@ importers:
         specifier: ~6.0.3
         version: 6.0.3
 
+  apps/nini-game-runtime: {}
+
   apps/web:
     dependencies:
       '@sqlite.org/sqlite-wasm':
@@ -193,6 +195,14 @@ importers:
         version: 6.0.3
 
   packages/nini-creative:
+    devDependencies:
+      typescript:
+        specifier: ~6.0.3
+        version: 6.0.3
+
+  packages/nini-game-cli: {}
+
+  packages/nini-game-contract:
     devDependencies:
       typescript:
         specifier: ~6.0.3
