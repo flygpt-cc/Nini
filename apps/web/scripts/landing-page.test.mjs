@@ -1,13 +1,21 @@
 #!/usr/bin/env node
 /**
- * Marketing landing page (T1345) — static checks on `apps/web/public/home.html`.
+ * Marketing landing page (T1345 → T1346 productized rewrite) — static checks
+ * on `apps/web/public/home.html`.
  *
  *   node apps/web/scripts/landing-page.test.mjs
  *
- * Root `/` now serves the landing page (Caddy `@home` → `/home.html`) while the
+ * Root `/` serves the landing page (Caddy `@home` → `/home.html`) while the
  * console lives under `/console`. The page is copied verbatim from `public/`
  * into `dist/` by Vite, stays offline-openable (inline CSS, no external fonts,
- * scripts, trackers or CDNs), and its copy comes from `docs/marketing/WEBSITE.md`.
+ * scripts, trackers or CDNs), and its claims come from
+ * `docs/marketing/WEBSITE.md` + `docs/brand/POSITIONING-v2.md`.
+ *
+ * T1346 rewrote the page from a technical whitepaper into a product landing
+ * page: user scenarios and benefits lead, engineering internals (`daemon`,
+ * `PTY`, `seq`, `sqlite`, relay payloads, E2E/test numbers) are out of the
+ * page copy. This file keeps the static/safety floor and asserts the new
+ * product structure.
  */
 
 import assert from 'node:assert/strict';
@@ -21,6 +29,11 @@ const webDir = path.resolve(here, '..');
 const publicDir = path.join(webDir, 'public');
 const homePath = path.join(publicDir, 'home.html');
 const html = existsSync(homePath) ? readFileSync(homePath, 'utf8') : '';
+/** Visible copy with tags stripped — used for wording/hook assertions. */
+const text = html
+  .replace(/<style>[\s\S]*?<\/style>/g, ' ')
+  .replace(/<[^>]+>/g, ' ')
+  .replace(/\s+/g, ' ');
 
 test('public/home.html exists and is a complete HTML document', () => {
   assert.ok(existsSync(homePath), 'apps/web/public/home.html must exist');
@@ -31,9 +44,14 @@ test('public/home.html exists and is a complete HTML document', () => {
   assert.match(html, /<meta name="viewport" content="width=device-width, initial-scale=1\.0" \/>/);
 });
 
-test('title, description and Open Graph tags are complete', () => {
+test('title, description and Open Graph / Twitter tags are complete', () => {
   assert.match(html, /<title>Nini — Agent 留在你的机器上，会话跟着你走<\/title>/);
   assert.match(html, /<meta\s+name="description"\s+content="[^"]{40,}"/);
+  // The description is product language, not the old engineering whitepaper line.
+  assert.ok(
+    text.includes('coding agent 的随身控制面') || html.includes('coding agent 的随身控制面'),
+  );
+  assert.ok(!html.includes('本地 daemon 独占会话'));
   for (const property of ['og:title', 'og:description', 'og:url', 'og:image', 'og:type']) {
     assert.match(
       html,
@@ -47,6 +65,8 @@ test('title, description and Open Graph tags are complete', () => {
     /property="og:image" content="https:\/\/nini\.flygpt\.cc\/brand\/og-image-1200x630\.png"/,
   );
   assert.match(html, /name="twitter:card" content="summary_large_image"/);
+  assert.match(html, /<meta\s+name="twitter:title"\s+content="[^"]+"/);
+  assert.match(html, /<meta\s+name="twitter:description"\s+content="[^"]+"/);
 });
 
 test('favicon and touch icons point at the existing /brand assets', () => {
@@ -55,69 +75,128 @@ test('favicon and touch icons point at the existing /brand assets', () => {
     /<link rel="icon" href="\/brand\/favicon-32\.png" sizes="32x32" type="image\/png" \/>/,
   );
   assert.match(html, /<link rel="apple-touch-icon" href="\/brand\/apple-touch-icon-180\.png" \/>/);
+  assert.match(html, /<link rel="manifest" href="\/brand\/site\.webmanifest" \/>/);
 });
 
-test('hero carries the WEBSITE.md headline, subtitle, install command and fine print', () => {
-  assert.match(html, /Agent 留在你的机器上，会话跟着你走。/);
-  assert.ok(html.includes('Nini 是你已经在跑的那个 coding agent 的远程控制面。'));
-  assert.ok(html.includes('断线按 <code>seq</code> 续传'));
-  assert.ok(html.includes('审批可按一次、一轮或整个会话授权'));
-  assert.ok(html.includes('NAT\n              后经只看得到密文的中继接入') || html.includes('NAT'));
-  assert.ok(html.includes('MIT 许可 · 默认只绑 127.0.0.1 · 中继端到端加密 · 模型 key 自带'));
+test('hero keeps the H1 and leads with product value, trust chips and an approval mockup', () => {
+  assert.match(
+    html,
+    /<h1[^>]*id="hero-title"[^>]*>[\s\S]*Agent 留在你的机器上，[\s\S]*会话跟着你走。[\s\S]*<\/h1>/,
+  );
+  assert.ok(text.includes('Agent 留在你的机器上，'));
+  assert.ok(text.includes('会话跟着你走。'));
+  // Product benefit subtitle (POSITIONING-calibrated, no cloud migration).
+  assert.ok(text.includes('不用守着电脑，也不用把代码搬到云端'));
+  assert.ok(text.includes('不要求你换 agent'));
+  // Trust chips.
+  for (const chip of ['MIT 开源', '代码留在本机', '中继只看密文', '模型 key 自带']) {
+    assert.ok(text.includes(chip), `missing trust chip: ${chip}`);
+  }
+  // The visual mockup is pure HTML/CSS: same session, waiting approval, phone
+  // approval actions that match the real console labels.
+  assert.ok(text.includes('等待批准'));
+  assert.ok(text.includes('需要你的批准'));
+  assert.ok(text.includes('同一场会话 · 进度同步'));
+  assert.ok(text.includes('允许'));
+  assert.ok(text.includes('本轮都允许'));
+  assert.ok(text.includes('更多授权'));
   assert.ok(
-    html.includes(
+    !/<img[^>]+(screenshots|\.png"|\/assets\/)/i.test(html),
+    'mockup must not use a screenshot',
+  );
+  // Real install command stays in the hero.
+  assert.ok(
+    text.includes(
       'curl -fsSL https://raw.githubusercontent.com/flygpt-cc/Nini/main/scripts/install-cli.sh | bash -s -- --from-git',
     ),
   );
-  assert.ok(html.includes('nini serve --detach --workspace ~/code/your-project'));
-  assert.ok(html.includes('nini status'));
+  assert.ok(text.includes('nini serve --detach --workspace ~/code/your-project'));
+  assert.ok(text.includes('nini status'));
 });
 
-test('all eight WEBSITE.md sections and their key Chinese copy are present', () => {
-  const required = [
-    '它不替你决定，也不要求你搬家',
-    '它不占有你的工作',
-    '它不要求每一步都确认',
-    '它不要求你搬家',
-    '它不是云端 IDE，不是专家市场，也不是模型网关。它是你已有 agent 的控制面。',
-    '三个能力',
-    '会话、事件、文件、PTY 都在你的 daemon 里',
-    '批一次、批一轮，或批整个会话',
-    '没有公网 IP，也能连；relay 只看得到密文',
-    '三端 E2E 第 8 步：断线重连后 0 缺帧、0 重复',
-    '重复审批 4 次 POST，只产生 1 个决议、1 次工具调用',
-    'relay 侧 22 个 payload，0 个包含 prompt、事件名或配对码',
-    '一个 daemon，一份协议，五个端',
-    'CLI / TUI',
-    '从源码可用',
-    '开发构建；无商店包',
-    '复用 Web',
-    '默认关得比较紧，边界写在明面上',
-    '只绑回环',
-    '工作区边界',
-    '中继只见密文',
-    '本地可审计',
-    '这不是 OS 沙箱',
-    '没有团队账号、角色或按用户隔离',
-    '不换工具，只加一层控制面',
-    '早期版本，数字和边界都写在明面上',
-    '1115 passed',
-    '108,994 消息',
-    'MIT。全部客户端与 relay 可自建',
-    '今晚就能试，不用先迁移',
-    'nini pair',
-  ];
-  for (const phrase of required) {
-    assert.ok(html.includes(phrase), `missing landing-page copy: ${phrase}`);
+test('scenario pain-point section has the four user-language scene cards', () => {
+  assert.match(html, /<section[^>]*id="scenes"/);
+  for (const phrase of [
+    '长任务跑到一半，你出门了',
+    '审批卡着，整件事停在那',
+    '电脑不在身边，只想补一句',
+    '换台设备，会话又找不到了',
+    '任务继续在你自己电脑上跑',
+    '会话留在你机器上',
+  ]) {
+    assert.ok(text.includes(phrase), `missing scenario copy: ${phrase}`);
   }
 });
 
-test('primary CTAs link to /console, /install.sh and the GitHub repo', () => {
+test('core experience section presents the three product capabilities', () => {
+  assert.match(html, /<section[^>]*id="capabilities"/);
+  for (const phrase of [
+    '三个改变，干活不再被电脑拴住',
+    '人走，任务不走',
+    '该问的才问，不打断节奏',
+    '在哪都能连，隐私留在你手里',
+    '断线重连实测 0 缺帧、0 重复',
+    '只批这一次',
+    '本轮都允许',
+    '本会话都允许',
+    '超时不会替你点同意',
+    '配对码默认 5 分钟有效',
+    '端到端加密',
+    '中继只转发密文',
+  ]) {
+    assert.ok(text.includes(phrase), `missing capability copy: ${phrase}`);
+  }
+});
+
+test('five clients row renders one card per client with honest status labels', () => {
+  assert.match(html, /<section[^>]*id="clients"/);
+  assert.ok(text.includes('五个端，同一场会话'));
+  for (const client of ['命令行 / 终端界面', '网页控制台', 'iPhone', 'Android', 'macOS 桌面']) {
+    assert.ok(text.includes(client), `missing client card: ${client}`);
+  }
+  for (const status of ['可用', '从源码可用', '开发构建 · 暂无商店包', '调试构建 · 未签名']) {
+    assert.ok(text.includes(status), `missing honest status label: ${status}`);
+  }
+  // No old technology matrix table.
+  assert.ok(!/<table\b/i.test(html), 'old five-end technical matrix table must be gone');
+  assert.ok(text.includes('Windows 暂未支持'));
+});
+
+test('security section keeps the four trust points and honest folded boundaries', () => {
+  assert.match(html, /<section[^>]*id="security"/);
+  for (const phrase of [
+    '代码和密钥留在你手里，边界也写在明面上',
+    '代码、文件和模型 key 不离开你的电脑',
+    '默认不暴露端口',
+    '中继只看到密文',
+    'MIT 开源，可自审、可自建',
+  ]) {
+    assert.ok(text.includes(phrase), `missing security copy: ${phrase}`);
+  }
+  assert.match(html, /<details class="bounds">/);
+  for (const boundary of [
+    '请把配对码当密码',
+    '不是操作系统级沙箱',
+    '前向保密（PFS）轮换',
+    '帧内重放保护',
+    '不防端点失陷',
+    '当前没有团队账号',
+    '移动端为开发构建',
+    '未签名未公证',
+  ]) {
+    assert.ok(text.includes(boundary), `missing boundary disclosure: ${boundary}`);
+  }
+  assert.ok(
+    html.includes('https://github.com/flygpt-cc/Nini/blob/main/docs/adr/0002-relay-security.md'),
+  );
+});
+
+test('quick-start and CTAs link to /console, mock, install script and GitHub', () => {
+  assert.match(html, /<section[^>]*id="start"/);
   assert.match(html, /<a class="btn primary" href="\/console">进入控制台<\/a>/);
   assert.match(html, /<a class="nav-cta" href="\/console">进入控制台<\/a>/);
   assert.match(html, /href="\/console\/\?mock=1"/);
   assert.match(html, /<a class="btn" href="\/install\.sh">一条命令安装<\/a>/);
-  assert.match(html, /<a class="btn" href="\/install\.sh">开始使用<\/a>/);
   assert.ok(html.includes('href="https://github.com/flygpt-cc/Nini"'));
   assert.ok(html.includes('href="https://github.com/flygpt-cc/Nini/blob/main/LICENSE"'));
   assert.ok(
@@ -125,6 +204,44 @@ test('primary CTAs link to /console, /install.sh and the GitHub repo', () => {
       'href="https://github.com/flygpt-cc/Nini/blob/main/docs/protocol/contract-v1.md"',
     ),
   );
+  assert.ok(text.includes('今晚就能试，不用先迁移'));
+  assert.ok(text.includes('nini pair'));
+  assert.ok(text.includes('nini import opencode --dry-run'));
+  // e2e-console-base hooks: landing copy must not collide with the console shell.
+  assert.ok(text.includes('进入控制台'));
+  assert.ok(text.includes('Agent 留在你的机器上'));
+  assert.ok(!html.includes('Nini 控制台'), 'must not contain the console shell marker');
+});
+
+test('main copy avoids engineering internals and test numbers (product language only)', () => {
+  const banned = [
+    [/\bdaemon\b/i, 'daemon'],
+    [/\bpty\b/i, 'PTY'],
+    [/\bseq\b/i, 'seq'],
+    [/\bsqlite\b/i, 'sqlite'],
+    [/\bpayload\b/i, 'payload'],
+    [/\be2e\b/i, 'E2E'],
+    [/1115\s*passed/i, '1115 passed'],
+    [/108,994/, '108,994'],
+    [/22 个 payload/i, '22 个 payload'],
+  ];
+  for (const [pattern, label] of banned) {
+    assert.ok(!pattern.test(html), `engineering jargon leaked into landing page: ${label}`);
+  }
+  // No unverified superlatives / ranking words from POSITIONING §4.2 (copy only:
+  // CSS legitimately uses `width: 100%`).
+  for (const word of [
+    '最好',
+    '最强',
+    '绝对安全',
+    '零信任',
+    '100%',
+    '永远',
+    '无缝',
+    'lorem ipsum',
+  ]) {
+    assert.ok(!new RegExp(word, 'i').test(text), `banned marketing word: ${word}`);
+  }
 });
 
 test('no external http(s) resource is loaded (hyperlinks excepted)', () => {
