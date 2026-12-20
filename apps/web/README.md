@@ -3,6 +3,11 @@
 Nini 的远端 Web 控制台：接 `nini-service` 的 REST + WS，读同一份事件流，浏览器里完成
 会话管理、流式对话、工具调用、权限审批、文件读写/diff 与终端操作。
 
+> 线上路径（T1345）：`https://nini.flygpt.cc/` 是官网落地页（`public/home.html`），
+> 控制台挂在 `https://nini.flygpt.cc/console`。`BrowserRouter` 按 pathname 自动选择
+> `basename="/console"`；桌面 Tauri（`index.html?mode=host`）与本地 Vite dev / E2E 仍在 `/`。
+> 构建产物 `dist/home.html` 与 `dist/index.html` 一起部署。
+
 两种连接模式，业务代码无感知：
 
 | 模式 | 适用                                            | 传输                                  |

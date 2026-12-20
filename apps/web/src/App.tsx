@@ -7,6 +7,7 @@ import { ConnectPage } from './components/ConnectPage';
 import { HostSetup } from './components/HostSetup';
 import { loadConnection } from './lib/api';
 import { toAgentClasses } from './lib/agentClasses';
+import { consoleBasename } from './lib/consoleBase';
 import { desktopBoot } from './lib/desktop';
 import { t } from './lib/i18n';
 import { startLocal } from './lib/localBoot';
@@ -166,8 +167,10 @@ export default function App() {
   // Language is resolved once (`navigator.language`, `?lang=`, stored choice);
   // subscribing here re-renders the whole console if it is switched at runtime.
   useLang();
+  // Production serves the landing page at `/` and the console under `/console`;
+  // desktop (`index.html?mode=host`) and the local dev server stay at `/`.
   return (
-    <BrowserRouter>
+    <BrowserRouter basename={consoleBasename(window.location.pathname)}>
       <Routes>
         <Route path="/connect" element={<ConnectPage />} />
         <Route path="/insights" element={<Shell view="insights" />} />

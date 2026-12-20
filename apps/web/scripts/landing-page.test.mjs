@@ -1,0 +1,204 @@
+#!/usr/bin/env node
+/**
+ * Marketing landing page (T1345) — static checks on `apps/web/public/home.html`.
+ *
+ *   node apps/web/scripts/landing-page.test.mjs
+ *
+ * Root `/` now serves the landing page (Caddy `@home` → `/home.html`) while the
+ * console lives under `/console`. The page is copied verbatim from `public/`
+ * into `dist/` by Vite, stays offline-openable (inline CSS, no external fonts,
+ * scripts, trackers or CDNs), and its copy comes from `docs/marketing/WEBSITE.md`.
+ */
+
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const webDir = path.resolve(here, '..');
+const publicDir = path.join(webDir, 'public');
+const homePath = path.join(publicDir, 'home.html');
+const html = existsSync(homePath) ? readFileSync(homePath, 'utf8') : '';
+
+test('public/home.html exists and is a complete HTML document', () => {
+  assert.ok(existsSync(homePath), 'apps/web/public/home.html must exist');
+  assert.ok(html.length > 4000, 'landing page is a real page, not a stub');
+  assert.match(html, /^<!doctype html>/i);
+  assert.match(html, /<html lang="zh-CN">/);
+  assert.match(html, /<meta charset="UTF-8" \/>/);
+  assert.match(html, /<meta name="viewport" content="width=device-width, initial-scale=1\.0" \/>/);
+});
+
+test('title, description and Open Graph tags are complete', () => {
+  assert.match(html, /<title>Nini — Agent 留在你的机器上，会话跟着你走<\/title>/);
+  assert.match(html, /<meta\s+name="description"\s+content="[^"]{40,}"/);
+  for (const property of ['og:title', 'og:description', 'og:url', 'og:image', 'og:type']) {
+    assert.match(
+      html,
+      new RegExp(`<meta\\s+property="${property}"\\s+content="[^"]+"`),
+      `missing ${property}`,
+    );
+  }
+  assert.match(html, /property="og:url" content="https:\/\/nini\.flygpt\.cc\/"/);
+  assert.match(
+    html,
+    /property="og:image" content="https:\/\/nini\.flygpt\.cc\/brand\/og-image-1200x630\.png"/,
+  );
+  assert.match(html, /name="twitter:card" content="summary_large_image"/);
+});
+
+test('favicon and touch icons point at the existing /brand assets', () => {
+  assert.match(
+    html,
+    /<link rel="icon" href="\/brand\/favicon-32\.png" sizes="32x32" type="image\/png" \/>/,
+  );
+  assert.match(html, /<link rel="apple-touch-icon" href="\/brand\/apple-touch-icon-180\.png" \/>/);
+});
+
+test('hero carries the WEBSITE.md headline, subtitle, install command and fine print', () => {
+  assert.match(html, /Agent 留在你的机器上，会话跟着你走。/);
+  assert.ok(html.includes('Nini 是你已经在跑的那个 coding agent 的远程控制面。'));
+  assert.ok(html.includes('断线按 <code>seq</code> 续传'));
+  assert.ok(html.includes('审批可按一次、一轮或整个会话授权'));
+  assert.ok(html.includes('NAT\n              后经只看得到密文的中继接入') || html.includes('NAT'));
+  assert.ok(html.includes('MIT 许可 · 默认只绑 127.0.0.1 · 中继端到端加密 · 模型 key 自带'));
+  assert.ok(
+    html.includes(
+      'curl -fsSL https://raw.githubusercontent.com/flygpt-cc/Nini/main/scripts/install-cli.sh | bash -s -- --from-git',
+    ),
+  );
+  assert.ok(html.includes('nini serve --detach --workspace ~/code/your-project'));
+  assert.ok(html.includes('nini status'));
+});
+
+test('all eight WEBSITE.md sections and their key Chinese copy are present', () => {
+  const required = [
+    '它不替你决定，也不要求你搬家',
+    '它不占有你的工作',
+    '它不要求每一步都确认',
+    '它不要求你搬家',
+    '它不是云端 IDE，不是专家市场，也不是模型网关。它是你已有 agent 的控制面。',
+    '三个能力',
+    '会话、事件、文件、PTY 都在你的 daemon 里',
+    '批一次、批一轮，或批整个会话',
+    '没有公网 IP，也能连；relay 只看得到密文',
+    '三端 E2E 第 8 步：断线重连后 0 缺帧、0 重复',
+    '重复审批 4 次 POST，只产生 1 个决议、1 次工具调用',
+    'relay 侧 22 个 payload，0 个包含 prompt、事件名或配对码',
+    '一个 daemon，一份协议，五个端',
+    'CLI / TUI',
+    '从源码可用',
+    '开发构建；无商店包',
+    '复用 Web',
+    '默认关得比较紧，边界写在明面上',
+    '只绑回环',
+    '工作区边界',
+    '中继只见密文',
+    '本地可审计',
+    '这不是 OS 沙箱',
+    '没有团队账号、角色或按用户隔离',
+    '不换工具，只加一层控制面',
+    '早期版本，数字和边界都写在明面上',
+    '1115 passed',
+    '108,994 消息',
+    'MIT。全部客户端与 relay 可自建',
+    '今晚就能试，不用先迁移',
+    'nini pair',
+  ];
+  for (const phrase of required) {
+    assert.ok(html.includes(phrase), `missing landing-page copy: ${phrase}`);
+  }
+});
+
+test('primary CTAs link to /console, /install.sh and the GitHub repo', () => {
+  assert.match(html, /<a class="btn primary" href="\/console">进入控制台<\/a>/);
+  assert.match(html, /<a class="nav-cta" href="\/console">进入控制台<\/a>/);
+  assert.match(html, /href="\/console\/\?mock=1"/);
+  assert.match(html, /<a class="btn" href="\/install\.sh">一条命令安装<\/a>/);
+  assert.match(html, /<a class="btn" href="\/install\.sh">开始使用<\/a>/);
+  assert.ok(html.includes('href="https://github.com/flygpt-cc/Nini"'));
+  assert.ok(html.includes('href="https://github.com/flygpt-cc/Nini/blob/main/LICENSE"'));
+  assert.ok(
+    html.includes(
+      'href="https://github.com/flygpt-cc/Nini/blob/main/docs/protocol/contract-v1.md"',
+    ),
+  );
+});
+
+test('no external http(s) resource is loaded (hyperlinks excepted)', () => {
+  // Offline-first: the page has no scripts, no stylesheets and no remote images.
+  assert.ok(!/<script\b/i.test(html), 'landing page must not ship scripts');
+  assert.ok(!/<iframe\b/i.test(html), 'landing page must not embed iframes');
+
+  const styleBlocks = [...html.matchAll(/<style>([\s\S]*?)<\/style>/g)].map((m) => m[1]);
+  assert.ok(styleBlocks.length === 1, 'exactly one inline <style> block');
+  const css = styleBlocks[0];
+  assert.ok(!/@import\b/i.test(css), 'no CSS @import');
+  for (const match of css.matchAll(/url\(\s*['"]?([^'")]+)/g)) {
+    assert.ok(
+      match[1].startsWith('/') || match[1].startsWith('data:'),
+      `remote CSS url: ${match[1]}`,
+    );
+  }
+  for (const match of css.matchAll(/https?:\/\//g)) {
+    assert.fail(`external URL in inline CSS: ${match[0]}`);
+  }
+
+  // Resource-bearing attributes must be root-relative (or data:), never http(s).
+  const resourceTags = html.match(/<(?:link|img|source|video|audio|embed|object)\b[^>]*>/gi) ?? [];
+  assert.ok(resourceTags.length > 0, 'expected brand imagery');
+  for (const tag of resourceTags) {
+    for (const match of tag.matchAll(/(?:src|href)="([^"]+)"/gi)) {
+      const value = match[1];
+      assert.ok(
+        value.startsWith('/') || value.startsWith('data:'),
+        `resource must be same-origin: ${value}`,
+      );
+    }
+  }
+});
+
+test('every referenced /brand/... file exists in apps/web/public', () => {
+  const refs = new Set();
+  for (const match of html.matchAll(/(?:src|href)="(\/brand\/[^"#?]+)(?:[?#][^"]*)?"/g)) {
+    refs.add(match[1]);
+  }
+  assert.ok(refs.has('/brand/favicon-32.png'), 'favicon referenced');
+  assert.ok(refs.has('/brand/mark-dark.svg'), 'brand mark referenced');
+  for (const ref of refs) {
+    const file = path.join(publicDir, ref.slice(1));
+    assert.ok(existsSync(file), `missing brand asset referenced by home.html: ${ref}`);
+  }
+  // og:image maps to a real public asset too (strip the production origin).
+  const ogImage = /property="og:image" content="https:\/\/nini\.flygpt\.cc(\/brand\/[^"]+)"/.exec(
+    html,
+  );
+  assert.ok(ogImage, 'og:image must be an absolute production URL');
+  assert.ok(existsSync(path.join(publicDir, ogImage[1].slice(1))), 'og:image asset missing');
+});
+
+test('page is root-static-usable: no relative asset paths, no fabricated ICP number', () => {
+  for (const match of html.matchAll(/\b(?:href|src)="([^"]+)"/g)) {
+    const value = match[1];
+    const ok =
+      value.startsWith('#') ||
+      value.startsWith('/') ||
+      value.startsWith('https://github.com/flygpt-cc/Nini') ||
+      value.startsWith('https://') ||
+      value.startsWith('mailto:');
+    assert.ok(ok, `unexpected relative/unsafe link: ${value}`);
+    if (!value.startsWith('#')) {
+      // Every non-https internal link must be root-absolute so it works at `/`.
+      assert.ok(!value.startsWith('./') && !value.startsWith('../'), `relative link: ${value}`);
+    }
+  }
+  // No invented ICP filing number: the placeholder carries no digits.
+  assert.ok(!/ICP\s*备?\s*\d{4,}/i.test(html), 'must not invent an ICP filing number');
+  assert.ok(html.includes('ICP 备案号待补充'));
+  // Chinese-primary page with no lorem ipsum.
+  const cjk = (html.match(/[\u4e00-\u9fff]/g) ?? []).length;
+  assert.ok(cjk > 900, `expected Chinese-primary copy, found ${cjk} CJK chars`);
+  assert.ok(!/lorem ipsum/i.test(html));
+});
