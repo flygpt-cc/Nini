@@ -282,7 +282,85 @@ def test_share_session_includes_visible_text_only_and_escapes(
     assert ">user<" in html
     assert ">assistant<" in html
     assert str(workspace) not in html
-    assert "http://" not in html and "https://" not in html
+    # No absolute URL in the rendered body: the only ones live in <head> as
+    # link-card metadata (og:url / og:image under the public base).
+    body = html.split("</head>", 1)[1]
+    assert "http://" not in body and "https://" not in body
+
+
+def test_share_sets_link_card_metadata(
+    client: TestClient,
+    app: Any,
+    isolated_share_env: Path,
+    tos: FakeTos,
+    public_acl: str,
+) -> None:
+    """WeChat draws its card from Open Graph + description; they must be present."""
+    _write_kb(isolated_share_env)
+    session_id, runtime = _seed(client, app, title='标题 "引号" & <b>')
+    _add_message(
+        runtime,
+        session_id,
+        "m1",
+        "user",
+        parts=[("text", "  第一行\n\n第二行   " + "长" * 200, None)],
+    )
+
+    response = client.post("/api/share", json={"session_id": session_id})
+    assert response.status_code == 200, response.text
+    body = response.json()
+    html = tos.puts[0]["content"].decode("utf-8")
+    head = html.split("</head>", 1)[0]
+
+    assert f'<meta property="og:url" content="{body["url"]}">' in head
+    assert 'content="标题 &quot;引号&quot; &amp; &lt;b&gt;"' in head
+    assert f'<meta property="og:image" content="{FUTURE}/brand/og-image-1200x630.png">' in head
+    assert '<meta property="og:image:width" content="1200">' in head
+    assert '<meta property="og:image:height" content="630">' in head
+    assert '<meta property="og:type" content="article">' in head
+
+    description = re.search(r'<meta property="og:description" content="([^"]*)">', head)
+    assert description is not None
+    text = description.group(1)
+    # collapsed to one line, cut at 120 chars with an ellipsis
+    assert "\n" not in text and "  " not in text
+    assert text.startswith("第一行 第二行 长")
+    assert text.endswith("\u2026")
+    assert len(text) == share_api.SHARE_DESCRIPTION_CHARS
+    assert f'<meta name="description" content="{text}">' in head
+
+
+def test_share_link_card_description_falls_back_and_escapes(
+    client: TestClient,
+    app: Any,
+    isolated_share_env: Path,
+    tos: FakeTos,
+    public_acl: str,
+) -> None:
+    _write_kb(isolated_share_env)
+    session_id, runtime = _seed(client, app)
+    _add_message(
+        runtime,
+        session_id,
+        "m1",
+        "user",
+        parts=[("text", 'a "q" <tag> & more', None)],
+    )
+    client.post("/api/share", json={"session_id": session_id})
+    html = tos.puts[0]["content"].decode("utf-8")
+    assert 'content="a &quot;q&quot; &lt;tag&gt; &amp; more"' in html
+
+    # No visible text at all → the fallback line, still present for the card.
+    empty_id, empty_runtime = _seed(client, app, title="空会话")
+    _add_message(empty_runtime, empty_id, "m1", "user", parts=[("text", "   ", None)])
+    tos.puts.clear()
+    empty = client.post("/api/share", json={"session_id": empty_id})
+    assert empty.status_code == 200
+    empty_html = tos.puts[0]["content"].decode("utf-8")
+    assert f'content="{share_api.SHARE_DESCRIPTION_FALLBACK}"' in empty_html
+    # A direct render without a url keeps the metadata out instead of guessing.
+    bare = share_api.render_html("t", [], [])
+    assert "og:url" not in bare and "og:image" not in bare
 
 
 def test_share_renders_message_markdown_safely(

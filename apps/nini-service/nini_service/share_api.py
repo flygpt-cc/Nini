@@ -9,7 +9,9 @@ The returned URL is ``<public base>/s/<id>`` (default base
 
 Safety rules:
 
-* the HTML is static: no script, no external asset, no client data;
+* the HTML is static: no script, no client data, and the page body loads no
+  external asset; the only absolute URLs are WeChat / Open Graph link-card
+  metadata (`og:url` and the brand `og:image` under `public_base()`);
 * message text is rendered as Markdown (markdown-it-py, GFM tables /
   strikethrough / autolinks) with raw HTML **disabled**, so every tag in the
   text stays escaped text; links go through markdown-it's ``validateLink``
@@ -63,6 +65,15 @@ SHARE_MAX_TEXT_BYTES = 512 * 1024
 SHARE_OBJECT_PREFIX = "shares/"
 SHARE_CONTENT_TYPE = "text/html; charset=utf-8"
 SHARE_PUBLIC_BASE_DEFAULT = "https://nini.flygpt.cc"
+#: Link-card (WeChat / Open Graph) share image: the brand 1200x630 asset that
+#: the web console serves from `apps/web/public/brand/`, glued to `public_base()`.
+SHARE_OG_IMAGE_PATH = "/brand/og-image-1200x630.png"
+SHARE_OG_IMAGE_WIDTH = 1200
+SHARE_OG_IMAGE_HEIGHT = 630
+#: Card description: first visible message text, whitespace collapsed and cut
+#: to this many characters (WeChat shows one grey line under the card title).
+SHARE_DESCRIPTION_CHARS = 120
+SHARE_DESCRIPTION_FALLBACK = "Nini 对话分享 · 点击查看完整内容"
 SHARE_TOS_CONFIG_ENV = "NINI_SHARE_TOS_CONFIG"
 SHARE_PUBLIC_BASE_ENV = "NINI_SHARE_PUBLIC_BASE"
 DEFAULT_TOS_CONFIG = Path.home() / ".local" / "share" / "skill-workstation" / "kb.json"
@@ -313,26 +324,83 @@ def _render_markdown(text: str) -> str:
     return _markdown().render(text)
 
 
+_CARD_TAG_RE = re.compile(r"<[^>]*>")
+
+
+def _card_description(entries: list[tuple[Message, str]]) -> str:
+    """WeChat / Open Graph card description: first visible text, one line, trimmed.
+
+    Built from the rendered Markdown with the tags stripped, so the card never
+    shows raw syntax (`**bold**`, `#`, ``` fences) in the grey description line.
+    """
+    for _, text in entries:
+        plain = html.unescape(_CARD_TAG_RE.sub(" ", _render_markdown(text)))
+        collapsed = " ".join(plain.split())
+        if collapsed:
+            if len(collapsed) > SHARE_DESCRIPTION_CHARS:
+                return collapsed[: SHARE_DESCRIPTION_CHARS - 1].rstrip() + "\u2026"
+            return collapsed
+    return SHARE_DESCRIPTION_FALLBACK
+
+
 def render_html(
     title: str,
     entries: list[tuple[Message, str]],
     notices: list[str],
+    *,
+    url: str | None = None,
+    image_url: str | None = None,
 ) -> str:
-    """The self-contained read-only page (title/notices escaped, text Markdown)."""
-    parts: list[str] = [
+    """The self-contained read-only page (title/notices escaped, text Markdown).
+
+    ``url`` / ``image_url`` fill the link-card metadata: WeChat reads Open Graph
+    (plus ``<meta name="description">``) when a shared link is pasted into a chat
+    and draws a card from title + description + thumbnail. The page body itself
+    still loads nothing external.
+    """
+    escaped_title = html.escape(title)
+    escaped_description = html.escape(_card_description(entries))
+    head: list[str] = [
         "<!doctype html>",
         '<html lang="zh">',
         "<head>",
         '<meta charset="utf-8">',
         '<meta name="viewport" content="width=device-width, initial-scale=1">',
         '<meta name="robots" content="noindex,nofollow">',
-        f"<title>{html.escape(title)}</title>",
-        f"<style>{_CSS}</style>",
-        "</head>",
-        "<body>",
-        "<main>",
-        f"<h1>{html.escape(title)}</h1>",
+        f'<meta name="description" content="{escaped_description}">',
+        '<meta property="og:type" content="article">',
+        '<meta property="og:site_name" content="Nini">',
+        '<meta property="og:locale" content="zh_CN">',
+        f'<meta property="og:title" content="{escaped_title}">',
+        f'<meta property="og:description" content="{escaped_description}">',
     ]
+    if url:
+        head.append(f'<meta property="og:url" content="{html.escape(url)}">')
+    if image_url:
+        escaped_image = html.escape(image_url)
+        head.extend(
+            [
+                f'<meta property="og:image" content="{escaped_image}">',
+                f'<meta property="og:image:width" content="{SHARE_OG_IMAGE_WIDTH}">',
+                f'<meta property="og:image:height" content="{SHARE_OG_IMAGE_HEIGHT}">',
+                '<meta property="og:image:type" content="image/png">',
+                '<meta name="twitter:card" content="summary">',
+                f'<meta name="twitter:title" content="{escaped_title}">',
+                f'<meta name="twitter:description" content="{escaped_description}">',
+                f'<meta name="twitter:image" content="{escaped_image}">',
+            ]
+        )
+    head.extend(
+        [
+            f"<title>{escaped_title}</title>",
+            f"<style>{_CSS}</style>",
+            "</head>",
+            "<body>",
+            "<main>",
+            f"<h1>{escaped_title}</h1>",
+        ]
+    )
+    parts: list[str] = head
     for notice in notices:
         parts.append(f'<p class="notice">{html.escape(notice)}</p>')
     if not entries:
@@ -384,9 +452,16 @@ async def create_share(request: Request, body: ShareIn) -> dict[str, Any]:
         notices.append(f"已截断：仅显示最近 {SHARE_MAX_MESSAGES} 条消息。")
     if text_truncated:
         notices.append(f"已截断：正文超过 {SHARE_MAX_TEXT_BYTES // 1024} KiB 上限。")
-    document = render_html(title, entries, notices)
-
     share_id = _new_share_id()
+    base = public_base()
+    url = f"{base}/s/{share_id}"
+    document = render_html(
+        title,
+        entries,
+        notices,
+        url=url,
+        image_url=f"{base}{SHARE_OG_IMAGE_PATH}",
+    )
     key = f"{SHARE_OBJECT_PREFIX}{share_id}.html"
     try:
         client = make_tos_client(config)
@@ -411,7 +486,6 @@ async def create_share(request: Request, body: ShareIn) -> dict[str, Any]:
         ) from None
 
     kind = "message" if body.message_id else "session"
-    url = f"{public_base()}/s/{share_id}"
     log.info("share created id=%s kind=%s", share_id, kind)
     return {
         "id": share_id,
@@ -450,6 +524,7 @@ __all__ = [
     "SHARE_ID_RE",
     "SHARE_MAX_MESSAGES",
     "SHARE_MAX_TEXT_BYTES",
+    "SHARE_OG_IMAGE_PATH",
     "ShareIn",
     "load_tos_config",
     "public_base",
