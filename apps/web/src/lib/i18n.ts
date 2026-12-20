@@ -6677,6 +6677,54 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '已向宿主发送视觉游戏启动请求。',
     en: 'Sent the visual game launch request to the host.',
   },
+  'entertainment.visual.loading': {
+    zh: '正在加载视觉运行时…',
+    en: 'Loading the visual runtime…',
+  },
+  'entertainment.visual.running': {
+    zh: '运行中',
+    en: 'Running',
+  },
+  'entertainment.visual.paused': {
+    zh: '已暂停',
+    en: 'Paused',
+  },
+  'entertainment.visual.exited': {
+    zh: '游戏已结束',
+    en: 'Game finished',
+  },
+  'entertainment.visual.frameTitle': {
+    zh: '视觉游戏：{title}',
+    en: 'Visual game: {title}',
+  },
+  'entertainment.visual.retry': {
+    zh: '重试',
+    en: 'Retry',
+  },
+  'entertainment.visual.close': {
+    zh: '关闭',
+    en: 'Close',
+  },
+  'entertainment.visual.error.title': {
+    zh: '视觉游戏加载失败',
+    en: 'Could not load the visual game',
+  },
+  'entertainment.visual.error.load': {
+    zh: '无法加载 Web 运行时。',
+    en: 'The web runtime could not be loaded.',
+  },
+  'entertainment.visual.error.timeout': {
+    zh: '等待视觉运行时握手超时（20 秒）。',
+    en: 'Timed out waiting for the visual runtime handshake (20s).',
+  },
+  'entertainment.visual.error.runtime': {
+    zh: '运行时报告错误：{reason}',
+    en: 'Runtime reported an error: {reason}',
+  },
+  'entertainment.visual.error.hint': {
+    zh: '请先运行 scripts/build-web-runtime.sh 构建，并部署到 /games/nge/web/（或把 VITE_NGE_WEB_BASE 指向运行时地址）。',
+    en: 'Run scripts/build-web-runtime.sh and deploy to /games/nge/web/ (or point VITE_NGE_WEB_BASE at the runtime).',
+  },
   'entertainment.class.B': {
     zh: '主持人',
     en: 'Host',
