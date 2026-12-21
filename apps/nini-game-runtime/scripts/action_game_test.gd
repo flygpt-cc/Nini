@@ -107,6 +107,7 @@ func _run() -> void:
 	_test_touch_controls()
 	_test_config_variants()
 	_test_view_metrics()
+	_test_art_2pt5d()
 	_test_audio()
 
 func _test_pack_data() -> void:
@@ -478,6 +479,92 @@ func _test_view_metrics() -> void:
 	var probe := Vector2(150.0, 1080.0)
 	var screen_probe := Vector2(vp_metrics["offset"]) + probe * float(vp_metrics["scale"])
 	_check("touch inverse matches draw metrics (round-trip)", (game._to_logical(screen_probe) - probe).length() < 0.01, str(game._to_logical(screen_probe)))
+	_dispose(game)
+
+func _test_art_2pt5d() -> void:
+	# T1356 perspective ground curve: monotonic, anchor fixed, depth scale clamped.
+	for vh_raw in [1280.0, 1558.0, 900.0]:
+		var vh := float(vh_raw)
+		var horizon := NgeActionArt.horizon_y(vh)
+		var anchor := NgeActionArt.anchor_y(vh)
+		_check("2.5D anchor y is 0.62 * view_h (%d)" % int(vh), absf(anchor - 0.62 * vh) < 0.001)
+		_check("2.5D perspective pins horizon and bottom edge (%d)" % int(vh), absf(NgeActionArt.perspective_y(horizon, vh) - horizon) < 0.01 and absf(NgeActionArt.perspective_y(vh, vh) - vh) < 0.01)
+		_check("2.5D perspective pulls the player anchor toward the horizon (depth) (%d)" % int(vh), NgeActionArt.perspective_y(anchor, vh) < anchor and NgeActionArt.perspective_y(anchor, vh) > horizon + (vh - horizon) * 0.30)
+		var prev_y := -1.0e9
+		var prev_s := -1.0e9
+		var mono := true
+		for i in 60:
+			var ly := horizon + (vh * 1.2 - horizon) * float(i) / 59.0
+			var py := NgeActionArt.perspective_y(ly, vh)
+			var ds := NgeActionArt.depth_scale_at(ly, vh)
+			if py <= prev_y or ds < prev_s - 0.0001:
+				mono = false
+			prev_y = py
+			prev_s = ds
+		_check("2.5D perspective y + depth scale monotonic (%d)" % int(vh), mono)
+		_check("2.5D far units smaller / near units larger (%d)" % int(vh), NgeActionArt.depth_scale_at(horizon, vh) < 0.8 and NgeActionArt.depth_scale_at(vh, vh) > 1.05)
+		_check("2.5D depth scale at anchor is 1.0 (%d)" % int(vh), absf(NgeActionArt.depth_scale_at(anchor, vh) - 1.0) < 0.01, str(NgeActionArt.depth_scale_at(anchor, vh)))
+		_check("2.5D depth scale stays inside its clamps (%d)" % int(vh), NgeActionArt.depth_scale_at(-50.0, vh) == NgeActionArt.FAR_SCALE_MIN and NgeActionArt.depth_scale_at(vh * 5.0, vh) == NgeActionArt.NEAR_SCALE_MAX)
+	# trapezoid road: centre fixed, lane edges converge with distance.
+	_check("2.5D road centre preserved", absf(NgeActionArt.project_x(360.0, 900.0, 1280.0) - 360.0) < 0.001 and absf(NgeActionArt.project_x(360.0, 100.0, 1280.0) - 360.0) < 0.001)
+	var near_l := NgeActionArt.project_x(48.0, 1200.0, 1280.0)
+	var far_l := NgeActionArt.project_x(48.0, 420.0, 1280.0)
+	var near_r := NgeActionArt.project_x(672.0, 1200.0, 1280.0)
+	var far_r := NgeActionArt.project_x(672.0, 420.0, 1280.0)
+	_check("2.5D road widens toward the camera (trapezoid)", (near_r - near_l) > (far_r - far_l) + 40.0 and near_l < far_l and near_r > far_r, "near=%.1f far=%.1f" % [near_r - near_l, far_r - far_l])
+	_check("2.5D horizon projection stays above the road", NgeActionArt.perspective_y(NgeActionArt.horizon_y(1280.0) - 40.0, 1280.0) < NgeActionArt.horizon_y(1280.0))
+	# palette: theme overrides merge over defaults, all values are Colors.
+	var pal := NgeActionArt.resolve_palette({"cape": "#00ff88", "hudLine": "#112233"})
+	_check("2.5D palette resolves theme overrides", pal["cape"] == Color.from_string("#00ff88", Color.WHITE) and pal["hudLine"] == Color.from_string("#112233", Color.WHITE) and typeof(pal["armor"]) == TYPE_COLOR and pal.size() >= 27, str(pal.size()))
+	_check("2.5D palette falls back for missing keys", pal["gold"] == Color.from_string(str(NgeActionArt.FALLBACK_PALETTE["gold"]), Color.WHITE))
+	# deterministic decoration builders (seeded; no per-frame randomness).
+	var s1 := NgeActionArt.build_stars(1343, 30)
+	var s2 := NgeActionArt.build_stars(1343, 30)
+	_check("2.5D stars deterministic + bounded", s1.size() == 30 and str(s1[0]) == str(s2[0]))
+	var m1 := NgeActionArt.build_mountains(1343)
+	_check("2.5D 3 parallax mountain layers", m1.size() == 3 and float(m1[0]["par"]) < float(m1[1]["par"]) and float(m1[1]["par"]) < float(m1[2]["par"]))
+	var decor := NgeActionArt.build_decor(1343, 6400.0, 5600.0, 720.0)
+	_check("2.5D decor has village / roadside / cracks / reeds", (decor["village"] as Array).size() >= 8 and (decor["roadside"] as Array).size() >= 20 and (decor["cracks"] as Array).size() >= 30 and (decor["reeds"] as Array).size() >= 20)
+	var props: Array = decor["roadside"]
+	var sorted_ok := true
+	for i in range(1, props.size()):
+		if float(props[i]["wy"]) > float(props[i - 1]["wy"]) + 0.001:
+			sorted_ok = false
+	_check("2.5D roadside props pre-sorted far -> near", sorted_ok)
+	var torches := 0
+	for p in props:
+		if str(p["kind"]) == "torch":
+			torches += 1
+	_check("2.5D lane torches seeded along both sides", torches >= 20, str(torches))
+	# particle cap: never leaks, oldest dropped.
+	var list: Array = []
+	for i in 300:
+		NgeActionArt.push_particle(list, {"x": float(i), "y": 0.0, "t": 0.0, "life": 1.0})
+	_check("2.5D particle list capped", list.size() == NgeActionArt.PARTICLE_CAP and float(list[0]["x"]) == 120.0, str(list.size()))
+	NgeActionArt.step_particles(list, 0.5)
+	_check("2.5D particle step keeps living particles", list.size() == NgeActionArt.PARTICLE_CAP)
+	NgeActionArt.step_particles(list, 1.0)
+	_check("2.5D particle step expires dead particles", list.size() == 0)
+	# game-level integration in headless: visual helpers compile and stay bounded.
+	var game := _new_game()
+	var cam := game._cam_y()
+	var anchor_screen := game._wy_screen(game.player_pos.y, cam)
+	var anchor_expected := NgeActionArt.perspective_y(game._wy_to_screen(game.player_pos.y, cam), game._view_h)
+	_check("2.5D player screen y follows the perspective curve (0.45..0.68 view_h)", absf(anchor_screen - anchor_expected) < 0.01 and anchor_screen > 0.45 * game._view_h and anchor_screen < 0.68 * game._view_h, "%.2f vs %.2f" % [anchor_screen, anchor_expected])
+	_check("2.5D legacy _wy_to_screen unchanged for T1354", absf(game._wy_to_screen(100.0, 0.0) - (game._view_h - 100.0)) < 0.01)
+	var far_scale := float(game._proj(360.0, game.player_pos.y + 400.0, cam).z)
+	var near_scale := float(game._proj(360.0, game.player_pos.y - 400.0, cam).z)
+	_check("2.5D game projection: ahead smaller than player, behind larger", far_scale < 1.0 and near_scale > 1.0 and far_scale < near_scale, "far=%.2f near=%.2f" % [far_scale, near_scale])
+	_check("2.5D visual arrays built in setup (stars/clouds/mountains/decor)", game._stars.size() >= 40 and game._clouds.size() >= 6 and game._mountains.size() == 3 and not game._decor.is_empty())
+	_check("2.5D world zoom stays bounded", game._world_zoom() >= 1.0 and game._world_zoom() <= 1.1)
+	game.unlock_audio()
+	game.player_pos = Vector2(360, 3250)
+	_step(game, 0.2, {"move": Vector2(0, 1)})
+	for i in 40:
+		game.player_pos = Vector2(360, 140 + float(i) * 60.0)
+		_step(game, 1.0 / 30.0, {"attack": true, "dodge": i % 5 == 0})
+	_check("2.5D VFX particle list stays capped during play", game._particles.size() <= NgeActionArt.PARTICLE_CAP, str(game._particles.size()))
+	_check("2.5D afterimage list stays capped during play", game._afterimages.size() <= NgeActionArt.MAX_AFTERIMAGES, str(game._afterimages.size()))
 	_dispose(game)
 
 func _test_config_variants() -> void:
