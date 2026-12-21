@@ -145,7 +145,7 @@ test('DetailBack：onBack 走 ref，监听器不随每次渲染重注册', () =>
 
 // ── 3. 娱乐面板接线 ────────────────────────────────────────────────────────
 
-test('娱乐详情页（confirm / run / replay）：DetailBack + active 门控 + 同一返回动作', () => {
+test('娱乐详情页（confirm / run / replay / visual）：DetailBack + active 门控 + 同一返回动作', () => {
   const entertainment = read('src/screens/EntertainmentScreen.tsx');
   assert.match(entertainment, /import \{ DetailBack \} from '\.\.\/components\/DetailBack';/);
   assert.match(
@@ -156,13 +156,13 @@ test('娱乐详情页（confirm / run / replay）：DetailBack + active 门控 +
   // 上报详情态：隐藏面板报 false，切回活动页时按当前 flow 重新上报。
   assert.match(entertainment, /const detail = flow\.name !== 'home';/);
   assert.match(entertainment, /onDetailChange\?\.\(active && detail\)/);
-  // 三个详情分支各包一层 DetailBack，enabled 都在 active 上。
+  // 四个详情分支各包一层 DetailBack，enabled 都在 active 上（T1349 加 visual）。
   assert.equal(
     (entertainment.match(/<DetailBack enabled=\{active\} onBack=\{/g) ?? []).length,
-    3,
-    'confirm / run / replay 各一个 DetailBack',
+    4,
+    'confirm / run / replay / visual 各一个 DetailBack',
   );
-  assert.equal((entertainment.match(/<DetailBack/g) ?? []).length, 3, '不能嵌套多余的 swipe 包装');
+  assert.equal((entertainment.match(/<DetailBack/g) ?? []).length, 4, '不能嵌套多余的 swipe 包装');
 
   // confirm → home（与 entertainment-cancel 的 onCancel 同一个 closeConfirm）。
   assert.match(entertainment, /const closeConfirm = useCallback\(\(\) => setFlow\(\{ name: 'home' \}\), \[\]\);/);
@@ -192,6 +192,13 @@ test('娱乐详情页（confirm / run / replay）：DetailBack + active 门控 +
   assert.match(
     entertainment,
     /<DetailBack enabled=\{active\} onBack=\{leaveReplay\}>[\s\S]{0,240}?<EntertainmentReplayScreen/,
+  );
+
+  // visual（T1349）→ home：头部返回与手势共用的 leaveVisual。
+  assert.match(entertainment, /const leaveVisual = useCallback\(\(\) => setFlow\(\{ name: 'home' \}\), \[\]\);/);
+  assert.match(
+    entertainment,
+    /<DetailBack enabled=\{active\} onBack=\{leaveVisual\}>[\s\S]{0,240}?<VisualGameScreen card=\{flow\.card\} onClose=\{leaveVisual\} \/>/,
   );
 });
 

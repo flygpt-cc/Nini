@@ -8,6 +8,10 @@
  * `kind: 'visual'` with `nge.pack/1`; the launch helper builds the exact
  * `nini.hostbridge/1` `host.launch` message, posts to a host when present and
  * reports an honest placeholder otherwise.
+ *
+ * T1349 adds the mobile player URL: `visualGameUrl` points at the hosted NGE
+ * web runtime (`?pack=<encoded>&mode=play`) for web-runnable cards and returns
+ * `null` for PICO/desktop-only cards.
  */
 
 import assert from 'node:assert/strict';
@@ -104,7 +108,13 @@ test('the eight text packs stay kind "text" and the visual cards are kind "visua
   assert.equal(visual.visualOrientation(cards[2]), 'portrait');
   assert.equal(cards[2].title, '常山赵子龙·单骑救主');
   assert.equal(visual.visualCard('com.nini.game.zhaoyun-rescue').id, 'nge:com.nini.game.zhaoyun-rescue');
-  assert.ok(visual.isVisualCardId('nge:com.nini.demo.blocks'));
+  // T1349: 《常山赵子龙·单骑救主》 runs in the mobile WebView player, so the
+  // card lists iOS / Android alongside PICO / desktop / web.
+  const zhaoyun = visual.visualCard('com.nini.game.zhaoyun-rescue');
+  for (const platform of ['pico', 'desktop', 'web', 'ios', 'android']) {
+    assert.ok(zhaoyun.platforms.includes(platform), `zhaoyun must list ${platform}`);
+  }
+  assert.equal(visual.isVisualCardId('nge:com.nini.demo.blocks'), true);
   assert.equal(visual.isVisualCardId('soup-sea-turtle'), false);
   assert.equal(visual.visualCard('com.nini.demo.blocks').id, 'nge:com.nini.demo.blocks');
   assert.equal(visual.visualCard('nope'), undefined);
@@ -177,4 +187,49 @@ test('launch uses the host bridge when present and an honest placeholder otherwi
   const invalid = visual.launchVisualCard(card, undefined, { mode: 'room' });
   assert.equal(invalid.kind, 'placeholder');
   assert.equal(invalid.reason, 'invalid');
+});
+
+test('visualGameUrl builds the hosted player URL for web-runnable cards only', () => {
+  assert.equal(visual.NGE_WEB_BASE, 'https://nini.flygpt.cc/games/nge/web/index.html');
+
+  const zhaoyun = visual.visualCard('com.nini.game.zhaoyun-rescue');
+  assert.equal(
+    visual.visualGameUrl(zhaoyun),
+    'https://nini.flygpt.cc/games/nge/web/index.html?pack=com.nini.game.zhaoyun-rescue&mode=play',
+  );
+  const blocks = visual.visualCard('com.nini.demo.blocks');
+  assert.equal(
+    visual.visualGameUrl(blocks),
+    'https://nini.flygpt.cc/games/nge/web/index.html?pack=com.nini.demo.blocks&mode=play',
+  );
+
+  // PICO / desktop only: no mobile player URL, the caller must say so visibly.
+  const vrScreen = visual.visualCard('com.nini.demo.vr-screen');
+  assert.equal(visual.visualGameUrl(vrScreen), null);
+
+  // Custom base (staging / tests): still one encoded query string.
+  assert.equal(
+    visual.visualGameUrl(zhaoyun, { baseUrl: 'https://nini.example.com/games/nge/web/index.html' }),
+    'https://nini.example.com/games/nge/web/index.html?pack=com.nini.game.zhaoyun-rescue&mode=play',
+  );
+  assert.equal(
+    visual.visualGameUrl(zhaoyun, {
+      baseUrl: 'https://nini.example.com/games/nge/web/index.html?debug=1',
+      mode: 'spectate',
+    }),
+    'https://nini.example.com/games/nge/web/index.html?debug=1&pack=com.nini.game.zhaoyun-rescue&mode=spectate',
+  );
+
+  // The pack id is URL-encoded and validated: anything that could inject a
+  // second query parameter is rejected instead of concatenated.
+  const encoded = visual.visualGameUrl(
+    { ...blocks, packId: 'com.nini.demo.blocks&x=1' },
+  );
+  assert.equal(encoded, null);
+  const clean = visual.visualGameUrl(
+    { ...blocks, platforms: ['web'] },
+    { baseUrl: 'https://h.example/player' },
+  );
+  assert.equal(clean, 'https://h.example/player?pack=com.nini.demo.blocks&mode=play');
+  assert.match(clean, /pack=com\.nini\.demo\.blocks/);
 });
