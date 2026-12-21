@@ -14,13 +14,15 @@
  *
  * Checks
  *   A. standalone page `index.html?pack=com.nini.game.zhaoyun-rescue&mode=play`
- *      in a 390x844 viewport: WebGL canvas boots, renders a 9:16 letterboxed
- *      720x1280 stage (dark bars above/below, content only in the 390x693 band),
+ *      in a 390x844 viewport: WebGL canvas boots and fills the whole viewport
+ *      edge-to-edge (T1354: no top/bottom letterbox bands — sky/ground reach
+ *      y=0 and y=844, viewport meta carries viewport-fit=cover + fullscreen CSS),
  *      screenshot;
  *   B. host page (`apps/web/dist`, `?mock=1&tab=entertainment&lang=zh`, 390x844):
  *      the third visual card「常山赵子龙·单骑救主」opens a portrait player
- *      (`data-orientation="portrait"`, `.nge-player--portrait`, 9:16 iframe
- *      ≈390x693 centred), runtime.hello → host.launch → running, game.state
+ *      (`data-orientation="portrait"`, `.nge-player--portrait`, iframe fills
+ *      the whole 390x844 player body — no 9:16 letterbox), runtime.hello →
+ *      host.launch → running, game.state
  *      exposes the action fields (phase/hp/progress/kills/player/hasBaby/bossHp/
  *      fontLoaded); a real mouse click unlocks Web audio (`audioUnlocked` +
  *      `bgmPlaying`, `audio_unlocked` event); W/A/S/D + Space/Shift/P/M keyboard
@@ -513,7 +515,10 @@ const main = async () => {
       if (message.params?.type === 'error') bucket.errors.push(text);
     } else if (message.method === 'Log.entryAdded') {
       const entry = message.params?.entry;
-      if (entry && entry.level === 'error') bucket.errors.push(`${entry.source || 'log'}: ${entry.text}`);
+      if (entry && entry.level === 'error') {
+        const where = entry.url ? ` (${entry.url})` : '';
+        bucket.errors.push(`${entry.source || 'log'}: ${entry.text}${where}`);
+      }
     }
   });
 
@@ -592,40 +597,94 @@ const main = async () => {
         : 'timeout waiting for canvas + WebGL + #status removed',
     );
     await sleep(1200);
-    const letterbox = await standalone.evaluate(`(() => {
+    const fill = await standalone.evaluate(`(() => {
       const canvas = document.querySelector('#canvas');
       const gl = canvas && (canvas.getContext('webgl2') || canvas.getContext('webgl'));
-      if (!gl) return null;
+      if (!canvas || !gl) return null;
+      const rect = canvas.getBoundingClientRect();
       const w = canvas.width;
       const h = canvas.height;
       const sample = (x, y) => {
         const px = new Uint8Array(4);
         gl.readPixels(x, y, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
-        return [...px];
+        return [px[0], px[1], px[2]];
       };
-      // GL origin is bottom-left: screen top row = h-1, screen bottom = 0.
-      const top = sample(Math.floor(w / 2), h - 2);
-      const bottom = sample(Math.floor(w / 2), 1);
+      const avg = (pts) => {
+        const sum = [0, 0, 0];
+        for (const px of pts) {
+          sum[0] += px[0];
+          sum[1] += px[1];
+          sum[2] += px[2];
+        }
+        return sum.map((v) => Math.round(v / pts.length));
+      };
+      const band = (y0, y1) => {
+        const pts = [];
+        const dir = y1 >= y0 ? 1 : -1;
+        const stepY = Math.max(1, Math.floor(Math.abs(y1 - y0) / 12));
+        for (let y = y0; dir > 0 ? y <= y1 : y >= y1; y += stepY * dir) {
+          for (let i = 0; i < 8; i += 1) {
+            pts.push(sample(Math.floor(w * (0.12 + 0.1 * i)), y));
+          }
+        }
+        return avg(pts);
+      };
+      // GL origin is bottom-left: screen top row = h - 1, screen bottom = 0.
+      // A letterboxed stage has clear-colour (~4,4,6) rows at the top/bottom.
+      const topBand = band(h - 1, h - 72);
+      const bottomBand = band(0, 71);
       const center = sample(Math.floor(w / 2), Math.floor(h / 2));
-      const bandTopEdge = sample(Math.floor(w / 2), h - 1 - 76);
-      const band = [];
-      for (let y = h - 1; y >= h - 130; y -= 1) band.push(sample(Math.floor(w / 2), y));
-      const isBg = (px) => Math.abs(px[0] - top[0]) + Math.abs(px[1] - top[1]) + Math.abs(px[2] - top[2]) <= 6;
-      let barRows = 0;
-      for (const px of band) { if (isBg(px)) barRows += 1; else break; }
-      // average colour of the middle content band vs the top bar
-      const avg = (pts) => pts.reduce((acc, px) => [acc[0]+px[0], acc[1]+px[1], acc[2]+px[2]], [0,0,0]).map((v) => Math.round(v / pts.length));
       const content = [];
-      for (let i = 0; i < 24; i += 1) content.push(sample(Math.floor(w * (0.15 + 0.03 * i)), Math.floor(h * 0.5)));
-      return { w, h, top, bottom, center, bandTopEdge, barRows, contentAvg: avg(content), expectedBarRows: Math.round((844 - 390 * 16 / 9) / 2) };
+      for (let i = 0; i < 24; i += 1) {
+        content.push(sample(Math.floor(w * (0.15 + 0.03 * i)), Math.floor(h * 0.5)));
+      }
+      const meta = document.querySelector('meta[name="viewport"]');
+      const canvasCss = window.getComputedStyle(canvas);
+      return {
+        w,
+        h,
+        rect: {
+          x: Math.round(rect.x),
+          y: Math.round(rect.y),
+          width: Math.round(rect.width),
+          height: Math.round(rect.height),
+        },
+        topBand,
+        bottomBand,
+        center,
+        contentAvg: avg(content),
+        meta: meta ? meta.content : '',
+        cssWidth: canvasCss.width,
+        cssHeight: canvasCss.height,
+        bodyOverflow: window.getComputedStyle(document.body).overflow,
+        scrollHeight: document.documentElement.scrollHeight,
+        innerWidth: window.innerWidth,
+        innerHeight: window.innerHeight,
+      };
     })()`);
-    const barOk = letterbox && Math.abs(letterbox.barRows - letterbox.expectedBarRows) <= 10;
-    const contentVisible = letterbox && letterbox.contentAvg.some((v) => v > 12);
+    const fillRect = fill?.rect || {};
+    const visibleBand = (band) => Boolean(band) && Math.max(band[0], band[1], band[2]) > 12;
+    const fillOk =
+      Boolean(fill) &&
+      fill.w === NARROW.width &&
+      fill.h === NARROW.height &&
+      fillRect.x === 0 &&
+      fillRect.y === 0 &&
+      fillRect.width === NARROW.width &&
+      fillRect.height === NARROW.height &&
+      fill.innerWidth === NARROW.width &&
+      fill.innerHeight === NARROW.height &&
+      fill.meta.includes('viewport-fit=cover') &&
+      fill.bodyOverflow === 'hidden' &&
+      fill.scrollHeight <= NARROW.height + 1 &&
+      visibleBand(fill.topBand) &&
+      visibleBand(fill.bottomBand);
+    const contentVisible = fill && fill.contentAvg.some((v) => v > 12);
     check(
-      'A2 standalone renders a centred 9:16 stage (dark letterbox bars, content in the 390x693 band)',
-      Boolean(letterbox) && barOk && contentVisible && letterbox.barRows >= 60 && letterbox.barRows <= 90,
-      letterbox
-        ? `barRows=${letterbox.barRows} (expected≈${letterbox.expectedBarRows}) top=${JSON.stringify(letterbox.top)} bottom=${JSON.stringify(letterbox.bottom)} center=${JSON.stringify(letterbox.center)} contentAvg=${JSON.stringify(letterbox.contentAvg)}`
+      'A2 standalone fills the whole 390x844 viewport edge-to-edge (no top/bottom letterbox bands, sky + ground visible, viewport-fit=cover)',
+      fillOk && contentVisible,
+      fill
+        ? `canvas=${fillRect.width}x${fillRect.height}@${fillRect.x},${fillRect.y} buffer=${fill.w}x${fill.h} viewport=${fill.innerWidth}x${fill.innerHeight} topBand=${JSON.stringify(fill.topBand)} bottomBand=${JSON.stringify(fill.bottomBand)} center=${JSON.stringify(fill.center)} contentAvg=${JSON.stringify(fill.contentAvg)} meta="${fill.meta}" overflow=${fill.bodyOverflow} scrollH=${fill.scrollHeight}`
         : 'readPixels failed',
     );
     const standaloneLogs = standalone.logs();
@@ -634,7 +693,10 @@ const main = async () => {
       standaloneLogs.exceptions.length === 0,
       standaloneLogs.exceptions.slice(0, 3).join(' | ') || 'none',
     );
-    const standaloneFatal = standaloneLogs.errors.filter((line) => !/WARNING:|_print_warning|GL_INVALID_OPERATION/.test(line));
+    // Third-party analytics (Cloudflare beacon) is blocked by CORS from a
+    // local 127.0.0.1 origin; it is not the game — do not count it as fatal.
+    const IGNORED_CONSOLE = /WARNING:|_print_warning|GL_INVALID_OPERATION|cloudflareinsights\.com|cdn-cgi\/rum/;
+    const standaloneFatal = standaloneLogs.errors.filter((line) => !IGNORED_CONSOLE.test(line));
     check(
       'A4 standalone page logs no fatal console error',
       standaloneFatal.length === 0,
@@ -695,7 +757,6 @@ const main = async () => {
     );
     const rect = opened?.rect || {};
     const bodyRect = opened?.body || null;
-    const expectedHeight = Math.round((390 * 16) / 9);
     const bandTop = bodyRect ? rect.y - bodyRect.y : 0;
     const bandBottom = bodyRect ? bodyRect.y + bodyRect.height - (rect.y + rect.height) : 0;
     check(
@@ -714,18 +775,21 @@ const main = async () => {
       opened ? `${opened.src} | class=${opened.className} | title=${opened.title}` : 'timeout',
     );
     check(
-      'B3 iframe is a centred 9:16 stage in the player body (390x693, equal letterbox bands, no horizontal scroll)',
+      'B3 iframe fills the whole player body (390x844, no top/bottom letterbox bands, no horizontal scroll)',
       Boolean(opened) &&
         Boolean(bodyRect) &&
-        rect.width >= 380 &&
-        Math.abs(rect.width - 390) <= 3 &&
-        Math.abs(rect.height - expectedHeight) <= 5 &&
-        Math.abs(rect.width / rect.height - 9 / 16) <= 0.01 &&
-        Math.abs(bandTop - bandBottom) <= 2 &&
+        rect.width >= 388 &&
+        Math.abs(rect.width - 390) <= 2 &&
+        rect.height >= 840 &&
+        Math.abs(rect.height - 844) <= 2 &&
+        Math.abs(bandTop) <= 2 &&
+        Math.abs(bandBottom) <= 2 &&
+        Math.abs(rect.x - bodyRect.x) <= 2 &&
         Math.abs(bodyRect.width - 390) <= 2 &&
+        Math.abs(bodyRect.height - 844) <= 2 &&
         opened.scrollWidth <= opened.clientWidth + 1,
       opened
-        ? `rect=${JSON.stringify(rect)} body=${JSON.stringify(bodyRect)} ratio=${(rect.width / rect.height).toFixed(4)} expectedH=${expectedHeight} bands=${bandTop}/${bandBottom} scroll=${opened.scrollWidth}/${opened.clientWidth}`
+        ? `rect=${JSON.stringify(rect)} body=${JSON.stringify(bodyRect)} bands=${bandTop}/${bandBottom} scroll=${opened.scrollWidth}/${opened.clientWidth}`
         : 'timeout',
     );
 
@@ -1114,10 +1178,12 @@ const main = async () => {
         const r = document.querySelector('[data-testid="nge-player-frame"]').getBoundingClientRect();
         return { x: r.x, y: r.y, width: r.width, height: r.height };
       })()`);
-      const scale = Math.min(r.width / LOGICAL.width, r.height / LOGICAL.height);
-      const ox = r.x + (r.width - LOGICAL.width * scale) / 2;
-      const oy = r.y + (r.height - LOGICAL.height * scale) / 2;
-      return { x: ox + lx * scale, y: oy + ly * scale };
+      // T1354: tall viewport — uniform scale = width/720, offset (0,0) and the
+      // bottom controls sit `bottomShift = viewH - 1280` logical px lower.
+      const scale = r.width / LOGICAL.width;
+      const viewH = (LOGICAL.width * r.height) / r.width;
+      const bottomShift = Math.max(0, viewH - LOGICAL.height);
+      return { x: r.x + lx * scale, y: r.y + (ly + bottomShift) * scale };
     };
     const beforeTouch = await host.evaluate(latestStateExpr);
     const joyStart = await touchPoint(150, 1080);
@@ -1162,7 +1228,15 @@ const main = async () => {
     );
     await shoot(cdp, host.sessionId, 't1343-player-portrait-running.png');
 
-    // Close: host.stop + unmount, back to the entertainment home.
+    // Close: host.stop + unmount, back to the entertainment home. T1352: the
+    // floating bar auto-hides, so reveal it via the top-centre hotspot first.
+    const closeReady = await host.evaluate(`(() => {
+      if (document.querySelector('[data-testid="nge-player-close"]')) return true;
+      const reveal = document.querySelector('[data-testid="nge-player-bar-reveal"]');
+      if (reveal) reveal.click();
+      return Boolean(document.querySelector('[data-testid="nge-player-close"]'));
+    })()`);
+    if (!closeReady) await host.waitFor(`!!document.querySelector('[data-testid="nge-player-close"]')`, 3000);
     await host.evaluate(`document.querySelector('[data-testid="nge-player-close"]').click()`);
     const closed = await host.waitFor(
       `(() => {
@@ -1186,7 +1260,7 @@ const main = async () => {
       hostLogs.exceptions.length === 0,
       hostLogs.exceptions.slice(0, 3).join(' | ') || 'none',
     );
-    const fatalErrors = [...standaloneFatal, ...hostLogs.errors.filter((line) => !/WARNING:|_print_warning|GL_INVALID_OPERATION/.test(line))];
+    const fatalErrors = [...standaloneFatal, ...hostLogs.errors.filter((line) => !IGNORED_CONSOLE.test(line))];
     const audioErrors = fatalErrors.filter((line) => /audio|audiocontext|notallowed|play\(\)/i.test(line));
     check(
       'B18 no fatal console error and no audio error in host/iframe',

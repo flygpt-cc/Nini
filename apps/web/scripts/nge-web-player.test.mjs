@@ -700,7 +700,7 @@ test('T1352 auto-hide bar + reveal hotspot + overscroll lock (player + CSS)', ()
   assert.equal(/\brgba?\(/.test(block), false, 'T1352 CSS must consume tokens');
 });
 
-test('T1343 portrait card: 9:16 player markup + CSS (old landscape CSS untouched)', () => {
+test('T1343/T1354 portrait card: full-viewport player markup + CSS (old landscape CSS untouched)', () => {
   const html = renderToStaticMarkup(
     createElement(VisualGamePlayer, {
       card: ZHAOYUN,
@@ -717,14 +717,28 @@ test('T1343 portrait card: 9:16 player markup + CSS (old landscape CSS untouched
     /src="\/games\/nge\/web\/index\.html\?pack=com\.nini\.game\.zhaoyun-rescue&amp;mode=play&amp;bridge=web&amp;origin=http%3A%2F%2Flocalhost"/,
   );
   const css = readFileSync(path.join(webRoot, 'src/index.css'), 'utf8');
-  assert.match(css, /\.nge-player--portrait \.nge-player-body \{[^}]*container-type: size;/);
-  assert.match(css, /\.nge-player--portrait \.nge-player-frame \{[^}]*aspect-ratio: 9 \/ 16;/);
+  // T1354: portrait cards fill the player body edge-to-edge — no container
+  // query, no 9:16 box, no aspect-ratio lock, no min(100cqw, ...) letterbox.
   assert.match(
     css,
-    /\.nge-player--portrait \.nge-player-frame \{[^}]*width: min\(100cqw, calc\(100cqh \* 9 \/ 16\)\);/,
+    /\.nge-player--portrait \.nge-player-body \{[^}]*align-items: stretch;[^}]*justify-content: flex-start;/,
+  );
+  assert.match(
+    css,
+    /\.nge-player--portrait \.nge-player-frame \{[^}]*width: 100%;[^}]*height: 100%;/,
+  );
+  const portraitBlock = css.slice(css.indexOf('.nge-player--portrait .nge-player-body'));
+  assert.equal(
+    /container-type|aspect-ratio|min\(100cqw|min\(100cqh/.test(portraitBlock),
+    false,
+    'portrait CSS must not cap the iframe to a 9:16 letterbox stage',
+  );
+  assert.equal(
+    /width: min\(/.test(portraitBlock),
+    false,
+    'portrait frame width must be 100%, not min(100cqw, ...)',
   );
   // portrait rules only use design tokens (no raw colour literals)
-  const portraitBlock = css.slice(css.indexOf('.nge-player--portrait .nge-player-body'));
   assert.equal(
     /#[0-9a-fA-F]{3,8}\b/.test(portraitBlock),
     false,

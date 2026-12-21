@@ -99,8 +99,16 @@ The web console embeds the export at `/games/nge/web/index.html` (override with
 `VITE_NGE_WEB_BASE` at build time) in its `VisualGamePlayer` iframe: it sends
 `host.hello` → `host.launch { packId, mode: 'play' }`, shows loading/running/
 error states, and sends `host.stop` on close. Cards with `orientation: 'portrait'`
-play in a centered 9:16 stage (390x844 fits the portrait game); the two demo
-cards stay landscape.
+fill the whole player viewport edge-to-edge (T1354: the iframe is 100% of the
+body and the action game expands its logical view height); the two demo cards
+stay landscape.
+
+`scripts/build-web-runtime.sh` post-processes the exported `index.html` (T1354):
+the viewport meta gets `viewport-fit=cover` (+ `maximum-scale=1.0`) and a
+`<style id="nini-fullscreen">` block makes `html, body, #canvas` fill the
+viewport with no scroll / overscroll / touch panning. On Web the action game
+reads CSS `env(safe-area-inset-top)` through `JavaScriptBridge` and shifts the
+top HUD below the notch / Dynamic Island (background still starts at y=0).
 
 ```bash
 # portrait action game (standalone page; 390x844 phone frame recommended)
@@ -121,9 +129,14 @@ loaded by assigning the bytes to `FontFile.data` — HUD (`ui/hud.json`), config
 (`difficulty` / `music` / `sfx` / `bpm` 152–162, default 158) and credits
 (`data/credits.json`).
 
-* **Layout**: 720x1280 logical canvas, fitted and centred into the real viewport
-  (letterboxed, never stretched) — `project.godot` uses stretch `canvas_items`
-  with `aspect="expand"` so old 3D/2D packs are untouched. The vertical 长坂坡
+* **Layout**: 720x1280 logical canvas (T1354): tall portrait viewports (taller
+  than 9:16, e.g. 393x852 / 390x844) keep the 720 logical width and expand the
+  logical view height (`720 * vp.y / vp.x`) so the stage fills the screen
+  edge-to-edge (no letterbox bands; controls anchor to the bottom, overlays
+  and result panel stay centered, HUD moves below `env(safe-area-inset-top)` on
+  Web); wider viewports stay uniformly scaled and centered (letterboxed, never
+  stretched) — `project.godot` uses stretch `canvas_items` with
+  `aspect="expand"` so old 3D/2D packs are untouched. The vertical 长坂坡
   lane scrolls 6400 px: 8 waves, 糜夫人托付阿斗 (mid stage), 夏侯恩 drops
   青釭剑, boss 张郃 with 3 phases + 张飞 arriving at phase 2 on 长坂桥.
 * **Controls**: WASD/方向键 move; Space/J attack (spear thrust, cooldown);

@@ -18,7 +18,7 @@ import type { CardKind } from './catalog';
 
 export type VisualPlatform = 'pico' | 'ios' | 'android' | 'web' | 'desktop';
 export type VisualLaunchMode = 'play' | 'room' | 'spectate';
-/** Player aspect: portrait cards render a centred 9:16 stage (T1343). */
+/** Player aspect: portrait cards fill the player viewport edge-to-edge (T1343/T1354). */
 export type VisualOrientation = 'landscape' | 'portrait';
 
 export interface VisualGameCard {

@@ -106,6 +106,7 @@ func _run() -> void:
 	_test_pause_and_mute()
 	_test_touch_controls()
 	_test_config_variants()
+	_test_view_metrics()
 	_test_audio()
 
 func _test_pack_data() -> void:
@@ -430,6 +431,53 @@ func _test_touch_controls() -> void:
 	game._handle_pointer_up(10)
 	game._process(STEP)
 	_check("HUD pause button resumes", not game.paused and _events_named("resumed").size() == 1)
+	_dispose(game)
+
+func _test_view_metrics() -> void:
+	var game := _new_game()
+	# T1354: taller-than-9:16 viewports fill edge-to-edge by expanding view_h.
+	var tall_scale := 393.0 / 720.0
+	var tall_view_h := 720.0 * 852.0 / 393.0
+	var tall: Dictionary = game._view_metrics_for(Vector2(393, 852))
+	_check("tall viewport 393x852 scales uniformly by width", absf(float(tall["scale"]) - tall_scale) < 0.0001, str(tall["scale"]))
+	_check("tall viewport expands logical view height (>= 1280)", absf(float(tall["view_h"]) - tall_view_h) < 0.01 and float(tall["view_h"]) >= 1280.0, str(tall["view_h"]))
+	_check("tall viewport has zero offset (no letterbox bands)", Vector2(tall["offset"]).length() < 0.0001, str(tall["offset"]))
+	_check("tall viewport keeps 720 logical width", absf(float(tall["view_w"]) - 720.0) < 0.0001, str(tall["view_w"]))
+	for size in [Vector2(390, 844), Vector2(430, 932)]:
+		var m: Dictionary = game._view_metrics_for(size)
+		_check("tall viewport %s fills edges" % str(size), absf(float(m["scale"]) - size.x / 720.0) < 0.0001 and absf(float(m["view_h"]) - 720.0 * size.y / size.x) < 0.01 and Vector2(m["offset"]).length() < 0.0001, str(m))
+	# Wider-than-9:16 viewports keep the original centred letterbox behaviour.
+	var wide_scale := 720.0 / 1280.0
+	var wide_offset := (Vector2(1280, 720) - Vector2(720, 1280) * wide_scale) * 0.5
+	var wide: Dictionary = game._view_metrics_for(Vector2(1280, 720))
+	_check("wide viewport 1280x720 stays uniformly letterboxed", absf(float(wide["scale"]) - wide_scale) < 0.0001 and absf(float(wide["view_h"]) - 1280.0) < 0.0001 and absf(float(wide["view_w"]) - 720.0) < 0.0001 and Vector2(wide["offset"]).distance_to(wide_offset) < 0.0001, str(wide))
+	# Cached tall metrics drive world mapping, controls and overlays.
+	game._view_scale = tall_scale
+	game._view_offset = Vector2.ZERO
+	game._view_w = 720.0
+	game._view_h = tall_view_h
+	_check("tall view maps world y through dynamic view_h", absf(game._wy_to_screen(0.0, 0.0) - tall_view_h) < 0.01, str(game._wy_to_screen(0.0, 0.0)))
+	_check("tall view maps wy_to_screen through dynamic view_h", absf(game._wy_to_screen(100.0, 0.0) - (tall_view_h - 100.0)) < 0.01, str(game._wy_to_screen(100.0, 0.0)))
+	_check("tall view shifts bottom controls to the bottom edge", absf(game._bottom_shift() - (tall_view_h - 1280.0)) < 0.01 and absf(game._attack_center().y - (1108.0 + tall_view_h - 1280.0)) < 0.01 and absf(game._joy_center().y - (1080.0 + tall_view_h - 1280.0)) < 0.01, str(game._attack_center()))
+	_check("tall view camera anchors on dynamic view_h", absf(game._cam_min_for_view() - (140.0 - (1.0 - 0.62) * tall_view_h)) < 0.01, str(game._cam_min_for_view()))
+	_check("tall view restart rect follows the centred result panel", absf(game._restart_rect().position.y - (724.0 + (tall_view_h - 1280.0) * 0.5)) < 0.01, str(game._restart_rect()))
+	_check("non-web safe-area inset stays 0 (headless/desktop)", game._safe_top == 0.0, str(game._safe_top))
+	# Web safe area: env(safe-area-inset-top)=59 CSS px on 393x852. The Godot
+	# root viewport is 1280 x 2775.6 (stretch canvas_items/expand) and the canvas
+	# scale is 720/1280*... -> 59 CSS px must become 59 / (393/720) = 108.09
+	# logical units, so the HUD band starts exactly 59 CSS px below the top.
+	var stretched_vp := Vector2(1280.0, 1280.0 * 852.0 / 393.0)
+	var stretched_scale := stretched_vp.x / 720.0
+	var safe_logical := game._safe_top_for(59.0, 393.0, stretched_vp, stretched_scale)
+	_check("safe-area top 59 CSS px converts to ~108 logical units", absf(safe_logical - 59.0 * 720.0 / 393.0) < 0.01, str(safe_logical))
+	_check("safe-area conversion round-trips back to 59 CSS px", absf(safe_logical * (393.0 / 1280.0) * stretched_scale - 59.0) < 0.01)
+	_check("safe-area conversion degrades to 0 without JS values", game._safe_top_for(0.0, 0.0, stretched_vp, stretched_scale) == 0.0 and game._safe_top_for(59.0, 393.0, Vector2.ZERO, 1.0) == 0.0)
+	# Touch inverse uses the same metrics as drawing (round-trip).
+	game._refresh_view()
+	var vp_metrics: Dictionary = game._view_metrics_for(game._viewport_size())
+	var probe := Vector2(150.0, 1080.0)
+	var screen_probe := Vector2(vp_metrics["offset"]) + probe * float(vp_metrics["scale"])
+	_check("touch inverse matches draw metrics (round-trip)", (game._to_logical(screen_probe) - probe).length() < 0.01, str(game._to_logical(screen_probe)))
 	_dispose(game)
 
 func _test_config_variants() -> void:

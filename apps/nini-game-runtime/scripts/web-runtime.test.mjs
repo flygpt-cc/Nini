@@ -54,7 +54,7 @@ test('bridge.gd attach_web validates parent source + origin and targets that ori
     'func _resolve_web_parent_origin(',
     'func parent_origin(',
     'window.location.origin',
-    'window.addEventListener(\'message\'',
+    "window.addEventListener('message'",
     'ev.source !== window.parent',
     "allowedOrigin !== '*'",
     'origin !== allowedOrigin',
@@ -125,6 +125,13 @@ test('build-web-runtime.sh is executable, syntax-valid and exports the Web prese
     'builtin_packs',
     'com.nini.game.zhaoyun-rescue',
     'fonts/NotoSansSC-Zhaoyun.bin',
+    // T1354: post-process the exported index.html for edge-to-edge fullscreen.
+    'viewport-fit=cover',
+    'maximum-scale=1.0',
+    'id="nini-fullscreen"',
+    'html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #000; overflow: hidden; overscroll-behavior: none; }',
+    '#canvas { width: 100%; height: 100%; display: block; touch-action: none; }',
+    'Post-processing ${INDEX_HTML}',
   ]) {
     assert.ok(text.includes(marker), `build-web-runtime.sh missing ${marker}`);
   }
@@ -175,6 +182,51 @@ test('build-web-runtime.sh is executable, syntax-valid and exports the Web prese
   assert.ok(
     presetBlock[0].includes('exclude_filter="builtin_packs/**/*.md,addons/**"'),
     'Web preset must exclude addons/** (OpenXR Vendors) from the pck',
+  );
+});
+
+test('T1354 action game fills tall viewports edge-to-edge (metrics + safe-area + shared transform)', () => {
+  const game = read('src/nge/action_game.gd');
+  for (const marker of [
+    'func _view_metrics_for(vp: Vector2) -> Dictionary:',
+    'func _refresh_view(vp: Vector2 = Vector2.ZERO) -> void:',
+    'func _ensure_safe_top(vp: Vector2) -> void:',
+    'static func _safe_top_for(safe_css: float, css_w: float, vp: Vector2, scale_factor: float) -> float:',
+    'func _bottom_shift() -> float:',
+    'func _restart_rect() -> Rect2:',
+    'func _cam_min_for_view() -> float:',
+    'var natural_h := vp.y / scale_factor',
+    'if natural_h > _logical.y:',
+    '"view_h": natural_h',
+    '"offset": Vector2.ZERO',
+    '_view_h = float(metrics["view_h"])',
+    'draw_set_transform(_view_offset, 0.0, Vector2(_view_scale, _view_scale))',
+    'return (pos - _view_offset) / _view_scale',
+    'return _view_h - (wy - cam)',
+    'env(safe-area-inset-top,0px)',
+    '_safe_top = _safe_top_for(_safe_top_css, _safe_css_w, vp, _view_scale)',
+    'JSON.stringify({top:v,w:w})',
+    'var anchor_offset := (1.0 - _scroll_anchor) * _view_h',
+    'p.x <= 360.0 and p.y >= 880.0 + _bottom_shift()',
+  ]) {
+    assert.ok(game.includes(marker), `action_game.gd missing T1354 marker ${marker}`);
+  }
+  // The viewport-fill metrics must not use the old fixed 9:16 letterbox scale
+  // in _draw / _to_logical, and background/tall-view code must use _view_h.
+  assert.equal(
+    /scale_factor := minf\(vp\.x \/ _logical\.x, vp\.y \/ _logical\.y\)\n\tvar offset := \(vp - _logical \* scale_factor\) \* 0\.5\n\tdraw_set_transform/.test(
+      game,
+    ),
+    false,
+    '_draw() must use _view_metrics_for(), not the fixed 9:16 letterbox transform',
+  );
+  assert.ok(
+    game.includes('draw_rect(Rect2(0, top, _logical.x, 164)'),
+    'HUD band starts at _safe_top',
+  );
+  assert.ok(
+    game.includes('Rect2(0, 0, _logical.x, _view_h)'),
+    'overlays cover the full dynamic view height',
   );
 });
 
