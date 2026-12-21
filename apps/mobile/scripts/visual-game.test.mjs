@@ -55,6 +55,7 @@ const VISUAL_KEYS = [
   'entertainment.visual.shareFailedTitle',
   'entertainment.visual.shareFailedBody',
   'entertainment.visual.openBrowser',
+  'entertainment.visual.showControls',
   'entertainment.visual.unsupportedTitle',
   'entertainment.visual.unsupportedBody',
 ];
@@ -122,7 +123,7 @@ test('加载中 / 失败 / 不支持三态都有可见 UI 与可点的出口', (
   assert.match(screen, /t\('entertainment\.visual\.httpError', \{ status: statusCode \}\)/);
 });
 
-test('进入视觉游戏是一个 detail flow：DetailBack 包裹 + 可玩进页面 + 不可玩 Alert', () => {
+test('进入视觉游戏是一个 detail flow：直接渲染（无 DetailBack / SwipeBack）+ 可玩进页面 + 不可玩 Alert', () => {
   assert.match(home, /import \{ VisualGameScreen \} from '\.\/VisualGameScreen';/);
   assert.match(home, /\| \{ name: 'visual'; card: VisualGameCard \}/);
   assert.match(home, /const detail = flow\.name !== 'home';/);
@@ -130,10 +131,16 @@ test('进入视觉游戏是一个 detail flow：DetailBack 包裹 + 可玩进页
     home,
     /const leaveVisual = useCallback\(\(\) => setFlow\(\{ name: 'home' \}\), \[\]\);/,
   );
+  // T1352: 视觉游戏不允许滑动/返回键退出 —— visual 分支不再包 DetailBack，
+  // 直接渲染 VisualGameScreen（退出只在浮标按钮上）。
   assert.match(
     home,
-    /<DetailBack enabled=\{active\} onBack=\{leaveVisual\}>[\s\S]{0,240}?<VisualGameScreen card=\{flow\.card\} onClose=\{leaveVisual\} \/>/,
+    /if \(flow\.name === 'visual'\) \{[\s\S]{0,320}?return <VisualGameScreen card=\{flow\.card\} onClose=\{leaveVisual\} \/>;/,
   );
+  const visualBranch = home.slice(home.indexOf("if (flow.name === 'visual')"), home.indexOf('return (\n    <ScrollView testID="entertainment-home"'));
+  assert.doesNotMatch(visualBranch, /<DetailBack|<SwipeBack/, 'visual 分支不能包 DetailBack/SwipeBack');
+  // 其它三个详情分支（confirm / run / replay）仍有 DetailBack
+  assert.equal((home.match(/<DetailBack enabled=\{active\} onBack=\{/g) ?? []).length, 3);
 
   // 点击视觉卡片：有 URL → 进 flow；无 URL → Alert 可见提示（不能静默）
   assert.match(home, /const openVisual = useCallback\(\(card: VisualGameCard\) => \{/);
@@ -161,8 +168,10 @@ test('T1351 全屏沉浸：StatusBar hidden、无 header 占位、root 黑色铺
   // WebView 占满舞台
   assert.match(screen, /stage: \{ flex: 1, backgroundColor: '#000000' \}/);
   assert.match(screen, /webview: \{ flex: 1, backgroundColor: '#000000' \}/);
-  // SafeArea insets 仍用于浮标定位与错误/不支持态避让
-  assert.match(screen, /insets\.top \+ spacing\.xs/);
+  // T1352: 浮标已贴顶（top: spacing.xs），不再被 safe-area 顶下去；
+  // SafeArea insets 仍用于错误/不支持态避让。
+  assert.match(screen, /top: spacing\.xs,/);
+  assert.doesNotMatch(screen, /insets\.top \+ spacing\.xs/);
   assert.match(screen, /paddingTop: insets\.top \+ 64/);
 });
 
@@ -201,6 +210,54 @@ test('视觉游戏文案 zh / en 齐全，占位符两边一致', () => {
     assert.deepEqual(placeholders(entry.zh), placeholders(entry.en), `${key} 占位符不一致`);
   }
   assert.deepEqual(placeholders(i18n.MESSAGES['entertainment.visual.httpError'].zh), ['status']);
+});
+
+test('T1352 浮标自动隐藏 + 触摸游戏隐藏 + 顶部热区唤回 + 错误态常显', () => {
+  // 初始可见，2.5s 自动隐藏；每次显示重新计时；error 强制显示
+  assert.match(screen, /const \[barVisible, setBarVisible\] = useState\(true\);/);
+  assert.match(screen, /const hideBar = useCallback\(\(\) => setBarVisible\(false\), \[\]\);/);
+  assert.match(screen, /const showBar = useCallback\(\(\) => setBarVisible\(true\), \[\]\);/);
+  assert.match(screen, /if \(!barVisible \|\| status === 'error'\) return undefined;/);
+  assert.match(screen, /setTimeout\(\(\) => setBarVisible\(false\), 2500\)/);
+  assert.match(screen, /if \(status === 'error'\) setBarVisible\(true\);/);
+  // 操作游戏（触摸 stage / WebView）立即隐藏，且不抢占游戏手势
+  assert.match(screen, /onTouchStart=\{hideBar\}/);
+  assert.match(screen, /onTouchMove=\{hideBar\}/);
+  assert.match(screen, /onStartShouldSetResponderCapture=\{\(\) => false\}/);
+  // 隐藏时不渲染浮标（不接收触摸）；只渲染透明热区唤回
+  assert.match(screen, /\{barVisible \? \(\s*<View testID="visual-game-floating-bar"/);
+  assert.match(screen, /testID="visual-game-bar-reveal"/);
+  assert.match(screen, /onPress=\{showBar\}/);
+  assert.match(screen, /accessibilityLabel=\{t\('entertainment\.visual\.showControls'\)\}/);
+  assert.match(screen, /width: 120/);
+  assert.match(screen, /height: 36/);
+  assert.match(screen, /backgroundColor: 'transparent'/);
+});
+
+test('T1352 禁止滑动/返回键退出：BackHandler 吞返回 + 保留 WebView 手势关闭', () => {
+  assert.match(screen, /import \{[\s\S]{0,200}?BackHandler,[\s\S]{0,200}?\} from 'react-native';/);
+  assert.match(screen, /BackHandler\.addEventListener\('hardwareBackPress', \(\) => true\)/);
+  assert.match(screen, /return \(\) => subscription\.remove\(\);/);
+  // WebView 内禁止滑动历史返回仍在
+  assert.match(screen, /allowsBackForwardNavigationGestures=\{false\}/);
+  // EntertainmentScreen 的 visual 分支不再包 DetailBack
+  assert.match(home, /if \(flow\.name === 'visual'\) \{\s*\n(?:\s*\/\/.*\n)*\s*return <VisualGameScreen card=\{flow\.card\} onClose=\{leaveVisual\} \/>;/);
+});
+
+test('T1352 App 全屏接线：onFullscreenChange 上报 + 黑底 + 去 insets.top + 退出恢复', () => {
+  const app = readFileSync(path.join(appRoot, 'App.tsx'), 'utf8');
+  assert.match(home, /onFullscreenChange\?: \(fullscreen: boolean\) => void;/);
+  assert.match(home, /const fullscreen = flow\.name === 'visual';/);
+  assert.match(home, /onFullscreenChange\?\.\(active && fullscreen\)/);
+  assert.match(app, /const \[entertainmentFullscreen, setEntertainmentFullscreen\] = useState\(false\);/);
+  assert.match(app, /onFullscreenChange=\{setEntertainmentFullscreen\}/);
+  // 全屏时 root 黑底、顶部安全区 paddingTop 0 且黑底、demo banner 不显示
+  assert.match(app, /styles\.rootFullscreen/);
+  assert.match(app, /rootFullscreen: \{\s*\n\s*backgroundColor: '#000000',\s*\n\s*\},/);
+  assert.match(app, /topSafeAreaFullscreen: \{\s*\n\s*paddingTop: 0,\s*\n\s*backgroundColor: '#000000',\s*\n\s*\},/);
+  assert.match(app, /entertainmentFullscreen\s*\?\s*styles\.topSafeAreaFullscreen\s*:\s*\{ paddingTop: insets\.top \}/);
+  assert.match(app, /!entertainmentFullscreen && config\?\.mode === 'demo'/);
+  assert.match(app, /hidden=\{entertainmentFullscreen\}/);
 });
 
 test('package.json 声明 react-native-webview，版本跟 Expo SDK 一致', () => {

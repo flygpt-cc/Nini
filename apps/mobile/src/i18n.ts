@@ -5443,6 +5443,11 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '分享',
     en: 'Share',
   },
+  // T1352 — auto-hidden floating bar reveal hotspot.
+  'entertainment.visual.showControls': {
+    zh: '显示控制栏',
+    en: 'Show controls',
+  },
   'entertainment.visual.shareFailedTitle': {
     zh: '分享失败',
     en: 'Could not share',

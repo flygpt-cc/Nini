@@ -62,11 +62,14 @@ type Flow =
 export function EntertainmentScreen({
   active = true,
   onDetailChange,
+  onFullscreenChange,
 }: {
   /** True while this pane is in front and connected (App's `tab + connected`). */
   active?: boolean;
   /** Reports `active && detail` so a hidden pane cannot leave a stale flag. */
   onDetailChange?: (detail: boolean) => void;
+  /** T1352: reports `active && visual` so App can paint the notch black. */
+  onFullscreenChange?: (fullscreen: boolean) => void;
 }) {
   const styles = useThemedStyles(makeStyles);
   const lang = useLang();
@@ -83,6 +86,12 @@ export function EntertainmentScreen({
   useEffect(() => {
     onDetailChange?.(active && detail);
   }, [active, detail, onDetailChange]);
+  // T1352: the visual game flow is edge-to-edge black — App drops the
+  // `insets.top` strip and paints the root black while we report true.
+  const fullscreen = flow.name === 'visual';
+  useEffect(() => {
+    onFullscreenChange?.(active && fullscreen);
+  }, [active, fullscreen, onFullscreenChange]);
   const [played, setPlayed] = useState<PlayedEntry[]>([]);
   const [saves, setSaves] = useState<Record<string, GameSave | null>>({});
   const [notice, setNotice] = useState<string | null>(null);
@@ -437,11 +446,10 @@ export function EntertainmentScreen({
   }
 
   if (flow.name === 'visual') {
-    return (
-      <DetailBack enabled={active} onBack={leaveVisual}>
-        <VisualGameScreen card={flow.card} onClose={leaveVisual} />
-      </DetailBack>
-    );
+    // T1352: no DetailBack here — iOS would wrap the game in SwipeBack and let
+    // an edge swipe quit mid-game; VisualGameScreen swallows Android back and
+    // only its floating bar's 退出 leaves the game.
+    return <VisualGameScreen card={flow.card} onClose={leaveVisual} />;
   }
 
   return (

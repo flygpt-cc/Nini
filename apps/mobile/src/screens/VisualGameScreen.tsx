@@ -1,7 +1,8 @@
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  BackHandler,
   Linking,
   Platform,
   Pressable,
@@ -37,6 +38,15 @@ import { radius, spacing, useThemedStyles, type Palette } from '../theme';
  * Leaving the page unmounts the WebView, which stops the game loop and its
  * WebAudio. Only the player's own host is allowed inside the WebView; any
  * other link is handed to the system browser.
+ *
+ * T1352:
+ *   - the floating bar sits at the very top edge (no `insets.top`) and hides
+ *     itself after 2.5 s or as soon as the player touches the game; a small
+ *     transparent hotspot at the top centre (testID `visual-game-bar-reveal`)
+ *     brings it back, and the error state keeps it visible;
+ *   - swipe / system back must not leave the game: the screen swallows
+ *     `hardwareBackPress` while mounted, and `EntertainmentScreen` no longer
+ *     wraps it in `DetailBack` (which would add `SwipeBack` on iOS).
  */
 type LoadStatus = 'loading' | 'ready' | 'error';
 
@@ -56,7 +66,7 @@ export function VisualGameScreen({
   baseUrl,
 }: {
   card: VisualGameCard;
-  /** Leaves the page (floating bar exit; DetailBack swipe / hardware back call the same). */
+  /** Leaves the page (only the floating bar's 退出 button; swipe/back is blocked). */
   onClose: () => void;
   /** Player entry override (tests / staging); defaults to `NGE_WEB_BASE`. */
   baseUrl?: string;
@@ -71,6 +81,28 @@ export function VisualGameScreen({
   // `onLoadEnd` also fires after a failed load; a ref keeps it from clearing
   // the error state that `onError` / `onHttpError` just set.
   const failed = useRef(false);
+  // T1352: the floating bar auto-hides while playing; a top-centre hotspot
+  // brings it back. Error keeps it visible so 退出 is always reachable.
+  const [barVisible, setBarVisible] = useState(true);
+  const hideBar = useCallback(() => setBarVisible(false), []);
+  const showBar = useCallback(() => setBarVisible(true), []);
+
+  useEffect(() => {
+    if (!barVisible || status === 'error') return undefined;
+    const timer = setTimeout(() => setBarVisible(false), 2500);
+    return () => clearTimeout(timer);
+  }, [barVisible, status]);
+
+  useEffect(() => {
+    if (status === 'error') setBarVisible(true);
+  }, [status, barVisible]);
+
+  // T1352: Android back key / system back gesture must not leave the game —
+  // only the floating bar's 退出 does. Swallow the event while mounted.
+  useEffect(() => {
+    const subscription = BackHandler.addEventListener('hardwareBackPress', () => true);
+    return () => subscription.remove();
+  }, []);
 
   const reload = useCallback(() => {
     failed.current = false;
@@ -154,7 +186,12 @@ export function VisualGameScreen({
     <View testID="visual-game-screen" style={styles.root}>
       <StatusBar hidden />
       {url ? (
-        <View style={styles.stage}>
+        <View
+          style={styles.stage}
+          onTouchStart={hideBar}
+          onTouchMove={hideBar}
+          onStartShouldSetResponderCapture={() => false}
+        >
           {status !== 'error' ? (
             <WebView
               key={attempt}
@@ -171,6 +208,8 @@ export function VisualGameScreen({
               setSupportMultipleWindows={false}
               scrollEnabled={false}
               bounces={false}
+              onTouchStart={hideBar}
+              onTouchMove={hideBar}
               onLoadStart={handleLoadStart}
               onLoadEnd={handleLoadEnd}
               onError={(event) => handleError(event.nativeEvent.description)}
@@ -218,37 +257,44 @@ export function VisualGameScreen({
         </View>
       )}
 
-      <View
-        testID="visual-game-floating-bar"
-        style={[styles.floatBar, { top: insets.top + spacing.xs }]}
-        pointerEvents="box-none"
-      >
-        <Pressable
-          testID="visual-game-exit"
-          style={({ pressed }) => [styles.floatButton, pressed ? styles.pressed : null]}
-          onPress={onClose}
-          hitSlop={8}
-          accessibilityRole="button"
-          accessibilityLabel={t('entertainment.visual.exit')}
-        >
-          <Text style={styles.floatAction}>{t('entertainment.visual.exit')}</Text>
-        </Pressable>
-        <Text style={styles.floatTitle} numberOfLines={1}>
-          {card.title}
-        </Text>
-        {url ? (
+      {barVisible ? (
+        <View testID="visual-game-floating-bar" style={styles.floatBar} pointerEvents="box-none">
           <Pressable
-            testID="visual-game-share"
+            testID="visual-game-exit"
             style={({ pressed }) => [styles.floatButton, pressed ? styles.pressed : null]}
-            onPress={share}
+            onPress={onClose}
             hitSlop={8}
             accessibilityRole="button"
-            accessibilityLabel={t('entertainment.visual.share')}
+            accessibilityLabel={t('entertainment.visual.exit')}
           >
-            <Text style={styles.floatAction}>{t('entertainment.visual.share')}</Text>
+            <Text style={styles.floatAction}>{t('entertainment.visual.exit')}</Text>
           </Pressable>
-        ) : null}
-      </View>
+          <Text style={styles.floatTitle} numberOfLines={1}>
+            {card.title}
+          </Text>
+          {url ? (
+            <Pressable
+              testID="visual-game-share"
+              style={({ pressed }) => [styles.floatButton, pressed ? styles.pressed : null]}
+              onPress={share}
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel={t('entertainment.visual.share')}
+            >
+              <Text style={styles.floatAction}>{t('entertainment.visual.share')}</Text>
+            </Pressable>
+          ) : null}
+        </View>
+      ) : (
+        <Pressable
+          testID="visual-game-bar-reveal"
+          style={styles.barReveal}
+          onPress={showBar}
+          hitSlop={8}
+          accessibilityRole="button"
+          accessibilityLabel={t('entertainment.visual.showControls')}
+        />
+      )}
     </View>
   );
 }
@@ -259,10 +305,13 @@ const makeStyles = (palette: Palette) =>
     pressed: { opacity: 0.6 },
     stage: { flex: 1, backgroundColor: '#000000' },
     webview: { flex: 1, backgroundColor: '#000000' },
+    // T1352: pinned to the very top edge (no safe-area offset) so the bar does
+    // not float in the middle of the notch / status-bar area.
     floatBar: {
       position: 'absolute',
-      left: spacing.md,
-      right: spacing.md,
+      top: spacing.xs,
+      left: spacing.sm,
+      right: spacing.sm,
       zIndex: 10,
       elevation: 10,
       flexDirection: 'row',
@@ -281,6 +330,20 @@ const makeStyles = (palette: Palette) =>
       alignItems: 'center',
       justifyContent: 'center',
       paddingHorizontal: spacing.xs,
+    },
+    // T1352: transparent top-centre hotspot that brings the hidden bar back.
+    // Smaller than the bar and never intercepts game gestures while the bar is
+    // visible (only rendered when hidden).
+    barReveal: {
+      position: 'absolute',
+      top: 0,
+      left: '50%',
+      marginLeft: -60,
+      width: 120,
+      height: 36,
+      zIndex: 11,
+      elevation: 11,
+      backgroundColor: 'transparent',
     },
     floatAction: { fontSize: 13, fontWeight: '600', color: '#ffffff' },
     floatTitle: {

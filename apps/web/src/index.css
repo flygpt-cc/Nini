@@ -15290,13 +15290,16 @@ button.context-chip[aria-expanded='true'] {
   min-width: 0;
   background: var(--nge-stage);
   color: var(--text);
+  /* T1352: keep edge swipes / rubber-band scrolling from leaving the game. */
+  overscroll-behavior: none;
 }
 
 .nge-player-head {
   position: absolute;
-  top: calc(10px + env(safe-area-inset-top, 0px));
-  left: 12px;
-  right: 12px;
+  /* T1352: pinned to the very top edge (no safe-area offset). */
+  top: 4px;
+  left: 8px;
+  right: 8px;
   z-index: 3;
   display: flex;
   align-items: center;
@@ -15367,6 +15370,22 @@ button.context-chip[aria-expanded='true'] {
 .nge-player-btn:disabled {
   opacity: 0.45;
   cursor: default;
+}
+
+/* T1352：浮标自动隐藏后的顶部中间透明热区（只占 120×36，不挡游戏）。 */
+.nge-player-bar-reveal {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 5;
+  width: 120px;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  appearance: none;
+  cursor: pointer;
 }
 
 .nge-player-share-note {
