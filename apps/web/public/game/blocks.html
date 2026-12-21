@@ -157,18 +157,38 @@
       }
       .reveal {
         position: fixed;
-        top: 0;
+        top: calc(env(safe-area-inset-top, 0px) + 4px);
         left: 50%;
         width: 120px;
-        height: 36px;
+        height: 44px;
         margin-left: -60px;
         z-index: 11;
         padding: 0;
         border: 0;
         background: transparent;
+        display: flex;
+        align-items: flex-start;
+        justify-content: center;
       }
       .reveal[hidden] {
         display: none;
+      }
+      .reveal-dots {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 4px;
+        width: 48px;
+        height: 22px;
+        border-radius: 999px;
+        border: 1px solid rgba(255, 255, 255, 0.28);
+        background: rgba(0, 0, 0, 0.55);
+      }
+      .reveal-dots span {
+        width: 4px;
+        height: 4px;
+        border-radius: 50%;
+        background: rgba(255, 255, 255, 0.85);
       }
       .toast {
         position: fixed;
@@ -225,7 +245,7 @@
       <span class="title">方块演示（2D）</span>
       <button id="share" type="button" aria-label="分享">分享</button>
     </header>
-    <button id="reveal" class="reveal" type="button" aria-label="显示控制栏" hidden></button>
+    <button id="reveal" class="reveal" type="button" aria-label="显示控制栏" hidden><span class="reveal-dots" aria-hidden="true"><span></span><span></span><span></span></span></button>
     <div id="toast" class="toast" role="status" aria-live="polite"></div>
     <noscript>
       <div class="noscript">
@@ -249,7 +269,7 @@
           hideTimer = setTimeout(function () {
             if (document.visibilityState === 'hidden') return;
             hideBar();
-          }, 3000);
+          }, 5000);
         }
         function showBar() {
           barVisible = true;
@@ -284,7 +304,7 @@
             doc.addEventListener('touchstart', hideBar, true);
             doc.addEventListener('keydown', hideBar, true);
           } catch (error) {
-            // Cross-origin frame: ignore; the top-3s timer still hides the bar.
+            // Cross-origin frame: ignore; the top-5s timer still hides the bar.
           }
         }
 
@@ -334,9 +354,12 @@
         });
 
         reveal.addEventListener('click', showBar);
-        frame.addEventListener('load', bindFrame);
+        frame.addEventListener('load', function () {
+          bindFrame();
+          showBar();
+        });
         bindFrame();
-        scheduleHide();
+        showBar();
       })();
     </script>
   </body>
