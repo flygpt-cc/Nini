@@ -136,6 +136,21 @@
    * `ContextBar` 会把自己的实际高度发布成 `--context-bar-h`（换行时更准）。 */
   --context-row-h: 24px;
 
+  /* T1351 全屏游戏播放器：舞台永远纯黑（浅色主题也不改成纸色），浮标 / 按钮 /
+   * 提示条是盖在画面上的深色半透明玻璃；只定义在深色 `:root`，不随主题覆盖。 */
+  --nge-stage: #000000;
+  --nge-float-bg: rgb(10 12 20 / 72%);
+  --nge-float-border: rgb(255 255 255 / 18%);
+  --nge-float-text: #ffffff;
+  --nge-float-muted: rgb(255 255 255 / 72%);
+  --nge-btn-bg: rgb(255 255 255 / 12%);
+  --nge-btn-bg-hover: rgb(255 255 255 / 20%);
+  --nge-btn-border: rgb(255 255 255 / 28%);
+  --nge-loading-bg: rgb(0 0 0 / 60%);
+  --nge-loading-text: rgb(255 255 255 / 78%);
+  --nge-note-bg: rgb(10 12 20 / 86%);
+  --nge-note-url: rgb(255 255 255 / 86%);
+
   --sans:
     system-ui, -apple-system, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei',
     sans-serif;
@@ -15263,8 +15278,9 @@ button.context-chip[aria-expanded='true'] {
 }
 
 /* ============================ §T1342 视觉卡 Web 播放器（NGE iframe 弹层） */
-/* 窄屏娱乐页点视觉卡后打开：全屏遮罩 + 头部（标题/状态/关闭）+ 16:9 以上的
-   运行时 iframe。错误态给出可读原因与修复提示，不出现白屏。 */
+/* T1351：全屏沉浸播放器 —— 黑色舞台铺满视口，顶部是覆盖在画面上的半透明
+   浮标（退出 / 标题+状态 / 分享 H5 链接）；浮标不占布局高度，iframe 真正
+   占满 100vh。错误态给出可读原因与修复提示，不出现白屏。 */
 .nge-player {
   position: fixed;
   inset: 0;
@@ -15272,19 +15288,27 @@ button.context-chip[aria-expanded='true'] {
   display: flex;
   flex-direction: column;
   min-width: 0;
-  background: var(--bg);
+  background: var(--nge-stage);
   color: var(--text);
 }
 
 .nge-player-head {
-  flex: none;
+  position: absolute;
+  top: calc(10px + env(safe-area-inset-top, 0px));
+  left: 12px;
+  right: 12px;
+  z-index: 3;
   display: flex;
   align-items: center;
   gap: 8px;
   min-width: 0;
-  padding: 8px 12px;
-  border-bottom: 1px solid var(--border);
-  background: var(--panel);
+  padding: 6px 8px 6px 12px;
+  border: 1px solid var(--nge-float-border);
+  border-radius: 999px;
+  background: var(--nge-float-bg);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  color: var(--nge-float-text);
 }
 
 .nge-player-titles {
@@ -15293,21 +15317,26 @@ button.context-chip[aria-expanded='true'] {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  overflow: hidden;
 }
 
 .nge-player-title {
   min-width: 0;
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 600;
-  color: var(--text);
-  overflow-wrap: anywhere;
+  color: var(--nge-float-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .nge-player-status {
   min-width: 0;
   font-size: 11px;
-  color: var(--text-muted);
-  overflow-wrap: anywhere;
+  color: var(--nge-float-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .nge-player-actions {
@@ -15319,18 +15348,54 @@ button.context-chip[aria-expanded='true'] {
 
 .nge-player-btn {
   flex: none;
-  padding: 6px 10px;
-  border: 1px solid var(--border-strong);
-  border-radius: 8px;
-  background: var(--panel-2);
-  color: var(--text);
+  min-height: 36px;
+  padding: 6px 12px;
+  border: 1px solid var(--nge-btn-border);
+  border-radius: 999px;
+  background: var(--nge-btn-bg);
+  color: var(--nge-float-text);
   font: inherit;
   font-size: 12px;
+  font-weight: 600;
   cursor: pointer;
 }
 
 .nge-player-btn:hover {
-  border-color: var(--text-faint);
+  background: var(--nge-btn-bg-hover);
+}
+
+.nge-player-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.nge-player-share-note {
+  position: absolute;
+  top: calc(64px + env(safe-area-inset-top, 0px));
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 4;
+  max-width: calc(100vw - 32px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 8px 14px;
+  border: 1px solid var(--nge-float-border);
+  border-radius: 16px;
+  background: var(--nge-note-bg);
+  color: var(--nge-float-text);
+  font-size: 12px;
+  text-align: center;
+}
+
+.nge-player-share-url {
+  max-width: 100%;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--nge-note-url);
+  overflow-wrap: anywhere;
+  user-select: all;
 }
 
 .nge-player-body {
@@ -15339,7 +15404,7 @@ button.context-chip[aria-expanded='true'] {
   min-width: 0;
   min-height: 0;
   display: flex;
-  background: var(--bg);
+  background: var(--nge-stage);
 }
 
 .nge-player-frame {
@@ -15348,7 +15413,7 @@ button.context-chip[aria-expanded='true'] {
   height: 100%;
   min-width: 0;
   border: 0;
-  background: var(--bg);
+  background: var(--nge-stage);
 }
 
 .nge-player-loading {
@@ -15361,16 +15426,16 @@ button.context-chip[aria-expanded='true'] {
   gap: 10px;
   padding: 16px;
   font-size: 12px;
-  color: var(--text-muted);
-  background: color-mix(in srgb, var(--bg) 72%, transparent);
+  color: var(--nge-loading-text);
+  background: var(--nge-loading-bg);
   pointer-events: none;
 }
 
 .nge-player-spinner {
   width: 22px;
   height: 22px;
-  border: 2px solid var(--border-strong);
-  border-top-color: var(--indigo-soft);
+  border: 2px solid var(--nge-btn-border);
+  border-top-color: var(--nge-float-text);
   border-radius: 50%;
   animation: nge-player-spin 0.9s linear infinite;
 }
@@ -15389,7 +15454,7 @@ button.context-chip[aria-expanded='true'] {
   align-items: center;
   justify-content: center;
   gap: 8px;
-  padding: 20px 16px;
+  padding: calc(72px + env(safe-area-inset-top, 0px)) 16px 20px;
   text-align: center;
   background: color-mix(in srgb, var(--bg) 92%, transparent);
   overflow-y: auto;

@@ -1,6 +1,17 @@
 import { useCallback, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Linking, Pressable, StyleSheet, Text, View } from 'react-native';
+import {
+  ActivityIndicator,
+  Alert,
+  Linking,
+  Platform,
+  Pressable,
+  Share,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { StatusBar } from 'expo-status-bar';
 import { WebView } from 'react-native-webview';
 
 import { NGE_WEB_BASE, visualGameUrl, type VisualGameCard } from '../entertainment/visual';
@@ -16,6 +27,12 @@ import { radius, spacing, useThemedStyles, type Palette } from '../theme';
  *   - loading   → spinner + 「正在加载游戏…」 over the black stage
  *   - error     → readable message + 「重试」 + 「在浏览器打开」
  *   - no URL    → 「此端暂不支持」 (a PICO/desktop-only card never opens silently)
+ *
+ * T1351: the game is immersive — the WebView fills the whole screen (status bar
+ * hidden, no layout-height header) and a translucent floating bar sits over the
+ * top edge with 退出 / title / 分享. 分享 shares the standalone H5 player URL
+ * (the same `?pack=…&mode=…` link a browser opens), via the OS share sheet;
+ * iOS gets the URL as a URL activity item, Android gets it as message text.
  *
  * Leaving the page unmounts the WebView, which stops the game loop and its
  * WebAudio. Only the player's own host is allowed inside the WebView; any
@@ -39,7 +56,7 @@ export function VisualGameScreen({
   baseUrl,
 }: {
   card: VisualGameCard;
-  /** Leaves the page (header back; DetailBack swipe / hardware back call the same). */
+  /** Leaves the page (floating bar exit; DetailBack swipe / hardware back call the same). */
   onClose: () => void;
   /** Player entry override (tests / staging); defaults to `NGE_WEB_BASE`. */
   baseUrl?: string;
@@ -66,6 +83,24 @@ export function VisualGameScreen({
     if (!url) return;
     void Linking.openURL(url).catch(() => undefined);
   }, [url]);
+
+  // Share the standalone H5 player link (works in a browser / WeChat). iOS
+  // needs the URL as an NSURL activity item (`url` + `subject` option);
+  // Android ignores `url` and reads `message`, so it gets the same link text.
+  const share = useCallback(() => {
+    if (!url) return;
+    const content =
+      Platform.OS === 'ios'
+        ? { title: card.title, url, subject: card.title }
+        : { title: card.title, message: url };
+    const options = Platform.OS === 'ios' ? { subject: card.title } : undefined;
+    void Share.share(content, options).catch(() => {
+      Alert.alert(
+        t('entertainment.visual.shareFailedTitle'),
+        t('entertainment.visual.shareFailedBody'),
+      );
+    });
+  }, [card.title, url]);
 
   const handleLoadStart = useCallback(() => {
     failed.current = false;
@@ -116,24 +151,8 @@ export function VisualGameScreen({
   );
 
   return (
-    <View testID="visual-game-screen" style={[styles.root, { paddingBottom: insets.bottom }]}>
-      <View style={styles.header}>
-        <Pressable
-          testID="visual-game-back"
-          style={({ pressed }) => [styles.headerButton, pressed ? styles.pressed : null]}
-          onPress={onClose}
-          hitSlop={12}
-          accessibilityRole="button"
-          accessibilityLabel={t('entertainment.visual.back')}
-        >
-          <Text style={styles.headerAction}>{t('entertainment.visual.back')}</Text>
-        </Pressable>
-        <Text style={styles.headerTitle} numberOfLines={1}>
-          {card.title}
-        </Text>
-        {url ? openBrowserButton('visual-game-open-browser') : <View />}
-      </View>
-
+    <View testID="visual-game-screen" style={styles.root}>
+      <StatusBar hidden />
       {url ? (
         <View style={styles.stage}>
           {status !== 'error' ? (
@@ -168,7 +187,10 @@ export function VisualGameScreen({
           ) : null}
 
           {status === 'error' ? (
-            <View testID="visual-game-error" style={[styles.overlay, styles.overlayOpaque]}>
+            <View
+              testID="visual-game-error"
+              style={[styles.overlay, styles.overlayOpaque, { paddingTop: insets.top + 64 }]}
+            >
               <Text style={styles.errorTitle}>{t('entertainment.visual.error')}</Text>
               {errorText ? <Text style={styles.errorBody}>{errorText}</Text> : null}
               <View style={styles.errorActions}>
@@ -187,33 +209,88 @@ export function VisualGameScreen({
           ) : null}
         </View>
       ) : (
-        <View testID="visual-game-unsupported" style={[styles.stage, styles.unsupported]}>
+        <View
+          testID="visual-game-unsupported"
+          style={[styles.stage, styles.unsupported, { paddingTop: insets.top + 64 }]}
+        >
           <Text style={styles.errorTitle}>{t('entertainment.visual.unsupportedTitle')}</Text>
           <Text style={styles.errorBody}>{t('entertainment.visual.unsupportedBody')}</Text>
         </View>
       )}
+
+      <View
+        testID="visual-game-floating-bar"
+        style={[styles.floatBar, { top: insets.top + spacing.xs }]}
+        pointerEvents="box-none"
+      >
+        <Pressable
+          testID="visual-game-exit"
+          style={({ pressed }) => [styles.floatButton, pressed ? styles.pressed : null]}
+          onPress={onClose}
+          hitSlop={8}
+          accessibilityRole="button"
+          accessibilityLabel={t('entertainment.visual.exit')}
+        >
+          <Text style={styles.floatAction}>{t('entertainment.visual.exit')}</Text>
+        </Pressable>
+        <Text style={styles.floatTitle} numberOfLines={1}>
+          {card.title}
+        </Text>
+        {url ? (
+          <Pressable
+            testID="visual-game-share"
+            style={({ pressed }) => [styles.floatButton, pressed ? styles.pressed : null]}
+            onPress={share}
+            hitSlop={8}
+            accessibilityRole="button"
+            accessibilityLabel={t('entertainment.visual.share')}
+          >
+            <Text style={styles.floatAction}>{t('entertainment.visual.share')}</Text>
+          </Pressable>
+        ) : null}
+      </View>
     </View>
   );
 }
 
 const makeStyles = (palette: Palette) =>
   StyleSheet.create({
-    root: { flex: 1, backgroundColor: palette.bg },
-    header: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: spacing.sm,
-      paddingHorizontal: spacing.lg,
-      paddingVertical: spacing.sm,
-      borderBottomWidth: StyleSheet.hairlineWidth,
-      borderBottomColor: palette.line,
-    },
-    headerButton: { paddingVertical: 2 },
-    headerAction: { fontSize: 13, color: palette.indigoText },
-    headerTitle: { flex: 1, fontSize: 15, fontWeight: '600', color: palette.text },
+    root: { flex: 1, backgroundColor: '#000000' },
     pressed: { opacity: 0.6 },
     stage: { flex: 1, backgroundColor: '#000000' },
     webview: { flex: 1, backgroundColor: '#000000' },
+    floatBar: {
+      position: 'absolute',
+      left: spacing.md,
+      right: spacing.md,
+      zIndex: 10,
+      elevation: 10,
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.xs,
+      minHeight: 44,
+      paddingHorizontal: spacing.sm,
+      borderRadius: 999,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: 'rgba(255,255,255,0.28)',
+      backgroundColor: 'rgba(0,0,0,0.55)',
+    },
+    floatButton: {
+      minHeight: 44,
+      minWidth: 44,
+      alignItems: 'center',
+      justifyContent: 'center',
+      paddingHorizontal: spacing.xs,
+    },
+    floatAction: { fontSize: 13, fontWeight: '600', color: '#ffffff' },
+    floatTitle: {
+      flex: 1,
+      minWidth: 0,
+      fontSize: 13,
+      fontWeight: '600',
+      color: 'rgba(255,255,255,0.92)',
+      textAlign: 'center',
+    },
     overlay: {
       position: 'absolute',
       top: 0,
