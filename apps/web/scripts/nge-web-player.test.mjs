@@ -109,7 +109,10 @@ test('buildNgeWebUrl: default relative base, params, existing query, absolute ba
   // empty / unset env falls back to the deployed same-origin path
   assert.equal(player.ngeWebBase(undefined), '/games/nge/web/index.html');
   assert.equal(player.ngeWebBase('  '), '/games/nge/web/index.html');
-  assert.equal(player.ngeWebBase(' https://cdn.example/x/index.html '), 'https://cdn.example/x/index.html');
+  assert.equal(
+    player.ngeWebBase(' https://cdn.example/x/index.html '),
+    'https://cdn.example/x/index.html',
+  );
 
   const relative = player.buildNgeWebUrl('/games/nge/web/index.html', {
     packId: 'com.nini.demo.blocks',
@@ -124,7 +127,10 @@ test('buildNgeWebUrl: default relative base, params, existing query, absolute ba
     packId: 'com.nini.demo.vr-screen',
     mode: 'spectate',
   });
-  assert.equal(withQuery, '/x/index.html?v=2&pack=com.nini.demo.vr-screen&mode=spectate&bridge=web');
+  assert.equal(
+    withQuery,
+    '/x/index.html?v=2&pack=com.nini.demo.vr-screen&mode=spectate&bridge=web',
+  );
 
   const absolute = player.buildNgeWebUrl('http://127.0.0.1:8080/games/nge/web/index.html', {
     packId: 'com.nini.demo.blocks',
@@ -141,13 +147,91 @@ test('buildNgeWebUrl: default relative base, params, existing query, absolute ba
   );
 });
 
+test('buildNgeShareUrl (T1353): static OG share page for known games, runtime fallback otherwise', () => {
+  // Known web-runnable games → their static share page (absolute URL on the
+  // page origin), no pack/mode/bridge/origin query.
+  assert.equal(
+    player.buildNgeShareUrl('/games/nge/web/index.html', {
+      packId: 'com.nini.game.zhaoyun-rescue',
+      pageOrigin: 'https://nini.flygpt.cc',
+    }),
+    'https://nini.flygpt.cc/game/zhaoyun.html',
+  );
+  assert.equal(
+    player.buildNgeShareUrl('/games/nge/web/index.html', {
+      packId: 'com.nini.demo.blocks',
+      mode: 'play',
+      pageOrigin: 'https://nini.flygpt.cc',
+    }),
+    'https://nini.flygpt.cc/game/blocks.html',
+  );
+  // local dev uses the current page origin
+  assert.equal(
+    player.buildNgeShareUrl('/games/nge/web/index.html', {
+      packId: 'com.nini.game.zhaoyun-rescue',
+      pageOrigin: 'http://127.0.0.1:5173',
+    }),
+    'http://127.0.0.1:5173/game/zhaoyun.html',
+  );
+  // pageOrigin missing + absolute base → use the base's origin
+  assert.equal(
+    player.buildNgeShareUrl('http://127.0.0.1:8080/games/nge/web/index.html', {
+      packId: 'com.nini.demo.blocks',
+    }),
+    'http://127.0.0.1:8080/game/blocks.html',
+  );
+  // no origin at all → deployed origin fallback (still an absolute share URL)
+  assert.equal(
+    player.buildNgeShareUrl('/games/nge/web/index.html', { packId: 'com.nini.demo.blocks' }),
+    'https://nini.flygpt.cc/game/blocks.html',
+  );
+  assert.equal(player.NGE_SHARE_PAGE_PATHS['com.nini.game.zhaoyun-rescue'], 'zhaoyun.html');
+
+  // Unknown pack → T1351 runtime standalone URL (absolute base stays absolute)
+  assert.equal(
+    player.buildNgeShareUrl('http://127.0.0.1:8080/games/nge/web/index.html', {
+      packId: 'com.example.unknown',
+      pageOrigin: 'http://127.0.0.1:5173',
+    }),
+    'http://127.0.0.1:8080/games/nge/web/index.html?pack=com.example.unknown&mode=play',
+  );
+  // existing bridge/origin query is dropped, hash cleared, other params kept
+  assert.equal(
+    player.buildNgeShareUrl(
+      '/x/index.html?v=2&bridge=web&origin=https%3A%2F%2Fnini.flygpt.cc#hash',
+      {
+        packId: 'com.example.unknown',
+        mode: 'spectate',
+        pageOrigin: 'https://nini.flygpt.cc',
+      },
+    ),
+    'https://nini.flygpt.cc/x/index.html?v=2&pack=com.example.unknown&mode=spectate',
+  );
+  // invalid pack id / unknown pack with relative base and no page origin are rejected
+  assert.throws(
+    () =>
+      player.buildNgeShareUrl('/games/nge/web/index.html', {
+        packId: '../bad',
+        pageOrigin: 'https://nini.flygpt.cc',
+      }),
+    /invalid pack id/,
+  );
+  assert.throws(
+    () => player.buildNgeShareUrl('/games/nge/web/index.html', { packId: 'com.example.unknown' }),
+    /relative base requires pageOrigin/,
+  );
+});
+
 test('resolveNgeWebOrigin / postTargetOrigin follow the base and reject junk', () => {
   assert.equal(
     player.resolveNgeWebOrigin('/games/nge/web/index.html', 'https://nini.flygpt.cc'),
     'https://nini.flygpt.cc',
   );
   assert.equal(
-    player.resolveNgeWebOrigin('http://127.0.0.1:8080/games/nge/web/index.html', 'http://127.0.0.1:5173'),
+    player.resolveNgeWebOrigin(
+      'http://127.0.0.1:8080/games/nge/web/index.html',
+      'http://127.0.0.1:5173',
+    ),
     'http://127.0.0.1:8080',
   );
   assert.equal(player.postTargetOrigin('https://nini.flygpt.cc'), 'https://nini.flygpt.cc');
@@ -161,7 +245,10 @@ test('isTrustedFrameMessage requires both the iframe window and the expected ori
   const frameWindow = { name: 'iframe-window' };
   const expected = { expectedOrigin: 'https://nini.flygpt.cc', frameWindow };
   assert.equal(
-    player.isTrustedFrameMessage({ origin: 'https://nini.flygpt.cc', source: frameWindow }, expected),
+    player.isTrustedFrameMessage(
+      { origin: 'https://nini.flygpt.cc', source: frameWindow },
+      expected,
+    ),
     true,
   );
   assert.equal(
@@ -169,7 +256,10 @@ test('isTrustedFrameMessage requires both the iframe window and the expected ori
     false,
   );
   assert.equal(
-    player.isTrustedFrameMessage({ origin: 'https://nini.flygpt.cc', source: { other: true } }, expected),
+    player.isTrustedFrameMessage(
+      { origin: 'https://nini.flygpt.cc', source: { other: true } },
+      expected,
+    ),
     false,
   );
   assert.equal(
@@ -299,7 +389,11 @@ test('handshake: first runtime.hello replies host.hello + host.launch once', () 
   ]);
 
   // the runtime answers host.hello with another runtime.hello: no loop
-  const second = player.reduceNgePlayer(first.state, { kind: 'message', data: hello, trusted: true });
+  const second = player.reduceNgePlayer(first.state, {
+    kind: 'message',
+    data: hello,
+    trusted: true,
+  });
   assert.equal(second.state.phase, 'launching');
   assert.deepEqual(second.effects, []);
 
@@ -419,12 +513,20 @@ test('timeout / load error / late timeout after running', () => {
   assert.equal(late.state, running);
   assert.equal(late.state.phase, 'running');
 
-  const loadError = player.reduceNgePlayer(loading, { kind: 'error', errorKind: 'load', detail: 'HTTP 404' });
+  const loadError = player.reduceNgePlayer(loading, {
+    kind: 'error',
+    errorKind: 'load',
+    detail: 'HTTP 404',
+  });
   assert.equal(loadError.state.phase, 'error');
   assert.equal(loadError.state.errorKind, 'load');
   assert.equal(loadError.state.errorDetail, 'HTTP 404');
 
-  const ok = player.reduceNgePlayer(loading, { kind: 'message', data: { t: 'runtime.hello', protocol: 'nini.hostbridge/1', runtime: 'godot', capabilities: 63 }, trusted: true }).state;
+  const ok = player.reduceNgePlayer(loading, {
+    kind: 'message',
+    data: { t: 'runtime.hello', protocol: 'nini.hostbridge/1', runtime: 'godot', capabilities: 63 },
+    trusted: true,
+  }).state;
   assert.equal(player.ngePlayerPending(ok), true);
   assert.equal(player.ngePlayerPending(running), false);
   assert.equal(player.ngePlayerPending(timedOut.state), false);
@@ -441,6 +543,11 @@ test('every player status/error key exists in zh and en', () => {
     'entertainment.visual.frameTitle',
     'entertainment.visual.retry',
     'entertainment.visual.close',
+    'entertainment.visual.exit',
+    'entertainment.visual.share',
+    'entertainment.visual.showControls',
+    'entertainment.visual.shareCopied',
+    'entertainment.visual.shareFailed',
     'entertainment.visual.error.title',
     'entertainment.visual.error.load',
     'entertainment.visual.error.timeout',
@@ -463,12 +570,18 @@ test('every player status/error key exists in zh and en', () => {
     assert.ok(entry.zh && entry.zh.trim().length > 0, `${key} missing zh`);
     assert.ok(entry.en && entry.en.trim().length > 0, `${key} missing en`);
   }
-  assert.match(i18n.MESSAGES['entertainment.visual.error.hint'].zh, /scripts\/build-web-runtime\.sh/);
+  assert.match(
+    i18n.MESSAGES['entertainment.visual.error.hint'].zh,
+    /scripts\/build-web-runtime\.sh/,
+  );
   assert.match(i18n.MESSAGES['entertainment.visual.error.hint'].zh, /\/games\/nge\/web\//);
   assert.match(i18n.MESSAGES['entertainment.visual.error.runtime'].zh, /\{reason\}/);
   // Chinese copy interpolation works with the placeholder
   i18n.setLang('zh');
-  assert.match(i18n.t('entertainment.visual.error.runtime', { reason: 'pack_not_found' }), /pack_not_found/);
+  assert.match(
+    i18n.t('entertainment.visual.error.runtime', { reason: 'pack_not_found' }),
+    /pack_not_found/,
+  );
   i18n.setLang('en');
   assert.match(i18n.t('entertainment.visual.frameTitle', { title: 'Blocks' }), /Blocks/);
   i18n.setLang('zh');
@@ -501,7 +614,12 @@ test('VisualGamePlayer renders the iframe contract (title, sandbox, allow, hands
   // loading state is visible, no error block while the handshake is pending
   assert.match(html, /data-testid="nge-player-loading"/);
   assert.equal(html.includes('data-testid="nge-player-error"'), false);
-  assert.match(html, /data-testid="nge-player-close"/);
+  // T1351 floating bar: exit + share (H5 link) buttons are present
+  assert.match(html, /class="nge-player-head"/);
+  assert.match(html, /data-testid="nge-player-close"[^>]*>退出</);
+  assert.match(html, /data-testid="nge-player-share"[^>]*>分享</);
+  // no share note is rendered before the user interacts
+  assert.equal(html.includes('data-testid="nge-player-share-note"'), false);
 
   // absolute (cross-origin dev) base stays absolute
   const cross = renderToStaticMarkup(
@@ -512,6 +630,74 @@ test('VisualGamePlayer renders the iframe contract (title, sandbox, allow, hands
     }),
   );
   assert.match(cross, /src="http:\/\/127\.0\.0\.1:8080\/games\/nge\/web\/index\.html\?pack=/);
+});
+
+test('T1351 fullscreen player CSS: floating header over a full-viewport black stage', () => {
+  const css = readFileSync(path.join(webRoot, 'src/index.css'), 'utf8');
+  // the fixed stage is pure black via the T1351 token (always dark, even in light theme)
+  assert.match(css, /--nge-stage: #000000;/);
+  assert.match(css, /--nge-float-bg: rgb\(10 12 20 \/ 72%\);/);
+  // the player stage is fixed full-viewport black
+  assert.match(
+    css,
+    /\.nge-player \{[^}]*position: fixed;[^}]*inset: 0;[^}]*background: var\(--nge-stage\);/,
+  );
+  assert.match(css, /\.nge-player-body \{[^}]*flex: 1;[^}]*background: var\(--nge-stage\);/);
+  assert.match(
+    css,
+    /\.nge-player-frame \{[^}]*width: 100%;[^}]*height: 100%;[^}]*background: var\(--nge-stage\);/,
+  );
+  // header is an absolute translucent floating bar pinned to the top edge
+  // (T1352: no safe-area offset), with z-index
+  assert.match(css, /\.nge-player-head \{[^}]*position: absolute;/);
+  assert.match(css, /\.nge-player-head \{[^}]*top: 4px;/);
+  assert.match(css, /\.nge-player-head \{[^}]*left: 8px;/);
+  assert.match(css, /\.nge-player-head \{[^}]*right: 8px;/);
+  assert.match(css, /\.nge-player-head \{[^}]*z-index: 3;/);
+  assert.match(css, /\.nge-player-head \{[^}]*border-radius: 999px;/);
+  assert.match(css, /\.nge-player-head \{[^}]*background: var\(--nge-float-bg\);/);
+  // white buttons on the floating bar
+  assert.match(css, /\.nge-player-btn \{[^}]*color: var\(--nge-float-text\);/);
+  // share note/toast styles exist below the bar
+  assert.match(css, /\.nge-player-share-note \{[^}]*position: absolute;/);
+  assert.match(css, /\.nge-player-share-url \{/);
+  // T1351 rules live in the token-only tail of the stylesheet (the repo guards
+  // appended CSS against hard-coded colours).
+  const block = css.slice(css.indexOf('.nge-player {'), css.indexOf('.nge-player--portrait'));
+  assert.equal(/#[0-9a-fA-F]{3,8}\b/.test(block), false, 'T1351 CSS must consume tokens');
+  assert.equal(/\brgba?\(/.test(block), false, 'T1351 CSS must consume tokens');
+});
+
+test('T1352 auto-hide bar + reveal hotspot + overscroll lock (player + CSS)', () => {
+  const src = readFileSync(path.join(webRoot, 'src/components/VisualGamePlayer.tsx'), 'utf8');
+  // bar auto-hides after 3 s; error / exited keep it visible; hide is guarded
+  assert.match(src, /const \[barVisible, setBarVisible\] = useState\(true\);/);
+  assert.match(
+    src,
+    /if \(!barVisible \|\| state\.phase === 'error' \|\| state\.phase === 'exited'\) return undefined;/,
+  );
+  assert.match(src, /setTimeout\(\(\) => setBarVisible\(false\), 3000\)/);
+  assert.match(src, /if \(phase === 'error' \|\| phase === 'exited'\) return;/);
+  // touching/clicking the game area (including same-origin iframe doc) hides it
+  assert.match(src, /onPointerDown=\{hideBar\}/);
+  assert.match(src, /contentDocument/);
+  assert.match(src, /doc\.addEventListener\('pointerdown', onInteract, true\)/);
+  assert.match(src, /doc\.removeEventListener\('pointerdown', onInteract, true\)/);
+  // hidden bar renders only the transparent top-centre hotspot
+  assert.match(src, /\{barVisible \? \(\s*<header className="nge-player-head">/);
+  assert.match(src, /data-testid="nge-player-bar-reveal"/);
+  assert.match(src, /aria-label=\{t\('entertainment\.visual\.showControls'\)\}/);
+  assert.match(src, /onClick=\{showBar\}/);
+
+  const css = readFileSync(path.join(webRoot, 'src/index.css'), 'utf8');
+  assert.match(css, /\.nge-player \{[^}]*overscroll-behavior: none;/);
+  assert.match(css, /\.nge-player-bar-reveal \{[^}]*position: absolute;[^}]*top: 0;/);
+  assert.match(css, /\.nge-player-bar-reveal \{[^}]*width: 120px;[^}]*height: 36px;/);
+  assert.match(css, /\.nge-player-bar-reveal \{[^}]*background: transparent;/);
+  // still token-only in the T1351/T1352 block
+  const block = css.slice(css.indexOf('.nge-player {'), css.indexOf('.nge-player--portrait'));
+  assert.equal(/#[0-9a-fA-F]{3,8}\b/.test(block), false, 'T1352 CSS must consume tokens');
+  assert.equal(/\brgba?\(/.test(block), false, 'T1352 CSS must consume tokens');
 });
 
 test('T1343 portrait card: 9:16 player markup + CSS (old landscape CSS untouched)', () => {
@@ -533,10 +719,17 @@ test('T1343 portrait card: 9:16 player markup + CSS (old landscape CSS untouched
   const css = readFileSync(path.join(webRoot, 'src/index.css'), 'utf8');
   assert.match(css, /\.nge-player--portrait \.nge-player-body \{[^}]*container-type: size;/);
   assert.match(css, /\.nge-player--portrait \.nge-player-frame \{[^}]*aspect-ratio: 9 \/ 16;/);
-  assert.match(css, /\.nge-player--portrait \.nge-player-frame \{[^}]*width: min\(100cqw, calc\(100cqh \* 9 \/ 16\)\);/);
+  assert.match(
+    css,
+    /\.nge-player--portrait \.nge-player-frame \{[^}]*width: min\(100cqw, calc\(100cqh \* 9 \/ 16\)\);/,
+  );
   // portrait rules only use design tokens (no raw colour literals)
   const portraitBlock = css.slice(css.indexOf('.nge-player--portrait .nge-player-body'));
-  assert.equal(/#[0-9a-fA-F]{3,8}\b/.test(portraitBlock), false, 'portrait CSS must not hard-code colours');
+  assert.equal(
+    /#[0-9a-fA-F]{3,8}\b/.test(portraitBlock),
+    false,
+    'portrait CSS must not hard-code colours',
+  );
   assert.equal(/rgb\(/.test(portraitBlock), false, 'portrait CSS must not hard-code rgb colours');
 });
 

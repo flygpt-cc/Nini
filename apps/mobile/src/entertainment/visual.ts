@@ -102,6 +102,18 @@ const PLATFORMS: readonly VisualPlatform[] = ['pico', 'ios', 'android', 'web', '
 export const NGE_WEB_BASE = 'https://nini.flygpt.cc/games/nge/web/index.html';
 
 /**
+ * Static share pages that carry the Open Graph card (title / description /
+ * image) and open the game full-screen in an iframe (T1353). Only the two
+ * web-runnable NGE packs have one; `com.nini.demo.vr-screen` is PICO / desktop
+ * only and has no H5 share page.
+ */
+export const NGE_SHARE_BASE = 'https://nini.flygpt.cc/game';
+export const VISUAL_SHARE_PAGES: Readonly<Record<string, string>> = {
+  'com.nini.demo.blocks': 'blocks.html',
+  'com.nini.game.zhaoyun-rescue': 'zhaoyun.html',
+};
+
+/**
  * Platforms whose player is the web runtime. Native iOS/Android run the same
  * player inside the app's WebView, so they count as web-runnable too.
  */
@@ -125,6 +137,27 @@ export function visualGameUrl(
   const mode = options.mode ?? card.entry;
   const query = `pack=${encodeURIComponent(card.packId)}&mode=${encodeURIComponent(mode)}`;
   return `${base}${base.includes('?') ? '&' : '?'}${query}`;
+}
+
+/**
+ * Shareable H5 page URL for a card (T1353). Known web-runnable games map to
+ * their static share page (`/game/<slug>.html`, which carries the Open Graph
+ * card and embeds the runtime iframe); any other card falls back to the
+ * standalone runtime URL (`visualGameUrl`), or `null` when it cannot run on
+ * the web runtime. An unsafe pack id never produces a URL.
+ */
+export function visualShareUrl(
+  card: VisualGameCard,
+  options: { baseUrl?: string; fallbackBaseUrl?: string; mode?: VisualLaunchMode } = {},
+): string | null {
+  if (!PACK_ID_RE.test(card.packId)) return null;
+  const slug = VISUAL_SHARE_PAGES[card.packId];
+  if (slug) {
+    const rawBase = (options.baseUrl ?? NGE_SHARE_BASE).trim();
+    const base = rawBase.replace(/\/+$/, '') || NGE_SHARE_BASE;
+    return `${base}/${slug}`;
+  }
+  return visualGameUrl(card, { baseUrl: options.fallbackBaseUrl, mode: options.mode });
 }
 
 /** Cards without an explicit orientation are landscape (T1342 behaviour). */

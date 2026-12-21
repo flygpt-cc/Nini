@@ -8,9 +8,19 @@
  * hint pointing at `scripts/build-web-runtime.sh` / `/games/nge/web/`) instead
  * of a silent white screen, and posts `host.stop` before unmounting.
  *
- * All pure logic (URL, trust check, validation, state machine) lives in
- * `../lib/entertainment/ngeWebPlayer.ts` and is unit-tested in Node; this file
- * only binds it to the DOM.
+ * T1351: the game fills the whole viewport (`position: fixed; inset: 0`, black
+ * stage) and the header is a translucent floating bar over the top edge with
+ * 退出 (close) and 分享 (share the standalone H5 link: system share sheet when
+ * `navigator.share` exists, otherwise copy the link with a visible toast).
+ *
+ * T1352: the bar is pinned to the very top edge (no safe-area offset), hides
+ * itself after 3 s or on the first touch/pointer/key inside the game iframe,
+ * and is brought back by a transparent top-centre hotspot
+ * (`nge-player-bar-reveal`). Error / exited states keep the bar visible.
+ *
+ * All pure logic (URL, share URL, trust check, validation, state machine) lives
+ * in `../lib/entertainment/ngeWebPlayer.ts` and is unit-tested in Node; this
+ * file only binds it to the DOM.
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -18,6 +28,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { visualOrientation, type VisualGameCard } from '../../../mobile/src/entertainment/visual';
 import { t } from '../lib/i18n';
 import {
+  buildNgeShareUrl,
   buildNgeWebUrl,
   createHostStop,
   initialNgePlayerState,
@@ -74,11 +85,84 @@ export function VisualGamePlayer({
       return '';
     }
   }, [card.packId, pageOrigin, resolvedBase]);
+  // Shareable standalone H5 link (no bridge / origin query, absolute URL).
+  const shareUrl = useMemo(() => {
+    try {
+      return buildNgeShareUrl(resolvedBase, {
+        packId: card.packId,
+        mode: 'play',
+        pageOrigin,
+      });
+    } catch {
+      return '';
+    }
+  }, [card.packId, pageOrigin, resolvedBase]);
 
   const [attempt, setAttempt] = useState(0);
+  const [shareNote, setShareNote] = useState<{
+    kind: 'copied' | 'failed';
+    text: string;
+  } | null>(null);
+  const shareNoteTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [state, setState] = useState<NgePlayerState>(() => initialNgePlayerState(card.packId));
   const stateRef = useRef(state);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  // T1352: auto-hide floating bar + reveal hotspot.
+  const [barVisible, setBarVisible] = useState(true);
+  const frameBarCleanup = useRef<(() => void) | null>(null);
+  const hideBar = useCallback(() => {
+    const phase = stateRef.current.phase;
+    if (phase === 'error' || phase === 'exited') return;
+    setBarVisible(false);
+  }, []);
+  const showBar = useCallback(() => setBarVisible(true), []);
+
+  // Auto-hide after 3 s while the game is actually running; error / exited
+  // keep the bar visible so 退出 / 重试 are always reachable.
+  useEffect(() => {
+    if (!barVisible || state.phase === 'error' || state.phase === 'exited') return undefined;
+    const timer = setTimeout(() => setBarVisible(false), 3000);
+    return () => clearTimeout(timer);
+  }, [barVisible, state.phase]);
+
+  useEffect(() => {
+    if (state.phase === 'error' || state.phase === 'exited') setBarVisible(true);
+  }, [state.phase]);
+
+  // The game iframe is same-origin in production (`/games/nge/web/`), so its
+  // pointer/touch/key events can hide the bar too. Cross-origin frames throw
+  // on `contentDocument`; we ignore them and rely on the body overlay/host.
+  const detachFrameBarHide = useCallback(() => {
+    frameBarCleanup.current?.();
+    frameBarCleanup.current = null;
+  }, []);
+
+  const attachFrameBarHide = useCallback(() => {
+    detachFrameBarHide();
+    const frame = iframeRef.current;
+    if (!frame) return;
+    try {
+      const doc = frame.contentDocument;
+      if (!doc) return;
+      const onInteract = () => hideBar();
+      doc.addEventListener('pointerdown', onInteract, true);
+      doc.addEventListener('touchstart', onInteract, true);
+      doc.addEventListener('keydown', onInteract, true);
+      frameBarCleanup.current = () => {
+        try {
+          doc.removeEventListener('pointerdown', onInteract, true);
+          doc.removeEventListener('touchstart', onInteract, true);
+          doc.removeEventListener('keydown', onInteract, true);
+        } catch {
+          // Frame torn down / navigated before cleanup.
+        }
+      };
+    } catch {
+      // Cross-origin frame: host-level pointerdown still hides the bar.
+    }
+  }, [detachFrameBarHide, hideBar]);
+
+  useEffect(() => detachFrameBarHide, [detachFrameBarHide]);
 
   const apply = useCallback(
     (action: NgePlayerAction) => {
@@ -108,6 +192,7 @@ export function VisualGamePlayer({
     stateRef.current = fresh;
     setState(fresh);
     setAttempt((value) => value + 1);
+    setBarVisible(true);
   }, [card.packId]);
 
   useEffect(() => {
@@ -168,6 +253,7 @@ export function VisualGamePlayer({
     stateRef.current = fresh;
     setState(fresh);
     setAttempt((value) => value + 1);
+    setBarVisible(true);
   }, [card.packId]);
 
   const close = useCallback(() => {
@@ -181,6 +267,58 @@ export function VisualGamePlayer({
     }
     onClose();
   }, [onClose, targetOrigin]);
+
+  const clearShareNoteTimer = useCallback(() => {
+    if (shareNoteTimer.current) {
+      clearTimeout(shareNoteTimer.current);
+      shareNoteTimer.current = null;
+    }
+  }, []);
+
+  useEffect(() => clearShareNoteTimer, [clearShareNoteTimer]);
+
+  const showShareNote = useCallback(
+    (kind: 'copied' | 'failed', text: string) => {
+      clearShareNoteTimer();
+      setShareNote({ kind, text });
+      // The copied toast disappears on its own; a failure stays until the next
+      // attempt so the manual-copy URL cannot vanish before the user reads it.
+      if (kind === 'copied') {
+        shareNoteTimer.current = setTimeout(() => setShareNote(null), 2600);
+      }
+    },
+    [clearShareNoteTimer],
+  );
+
+  // Share the H5 link: system share sheet when available (AbortError = user
+  // cancelled, stay silent), otherwise copy it and show a toast; if copying is
+  // unavailable/fails, show the link itself so it can still be copied by hand.
+  const share = useCallback(() => {
+    if (!shareUrl) return;
+    void (async () => {
+      const nav = typeof navigator !== 'undefined' ? navigator : undefined;
+      if (nav && typeof nav.share === 'function') {
+        try {
+          await nav.share({ title: card.title, text: card.title, url: shareUrl });
+          return;
+        } catch (error) {
+          const name =
+            error && typeof error === 'object' ? (error as { name?: unknown }).name : undefined;
+          if (name === 'AbortError') return;
+        }
+      }
+      try {
+        if (nav && nav.clipboard && typeof nav.clipboard.writeText === 'function') {
+          await nav.clipboard.writeText(shareUrl);
+          showShareNote('copied', t('entertainment.visual.shareCopied'));
+          return;
+        }
+      } catch {
+        // fall through to the visible failure note carrying the link
+      }
+      showShareNote('failed', t('entertainment.visual.shareFailed'));
+    })();
+  }, [card.title, shareUrl, showShareNote]);
 
   const orientation = visualOrientation(card);
   const statusKey = ngePlayerStatusKey(state);
@@ -201,35 +339,64 @@ export function VisualGamePlayer({
       aria-modal="true"
       aria-label={frameTitle}
     >
-      <header className="nge-player-head">
-        <div className="nge-player-titles">
-          <span className="nge-player-title">{card.title}</span>
-          <span className="nge-player-status" data-testid="nge-player-status" role="status">
-            {statusText}
-          </span>
-        </div>
-        <div className="nge-player-actions">
-          {isError || state.phase === 'exited' ? (
+      {barVisible ? (
+        <header className="nge-player-head">
+          <div className="nge-player-titles">
+            <span className="nge-player-title">{card.title}</span>
+            <span className="nge-player-status" data-testid="nge-player-status" role="status">
+              {statusText}
+            </span>
+          </div>
+          <div className="nge-player-actions">
+            {isError || state.phase === 'exited' ? (
+              <button
+                type="button"
+                className="nge-player-btn"
+                data-testid="nge-player-retry"
+                onClick={retry}
+              >
+                {t('entertainment.visual.retry')}
+              </button>
+            ) : null}
             <button
               type="button"
-              className="nge-player-btn"
-              data-testid="nge-player-retry"
-              onClick={retry}
+              className="nge-player-btn nge-player-share"
+              data-testid="nge-player-share"
+              onClick={share}
+              disabled={!shareUrl}
             >
-              {t('entertainment.visual.retry')}
+              {t('entertainment.visual.share')}
             </button>
+            <button
+              type="button"
+              className="nge-player-btn nge-player-close"
+              data-testid="nge-player-close"
+              onClick={close}
+            >
+              {t('entertainment.visual.exit')}
+            </button>
+          </div>
+        </header>
+      ) : (
+        <button
+          type="button"
+          className="nge-player-bar-reveal"
+          data-testid="nge-player-bar-reveal"
+          aria-label={t('entertainment.visual.showControls')}
+          onClick={showBar}
+        />
+      )}
+      {shareNote ? (
+        <div className="nge-player-share-note" data-testid="nge-player-share-note" role="status">
+          <span>{shareNote.text}</span>
+          {shareNote.kind === 'failed' ? (
+            <code className="nge-player-share-url" data-testid="nge-player-share-url">
+              {shareUrl}
+            </code>
           ) : null}
-          <button
-            type="button"
-            className="nge-player-btn nge-player-close"
-            data-testid="nge-player-close"
-            onClick={close}
-          >
-            {t('entertainment.visual.close')}
-          </button>
         </div>
-      </header>
-      <div className="nge-player-body">
+      ) : null}
+      <div className="nge-player-body" onPointerDown={hideBar}>
         {frameUrl ? (
           <iframe
             key={attempt}
@@ -241,6 +408,7 @@ export function VisualGamePlayer({
             src={frameUrl}
             sandbox="allow-scripts allow-same-origin"
             allow="fullscreen; autoplay"
+            onLoad={attachFrameBarHide}
             onError={() => apply({ kind: 'error', errorKind: 'load', detail: 'iframe error' })}
           />
         ) : null}

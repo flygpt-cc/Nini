@@ -5434,6 +5434,28 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '在浏览器打开',
     en: 'Open in browser',
   },
+  // T1351 — immersive full-screen player floating bar (exit / share H5 link).
+  'entertainment.visual.exit': {
+    zh: '退出',
+    en: 'Exit',
+  },
+  'entertainment.visual.share': {
+    zh: '分享',
+    en: 'Share',
+  },
+  // T1352 — auto-hidden floating bar reveal hotspot.
+  'entertainment.visual.showControls': {
+    zh: '显示控制栏',
+    en: 'Show controls',
+  },
+  'entertainment.visual.shareFailedTitle': {
+    zh: '分享失败',
+    en: 'Could not share',
+  },
+  'entertainment.visual.shareFailedBody': {
+    zh: '无法打开系统分享，请稍后重试。',
+    en: 'The share sheet could not be opened. Please try again.',
+  },
   'entertainment.visual.unsupportedTitle': {
     zh: '此端暂不支持',
     en: 'Not supported on this device',

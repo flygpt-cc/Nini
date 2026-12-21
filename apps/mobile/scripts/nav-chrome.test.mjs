@@ -207,11 +207,27 @@ test('T1332：娱乐 / 创作面板上报详情态，App 按 active 与当前 ta
 });
 
 test('安全区：顶栏缺席时 paddingTop 那层仍在，且不会双倍', () => {
-  // 保留 paddingTop 包装层（否则详情页内容顶到刘海）。
+  // 保留 paddingTop 包装层（否则详情页内容顶到刘海）；T1352 起全屏视觉游戏
+  // 走 topSafeAreaFullscreen（paddingTop 0 + 黑底），非全屏仍用 insets.top。
   assert.equal(
-    (app.match(/<View style=\{\{ paddingTop: insets\.top \}\}>/g) ?? []).length,
+    (app.match(/\{ paddingTop: insets\.top \}/g) ?? []).length,
     1,
     'paddingTop: insets.top 的包装层必须恰好一层',
+  );
+  assert.match(
+    app,
+    /entertainmentFullscreen\s*\?\s*styles\.topSafeAreaFullscreen\s*:\s*\{ paddingTop: insets\.top \}/,
+    '全屏游戏时安全区包装层切到 topSafeAreaFullscreen，退出后恢复 insets.top',
+  );
+  assert.match(
+    app,
+    /rootFullscreen: \{\s*\n\s*backgroundColor: '#000000',\s*\n\s*\},/,
+    '全屏时 root 必须是黑底',
+  );
+  assert.match(
+    app,
+    /topSafeAreaFullscreen: \{\s*\n\s*paddingTop: 0,\s*\n\s*backgroundColor: '#000000',\s*\n\s*\},/,
+    '全屏时刘海/状态栏区域必须黑色且无 paddingTop',
   );
   // 这层不能被塞进条件表达式里跟着顶栏一起消失。
   assert.doesNotMatch(app, /\{chrome &&[^}]*paddingTop: insets\.top/);
@@ -223,7 +239,7 @@ test('安全区：顶栏缺席时 paddingTop 那层仍在，且不会双倍', ()
 });
 
 test('详情页都有自己的返回入口（藏了栏也不会变成死路）', () => {
-  const pane = app.slice(app.indexOf('const renderPane = () => {'), app.indexOf('return (\n    <View style={styles.root}>'));
+  const pane = app.slice(app.indexOf('const renderPane = () => {'), app.indexOf('return (\n    <View style={[styles.root'));
   for (const marker of [
     /<FilesScreen onBack=\{/,
     /<TerminalScreen onBack=\{/,

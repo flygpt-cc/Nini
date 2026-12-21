@@ -107,7 +107,10 @@ test('the eight text packs stay kind "text" and the visual cards are kind "visua
   assert.equal(cards[2].orientation, 'portrait');
   assert.equal(visual.visualOrientation(cards[2]), 'portrait');
   assert.equal(cards[2].title, '常山赵子龙·单骑救主');
-  assert.equal(visual.visualCard('com.nini.game.zhaoyun-rescue').id, 'nge:com.nini.game.zhaoyun-rescue');
+  assert.equal(
+    visual.visualCard('com.nini.game.zhaoyun-rescue').id,
+    'nge:com.nini.game.zhaoyun-rescue',
+  );
   // T1349: 《常山赵子龙·单骑救主》 runs in the mobile WebView player, so the
   // card lists iOS / Android alongside PICO / desktop / web.
   const zhaoyun = visual.visualCard('com.nini.game.zhaoyun-rescue');
@@ -222,9 +225,7 @@ test('visualGameUrl builds the hosted player URL for web-runnable cards only', (
 
   // The pack id is URL-encoded and validated: anything that could inject a
   // second query parameter is rejected instead of concatenated.
-  const encoded = visual.visualGameUrl(
-    { ...blocks, packId: 'com.nini.demo.blocks&x=1' },
-  );
+  const encoded = visual.visualGameUrl({ ...blocks, packId: 'com.nini.demo.blocks&x=1' });
   assert.equal(encoded, null);
   const clean = visual.visualGameUrl(
     { ...blocks, platforms: ['web'] },
@@ -232,4 +233,67 @@ test('visualGameUrl builds the hosted player URL for web-runnable cards only', (
   );
   assert.equal(clean, 'https://h.example/player?pack=com.nini.demo.blocks&mode=play');
   assert.match(clean, /pack=com\.nini\.demo\.blocks/);
+});
+
+test('visualShareUrl (T1353) points at the static OG share pages, runtime fallback otherwise', () => {
+  assert.equal(visual.NGE_SHARE_BASE, 'https://nini.flygpt.cc/game');
+  assert.deepEqual(
+    { ...visual.VISUAL_SHARE_PAGES },
+    {
+      'com.nini.demo.blocks': 'blocks.html',
+      'com.nini.game.zhaoyun-rescue': 'zhaoyun.html',
+    },
+  );
+
+  const zhaoyun = visual.visualCard('com.nini.game.zhaoyun-rescue');
+  const blocks = visual.visualCard('com.nini.demo.blocks');
+  const vrScreen = visual.visualCard('com.nini.demo.vr-screen');
+
+  // Known web-runnable games → their static share page (title / description /
+  // image come from the page's Open Graph tags).
+  assert.equal(visual.visualShareUrl(zhaoyun), 'https://nini.flygpt.cc/game/zhaoyun.html');
+  assert.equal(visual.visualShareUrl(blocks), 'https://nini.flygpt.cc/game/blocks.html');
+  // The runtime URL used inside the app WebView is unchanged.
+  assert.equal(
+    visual.visualGameUrl(zhaoyun),
+    'https://nini.flygpt.cc/games/nge/web/index.html?pack=com.nini.game.zhaoyun-rescue&mode=play',
+  );
+
+  // PICO / desktop only: no H5 share page at all.
+  assert.equal(visual.visualShareUrl(vrScreen), null);
+
+  // Custom base has its trailing slash(es) trimmed.
+  assert.equal(
+    visual.visualShareUrl(zhaoyun, { baseUrl: 'https://games.example.com/game/' }),
+    'https://games.example.com/game/zhaoyun.html',
+  );
+  assert.equal(
+    visual.visualShareUrl(blocks, { baseUrl: 'https://games.example.com/share///' }),
+    'https://games.example.com/share/blocks.html',
+  );
+  assert.equal(
+    visual.visualShareUrl(blocks, { baseUrl: '  https://games.example.com/game  ' }),
+    'https://games.example.com/game/blocks.html',
+  );
+
+  // Unknown cards fall back to the runtime URL (with custom fallback base and
+  // mode), or null when the card cannot run on the web runtime.
+  const unknown = { ...blocks, packId: 'com.example.unknown' };
+  assert.equal(
+    visual.visualShareUrl(unknown),
+    'https://nini.flygpt.cc/games/nge/web/index.html?pack=com.example.unknown&mode=play',
+  );
+  assert.equal(
+    visual.visualShareUrl(unknown, {
+      fallbackBaseUrl: 'https://cdn.example.com/player?debug=1',
+      mode: 'spectate',
+    }),
+    'https://cdn.example.com/player?debug=1&pack=com.example.unknown&mode=spectate',
+  );
+  assert.equal(visual.visualShareUrl({ ...vrScreen, packId: 'com.example.pico' }), null);
+
+  // Unsafe pack ids never produce a URL.
+  for (const packId of ['../evil', 'com.nini.demo.blocks&x=1', 'Bad Id', '']) {
+    assert.equal(visual.visualShareUrl({ ...zhaoyun, packId }), null, packId);
+  }
 });

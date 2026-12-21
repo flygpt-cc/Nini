@@ -204,6 +204,9 @@ function Shell() {
   // effect 里通过 `onDetailChange(active && detail)` 上报：非当前 tab 的面板
   // 永远报 false，所以隐藏面板的陈旧流程不会把当前 tab 的 chrome 藏掉。
   const [entertainmentDetail, setEntertainmentDetail] = useState(false);
+  // T1352: the visual game flow asks for edge-to-edge black — the notch /
+  // status-bar strip must be black, not the light theme background.
+  const [entertainmentFullscreen, setEntertainmentFullscreen] = useState(false);
   const [creationDetail, setCreationDetail] = useState(false);
   // 设置是从哪个页面打开的：返回时回到原处（会话顶栏 ⚙ 不该把人踢回列表）。
   const [settingsReturn, setSettingsReturn] = useState<Screen>({ name: 'sessions' });
@@ -888,12 +891,25 @@ function Shell() {
   };
 
   return (
-    <View style={styles.root}>
-      <StatusBar style={resolved === 'dark' ? 'light' : 'dark'} />
+    <View style={[styles.root, entertainmentFullscreen ? styles.rootFullscreen : null]}>
+      <StatusBar
+        hidden={entertainmentFullscreen}
+        style={resolved === 'dark' ? 'light' : 'dark'}
+      />
       {/* 安全区：即使顶栏不渲染（详情页）这一层也保留，否则内容会顶到刘海；
-          详情页自己不叠加 `insets.top`，所以不会出现双倍 padding。 */}
-      <View style={{ paddingTop: insets.top }}>
-        {config?.mode === 'demo' ? <DemoBanner onExit={() => void disconnect()} /> : null}
+          详情页自己不叠加 `insets.top`，所以不会出现双倍 padding。
+          T1352：全屏视觉游戏时不加 `insets.top`（内容从 y=0 铺到刘海下）并
+          把这层涂黑，否则浅色主题会在刘海/状态栏位置露出一条白带。 */}
+      <View
+        style={
+          entertainmentFullscreen
+            ? styles.topSafeAreaFullscreen
+            : { paddingTop: insets.top }
+        }
+      >
+        {!entertainmentFullscreen && config?.mode === 'demo' ? (
+          <DemoBanner onExit={() => void disconnect()} />
+        ) : null}
         {chrome ? (
           <ConnectionBar
             phase={phase}
@@ -950,6 +966,7 @@ function Shell() {
             <EntertainmentScreen
               active={tab === 'entertainment' && connected}
               onDetailChange={setEntertainmentDetail}
+              onFullscreenChange={setEntertainmentFullscreen}
             />
           </View>
           <View
@@ -1190,6 +1207,15 @@ const makeStyles = (colors: Palette) =>
   root: {
     flex: 1,
     backgroundColor: colors.bg,
+  },
+  // T1352: edge-to-edge visual game — root + notch strip stay black in both
+  // themes, so a light theme never shows a white band above the game.
+  rootFullscreen: {
+    backgroundColor: '#000000',
+  },
+  topSafeAreaFullscreen: {
+    paddingTop: 0,
+    backgroundColor: '#000000',
   },
   body: {
     flex: 1,

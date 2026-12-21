@@ -6705,6 +6705,28 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '关闭',
     en: 'Close',
   },
+  // T1351 — full-screen player floating bar (exit / share H5 link).
+  'entertainment.visual.exit': {
+    zh: '退出',
+    en: 'Exit',
+  },
+  'entertainment.visual.share': {
+    zh: '分享',
+    en: 'Share',
+  },
+  // T1352 — auto-hidden floating bar reveal hotspot.
+  'entertainment.visual.showControls': {
+    zh: '显示控制栏',
+    en: 'Show controls',
+  },
+  'entertainment.visual.shareCopied': {
+    zh: '已复制分享链接',
+    en: 'Share link copied',
+  },
+  'entertainment.visual.shareFailed': {
+    zh: '复制失败，请手动复制下面的链接',
+    en: 'Copy failed. Copy the link below manually.',
+  },
   'entertainment.visual.error.title': {
     zh: '视觉游戏加载失败',
     en: 'Could not load the visual game',
