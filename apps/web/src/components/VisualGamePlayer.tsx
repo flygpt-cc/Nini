@@ -8,9 +8,14 @@
  * hint pointing at `scripts/build-web-runtime.sh` / `/games/nge/web/`) instead
  * of a silent white screen, and posts `host.stop` before unmounting.
  *
- * All pure logic (URL, trust check, validation, state machine) lives in
- * `../lib/entertainment/ngeWebPlayer.ts` and is unit-tested in Node; this file
- * only binds it to the DOM.
+ * T1351: the game fills the whole viewport (`position: fixed; inset: 0`, black
+ * stage) and the header is a translucent floating bar over the top edge with
+ * 退出 (close) and 分享 (share the standalone H5 link: system share sheet when
+ * `navigator.share` exists, otherwise copy the link with a visible toast).
+ *
+ * All pure logic (URL, share URL, trust check, validation, state machine) lives
+ * in `../lib/entertainment/ngeWebPlayer.ts` and is unit-tested in Node; this
+ * file only binds it to the DOM.
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -18,6 +23,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { visualOrientation, type VisualGameCard } from '../../../mobile/src/entertainment/visual';
 import { t } from '../lib/i18n';
 import {
+  buildNgeShareUrl,
   buildNgeWebUrl,
   createHostStop,
   initialNgePlayerState,
@@ -74,8 +80,25 @@ export function VisualGamePlayer({
       return '';
     }
   }, [card.packId, pageOrigin, resolvedBase]);
+  // Shareable standalone H5 link (no bridge / origin query, absolute URL).
+  const shareUrl = useMemo(() => {
+    try {
+      return buildNgeShareUrl(resolvedBase, {
+        packId: card.packId,
+        mode: 'play',
+        pageOrigin,
+      });
+    } catch {
+      return '';
+    }
+  }, [card.packId, pageOrigin, resolvedBase]);
 
   const [attempt, setAttempt] = useState(0);
+  const [shareNote, setShareNote] = useState<{
+    kind: 'copied' | 'failed';
+    text: string;
+  } | null>(null);
+  const shareNoteTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [state, setState] = useState<NgePlayerState>(() => initialNgePlayerState(card.packId));
   const stateRef = useRef(state);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
@@ -182,6 +205,58 @@ export function VisualGamePlayer({
     onClose();
   }, [onClose, targetOrigin]);
 
+  const clearShareNoteTimer = useCallback(() => {
+    if (shareNoteTimer.current) {
+      clearTimeout(shareNoteTimer.current);
+      shareNoteTimer.current = null;
+    }
+  }, []);
+
+  useEffect(() => clearShareNoteTimer, [clearShareNoteTimer]);
+
+  const showShareNote = useCallback(
+    (kind: 'copied' | 'failed', text: string) => {
+      clearShareNoteTimer();
+      setShareNote({ kind, text });
+      // The copied toast disappears on its own; a failure stays until the next
+      // attempt so the manual-copy URL cannot vanish before the user reads it.
+      if (kind === 'copied') {
+        shareNoteTimer.current = setTimeout(() => setShareNote(null), 2600);
+      }
+    },
+    [clearShareNoteTimer],
+  );
+
+  // Share the H5 link: system share sheet when available (AbortError = user
+  // cancelled, stay silent), otherwise copy it and show a toast; if copying is
+  // unavailable/fails, show the link itself so it can still be copied by hand.
+  const share = useCallback(() => {
+    if (!shareUrl) return;
+    void (async () => {
+      const nav = typeof navigator !== 'undefined' ? navigator : undefined;
+      if (nav && typeof nav.share === 'function') {
+        try {
+          await nav.share({ title: card.title, text: card.title, url: shareUrl });
+          return;
+        } catch (error) {
+          const name =
+            error && typeof error === 'object' ? (error as { name?: unknown }).name : undefined;
+          if (name === 'AbortError') return;
+        }
+      }
+      try {
+        if (nav && nav.clipboard && typeof nav.clipboard.writeText === 'function') {
+          await nav.clipboard.writeText(shareUrl);
+          showShareNote('copied', t('entertainment.visual.shareCopied'));
+          return;
+        }
+      } catch {
+        // fall through to the visible failure note carrying the link
+      }
+      showShareNote('failed', t('entertainment.visual.shareFailed'));
+    })();
+  }, [card.title, shareUrl, showShareNote]);
+
   const orientation = visualOrientation(card);
   const statusKey = ngePlayerStatusKey(state);
   const statusText = t(statusKey, { reason: state.errorDetail ?? 'unknown' });
@@ -221,14 +296,33 @@ export function VisualGamePlayer({
           ) : null}
           <button
             type="button"
+            className="nge-player-btn nge-player-share"
+            data-testid="nge-player-share"
+            onClick={share}
+            disabled={!shareUrl}
+          >
+            {t('entertainment.visual.share')}
+          </button>
+          <button
+            type="button"
             className="nge-player-btn nge-player-close"
             data-testid="nge-player-close"
             onClick={close}
           >
-            {t('entertainment.visual.close')}
+            {t('entertainment.visual.exit')}
           </button>
         </div>
       </header>
+      {shareNote ? (
+        <div className="nge-player-share-note" data-testid="nge-player-share-note" role="status">
+          <span>{shareNote.text}</span>
+          {shareNote.kind === 'failed' ? (
+            <code className="nge-player-share-url" data-testid="nge-player-share-url">
+              {shareUrl}
+            </code>
+          ) : null}
+        </div>
+      ) : null}
       <div className="nge-player-body">
         {frameUrl ? (
           <iframe

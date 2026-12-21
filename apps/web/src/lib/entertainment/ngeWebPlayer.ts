@@ -187,6 +187,37 @@ export function buildNgeWebUrl(
   return `${url.pathname}${url.search}`;
 }
 
+/**
+ * Build the shareable standalone H5 player URL (T1351): the link a browser or
+ * WeChat can open directly, with no host bridge (`bridge=web` is removed, as
+ * is `origin` — the standalone player starts the pack itself) and an empty
+ * hash. Relative bases are resolved against `pageOrigin` so the shared link is
+ * always absolute; an absolute base (CDN / dev host) stays absolute. A
+ * relative base without `pageOrigin` is rejected instead of emitting an
+ * unusable `http://nini.invalid/...` link.
+ */
+export function buildNgeShareUrl(
+  base: string,
+  options: { packId: string; mode?: 'play' | 'room' | 'spectate'; pageOrigin?: string },
+): string {
+  if (!isValidPackId(options.packId)) {
+    throw new Error('invalid pack id');
+  }
+  const rawBase = base.trim().length > 0 ? base.trim() : NGE_WEB_BASE_DEFAULT;
+  const origin = typeof options.pageOrigin === 'string' ? options.pageOrigin.trim() : '';
+  const absolute = /^[a-z][a-z0-9+.-]*:/i.test(rawBase);
+  if (!absolute && origin.length === 0) {
+    throw new Error('relative base requires pageOrigin');
+  }
+  const url = new URL(rawBase, origin.length > 0 ? origin : undefined);
+  url.searchParams.set('pack', options.packId);
+  url.searchParams.set('mode', options.mode ?? 'play');
+  url.searchParams.delete('bridge');
+  url.searchParams.delete('origin');
+  url.hash = '';
+  return url.toString();
+}
+
 /** Origin expected on `MessageEvent`s coming from the runtime iframe. */
 export function resolveNgeWebOrigin(base: string, pageOrigin: string): string {
   const rawBase = base.trim().length > 0 ? base.trim() : NGE_WEB_BASE_DEFAULT;
