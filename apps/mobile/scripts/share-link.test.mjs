@@ -259,7 +259,9 @@ test('SharePreviewScreen owns copy / revoke / system share via the host transpor
   assert.match(preview, /copyWithToast\(link\.url\)/);
   assert.match(preview, /t\('mobile\.share\.revoked'\)/);
   assert.match(preview, /t\('mobile\.share\.revokeFailedTitle'\)/);
-  assert.match(preview, /Share\.share\(sharePayload\(link, t\('mobile\.share\.title'\)\)\)/);
+  // The top-right button opens the system share sheet with the per-platform payload.
+  assert.match(preview, /shareContentForPlatform\(/);
+  assert.doesNotMatch(preview, /Share\.share\(sharePayload\(/);
   assert.match(preview, /testID="share-preview-send"/);
   assert.match(preview, /testID="share-preview-copy"/);
   assert.match(preview, /testID="share-preview-revoke"/);

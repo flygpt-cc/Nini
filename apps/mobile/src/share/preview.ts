@@ -6,6 +6,22 @@
  * recipient will see, with one action in the top-right: the system share sheet
  * (`Share.share`), which is where WeChat / copy / AirDrop live.
  *
+ * The share sheet content is built **per platform** (`shareContentForPlatform`)
+ * because React Native 0.88's `Share.share` is not symmetric:
+ *
+ *   * iOS keeps `content.url` as an `NSURL` activity item and silently drops
+ *     `content.title` (`Share.js` → `RCTActionSheetManager.mm`:
+ *     `showShareActionSheetWithOptions` reads only `message` / `url` / `subject`).
+ *     Handing it `{ title, message: url }` therefore shared a bare URL *string*
+ *     — WeChat / the system sheet saw plain text, not a link, so the card had
+ *     no title / description / thumbnail. iOS must get `url` (and **no**
+ *     `message`, otherwise the items array holds an NSString *plus* an NSURL and
+ *     WeChat treats it as text again); the subject rides in `ShareOptions`.
+ *     WeChat then builds the link card from the page's Open Graph tags
+ *     (`og:title` / `og:description` / `og:image`, see `share_api.py`).
+ *   * Android ignores `url` and only reads `title` + `message` (`ShareModule`),
+ *     so the URL stays in `message`.
+ *
  * The preview body is rebuilt with the daemon's own rules
  * (`apps/nini-service/nini_service/share_api.py`):
  *
@@ -98,17 +114,52 @@ export function sharePreviewTitle(link: ShareLink, fallback = ''): string {
 
 export interface SharePayload {
   title: string;
+  /** The public page URL as a value (`NSURL` on iOS). */
+  url: string;
+  /** The same URL as text (what Android's `Share` consumes). */
   message: string;
 }
 
 /**
- * What the system share sheet receives: the URL as plain text.
+ * What the preview screen hands to the platform: title + URL (iOS) or
+ * title + text (Android).
  *
- * WeChat (and every other target) rebuilds the link card from the page's own
- * Open Graph tags, so sending the bare URL keeps the card's title / description
- * / thumbnail — the ones the share page already renders — instead of a caption
- * glued in front of the link.
+ * `url` is what makes iOS / WeChat treat the share as a *link* and rebuild the
+ * card from the page's own Open Graph tags (title / description / thumbnail the
+ * share page already renders); `message` is what Android actually reads.
  */
 export function sharePayload(link: ShareLink, fallbackTitle = ''): SharePayload {
-  return { title: sharePreviewTitle(link, fallbackTitle), message: link.url };
+  return { title: sharePreviewTitle(link, fallbackTitle), url: link.url, message: link.url };
+}
+
+/**
+ * The `content` argument for `Share.share`, by platform.
+ *
+ *   * iOS  → `{ title, url, subject }`: `url` becomes an `NSURL` item; no
+ *            `message`, or the sheet would also carry the URL as an NSString
+ *            and WeChat falls back to plain text. `title` is ignored by RN on
+ *            iOS (kept for symmetry / tests); the subject is passed separately
+ *            through `shareOptionsForPlatform`.
+ *   * else → `{ title, message }`: Android ignores `url` entirely.
+ */
+export type ShareContent =
+  { title: string; url: string; subject: string } | { title: string; message: string };
+
+export function shareContentForPlatform(payload: SharePayload, platform: string): ShareContent {
+  if (platform === 'ios') {
+    return { title: payload.title, url: payload.url, subject: payload.title };
+  }
+  return { title: payload.title, message: payload.message };
+}
+
+/**
+ * The `options` argument for `Share.share` (iOS reads `subject` from here —
+ * `ShareOptions.subject` — never from `content`), `undefined` elsewhere.
+ */
+export function shareOptionsForPlatform(
+  content: ShareContent,
+  platform: string,
+): { subject?: string } | undefined {
+  if (platform !== 'ios') return undefined;
+  return { subject: content.title };
 }

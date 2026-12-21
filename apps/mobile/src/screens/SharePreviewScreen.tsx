@@ -6,7 +6,9 @@
  * to hand the link to WeChat except copying it. Now the flow is
  *
  *   bubble 「分享链接」 → POST /api/share → this page
- *     top-right 「分享」 → `Share.share({ title, message: url })` (system sheet)
+ *     top-right 「分享」 → `Share.share(...)` (system sheet, content built per
+ *       platform: iOS gets `url` as NSURL → WeChat builds the link card from
+ *       the page's Open Graph tags; Android gets `title` + `message`)
  *     bottom    「复制链接」 / 「撤销分享」
  *
  * The body mirrors the public page (`share_api.render_html`): the daemon's
@@ -25,6 +27,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Alert,
+  Platform,
   Pressable,
   ScrollView,
   Share,
@@ -42,6 +45,8 @@ import { copyWithToast } from '../lib/copy-actions';
 import { setToastSink } from '../lib/toast';
 import { shareErrorMessage, shareRevokeRequest, type ShareLink } from '../share/link';
 import {
+  shareContentForPlatform,
+  shareOptionsForPlatform,
   sharePayload,
   sharePreviewBody,
   sharePreviewRole,
@@ -101,7 +106,13 @@ export function SharePreviewScreen({
     setSending(true);
     void (async () => {
       try {
-        await Share.share(sharePayload(link, t('mobile.share.title')));
+        // iOS needs the URL as a URL activity item (WeChat builds the card from
+        // the page's Open Graph tags); Android needs title + message text.
+        const content = shareContentForPlatform(
+          sharePayload(link, t('mobile.share.title')),
+          Platform.OS,
+        );
+        await Share.share(content, shareOptionsForPlatform(content, Platform.OS));
       } catch {
         setNotice(t('mobile.share.error.failedGeneric'));
       } finally {
