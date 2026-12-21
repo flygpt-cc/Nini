@@ -137,6 +137,20 @@ var _btn_restart := false
 var _embers: Array = []
 var _splashes: Array = []
 
+# --- T1356 2.5D visual state (visual-only; never read by gameplay logic)
+var _stars: Array = []
+var _clouds: Array = []
+var _mountains: Array = []
+var _decor: Dictionary = {}
+var _particles: Array = []
+var _afterimages: Array = []
+var _hero_stride := 0.0
+var _hero_move_k := 0.0
+var _hp_lag := 0.0
+var _boss_lag := 0.0
+var _zf_strike := 0.0
+var _dust_timer := 0.0
+
 func _ready() -> void:
 	if not _configured:
 		return
@@ -180,6 +194,9 @@ func setup(gameplay: Dictionary, seed_value: int = 1343, font_path: String = "")
 	_stage_name = str(_stage.get("name", "长坂坡"))
 	_bridge_name = str(_stage.get("bridgeName", "长坂桥"))
 	_parse_colors()
+	_stars = NgeActionArt.build_stars(_seed)
+	_clouds = NgeActionArt.build_clouds(_seed)
+	_mountains = NgeActionArt.build_mountains(_seed)
 	_build_ambient()
 	_parse_difficulty("normal")
 	if _audio == null:
@@ -228,19 +245,7 @@ func _parse_difficulty(key: String) -> void:
 		_difficulty = {"enemyHp": 1.0, "enemyDamage": 1.0, "scoreScale": 1.0}
 
 func _parse_colors() -> void:
-	var fallbacks := {
-		"skyTop": "#0a0c18", "skyBottom": "#2a1018", "moon": "#f4e7c3",
-		"ember": "#ff7a2d", "ink": "#0a0b10", "ground": "#181019",
-		"groundFar": "#2a1520", "blood": "#c62a2a", "armor": "#f2f4fa",
-		"cape": "#d42a2a", "gold": "#f2c14e", "enemy": "#8a2b2b",
-		"enemyFar": "#5d1d24", "boss": "#6b2a9e", "spear": "#c9ced9",
-		"fire": "#ffb347", "hudBg": "#0b0d14", "hudLine": "#e7c58a",
-		"text": "#f5f1e8", "muted": "#b9b2a4", "hp": "#e03636",
-		"hpBg": "#3a1418", "progress": "#f2c14e", "baby": "#ffe9b8",
-		"sword": "#7fe3ff", "arrow": "#ffd27a", "shadow": "#05060a"
-	}
-	for key in fallbacks.keys():
-		_col[key] = _color(_theme.get(key, null), Color.from_string(str(fallbacks[key]), Color.WHITE))
+	_col = NgeActionArt.resolve_palette(_theme)
 
 func _build_ambient() -> void:
 	var rng := RandomNumberGenerator.new()
@@ -255,14 +260,8 @@ func _build_ambient() -> void:
 			"phase": rng.randf_range(0.0, TAU),
 			"parallax": rng.randf_range(0.45, 1.0),
 		})
-	_splashes.clear()
-	for i in 26:
-		_splashes.append({
-			"x": rng.randf_range(20.0, _lane_width - 20.0),
-			"y": rng.randf_range(0.0, _stage_length),
-			"rx": rng.randf_range(26.0, 110.0),
-			"ry": rng.randf_range(6.0, 20.0),
-		})
+	_splashes = NgeActionArt.build_splashes(_seed, _lane_width, _stage_length)
+	_decor = NgeActionArt.build_decor(_seed, _stage_length, _bridge_start, _lane_width)
 
 func _dict_of(value: Variant) -> Dictionary:
 	return value if typeof(value) == TYPE_DICTIONARY else {}
@@ -563,6 +562,14 @@ func reset_run(emit_restart: bool = true) -> void:
 	_touch_move = Vector2.ZERO
 	_joy_active = false
 	_joy_index = -1
+	_particles.clear()
+	_afterimages.clear()
+	_hero_stride = 0.0
+	_hero_move_k = 0.0
+	_hp_lag = float(max_hp)
+	_boss_lag = 0.0
+	_zf_strike = 0.0
+	_dust_timer = 0.0
 	if _audio != null:
 		_audio.set_paused(false)
 		_audio.set_muted(muted)
@@ -695,6 +702,51 @@ func _update_visual_timers(delta: float) -> void:
 		if float(fx["t"]) < float(fx.get("life", 0.7)):
 			kept.append(fx)
 	effects = kept
+	# T1356 visual-only timers (lagging bars, particles, afterimages)
+	if float(hp) >= _hp_lag:
+		_hp_lag = float(hp)
+	else:
+		_hp_lag = maxf(float(hp), _hp_lag - delta * float(maxi(1, max_hp)) * 0.45)
+	if boss_active and not boss.is_empty():
+		var bhp := float(boss.get("hp", 0.0))
+		if bhp >= _boss_lag:
+			_boss_lag = bhp
+		else:
+			_boss_lag = maxf(bhp, _boss_lag - delta * float(boss.get("maxHp", 1.0)) * 0.35)
+	else:
+		_boss_lag = 0.0
+	if _zf_strike > 0.0:
+		_zf_strike = maxf(0.0, _zf_strike - delta * 2.6)
+	NgeActionArt.step_particles(_particles, delta)
+	NgeActionArt.step_afterimages(_afterimages, delta)
+
+func _push_particle(p: Dictionary) -> void:
+	NgeActionArt.push_particle(_particles, p)
+
+func _push_afterimage(life: float = 0.26) -> void:
+	_afterimages.append({
+		"x": player_pos.x, "y": player_pos.y, "t": 0.0, "life": life,
+		"dx": dodge_dir.x, "dy": dodge_dir.y,
+	})
+	while _afterimages.size() > NgeActionArt.MAX_AFTERIMAGES:
+		_afterimages.pop_front()
+
+func _burst(pos: Vector2, kind: String, color: Color, count: int, speed: float, size: float = 3.0, life: float = 0.45, grav: float = 1.0, up_bias: float = 0.35) -> void:
+	for i in count:
+		var ang := TAU * float(i) / float(maxi(1, count)) + float((_enemy_seq + i * 3) % 7) * 0.41
+		var sp := speed * (0.45 + 0.55 * float((i * 37 + _enemy_seq * 5) % 11) / 10.0)
+		_push_particle({
+			"kind": kind,
+			"x": pos.x, "y": pos.y,
+			"vx": cos(ang) * sp,
+			"vy": sin(ang) * sp + up_bias * speed,
+			"grav": grav,
+			"life": life * (0.7 + 0.3 * float((i * 13) % 5) / 4.0),
+			"size": size * (0.75 + 0.5 * float((i * 7) % 5) / 4.0),
+			"color": color,
+			"t": 0.0,
+			"grow": 70.0,
+		})
 
 func _update_player(delta: float, move: Vector2, attack_pressed: bool, dodge_pressed: bool) -> void:
 	var speed := float(_player_cfg.get("speed", 300.0))
@@ -702,8 +754,31 @@ func _update_player(delta: float, move: Vector2, attack_pressed: bool, dodge_pre
 	if dodge_timer > 0.0:
 		dodge_timer = maxf(0.0, dodge_timer - delta)
 		player_pos += dodge_dir * float(_player_cfg.get("dodgeSpeed", 780.0)) * delta
+		_push_afterimage(0.26)
+		_hero_move_k = 1.0
+		_hero_stride += delta * 2.0
 	else:
 		player_pos += move * speed * delta
+		var moving_now := move.length() > 0.05
+		_hero_move_k = move_toward(_hero_move_k, 1.0 if moving_now else 0.0, delta * 9.0)
+		if moving_now:
+			_hero_stride += delta
+			_dust_timer -= delta
+			if _dust_timer <= 0.0:
+				_dust_timer = 0.17
+				_push_particle({
+					"kind": "dust",
+					"x": player_pos.x + sin(clock * 13.0) * 7.0,
+					"y": player_pos.y - 4.0,
+					"vx": sin(clock * 7.3) * 16.0,
+					"vy": -8.0,
+					"grav": -0.04,
+					"life": 0.5,
+					"size": 8.5,
+					"color": Color(0.56, 0.43, 0.36),
+					"t": 0.0,
+					"grow": 40.0,
+				})
 	player_pos.x = clampf(player_pos.x, _margin + radius, _lane_width - _margin - radius)
 	player_pos.y = clampf(player_pos.y, 0.0, _stage_length - 60.0)
 	if dodge_cd > 0.0:
@@ -760,6 +835,8 @@ func _resolve_attack() -> void:
 		enemy["kb_x"] = new_kb.x
 		enemy["kb_y"] = new_kb.y
 		_push_effect(str(int(round(damage))), epos + Vector2(0, -34), _col["gold"])
+		_burst(epos + Vector2(0, -8), "blood", _col["blood"], 5, 150.0, 3.0, 0.42, 1.2)
+		_burst(epos + Vector2(0, -10), "spark", Color(1.0, 0.86, 0.5), 4, 220.0, 2.4, 0.3, 0.8)
 		_emit("hit", {"target": str(enemy.get("type", "")), "damage": snappedf(damage, 0.01), "hp": snappedf(float(enemy["hp"]), 0.01)})
 		if float(enemy["hp"]) <= 0.0:
 			to_kill.append(enemy)
@@ -779,6 +856,9 @@ func _resolve_attack() -> void:
 			boss["kb_x"] = new_bkb.x
 			boss["kb_y"] = new_bkb.y
 			_push_effect(str(int(round(damage))), bpos + Vector2(0, -52), _col["gold"])
+			_burst(bpos + Vector2(0, -24), "blood", _col["blood"], 6, 180.0, 3.2, 0.45, 1.2)
+			_burst(bpos + Vector2(0, -30), "spark", Color(1.0, 0.86, 0.5), 6, 260.0, 2.8, 0.32, 0.8)
+			_burst(bpos + Vector2(0, -30), "flash", _col["boss"].lightened(0.4), 1, 0.0, 16.0, 0.22, 0.0, 0.0)
 			_emit("hit", {"target": str(boss.get("type", "boss")), "damage": snappedf(damage, 0.01), "hp": snappedf(float(boss["hp"]), 0.01)})
 			_play_sfx(_sfx_name("hit", "hit"))
 			_update_boss_phase()
@@ -806,6 +886,8 @@ func _hurt_player(amount: float, source: String) -> void:
 	shake = float(_player_cfg.get("hitShake", 0.22))
 	hit_flash = 0.18
 	_push_effect("-%d" % dmg, player_pos + Vector2(0, -40), _col["hp"])
+	_burst(player_pos + Vector2(0, -8), "blood", _col["blood"], 7, 180.0, 3.2, 0.45, 1.3)
+	_burst(player_pos + Vector2(0, -20), "spark", Color(1.0, 0.6, 0.5), 4, 220.0, 2.4, 0.32, 0.9)
 	_emit("player_hurt", {"hp": maxi(0, hp), "maxHp": max_hp, "damage": dmg, "source": source})
 	_play_sfx(_sfx_name("hurt", "hurt"))
 	if hp <= 0:
@@ -930,6 +1012,8 @@ func _trigger_story() -> void:
 						"autoAfterY": float(item.get("autoPickupAfterY", marker["y"] + 60.0)),
 					})
 				_emit("story_trigger", {"id": sid, "type": kind, "name": marker["name"]})
+				_burst(Vector2(float(marker["x"]), float(marker["y"]) - 16.0), "mote", _col["baby"], 10, 100.0, 3.0, 0.95, -0.08, 0.5)
+				_burst(Vector2(float(marker["x"]), float(marker["y"]) - 6.0), "ring", _col["baby"], 1, 0.0, 16.0, 0.6, 0.0, 0.0)
 				if sfx_key != "":
 					_play_sfx(_sfx_name(sfx_key, "pickup"))
 			"spawn":
@@ -941,6 +1025,8 @@ func _trigger_story() -> void:
 					_push_dialogue(lines, "")
 				_announce(str(item.get("announce", "")))
 				_emit("elite_spawn", {"id": sid, "enemy": str(item.get("enemy", "")), "x": spawn_arr.x, "y": spawn_arr.y})
+				_burst(spawn_arr + Vector2(0, -16), "ring", _col["hp"], 1, 0.0, 22.0, 0.5, 0.0, 0.0)
+				_burst(spawn_arr + Vector2(0, -16), "ink", Color(0.1, 0.08, 0.14), 8, 150.0, 4.0, 0.5, 1.0, 0.4)
 				if sfx_key != "":
 					_play_sfx(_sfx_name(sfx_key, "boss_phase"))
 			"boss":
@@ -952,6 +1038,9 @@ func _trigger_story() -> void:
 				var zf_phase := _int_of(item.get("zhangfeiAtPhase", _int_of(_boss_cfg.get("zhangfeiAtPhase", 1), 1)), 1)
 				boss["zhangfeiAtPhase"] = zf_phase
 				_emit("boss_spawn", {"name": str(_boss_cfg.get("name", "Boss")), "hp": int(round(float(boss.get("hp", 0.0)))), "x": boss_arr.x, "y": boss_arr.y})
+				_burst(boss_arr + Vector2(0, -30), "ring", _col["boss"].lightened(0.3), 1, 0.0, 30.0, 0.7, 0.0, 0.0)
+				_burst(boss_arr + Vector2(0, -30), "ink", _col["boss"].darkened(0.3), 12, 190.0, 5.0, 0.6, 0.8, 0.4)
+				shake = maxf(shake, 0.3)
 				if sfx_key != "":
 					_play_sfx(_sfx_name(sfx_key, "boss_spawn"))
 
@@ -990,6 +1079,7 @@ func _spawn_boss(at: Vector2) -> void:
 	}
 	boss_phase_index = 0
 	boss_active = true
+	_boss_lag = hp_value
 
 func _update_pickups(delta: float) -> void:
 	for pickup in pickups:
@@ -1013,12 +1103,18 @@ func _update_pickups(delta: float) -> void:
 				_push_dialogue(["赵云：阿斗在此，少主勿惊！"], "赵云")
 				_announce(str(pcfg.get("text", "抱起阿斗")))
 				_emit("rescue_pickup", {"hasBaby": true, "score": bonus, "x": snappedf(player_pos.x, 0.01), "y": snappedf(player_pos.y, 0.01)})
+				_burst(player_pos + Vector2(0, -18), "mote", _col["baby"], 12, 120.0, 3.2, 0.9, -0.08, 0.6)
+				_burst(player_pos + Vector2(0, -6), "ring", _col["baby"], 1, 0.0, 18.0, 0.55, 0.0, 0.0)
+				_burst(player_pos + Vector2(0, -18), "flash", Color(1.0, 0.95, 0.8), 1, 0.0, 22.0, 0.28, 0.0, 0.0)
 				_play_sfx(_sfx_name("baby_rescue", "baby_rescue"))
 			elif ptype == "qinggang_sword":
 				has_sword = true
 				_push_dialogue(["赵云：青釭剑在手，曹军何惧！"], "赵云")
 				_announce(str(pcfg.get("text", "获得青釭剑")))
 				_emit("sword_pickup", {"hasSword": true, "score": bonus, "damageScale": float(_player_cfg.get("swordDamageScale", 1.75))})
+				_burst(player_pos + Vector2(0, -18), "mote", _col["sword"], 14, 130.0, 3.0, 0.85, -0.08, 0.6)
+				_burst(player_pos + Vector2(0, -6), "ring", _col["sword"], 1, 0.0, 20.0, 0.55, 0.0, 0.0)
+				_burst(player_pos + Vector2(0, -18), "flash", Color(0.85, 0.98, 1.0), 1, 0.0, 24.0, 0.28, 0.0, 0.0)
 				_play_sfx(_sfx_name("sword_pickup", "sword_pickup"))
 			else:
 				_emit("pickup", {"type": ptype, "score": bonus})
@@ -1040,6 +1136,8 @@ func _kill_enemy(enemy: Dictionary) -> void:
 	kills += 1
 	score += gained
 	_push_effect("+%d" % gained, Vector2(float(enemy.get("x", 0.0)), float(enemy.get("y", 0.0))) + Vector2(0, -46), _col["gold"])
+	_burst(Vector2(float(enemy.get("x", 0.0)), float(enemy.get("y", 0.0)) - 10.0), "ink", Color(0.08, 0.06, 0.1), 9, 170.0, 4.2, 0.55, 1.2)
+	_burst(Vector2(float(enemy.get("x", 0.0)), float(enemy.get("y", 0.0)) - 8.0), "ring", _col["gold"], 1, 0.0, 14.0, 0.36, 0.0, 0.0)
 	_emit("enemy_killed", {"type": etype, "name": str(enemy.get("name", etype)), "score": gained, "kills": kills})
 	_play_sfx(_sfx_name("kill", "kill"))
 	var drop := str(enemy.get("drop", ""))
@@ -1243,6 +1341,9 @@ func _update_boss(delta: float) -> void:
 			boss["hp"] = maxf(0.0, float(boss.get("hp", 0.0)) - zf_damage)
 			boss["hit_flash"] = 0.2
 			_push_effect("张飞 %d" % int(round(zf_damage)), Vector2(float(boss["x"]), float(boss["y"])) + Vector2(0, -60), _col["sword"])
+			_zf_strike = 1.0
+			_burst(Vector2(float(boss["x"]), float(boss["y"])) - Vector2(0, 24), "spark", _col["sword"], 8, 260.0, 3.0, 0.38, 0.6)
+			_burst(Vector2(float(boss["x"]), float(boss["y"])) - Vector2(0, 24), "flash", _col["sword"], 1, 0.0, 24.0, 0.24, 0.0, 0.0)
 			_emit("zhangfei_strike", {"damage": snappedf(zf_damage, 0.01), "bossHp": snappedf(float(boss["hp"]), 0.01)})
 			_play_sfx(_sfx_name("hit", "hit"))
 			_update_boss_phase()
@@ -1281,6 +1382,11 @@ func _update_boss_phase() -> void:
 		var phase_cfg := _dict_of(phases[desired])
 		_emit("boss_phase", {"phase": desired, "name": str(phase_cfg.get("name", "")), "hp": snappedf(float(boss.get("hp", 0.0)), 0.01)})
 		_play_sfx(_sfx_name("boss_phase", "boss_phase"))
+		var bpos_fx := Vector2(float(boss.get("x", 0.0)), float(boss.get("y", 0.0)))
+		_burst(bpos_fx + Vector2(0, -30), "ring", _col["boss"].lightened(0.35), 1, 0.0, 34.0, 0.7, 0.0, 0.0)
+		_burst(bpos_fx + Vector2(0, -30), "ink", _col["boss"].darkened(0.25), 14, 210.0, 5.0, 0.6, 0.8, 0.5)
+		_burst(bpos_fx + Vector2(0, -30), "flash", Color(0.95, 0.8, 1.0), 1, 0.0, 30.0, 0.3, 0.0, 0.0)
+		shake = maxf(shake, 0.32)
 		var zf_at := _int_of(boss.get("zhangfeiAtPhase", _int_of(_boss_cfg.get("zhangfeiAtPhase", 1), 1)), 1)
 		var arrives := bool(phase_cfg.get("zhangfeiArrive", false)) or desired == zf_at
 		if arrives and not zhangfei_active:
@@ -1290,6 +1396,8 @@ func _update_boss_phase() -> void:
 			_push_dialogue(lines, str(_zhangfei_cfg.get("name", "张飞")))
 			_announce("%s 登场" % str(_zhangfei_cfg.get("name", "张飞")))
 			_emit("zhangfei_arrive", {"name": str(_zhangfei_cfg.get("name", "张飞"))})
+			_burst(zhangfei_pos + Vector2(0, -20), "ring", _col["sword"], 1, 0.0, 26.0, 0.6, 0.0, 0.0)
+			_burst(zhangfei_pos + Vector2(0, -20), "spark", Color(1.0, 0.9, 0.6), 10, 200.0, 2.8, 0.5, 0.8)
 			_play_sfx(_sfx_name("zhangfei", "zhangfei"))
 	if float(boss.get("hp", 0.0)) <= 0.0:
 		_boss_dead()
@@ -1302,6 +1410,12 @@ func _boss_dead() -> void:
 	kills += 1
 	score += gained
 	_push_effect("+%d" % gained, Vector2(float(boss.get("x", 0.0)), float(boss.get("y", 0.0))) + Vector2(0, -60), _col["gold"])
+	var bpos_dead := Vector2(float(boss.get("x", 0.0)), float(boss.get("y", 0.0)))
+	_burst(bpos_dead + Vector2(0, -34), "ring", _col["gold"], 1, 0.0, 40.0, 0.8, 0.0, 0.0)
+	_burst(bpos_dead + Vector2(0, -34), "ink", _col["boss"].darkened(0.3), 18, 240.0, 5.6, 0.7, 0.7, 0.5)
+	_burst(bpos_dead + Vector2(0, -34), "flash", Color(1.0, 0.92, 0.72), 1, 0.0, 36.0, 0.36, 0.0, 0.0)
+	_burst(bpos_dead + Vector2(0, -34), "spark", _col["gold"], 12, 320.0, 3.0, 0.5, 0.7)
+	shake = maxf(shake, 0.45)
 	_emit("boss_killed", {"name": str(boss.get("name", "Boss")), "score": gained, "kills": kills})
 	_play_sfx(_sfx_name("kill", "kill"))
 	_finish("victory")
@@ -1488,16 +1602,34 @@ func _draw() -> void:
 		return
 	_refresh_view(vp)
 	draw_rect(Rect2(Vector2.ZERO, vp), Color(0.015, 0.016, 0.022))
-	draw_set_transform(_view_offset, 0.0, Vector2(_view_scale, _view_scale))
 	var cam := _cam_y()
 	if shake > 0.0:
 		var amp := shake * 26.0
 		cam += sin(clock * 71.0) * amp
-	_draw_background(cam)
-	_draw_world(cam)
+	var zoom := _world_zoom()
+	var pivot := Vector2(_logical.x * 0.5, _view_h * 0.56)
+	var env := {
+		"off": _view_offset + pivot * _view_scale * (1.0 - zoom),
+		"vs": _view_scale * zoom,
+		"vh": _view_h,
+		"pal": _col,
+		"clock": clock,
+		"decor": _decor,
+		"stars": _stars,
+		"clouds": _clouds,
+		"mountains": _mountains,
+		"splashes": _splashes,
+		"lane": _lane_width,
+		"margin": _margin,
+		"bridge": _bridge_start,
+	}
+	_draw_background(env, cam)
+	_draw_world(env, cam)
+	_draw_atmosphere_overlay(env)
+	draw_set_transform(_view_offset, 0.0, Vector2(_view_scale, _view_scale))
 	_draw_hud()
 	_draw_controls()
-	_draw_overlays()
+	_draw_overlays(env)
 	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
 func _ftext(pos: Vector2, text: String, size_px: int, color: Color, align: int = 0, width: float = -1.0) -> void:
@@ -1517,510 +1649,486 @@ func _center_text(center_x: float, y: float, text: String, size_px: int, color: 
 	var w := _text_width(text, size_px)
 	_ftext(Vector2(center_x - w * 0.5, y), text, size_px, color)
 
-func _draw_background(cam: float) -> void:
-	# sky wash
-	var top: Color = _col["skyTop"]
-	var bottom: Color = _col["skyBottom"]
-	var bands := 12
-	for i in bands:
-		var t := float(i) / float(bands - 1)
-		var col := top.lerp(bottom, t)
-		draw_rect(Rect2(0.0, float(i) * _view_h / float(bands), _logical.x, _view_h / float(bands) + 1.0), col)
-	# moon + halo
-	var moon_pos := Vector2(568.0, 138.0 - cam * 0.04)
-	draw_circle(moon_pos, 96.0, Color(_col["moon"], 0.07))
-	draw_circle(moon_pos, 68.0, Color(_col["moon"], 0.12))
-	draw_circle(moon_pos, 50.0, _col["moon"])
-	draw_circle(moon_pos + Vector2(-16, 10), 10.0, Color(_col["moon"], 0.75).darkened(0.25))
-	draw_circle(moon_pos + Vector2(18, -12), 7.0, Color(_col["moon"], 0.75).darkened(0.25))
-	# far ink-wash mountains (parallax)
-	var mountain_col: Color = _col["ink"].lightened(0.06)
-	mountain_col.a = 0.85
-	var pts := PackedVector2Array()
-	pts.append(Vector2(0, 430))
-	var steps := 14
-	for i in range(steps + 1):
-		var x := float(i) / float(steps) * _logical.x
-		var base := 392.0
-		var h := sin(float(i) * 0.85 + 0.4) * 26.0 + sin(float(i) * 0.31 + 1.7) * 18.0
-		pts.append(Vector2(x, base - absf(h) - cam * 0.08))
-	pts.append(Vector2(_logical.x, 430))
-	draw_colored_polygon(pts, mountain_col)
-	# burning village silhouettes (mid parallax)
-	var house_col: Color = _col["ink"].lightened(0.11)
-	house_col.a = 0.95
+func _draw_background(env: Dictionary, cam: float) -> void:
+	NgeActionArt.base_xform(self, env)
+	NgeActionArt.draw_sky(self, env, cam)
+	NgeActionArt.draw_mid_scenery(self, env, cam)
+	NgeActionArt.draw_ground(self, env, cam)
+	var label_p := NgeActionArt.draw_bridge(self, env, cam, _bridge_start, _lane_width, _margin)
+	if label_p.x >= 0.0:
+		# carved wooden plaque on the bridge
+		var bw := 196.0
+		var bh := 54.0
+		draw_colored_polygon(NgeActionArt.chamfer_rect(Rect2(label_p.x - bw * 0.5, label_p.y - bh * 0.5, bw, bh), 9.0), Color(0.22, 0.13, 0.08, 0.94))
+		draw_polyline(NgeActionArt.closed(NgeActionArt.chamfer_rect(Rect2(label_p.x - bw * 0.5 + 4.0, label_p.y - bh * 0.5 + 4.0, bw - 8.0, bh - 8.0), 5.0)), Color(_col["hudLine"], 0.62), 1.8)
+		_center_text(label_p.x + 1.5, label_p.y + 12.5, _bridge_name, 34, Color(0.02, 0.02, 0.02, 0.7))
+		_center_text(label_p.x, label_p.y + 11.0, _bridge_name, 34, Color(_col["hudLine"], 0.96))
+	# floating embers over the whole scene (deterministic seeded list)
 	var ember: Color = _col["ember"]
-	var fire: Color = _col["fire"]
-	for i in 7:
-		var wx := float(i) * 560.0 + 80.0
-		var sx := fposmod(wx - cam * 0.42, 900.0) - 140.0
-		var by := 470.0 + float(i % 3) * 8.0
-		draw_rect(Rect2(sx, by - 54.0, 96.0, 54.0), house_col)
-		var roof := PackedVector2Array([
-			Vector2(sx - 14.0, by - 54.0), Vector2(sx + 48.0, by - 92.0),
-			Vector2(sx + 110.0, by - 54.0),
-		])
-		draw_colored_polygon(roof, house_col)
-		var flicker := 0.55 + 0.45 * sin(clock * 9.0 + float(i) * 1.7)
-		var flame := Vector2(sx + 48.0 + sin(clock * 5.0 + float(i)) * 10.0, by - 18.0)
-		draw_circle(flame, 26.0 + flicker * 16.0, Color(ember, 0.16 + flicker * 0.12))
-		draw_circle(flame, 12.0 + flicker * 8.0, Color(fire, 0.55 + flicker * 0.3))
-		draw_circle(flame + Vector2(sin(clock * 11.0 + float(i)) * 6.0, -14.0 - flicker * 8.0), 5.0, Color(1.0, 0.92, 0.62, 0.85))
-		# smoke
-		draw_circle(Vector2(sx + 46.0 + sin(clock * 1.3 + float(i)) * 18.0, by - 110.0 - fposmod(clock * 16.0 + float(i) * 20.0, 120.0)), 22.0, Color(0.12, 0.1, 0.12, 0.16))
-	# battlefield ground (ink-wash)
-	var ground_top := 400.0
-	var ground: Color = _col["ground"]
-	var ground_far: Color = _col["groundFar"]
-	draw_rect(Rect2(0.0, ground_top, _logical.x, _view_h - ground_top), ground)
-	draw_rect(Rect2(0.0, ground_top, _logical.x, 60.0), ground_far)
-	# lane edges
-	draw_rect(Rect2(0.0, ground_top, _margin * 0.72, _view_h - ground_top), _col["ink"].lightened(0.03))
-	draw_rect(Rect2(_logical.x - _margin * 0.72, ground_top, _margin * 0.72, _view_h - ground_top), _col["ink"].lightened(0.03))
-	# ink splashes scrolling with the camera
-	for splash in _splashes:
-		var sy := _wy_to_screen(float(splash["y"]), cam)
-		if sy < ground_top - 20.0 or sy > _view_h + 30.0:
-			continue
-		draw_circle(Vector2(float(splash["x"]), sy), float(splash["rx"]) * 0.5, Color(0.04, 0.03, 0.05, 0.32))
-	# depth lines on the lane
-	var line_step := 220.0
-	var first_line := floorf((cam - 100.0) / line_step) * line_step
-	for i in 10:
-		var wy := first_line + float(i) * line_step
-		var sy := _wy_to_screen(wy, cam)
-		if sy < ground_top or sy > _view_h:
-			continue
-		draw_line(Vector2(_margin, sy), Vector2(_lane_width - _margin, sy), Color(0.52, 0.36, 0.3, 0.08), 2.0)
-	# torches along the lane edges
-	var torch_step := 420.0
-	var first_torch := floorf((cam - 200.0) / torch_step) * torch_step
-	for i in 8:
-		var wy := first_torch + float(i) * torch_step
-		var sy := _wy_to_screen(wy, cam)
-		if sy < ground_top + 20.0 or sy > _view_h - 40.0:
-			continue
-		for side in 2:
-			var tx := _margin * 0.36 if side == 0 else _logical.x - _margin * 0.36
-			draw_line(Vector2(tx, sy), Vector2(tx, sy - 46.0), Color(0.28, 0.2, 0.16, 0.9), 5.0)
-			var fl := 0.6 + 0.4 * sin(clock * 10.0 + wy * 0.01 + float(side))
-			draw_circle(Vector2(tx, sy - 54.0), 16.0 + fl * 8.0, Color(ember, 0.18))
-			draw_circle(Vector2(tx, sy - 54.0), 7.0 + fl * 3.0, Color(fire, 0.85))
-	# 长坂桥 (wooden bridge at the end of the stage)
-	var bridge_top_wy := _bridge_start
-	if cam + _view_h >= bridge_top_wy - 200.0:
-		var top_sy := clampf(_wy_to_screen(bridge_top_wy + 900.0, cam), ground_top, _view_h)
-		var bottom_sy := clampf(_wy_to_screen(bridge_top_wy - 100.0, cam), ground_top, _view_h)
-		if bottom_sy > top_sy + 4.0:
-			draw_rect(Rect2(_margin - 18.0, top_sy, _lane_width - _margin * 2.0 + 36.0, bottom_sy - top_sy), Color(0.3, 0.2, 0.14, 0.92))
-			var planks := 24
-			for i in planks:
-				var py := top_sy + (bottom_sy - top_sy) * float(i) / float(planks)
-				if fmod(float(i), 2.0) < 0.5:
-					continue
-				draw_rect(Rect2(_margin - 14.0, py, _lane_width - _margin * 2.0 + 28.0, maxf(2.0, (bottom_sy - top_sy) / float(planks) * 0.5)), Color(0.2, 0.13, 0.09, 0.85))
-			for side in 2:
-				var rx := _margin - 18.0 if side == 0 else _lane_width - _margin + 18.0
-				draw_rect(Rect2(rx - 8.0, top_sy, 16.0, bottom_sy - top_sy), Color(0.42, 0.28, 0.18, 0.95))
-				var post_step := 120.0
-				var post_wy := floorf(bridge_top_wy / post_step) * post_step
-				for i in 14:
-					var psy := _wy_to_screen(post_wy + float(i) * post_step, cam)
-					if psy < top_sy or psy > bottom_sy:
-						continue
-					draw_rect(Rect2(rx - 14.0, psy - 10.0, 28.0, 34.0), Color(0.48, 0.32, 0.2, 1.0))
-					draw_rect(Rect2(rx - 14.0, psy - 10.0, 28.0, 8.0), Color(0.62, 0.42, 0.26, 1.0))
-			var label_y := top_sy + 40.0
-			_center_text(_logical.x * 0.5, label_y, _bridge_name, 34, Color(_col["hudLine"], 0.9))
-	# embers floating over the whole scene
 	for ember_p in _embers:
 		var ey := fposmod(float(ember_p["y"]) - cam * float(ember_p["parallax"]) * 0.6 + clock * float(ember_p["speed"]), _view_h + 220.0) - 110.0
-		var ex := float(ember_p["x"]) + sin(clock * 1.4 + float(ember_p["phase"])) * 26.0
-		if ey < ground_top:
+		if ey < NgeActionArt.horizon_y(_view_h) * 0.5:
 			continue
-		var a := 0.35 + 0.35 * sin(clock * 4.0 + float(ember_p["phase"]))
-		draw_circle(Vector2(ex, ey), float(ember_p["r"]), Color(ember, a * 0.8))
+		var ex := float(ember_p["x"]) + sin(clock * 1.4 + float(ember_p["phase"])) * 26.0
+		var ea := 0.35 + 0.35 * sin(clock * 4.0 + float(ember_p["phase"]))
+		var er := float(ember_p["r"])
+		draw_circle(Vector2(ex, ey), er * 2.6, Color(ember, ea * 0.16))
+		draw_circle(Vector2(ex, ey), er, Color(ember, ea * 0.85))
+	NgeActionArt.base_xform(self, env)
 
-func _draw_world(cam: float) -> void:
-	# pause / result keep the frozen frame visible below the overlay
-	for marker in npc_markers:
-		_draw_npc(marker, cam)
-	for pickup in pickups:
-		_draw_pickup(pickup, cam)
-	for enemy in enemies:
-		_draw_enemy(enemy, cam)
-	if boss_active and not boss.is_empty():
-		_draw_boss(cam)
-	if zhangfei_active:
-		_draw_zhangfei(cam)
-	for enemy in enemies:
-		_draw_enemy_hp(enemy, cam)
-	for proj in projectiles:
-		_draw_projectile(proj, cam)
-	_draw_zhaoyun(cam)
-	for fx in effects:
-		var sy := _wy_to_screen(float(fx.get("y", 0.0)), cam) - float(fx.get("t", 0.0)) * 70.0
-		var life := float(fx.get("life", 0.7))
-		var alpha := clampf(1.0 - float(fx.get("t", 0.0)) / maxf(0.01, life), 0.0, 1.0)
-		var col: Color = fx.get("color", _col["gold"])
-		col.a = alpha
-		_center_text(float(fx.get("x", 0.0)), sy, str(fx.get("text", "")), 24, col)
+func _draw_atmosphere_overlay(env: Dictionary) -> void:
+	NgeActionArt.base_xform(self, env)
+	NgeActionArt.draw_atmosphere(self, env, {
+		"hit_flash": hit_flash,
+		"hp_ratio": float(hp) / float(maxi(1, max_hp)),
+		"boss_active": boss_active,
+		"boss_phase": boss_phase_index,
+	})
 
 func _wy_screen(wy: float, cam: float) -> float:
-	return _view_h - (wy - cam)
+	return NgeActionArt.perspective_y(_view_h - (wy - cam), _view_h)
 
-func _draw_zhaoyun(cam: float) -> void:
-	var sy := _wy_screen(player_pos.y, cam)
-	var p := Vector2(player_pos.x, sy)
-	var visible_alpha := 1.0
-	if invuln > 0.0 and dodge_timer <= 0.0:
-		visible_alpha = 0.55 + 0.45 * absf(sin(clock * 28.0))
-	if dodge_timer > 0.0:
-		visible_alpha = 0.72
-	# shadow
-	draw_circle(p + Vector2(0, 34), 28.0, Color(_col["shadow"], 0.55))
-	var armor: Color = _col["armor"]
-	var cape: Color = _col["cape"]
-	var gold: Color = _col["gold"]
-	var spear_col: Color = _col["spear"]
-	if hit_flash > 0.0:
-		armor = armor.lerp(_col["hp"], 0.6)
-	armor.a = visible_alpha
-	cape.a = visible_alpha
-	# red cape flowing behind (left side)
-	var flow := sin(clock * 6.0) * 8.0
-	var cape_pts := PackedVector2Array([
-		p + Vector2(-10, -18), p + Vector2(-34 - flow * 0.4, 6), p + Vector2(-30 + flow, 30),
-		p + Vector2(-6, 26), p + Vector2(6, -14),
-	])
-	draw_colored_polygon(cape_pts, cape)
-	# legs
-	draw_line(p + Vector2(-8, 18), p + Vector2(-11, 36), Color(0.16, 0.17, 0.22, visible_alpha), 8.0)
-	draw_line(p + Vector2(8, 18), p + Vector2(11, 36), Color(0.16, 0.17, 0.22, visible_alpha), 8.0)
-	# body armor
-	draw_rect(Rect2(p.x - 16, p.y - 24, 32, 44), armor)
-	draw_rect(Rect2(p.x - 16, p.y - 24, 32, 10), armor.darkened(0.18))
-	draw_rect(Rect2(p.x - 4, p.y - 24, 8, 44), gold if has_baby else armor.darkened(0.08))
-	# shoulders
-	draw_circle(p + Vector2(-19, -16), 9.0, armor)
-	draw_circle(p + Vector2(19, -16), 9.0, armor)
-	# head / helmet
-	draw_circle(p + Vector2(0, -34), 12.0, Color(0.95, 0.86, 0.74, visible_alpha))
-	draw_rect(Rect2(p.x - 13, p.y - 47, 26, 12), armor)
-	draw_line(p + Vector2(0, -47), p + Vector2(sin(clock * 5.0) * 6.0, -62), cape, 4.0)
-	# baby bundle on the back (阿斗) with glow
-	if has_baby:
-		var baby_col: Color = _col["baby"]
-		draw_circle(p + Vector2(-14, 4), 13.0 + sin(clock * 5.0) * 1.5, Color(baby_col, 0.22))
-		draw_circle(p + Vector2(-14, 4), 9.0, baby_col)
-		draw_line(p + Vector2(-20, 0), p + Vector2(-8, 8), cape, 3.0)
-	# spear: idle held diagonally, thrust along facing on attack
+func _proj(wx: float, wy: float, cam: float) -> Vector3:
+	return NgeActionArt.project(wx, wy, cam, _view_h)
+
+func _world_zoom() -> float:
+	var z := 1.0 + 0.012 * (0.5 + 0.5 * sin(clock * 0.7))
+	if boss_active:
+		z += 0.028 + 0.008 * (0.5 + 0.5 * sin(clock * 2.3))
+	if shake > 0.0:
+		z += clampf(shake, 0.0, 0.5) * 0.035
+	return clampf(z, 1.0, 1.1)
+
+func _depth_sort(a: Dictionary, b: Dictionary) -> bool:
+	return float(a.get("ly", 0.0)) < float(b.get("ly", 0.0))
+
+func _draw_world(env: Dictionary, cam: float) -> void:
+	# Depth-sorted actors: far (small linear screen y) first, near last.
+	var items: Array = []
+	for marker in npc_markers:
+		items.append({"ly": _view_h - (float(marker.get("y", 0.0)) - cam), "kind": 0, "ref": marker})
+	for pickup in pickups:
+		items.append({"ly": _view_h - (float(pickup.get("y", 0.0)) - cam), "kind": 1, "ref": pickup})
+	for enemy in enemies:
+		items.append({"ly": _view_h - (float(enemy.get("y", 0.0)) - cam), "kind": 2, "ref": enemy})
+	if boss_active and not boss.is_empty():
+		items.append({"ly": _view_h - (float(boss.get("y", 0.0)) - cam), "kind": 3, "ref": boss})
+	if zhangfei_active:
+		items.append({"ly": _view_h - (zhangfei_pos.y - cam), "kind": 4, "ref": {}})
+	items.append({"ly": _view_h - (player_pos.y - cam), "kind": 5, "ref": {}})
+	items.sort_custom(_depth_sort)
+	for item in items:
+		match int(item["kind"]):
+			0:
+				_draw_npc(item["ref"], env, cam)
+			1:
+				_draw_pickup(item["ref"], env, cam)
+			2:
+				_draw_enemy(item["ref"], env, cam)
+			3:
+				_draw_boss(env, cam)
+			4:
+				_draw_zhangfei(env, cam)
+			5:
+				_draw_zhaoyun(env, cam)
+	for item in items:
+		if int(item["kind"]) == 2:
+			_draw_enemy_hp(item["ref"], env, cam)
+	for proj in projectiles:
+		_draw_projectile(proj, env, cam)
+	for fx in effects:
+		_draw_fx_text(fx, env, cam)
+	NgeActionArt.base_xform(self, env)
+	NgeActionArt.draw_particles(self, env, _particles, cam)
+	NgeActionArt.draw_foreground(self, env, cam)
+	NgeActionArt.base_xform(self, env)
+
+func _draw_fx_text(fx: Dictionary, env: Dictionary, cam: float) -> void:
+	var p3 := _proj(float(fx.get("x", 0.0)), float(fx.get("y", 0.0)), cam)
+	var t := float(fx.get("t", 0.0))
+	var life := float(fx.get("life", 0.7))
+	var alpha := clampf(1.0 - t / maxf(0.01, life), 0.0, 1.0)
+	var col: Color = fx.get("color", _col["gold"])
+	var sy := p3.y - t * 74.0
+	var size_px := int(round(26.0 * clampf(p3.z, 0.8, 1.25)))
+	var text := str(fx.get("text", ""))
+	var w := _text_width(text, size_px)
+	_ftext(Vector2(p3.x - w * 0.5 + 2.0, sy + 2.0), text, size_px, Color(0.02, 0.02, 0.03, alpha * 0.82))
+	_ftext(Vector2(p3.x - w * 0.5, sy), text, size_px, Color(col.r, col.g, col.b, alpha))
+
+func _draw_zhaoyun(env: Dictionary, cam: float) -> void:
+	var p3 := _proj(player_pos.x, player_pos.y, cam)
+	var pos := Vector2(p3.x, p3.y)
+	var s := float(p3.z) * 1.16
+	var recover := maxf(0.01, float(_player_cfg.get("attackRecover", 0.22)))
 	var thrust := 0.0
 	if attack_anim > 0.0:
-		thrust = sin((1.0 - clampf(attack_anim / maxf(0.01, float(_player_cfg.get("attackRecover", 0.22))), 0.0, 1.0)) * PI) * 78.0
-	var sdir := attack_dir if attack_anim > 0.0 else facing
-	if sdir.length() < 0.01:
-		sdir = Vector2(0, 1)
-	sdir = sdir.normalized()
-	var screen_dir := Vector2(sdir.x, -sdir.y)
-	var hand := p + Vector2(14, -6)
-	var tip := hand + screen_dir * (78.0 + thrust)
-	var butt := hand - screen_dir * 26.0
-	draw_line(butt, tip, spear_col, 5.0)
-	draw_line(tip - screen_dir * 20.0, tip, Color(0.96, 0.97, 1.0, visible_alpha), 8.0)
-	draw_circle(tip, 4.0, gold)
-	if has_sword:
-		var sword_col: Color = _col["sword"]
-		draw_circle(tip, 14.0 + sin(clock * 12.0) * 2.0, Color(sword_col, 0.25))
-		draw_line(tip - screen_dir * 8.0, tip + screen_dir * 12.0, sword_col, 4.0)
-	# attack arc flash
-	if attack_anim > 0.0 and thrust > 20.0:
-		var arc_center := p + screen_dir * 40.0
-		draw_arc(arc_center, 52.0, screen_dir.angle() - 0.9, screen_dir.angle() + 0.9, 16, Color(1, 0.96, 0.8, 0.5), 5.0)
+		thrust = sin((1.0 - clampf(attack_anim / recover, 0.0, 1.0)) * PI)
+	var dir_v := attack_dir if attack_anim > 0.0 else facing
+	var alpha := 1.0
+	if invuln > 0.0 and dodge_timer <= 0.0:
+		alpha = 0.55 + 0.45 * absf(sin(clock * 28.0))
+	if dodge_timer > 0.0:
+		alpha = 0.72
+	for item in _afterimages:
+		var gt := float(item.get("t", 0.0)) / maxf(0.01, float(item.get("life", 0.26)))
+		var gp := _proj(float(item.get("x", 0.0)), float(item.get("y", 0.0)), cam)
+		NgeActionActors.draw_afterimage(self, env, Vector2(gp.x, gp.y), float(gp.z), _col["sword"], (1.0 - gt) * 0.42, Vector2(float(item.get("dx", 0.0)), float(item.get("dy", 1.0))))
+	NgeActionArt.base_xform(self, env)
+	NgeActionActors.draw_hero(self, env, pos, s, {
+		"alpha": alpha,
+		"hit": clampf(hit_flash / 0.18, 0.0, 1.0),
+		"stride": _hero_stride,
+		"move_k": _hero_move_k,
+		"thrust": thrust,
+		"dir": dir_v,
+		"has_baby": has_baby,
+		"has_sword": has_sword,
+		"dodge": clampf(dodge_timer / maxf(0.01, float(_player_cfg.get("dodgeTime", 0.20))), 0.0, 1.0),
+		"dodge_dir": dodge_dir,
+	})
+	NgeActionArt.base_xform(self, env)
 
-func _draw_enemy(enemy: Dictionary, cam: float) -> void:
-	var sy := _wy_screen(float(enemy.get("y", 0.0)), cam)
-	var p := Vector2(float(enemy.get("x", 0.0)), sy)
-	var radius := float(enemy.get("radius", 26.0))
-	var kind := str(enemy.get("kind", "melee"))
-	var etype := str(enemy.get("type", ""))
-	var base_col := Color.from_string(str(enemy.get("color", "#8a2b2b")), _col["enemy"])
-	if float(enemy.get("hit_flash", 0.0)) > 0.0:
-		base_col = base_col.lerp(Color(1, 1, 1), 0.65)
-	draw_circle(p + Vector2(0, radius * 1.05), radius * 0.95, Color(_col["shadow"], 0.5))
-	var bob := sin(float(enemy.get("anim", 0.0)) * 7.0) * 2.0
-	match kind:
-		"archer":
-			# archer: brown robe + bow
-			draw_rect(Rect2(p.x - 11, p.y - 22 + bob, 22, 34), base_col)
-			draw_circle(p + Vector2(0, -28 + bob), 9.0, Color(0.9, 0.8, 0.66))
-			draw_rect(Rect2(p.x - 12, p.y - 36 + bob, 24, 8), base_col.darkened(0.25))
-			draw_arc(p + Vector2(14, -8 + bob), 20.0, -1.2, 1.2, 10, Color(0.85, 0.7, 0.42), 3.0)
-			draw_line(p + Vector2(20, -25 + bob), p + Vector2(20, 9 + bob), Color(0.9, 0.85, 0.7, 0.8), 1.5)
-		"cavalry":
-			# cavalry: horse silhouette + rider
-			var state := str(enemy.get("state", "chase"))
-			var charge_glow := 0.45 if state == "charge" else (0.25 if state == "telegraph" else 0.0)
-			if charge_glow > 0.0:
-				draw_circle(p, radius * 1.5, Color(_col["hp"], charge_glow * 0.45))
-			draw_rect(Rect2(p.x - 24, p.y - 2 + bob, 48, 20), Color(0.2, 0.13, 0.12))
-			draw_colored_polygon(PackedVector2Array([
-				p + Vector2(20, -2 + bob), p + Vector2(36, -14 + bob), p + Vector2(30, 4 + bob),
-			]), Color(0.2, 0.13, 0.12))
-			draw_line(p + Vector2(-16, 18 + bob), p + Vector2(-18, 32), Color(0.13, 0.09, 0.08), 5.0)
-			draw_line(p + Vector2(16, 18 + bob), p + Vector2(18, 32), Color(0.13, 0.09, 0.08), 5.0)
-			draw_rect(Rect2(p.x - 10, p.y - 34 + bob, 20, 30), base_col)
-			draw_circle(p + Vector2(0, -40 + bob), 9.0, Color(0.9, 0.8, 0.66))
-			draw_line(p + Vector2(14, -18 + bob), p + Vector2(34, -46 + bob), _col["spear"], 4.0)
-		"carrier":
-			# 夏侯恩: blue armor, sword
-			draw_rect(Rect2(p.x - 18, p.y - 28 + bob, 36, 44), base_col)
-			draw_rect(Rect2(p.x - 18, p.y - 28 + bob, 36, 9), _col["gold"].darkened(0.2))
-			draw_circle(p + Vector2(0, -38 + bob), 11.0, Color(0.92, 0.83, 0.7))
-			draw_rect(Rect2(p.x - 12, p.y - 50 + bob, 24, 10), base_col.darkened(0.25))
-			draw_line(p + Vector2(16, -8 + bob), p + Vector2(40, -42 + bob), _col["sword"], 5.0)
-			draw_circle(p + Vector2(42, -44 + bob), 10.0, Color(_col["sword"], 0.3))
-		"boss":
-			pass
-		_:
-			# melee soldier / elite
-			var big := radius > 30.0
-			var w := 30.0 if big else 24.0
-			var h := 42.0 if big else 36.0
-			draw_rect(Rect2(p.x - w * 0.5, p.y - h * 0.62 + bob, w, h), base_col)
-			draw_rect(Rect2(p.x - w * 0.5, p.y - h * 0.62 + bob, w, 9.0), base_col.darkened(0.22))
-			draw_circle(p + Vector2(0, -h * 0.62 - 10 + bob), 10.0 if big else 9.0, Color(0.9, 0.8, 0.66))
-			draw_arc(p + Vector2(0, -h * 0.62 - 10 + bob), 12.0 if big else 10.0, PI, TAU, 10, base_col.darkened(0.35), 4.0)
-			draw_line(p + Vector2(w * 0.5, -6 + bob), p + Vector2(w * 0.5 + 26, -34 + bob), _col["spear"], 4.0)
-			if big:
-				draw_rect(Rect2(p.x - w * 0.5 - 8, p.y - 16 + bob, 8, 28), _col["gold"].darkened(0.25))
-			if etype == "cao_elite":
-				draw_circle(p + Vector2(0, -2 + bob), 20.0, Color(base_col, 0.25))
+func _draw_enemy(enemy: Dictionary, env: Dictionary, cam: float) -> void:
+	var p3 := _proj(float(enemy.get("x", 0.0)), float(enemy.get("y", 0.0)), cam)
+	NgeActionActors.draw_enemy(self, env, Vector2(p3.x, p3.y), float(p3.z) * 1.12, enemy, {})
+	NgeActionArt.base_xform(self, env)
 
-func _draw_enemy_hp(enemy: Dictionary, cam: float) -> void:
+func _draw_enemy_hp(enemy: Dictionary, env: Dictionary, cam: float) -> void:
 	var hp_v := float(enemy.get("hp", 0.0))
 	var max_hp_v := maxf(1.0, float(enemy.get("maxHp", 1.0)))
 	if hp_v >= max_hp_v:
 		return
-	var sy := _wy_screen(float(enemy.get("y", 0.0)), cam)
-	var p := Vector2(float(enemy.get("x", 0.0)), sy)
-	var w := 44.0 if float(enemy.get("radius", 26.0)) < 30.0 else 54.0
-	var y := p.y - float(enemy.get("radius", 26.0)) - 26.0
-	draw_rect(Rect2(p.x - w * 0.5, y, w, 6.0), Color(0.1, 0.06, 0.07, 0.85))
-	draw_rect(Rect2(p.x - w * 0.5, y, w * clampf(hp_v / max_hp_v, 0.0, 1.0), 6.0), _col["hp"])
+	var p3 := _proj(float(enemy.get("x", 0.0)), float(enemy.get("y", 0.0)), cam)
+	var s := float(p3.z)
+	var radius := float(enemy.get("radius", 26.0))
+	var w := (44.0 if radius < 30.0 else 54.0) * s
+	var h := 7.0 * s
+	var p := Vector2(p3.x, p3.y)
+	var y := p.y - (radius * 2.35 + 16.0) * s
+	NgeActionArt.draw_gold_bar(self, Rect2(p.x - w * 0.5, y, w, h), hp_v / max_hp_v, _col["hp"].lightened(0.2), _col["hp"].darkened(0.2), hp_v / max_hp_v, _col)
 
-func _draw_boss(cam: float) -> void:
-	var sy := _wy_screen(float(boss.get("y", 0.0)), cam)
-	var p := Vector2(float(boss.get("x", 0.0)), sy)
-	var base_col: Color = _col["boss"]
-	if float(boss.get("hit_flash", 0.0)) > 0.0:
-		base_col = base_col.lerp(Color(1, 1, 1), 0.65)
-	var pulse := 0.5 + 0.5 * sin(clock * 4.0)
-	draw_circle(p + Vector2(0, 48), 52.0, Color(_col["shadow"], 0.55))
-	draw_circle(p, 72.0 + pulse * 8.0, Color(base_col, 0.16))
-	# cape / armor
-	draw_colored_polygon(PackedVector2Array([
-		p + Vector2(-30, -30), p + Vector2(-56, 30), p + Vector2(-20, 42), p + Vector2(0, -20),
-	]), Color(0.16, 0.08, 0.24))
-	draw_rect(Rect2(p.x - 28, p.y - 34, 56, 66), base_col)
-	draw_rect(Rect2(p.x - 28, p.y - 34, 56, 14), _col["gold"].darkened(0.15))
-	draw_circle(p + Vector2(0, -50), 16.0, Color(0.92, 0.82, 0.68))
-	draw_rect(Rect2(p.x - 20, p.y - 68, 40, 16), base_col.darkened(0.3))
-	draw_line(p + Vector2(-8, -68), p + Vector2(-26, -92), _col["gold"], 5.0)
-	draw_line(p + Vector2(8, -68), p + Vector2(26, -92), _col["gold"], 5.0)
-	# halberd
-	var hand := p + Vector2(26, -10)
-	var tip := p + Vector2(66, -66)
-	draw_line(p + Vector2(10, 30), tip, _col["spear"], 6.0)
-	draw_line(tip, tip + Vector2(-12, -22), _col["spear"], 4.0)
-	draw_line(tip, tip + Vector2(18, 10), _col["spear"], 4.0)
-	draw_circle(tip, 6.0, _col["gold"])
-	# charge telegraph
-	if str(boss.get("state", "chase")) == "charge":
-		draw_arc(p, 62.0, 0.0, TAU, 24, Color(_col["hp"], 0.6), 4.0)
-	# phase aura ornaments
-	var phases_list := _array_of(_boss_cfg.get("phases", []))
-	var phase_cfg: Dictionary = {}
-	if boss_phase_index >= 0 and boss_phase_index < phases_list.size():
-		phase_cfg = _dict_of(phases_list[boss_phase_index])
-	if _int_of(phase_cfg.get("volleyCount", 0), 0) > 0:
-		draw_arc(p, 84.0, -0.9, 0.9, 12, Color(_col["arrow"], 0.55), 4.0)
-		draw_arc(p, 96.0, PI - 0.9, PI + 0.9, 12, Color(_col["arrow"], 0.55), 4.0)
+func _draw_boss(env: Dictionary, cam: float) -> void:
+	var p3 := _proj(float(boss.get("x", 0.0)), float(boss.get("y", 0.0)), cam)
+	NgeActionActors.draw_boss(self, env, Vector2(p3.x, p3.y), float(p3.z) * 1.16, boss, {"phase": boss_phase_index})
+	NgeActionArt.base_xform(self, env)
 
-func _draw_zhangfei(cam: float) -> void:
-	var sy := _wy_screen(zhangfei_pos.y, cam)
-	var p := Vector2(zhangfei_pos.x, sy)
-	draw_circle(p + Vector2(0, 42), 40.0, Color(_col["shadow"], 0.55))
-	draw_rect(Rect2(p.x - 24, p.y - 30, 48, 58), Color(0.12, 0.12, 0.16))
-	draw_rect(Rect2(p.x - 24, p.y - 30, 48, 12), _col["gold"].darkened(0.3))
-	draw_circle(p + Vector2(0, -44), 15.0, Color(0.86, 0.72, 0.58))
-	draw_colored_polygon(PackedVector2Array([
-		p + Vector2(-10, -36), p + Vector2(10, -36), p + Vector2(6, -10), p + Vector2(-6, -10),
-	]), Color(0.1, 0.09, 0.1))
-	draw_line(p + Vector2(-26, 24), p + Vector2(-34, -74), _col["spear"], 6.0)
-	draw_colored_polygon(PackedVector2Array([
-		p + Vector2(-42, -74), p + Vector2(-34, -104), p + Vector2(-26, -74), p + Vector2(-34, -64),
-	]), _col["spear"])
-	draw_circle(p + Vector2(-34, -92), 6.0, Color(_col["sword"], 0.6))
+func _draw_zhangfei(env: Dictionary, cam: float) -> void:
+	# 张飞 holds the bridgehead on the left side of the deck (visual anchor only;
+	# strike logic stays driven by `zhangfei_pos` / `zhangfei_timer`).
+	var zf_draw := Vector2(_margin + 108.0, _stage_length - 420.0)
+	var p3 := _proj(zf_draw.x, zf_draw.y, cam)
+	var zf_s := float(p3.z) * 1.55
+	var zf_y := clampf(p3.y, _safe_top + 292.0, _view_h - 140.0)
+	NgeActionActors.draw_zhangfei(self, env, Vector2(p3.x, zf_y), zf_s, {"strike": _zf_strike})
+	NgeActionArt.base_xform(self, env)
+	var zf_name := str(_zhangfei_cfg.get("name", "张飞"))
+	var zw := _text_width(zf_name, 20)
+	_ftext(Vector2(p3.x - zw * 0.5 + 1.5, zf_y - 132.0 * zf_s + 1.5), zf_name, 20, Color(0.02, 0.02, 0.03, 0.82))
+	_ftext(Vector2(p3.x - zw * 0.5, zf_y - 132.0 * zf_s), zf_name, 20, _col["sword"])
 
-func _draw_npc(marker: Dictionary, cam: float) -> void:
-	var sy := _wy_screen(float(marker.get("y", 0.0)), cam)
-	var p := Vector2(float(marker.get("x", 0.0)), sy)
-	draw_circle(p + Vector2(0, 30), 22.0, Color(_col["shadow"], 0.5))
-	var robe := Color(0.78, 0.82, 0.9, 0.95 if not bool(marker.get("picked", false)) else 0.5)
-	draw_colored_polygon(PackedVector2Array([
-		p + Vector2(-18, 28), p + Vector2(-10, -8), p + Vector2(0, -18),
-		p + Vector2(10, -8), p + Vector2(18, 28),
-	]), robe)
-	draw_circle(p + Vector2(0, -24), 10.0, Color(0.94, 0.84, 0.72))
-	draw_circle(p + Vector2(0, -32), 6.0, Color(0.1, 0.09, 0.1))
+func _draw_npc(marker: Dictionary, env: Dictionary, cam: float) -> void:
+	var p3 := _proj(float(marker.get("x", 0.0)), float(marker.get("y", 0.0)), cam)
+	var pos := Vector2(p3.x, p3.y)
+	var s := float(p3.z) * 1.1
+	NgeActionActors.draw_npc(self, env, pos, s, marker, {})
+	NgeActionArt.base_xform(self, env)
 	if not bool(marker.get("picked", false)):
-		_center_text(p.x, p.y - 48.0, str(marker.get("name", "")), 20, _col["baby"])
-		draw_circle(p + Vector2(14, 8), 8.0 + sin(clock * 5.0) * 1.5, Color(_col["baby"], 0.8))
+		var nm := str(marker.get("name", ""))
+		if not nm.is_empty():
+			var nw := _text_width(nm, 20)
+			_ftext(Vector2(pos.x - nw * 0.5 + 1.5, pos.y - 66.0 * s + 1.5), nm, 20, Color(0.02, 0.02, 0.03, 0.8))
+			_ftext(Vector2(pos.x - nw * 0.5, pos.y - 66.0 * s), nm, 20, _col["baby"])
 
-func _draw_pickup(pickup: Dictionary, cam: float) -> void:
-	var sy := _wy_screen(float(pickup.get("y", 0.0)), cam)
-	var bob := sin(clock * 4.0 + float(pickup.get("x", 0.0))) * 5.0
-	var p := Vector2(float(pickup.get("x", 0.0)), sy - 10.0 + bob)
+func _draw_pickup(pickup: Dictionary, env: Dictionary, cam: float) -> void:
+	var p3 := _proj(float(pickup.get("x", 0.0)), float(pickup.get("y", 0.0)), cam)
+	var pos := Vector2(p3.x, p3.y)
+	var s := float(p3.z) * 1.1
+	NgeActionActors.draw_pickup(self, env, pos, s, pickup)
+	NgeActionArt.base_xform(self, env)
 	var ptype := str(pickup.get("type", ""))
-	if ptype == "baby":
-		draw_circle(p, 24.0 + sin(clock * 5.0) * 2.0, Color(_col["baby"], 0.22))
-		draw_colored_polygon(PackedVector2Array([
-			p + Vector2(-14, -8), p + Vector2(14, -8), p + Vector2(16, 12), p + Vector2(-16, 12),
-		]), _col["baby"])
-		draw_line(p + Vector2(-12, 0), p + Vector2(12, 0), _col["cape"], 3.0)
-		draw_circle(p + Vector2(0, -10), 7.0, Color(0.94, 0.84, 0.72))
-	else:
-		draw_circle(p, 22.0, Color(_col["sword"], 0.25 + 0.15 * sin(clock * 8.0)))
-		draw_line(p + Vector2(-18, 14), p + Vector2(18, -14), _col["sword"], 5.0)
-		draw_line(p + Vector2(-20, 4), p + Vector2(-10, 18), _col["gold"], 4.0)
-		_center_text(p.x, p.y - 30.0, str(_dict_of(_pickups_cfg.get(ptype, {})).get("name", "")), 18, _col["sword"])
+	if ptype != "baby":
+		var pname := str(_dict_of(_pickups_cfg.get(ptype, {})).get("name", ""))
+		if not pname.is_empty():
+			var pw := _text_width(pname, 19)
+			_ftext(Vector2(pos.x - pw * 0.5 + 1.5, pos.y - 104.0 * s + 1.5), pname, 19, Color(0.02, 0.02, 0.03, 0.8))
+			_ftext(Vector2(pos.x - pw * 0.5, pos.y - 104.0 * s), pname, 19, _col["sword"])
 
-func _draw_projectile(proj: Dictionary, cam: float) -> void:
-	var sy := _wy_screen(float(proj.get("y", 0.0)), cam)
-	var p := Vector2(float(proj.get("x", 0.0)), sy)
-	var v := Vector2(float(proj.get("vx", 0.0)), -float(proj.get("vy", 0.0)))
-	if v.length() < 0.01:
-		v = Vector2(0, 1)
-	v = v.normalized()
-	var boss_arrow := str(proj.get("kind", "arrow")) == "boss_arrow"
-	var col: Color = _col["boss"].lightened(0.25) if boss_arrow else _col["arrow"]
-	draw_line(p - v * 22.0, p, col, 4.0 if boss_arrow else 3.0)
-	draw_colored_polygon(PackedVector2Array([
-		p + v * 10.0, p - v * 6.0 + Vector2(-v.y, v.x) * 5.0, p - v * 6.0 - Vector2(-v.y, v.x) * 5.0,
-	]), col)
+func _draw_projectile(proj: Dictionary, env: Dictionary, cam: float) -> void:
+	var p3 := _proj(float(proj.get("x", 0.0)), float(proj.get("y", 0.0)), cam)
+	NgeActionActors.draw_projectile(self, env, Vector2(p3.x, p3.y), float(p3.z), proj)
+	NgeActionArt.base_xform(self, env)
+
+func _fit_size(text: String, max_size: int, min_size: int, max_width: float) -> int:
+	var size_px := max_size
+	while size_px > min_size and _text_width(text, size_px) > max_width:
+		size_px -= 1
+	return size_px
+
+func _shadow_text(center_x: float, y: float, text: String, size_px: int, color: Color) -> void:
+	var w := _text_width(text, size_px)
+	_ftext(Vector2(center_x - w * 0.5 + 2.0, y + 2.0), text, size_px, Color(0.01, 0.01, 0.02, 0.78 * color.a))
+	_ftext(Vector2(center_x - w * 0.5, y), text, size_px, color)
+
+func _draw_status_badge(r: Rect2, label: String, accent: Color, owned: bool, icon_kind: int) -> void:
+	var line_col: Color = _col["hudLine"]
+	var fill_col := Color(0.09, 0.08, 0.1, 0.9) if not owned else Color(accent.r * 0.35, accent.g * 0.35, accent.b * 0.35, 0.92)
+	draw_colored_polygon(NgeActionArt.chamfer_rect(r, 7.0), fill_col)
+	draw_polyline(NgeActionArt.closed(NgeActionArt.chamfer_rect(r, 7.0)), Color(accent, 0.88 if owned else 0.26), 1.8 if owned else 1.2)
+	if owned:
+		draw_circle(Vector2(r.position.x + 14.0, r.position.y + r.size.y * 0.5), 12.0, Color(accent, 0.16))
+	var ic := Vector2(r.position.x + 13.0, r.position.y + r.size.y * 0.5)
+	var ia := 0.95 if owned else 0.32
+	if icon_kind == 0:
+		draw_circle(ic, 5.4, Color(accent, ia))
+		draw_circle(ic + Vector2(-1.8, -0.8), 1.1, Color(0.1, 0.08, 0.08, 0.85 if owned else 0.4))
+		draw_circle(ic + Vector2(1.8, -0.8), 1.1, Color(0.1, 0.08, 0.08, 0.85 if owned else 0.4))
+		draw_line(ic + Vector2(-4.6, 2.2), ic + Vector2(4.6, 2.2), Color(_col["cape"], ia), 1.8)
+	else:
+		draw_line(ic + Vector2(-4.5, 5.5), ic + Vector2(5.5, -5.5), Color(accent, ia), 2.8)
+		draw_line(ic + Vector2(-5.5, 0.0), ic + Vector2(-3.0, 6.5), Color(_col["gold"], ia * 0.9), 2.0)
+	var label_col: Color = accent if owned else _col["muted"]
+	var fs := _fit_size(label, 14, 10, r.size.x - 29.0)
+	_ftext(Vector2(r.position.x + 23.0, r.position.y + 26.0), label, fs, Color(label_col, 1.0 if owned else 0.82))
+	var _line := line_col
+
+func _draw_hud_icon(r: Rect2, kind: int) -> void:
+	var line_col: Color = _col["hudLine"]
+	var cx := r.position.x + 19.0
+	var cy := r.position.y + r.size.y * 0.5
+	if kind == 0:
+		# pause bars
+		draw_rect(Rect2(cx - 6.0, cy - 8.0, 4.0, 16.0), line_col)
+		draw_rect(Rect2(cx + 2.0, cy - 8.0, 4.0, 16.0), line_col)
+	elif kind == 2:
+		# play triangle
+		draw_colored_polygon(PackedVector2Array([Vector2(cx - 5.0, cy - 8.0), Vector2(cx + 7.0, cy), Vector2(cx - 5.0, cy + 8.0)]), line_col)
+	else:
+		# speaker + waves / mute slash
+		draw_colored_polygon(PackedVector2Array([
+			Vector2(cx - 8.0, cy - 3.0), Vector2(cx - 4.0, cy - 3.0), Vector2(cx + 1.0, cy - 8.0),
+			Vector2(cx + 1.0, cy + 8.0), Vector2(cx - 4.0, cy + 3.0), Vector2(cx - 8.0, cy + 3.0),
+		]), line_col)
+		if muted:
+			draw_line(Vector2(cx + 2.0, cy - 5.0), Vector2(cx + 9.0, cy + 5.0), _col["hp"], 2.2)
+			draw_line(Vector2(cx + 9.0, cy - 5.0), Vector2(cx + 2.0, cy + 5.0), _col["hp"], 2.2)
+		else:
+			draw_arc(Vector2(cx + 1.0, cy), 5.0, -0.8, 0.8, 8, line_col, 1.8)
+			draw_arc(Vector2(cx + 1.0, cy), 9.0, -0.8, 0.8, 10, Color(line_col, 0.6), 1.6)
 
 func _draw_hud() -> void:
 	var bg: Color = _col["hudBg"]
 	var text_col: Color = _col["text"]
 	var muted_col: Color = _col["muted"]
 	var line_col: Color = _col["hudLine"]
+	var gold: Color = _col["gold"]
 	# T1354: top HUD is shifted down by the Web safe-area inset so the Dynamic
 	# Island / notch never covers the buttons; the sky/background stays visible
 	# above it (never a solid black block).
 	var top := _safe_top
 	var pause_rect := _pause_rect()
 	var mute_rect := _mute_rect()
-	# top band
-	draw_rect(Rect2(0, top, _logical.x, 164), Color(bg, 0.78))
-	draw_line(Vector2(0, top + 164), Vector2(_logical.x, top + 164), Color(line_col, 0.35), 2.0)
-	# title
-	_ftext(Vector2(24, top + 44), _hud_text("title", str(_gameplay.get("title", ""))), 30, text_col)
-	# hp bar
+	# top band (dark lacquer wash + gold hairline)
+	draw_rect(Rect2(0, top, _logical.x, 164), Color(bg, 0.42))
+	draw_rect(Rect2(0, top, _logical.x, 26), Color(0.02, 0.02, 0.03, 0.38))
+	draw_line(Vector2(0, top + 164), Vector2(_logical.x, top + 164), Color(line_col, 0.34), 2.0)
+	draw_line(Vector2(0, top + 168), Vector2(_logical.x, top + 168), Color(line_col, 0.10), 1.0)
+	# left status card (black lacquer, gold double border, corner brackets)
+	NgeActionArt.draw_lacquer_panel(self, Rect2(14, top + 8, 496, 150), _col, 12.0, 1.0)
+	# red seal + calligraphic title
+	NgeActionArt.draw_seal(self, Rect2(26, top + 17, 36, 36), Color(1.0, 0.92, 0.78), Color(0.62, 0.12, 0.12), _col)
+	_center_text(44.0, top + 42.0, "赵", 24, Color(1.0, 0.93, 0.8))
+	var title_text := _hud_text("title", str(_gameplay.get("title", "")))
+	var title_size := _fit_size(title_text, 27, 16, 412.0)
+	var title_w := _text_width(title_text, title_size)
+	_ftext(Vector2(72.0 + 1.6, top + 44.0 + 1.8), title_text, title_size, Color(0.02, 0.02, 0.03, 0.82))
+	_ftext(Vector2(72.0, top + 44.0), title_text, title_size, text_col)
+	draw_line(Vector2(72.0, top + 51.0), Vector2(minf(498.0, 72.0 + title_w), top + 51.0), Color(gold, 0.35), 1.4)
+	# HP bar (lagging damage bar + gradient fill + gloss)
 	var hp_ratio := clampf(float(hp) / float(maxi(1, max_hp)), 0.0, 1.0)
-	draw_rect(Rect2(24, top + 58, 250, 16), _col["hpBg"])
-	draw_rect(Rect2(24, top + 58, 250.0 * hp_ratio, 16), _col["hp"])
-	draw_rect(Rect2(24, top + 58, 250, 16), Color(line_col, 0.35), false, 1.5)
+	var hp_rect := Rect2(26, top + 60, 250, 17)
+	NgeActionArt.draw_gold_bar(self, hp_rect, hp_ratio, _col["hp"].lightened(0.28), _col["hp"].darkened(0.28), _hp_lag / float(maxi(1, max_hp)), _col)
 	var hp_label := _hud_text("hp", "气血 {hp}/{maxHp}")
 	hp_label = hp_label.replace("{hp}", str(maxi(0, hp))).replace("{maxHp}", str(max_hp))
-	_ftext(Vector2(284, top + 72), hp_label, 18, text_col)
-	# progress bar
+	_ftext(Vector2(286, top + 74), hp_label, 17, text_col)
+	# progress bar with milestone nodes (糜夫人 / 夏侯恩 / 长坂桥 / 张郃)
+	var prog_rect := Rect2(26, top + 90, 330, 10)
 	var pct := int(floor(progress() * 100.0))
-	draw_rect(Rect2(24, top + 86, 420, 10), Color(_col["groundFar"], 0.9))
-	draw_rect(Rect2(24, top + 86, 420.0 * progress(), 10), _col["progress"])
-	draw_rect(Rect2(24, top + 86, 420, 10), Color(line_col, 0.3), false, 1.0)
+	NgeActionArt.draw_gold_bar(self, prog_rect, progress(), _col["progress"].lightened(0.2), _col["progress"].darkened(0.2), progress(), _col)
+	var node_defs := [
+		{"frac": 1850.0 / maxf(1.0, _stage_length), "col": _col["baby"]},
+		{"frac": 3250.0 / maxf(1.0, _stage_length), "col": _col["sword"]},
+		{"frac": _bridge_start / maxf(1.0, _stage_length), "col": line_col},
+		{"frac": 5650.0 / maxf(1.0, _stage_length), "col": _col["boss"].lightened(0.35)},
+	]
+	for nd in node_defs:
+		var nx := prog_rect.position.x + prog_rect.size.x * float(nd["frac"])
+		var done := progress() >= float(nd["frac"]) - 0.004
+		var nc: Color = nd["col"]
+		var ny := prog_rect.position.y + prog_rect.size.y * 0.5
+		draw_line(Vector2(nx, ny - 7.0), Vector2(nx, ny + 7.0), Color(0.02, 0.02, 0.03, 0.88), 2.4)
+		draw_colored_polygon(PackedVector2Array([Vector2(nx, ny - 6.0), Vector2(nx + 6.0, ny), Vector2(nx, ny + 6.0), Vector2(nx - 6.0, ny)]), Color(nc, 1.0) if done else Color(0.25, 0.22, 0.22, 0.95))
+		if done:
+			draw_circle(Vector2(nx, ny), 2.0, Color(1, 0.97, 0.9, 0.95))
 	var prog_label := _hud_text("progress", "长坂坡进度 {progressPct}%")
 	prog_label = prog_label.replace("{progressPct}", str(pct))
-	_ftext(Vector2(456, top + 97), prog_label, 16, text_col)
-	# kills / score
+	_ftext(Vector2(366, top + 100), prog_label, _fit_size(prog_label, 16, 12, 134.0), text_col)
+	# kills / score plaques
 	var kills_label := _hud_text("kills", "击杀 {kills}").replace("{kills}", str(kills))
 	var score_label := _hud_text("score", "分数 {score}").replace("{score}", str(score))
-	_ftext(Vector2(24, top + 128), kills_label, 22, text_col)
-	_ftext(Vector2(148, top + 128), score_label, 22, _col["gold"])
-	# baby / sword status
-	var baby_label := _hud_text("babyCarried" if has_baby else "baby", "阿斗：已背负" if has_baby else "阿斗：未救")
-	_ftext(Vector2(24, top + 154), baby_label, 18, _col["baby"] if has_baby else muted_col)
-	var sword_label := _hud_text("swordOwned" if has_sword else "sword", "青釭剑：在手" if has_sword else "青釭剑：未得")
-	_ftext(Vector2(200, top + 154), sword_label, 18, _col["sword"] if has_sword else muted_col)
-	# pause / mute buttons
+	NgeActionArt.draw_button_plate(self, Rect2(26, top + 110, 120, 40), _col, false, false)
+	NgeActionArt.draw_button_plate(self, Rect2(154, top + 110, 136, 40), _col, false, false)
+	_ftext(Vector2(36, top + 137), kills_label, _fit_size(kills_label, 21, 13, 100.0), text_col)
+	_ftext(Vector2(164, top + 137), score_label, _fit_size(score_label, 21, 13, 116.0), gold)
+	# 阿斗 / 青釭剑 status badges
+	_draw_status_badge(Rect2(298, top + 110, 104, 40), _hud_text("babyCarried" if has_baby else "baby", "阿斗：已背负" if has_baby else "阿斗：未救"), _col["baby"], has_baby, 0)
+	_draw_status_badge(Rect2(406, top + 110, 94, 40), _hud_text("swordOwned" if has_sword else "sword", "青釭剑：在手" if has_sword else "青釭剑：未得"), _col["sword"], has_sword, 1)
+	# pause / mute lacquer buttons (rects and hit areas unchanged from T1354)
+	NgeActionArt.draw_button_plate(self, pause_rect, _col, paused, false)
+	NgeActionArt.draw_button_plate(self, mute_rect, _col, muted, false)
+	_draw_hud_icon(pause_rect, 0 if not paused else 2)
+	_draw_hud_icon(mute_rect, 1)
 	var pause_text := _hud_text("resume" if paused else "pause", "继续" if paused else "暂停")
-	draw_rect(pause_rect, Color(_col["groundFar"], 0.92))
-	draw_rect(pause_rect, Color(line_col, 0.55), false, 1.5)
-	_center_text(pause_rect.position.x + pause_rect.size.x * 0.5, pause_rect.position.y + 29.0, pause_text, 20, text_col)
 	var mute_text := _hud_text("unmute" if muted else "mute", "开音" if muted else "静音")
-	draw_rect(mute_rect, Color(_col["groundFar"], 0.92))
-	draw_rect(mute_rect, Color(line_col, 0.55), false, 1.5)
-	_center_text(mute_rect.position.x + mute_rect.size.x * 0.5, mute_rect.position.y + 29.0, mute_text, 20, text_col)
-	# boss bar
+	_center_text(pause_rect.position.x + pause_rect.size.x * 0.5 + 11.0, pause_rect.position.y + 28.0, pause_text, 19, text_col)
+	_center_text(mute_rect.position.x + mute_rect.size.x * 0.5 + 11.0, mute_rect.position.y + 28.0, mute_text, 19, text_col)
+	# boss bar (ornate gold frame, phase ticks, lag bar, pulse on hit)
 	if boss_active and not boss.is_empty():
 		var boss_name := str(boss.get("name", ""))
 		var phase_label := _boss_phase_label(boss_phase_index)
 		var boss_label := _hud_text("boss", "{bossName} · {bossPhase}")
 		boss_label = boss_label.replace("{bossName}", boss_name).replace("{bossPhase}", phase_label)
-		_center_text(_logical.x * 0.5, top + 190.0, boss_label, 22, _col["text"])
+		NgeActionArt.draw_lacquer_panel(self, Rect2(60, top + 170, 600, 66), _col, 10.0, 1.0, _col["boss"].lightened(0.32))
 		var bmax := maxf(1.0, float(boss.get("maxHp", 1.0)))
 		var bratio := clampf(float(boss.get("hp", 0.0)) / bmax, 0.0, 1.0)
-		draw_rect(Rect2(110, top + 200, 500, 16), Color(0.1, 0.05, 0.12, 0.92))
-		draw_rect(Rect2(110, top + 200, 500.0 * bratio, 16), _col["boss"].lightened(0.25))
-		draw_rect(Rect2(110, top + 200, 500, 16), Color(line_col, 0.5), false, 1.5)
-		# phase tick marks
+		var hit_b := float(boss.get("hit_flash", 0.0)) > 0.0
+		_shadow_text(360.0, top + 193.0, boss_label, 21, _col["text"].lerp(Color(1, 0.9, 0.8), 0.5 if hit_b else 0.0))
+		var bar_rect := Rect2(92, top + 205, 536, 15)
+		NgeActionArt.draw_gold_bar(self, bar_rect, bratio, _col["boss"].lightened(0.42), _col["hp"].darkened(0.1), _boss_lag / bmax, _col)
 		var phases := _array_of(_boss_cfg.get("phases", []))
 		for i in range(1, phases.size()):
 			var at_pct := float(_dict_of(phases[i]).get("atHpPct", 0.0))
-			var tx := 110.0 + 500.0 * at_pct / 100.0
-			draw_line(Vector2(tx, top + 198), Vector2(tx, top + 218), Color(line_col, 0.7), 2.0)
-	# announce banner
-	if announce_text != "":
-		_center_text(_logical.x * 0.5, top + 250.0, announce_text, 30, _col["hudLine"])
-	# dialogue banner (anchored above the bottom controls on tall viewports)
+			var tx := bar_rect.position.x + bar_rect.size.x * at_pct / 100.0
+			draw_line(Vector2(tx, bar_rect.position.y - 4.0), Vector2(tx, bar_rect.end.y + 4.0), Color(line_col, 0.88), 2.2)
+			draw_colored_polygon(PackedVector2Array([Vector2(tx, bar_rect.position.y - 9.0), Vector2(tx + 4.5, bar_rect.position.y - 4.5), Vector2(tx, bar_rect.position.y), Vector2(tx - 4.5, bar_rect.position.y - 4.5)]), line_col)
+		if hit_b:
+			var ha := clampf(float(boss.get("hit_flash", 0.0)) / 0.2, 0.0, 1.0)
+			draw_colored_polygon(NgeActionArt.chamfer_rect(bar_rect.grow(4.0), 4.0), Color(1.0, 0.92, 0.8, 0.18 * ha))
+	# announce banner (ink brush scroll with expand/fade)
+	if announce_text != "" and announce_timer > 0.0:
+		var total := maxf(0.01, float(_dialogue_cfg.get("announceSeconds", 2.6)))
+		var since := total - announce_timer
+		var open_t := clampf(since / 0.22, 0.0, 1.0) * clampf(announce_timer / 0.28, 0.0, 1.0)
+		var aw := clampf(_text_width(announce_text, 27) + 150.0, 290.0, 650.0)
+		var ay := top + 247.0
+		NgeActionArt.draw_brush_banner(self, _logical.x * 0.5, ay, aw, 50.0, _col, open_t)
+		_shadow_text(_logical.x * 0.5, ay + 35.0, announce_text, 27, Color(line_col, open_t))
+	# dialogue banner (nameplate seal + ink panel, anchored above the controls)
 	if not dialogue_queue.is_empty():
-		var dtext := str(dialogue_queue[0].get("text", ""))
-		var dlg_y := 862.0 + _bottom_shift()
-		draw_rect(Rect2(30, dlg_y, 660, 76), Color(bg, 0.88))
-		draw_rect(Rect2(30, dlg_y, 660, 76), Color(line_col, 0.5), false, 2.0)
-		var size_px := 22
-		while size_px > 14 and _text_width(dtext, size_px) > 620.0:
-			size_px -= 1
-		_center_text(_logical.x * 0.5, dlg_y + 48.0, dtext, size_px, text_col)
+		var head: Dictionary = dialogue_queue[0]
+		var dtext := str(head.get("text", ""))
+		var speaker := str(head.get("speaker", ""))
+		if not dtext.is_empty():
+			var sep_i := dtext.find("：")
+			if sep_i <= 0:
+				sep_i = dtext.find(":")
+			if sep_i > 0 and sep_i <= 6:
+				if speaker.is_empty():
+					speaker = dtext.substr(0, sep_i)
+				dtext = dtext.substr(sep_i + 1)
+		var total_d := maxf(0.01, float(_dialogue_cfg.get("lineSeconds", 2.4)))
+		var remain := float(head.get("remaining", total_d))
+		var appear := clampf((total_d - remain) / 0.16, 0.0, 1.0)
+		var dlg_y := 850.0 + _bottom_shift() + (1.0 - appear) * 12.0
+		NgeActionArt.draw_lacquer_panel(self, Rect2(26, dlg_y, 668, 94), _col, 12.0, 0.35 + 0.65 * appear)
+		if not speaker.is_empty():
+			var sw := _text_width(speaker, 20) + 30.0
+			var srect := Rect2(44, dlg_y - 12.0, sw, 32)
+			NgeActionArt.draw_seal(self, srect, Color(1.0, 0.93, 0.82), Color(0.56, 0.11, 0.12), _col)
+			_center_text(srect.position.x + sw * 0.5, srect.position.y + 23.0, speaker, 20, Color(1.0, 0.94, 0.84))
+		var size_px := _fit_size(dtext, 23, 14, 612.0)
+		_shadow_text(_logical.x * 0.5, dlg_y + 61.0, dtext, size_px, Color(text_col, appear))
 
 func _draw_controls() -> void:
 	# T1354: controls are anchored to the bottom edge of the (dynamic) view.
 	var joy_center := _joy_center()
 	var attack_center := _attack_center()
 	var dodge_center := _dodge_center()
-	# virtual joystick (left bottom)
+	var line_col: Color = _col["hudLine"]
+	# virtual joystick (left bottom): cloud-ring lacquer pad + thumb
 	var joy_base := _joy_origin if _joy_active else joy_center
-	var active_col := Color(_col["hudLine"], 0.55) if _joy_active else Color(_col["muted"], 0.3)
-	draw_circle(joy_base, JOY_RADIUS, Color(_col["hudBg"], 0.35))
-	draw_arc(joy_base, JOY_RADIUS, 0.0, TAU, 32, active_col, 3.0)
-	draw_circle(joy_base + _touch_move * JOY_RADIUS, 34.0, Color(_col["hudLine"], 0.45 if _joy_active else 0.2))
-	# attack button
-	var atk_col: Color = _col["cape"] if attack_cd <= 0.0 else Color(0.35, 0.2, 0.2)
-	draw_circle(attack_center, ATTACK_RADIUS, Color(atk_col, 0.45))
-	draw_arc(attack_center, ATTACK_RADIUS, 0.0, TAU, 32, Color(_col["hudLine"], 0.75), 4.0)
-	_center_text(attack_center.x, attack_center.y + 14.0, _hud_text("attack", "刺"), 44, _col["text"])
-	# dodge button
-	var dodge_col: Color = _col["sword"] if dodge_cd <= 0.0 else Color(0.3, 0.35, 0.4)
-	draw_circle(dodge_center, DODGE_RADIUS, Color(dodge_col, 0.4))
-	draw_arc(dodge_center, DODGE_RADIUS, 0.0, TAU, 28, Color(_col["hudLine"], 0.65), 3.0)
-	_center_text(dodge_center.x, dodge_center.y + 10.0, _hud_text("dodge", "闪"), 30, _col["text"])
+	NgeActionArt.draw_joy_ring(self, joy_base, JOY_RADIUS, _col, _joy_active, clock)
+	var thumb := joy_base + _touch_move * JOY_RADIUS
+	draw_circle(thumb, 37.0, Color(_col["hudBg"], 0.55))
+	draw_circle(thumb, 33.0, Color(_col["gold"].darkened(0.42), 0.86 if _joy_active else 0.58))
+	draw_circle(thumb + Vector2(0.0, -4.0), 24.0, Color(_col["gold"].darkened(0.16), 0.78 if _joy_active else 0.46))
+	draw_circle(thumb + Vector2(-8.0, -12.0), 9.0, Color(1.0, 0.96, 0.84, 0.24 if _joy_active else 0.14))
+	draw_arc(thumb, 35.0, 0.0, TAU, 32, Color(line_col, 0.72 if _joy_active else 0.36), 2.4)
+	NgeActionArt.draw_cloud_curl(self, thumb + Vector2(0.0, 2.0), 10.0, Color(line_col, 0.55), 1.6)
+	if not _joy_active:
+		_center_text(joy_center.x, joy_center.y + JOY_RADIUS + 24.0, "移动", 16, Color(_col["muted"], 0.72))
+	# attack button (刺): lacquer ring, taiji/cloud ornaments, cooldown wedge
+	var atk_cd_total := maxf(0.01, float(_player_cfg.get("attackCooldown", 0.30)))
+	var atk_ready := attack_cd <= 0.0001
+	var atk_glow := clampf(attack_anim / maxf(0.01, float(_player_cfg.get("attackRecover", 0.22))), 0.0, 1.0)
+	NgeActionArt.draw_ornate_action_ring(self, attack_center, ATTACK_RADIUS, _col, _col["cape"], atk_ready, atk_glow, clock, false)
+	if not atk_ready:
+		NgeActionArt.draw_cooldown_wedge(self, attack_center, ATTACK_RADIUS - 4.0, clampf(attack_cd / atk_cd_total, 0.0, 1.0), Color(0.02, 0.02, 0.03, 0.55))
+	var atk_text := _hud_text("attack", "刺")
+	_center_text(attack_center.x + 1.8, attack_center.y + 16.0 + 2.2, atk_text, 46, Color(0.02, 0.02, 0.03, 0.72))
+	_center_text(attack_center.x, attack_center.y + 16.0, atk_text, 46, _col["text"] if atk_ready else Color(_col["muted"], 0.72))
+	if atk_glow > 0.0:
+		draw_arc(attack_center, ATTACK_RADIUS + 9.0 + atk_glow * 5.0, 0.0, TAU, 40, Color(1.0, 0.9, 0.65, 0.38 * atk_glow), 3.0)
+	# dodge button (闪): jade-cyan ring + cooldown wedge
+	var dodge_cd_total := maxf(0.01, float(_player_cfg.get("dodgeCooldown", 0.60)))
+	var dodge_ready := dodge_cd <= 0.0001
+	var dodge_glow := 1.0 if dodge_timer > 0.0 else 0.0
+	NgeActionArt.draw_ornate_action_ring(self, dodge_center, DODGE_RADIUS, _col, _col["sword"], dodge_ready, dodge_glow, clock, true)
+	if not dodge_ready:
+		NgeActionArt.draw_cooldown_wedge(self, dodge_center, DODGE_RADIUS - 3.0, clampf(dodge_cd / dodge_cd_total, 0.0, 1.0), Color(0.02, 0.02, 0.03, 0.55))
+	var dodge_text := _hud_text("dodge", "闪")
+	_center_text(dodge_center.x + 1.4, dodge_center.y + 11.0 + 1.8, dodge_text, 30, Color(0.02, 0.02, 0.03, 0.72))
+	_center_text(dodge_center.x, dodge_center.y + 11.0, dodge_text, 30, _col["text"] if dodge_ready else Color(_col["muted"], 0.72))
 
-func _draw_overlays() -> void:
+func _draw_intro_card() -> void:
+	# ~1.1 s chapter title card driven purely by gameplay elapsed time (never
+	# blocks input, never changes state; resets with the run).
+	if elapsed < 0.0 or elapsed >= 1.15:
+		return
+	var appear := clampf(elapsed / 0.2, 0.0, 1.0)
+	var fade := clampf((1.15 - elapsed) / 0.4, 0.0, 1.0)
+	var a := minf(appear, fade)
+	if a <= 0.01:
+		return
+	var cy := _view_h * 0.42
+	var cxm := _logical.x * 0.5
+	draw_colored_polygon(PackedVector2Array([
+		Vector2(cxm - 300.0 * appear - 22.0, cy - 2.0), Vector2(cxm - 280.0 * appear, cy - 50.0),
+		Vector2(cxm + 280.0 * appear, cy - 50.0), Vector2(cxm + 300.0 * appear + 22.0, cy - 12.0),
+		Vector2(cxm + 280.0 * appear, cy + 42.0), Vector2(cxm - 280.0 * appear, cy + 42.0),
+	]), Color(0.02, 0.02, 0.03, 0.64 * a))
+	draw_line(Vector2(cxm - 280.0 * appear, cy - 48.0), Vector2(cxm + 280.0 * appear, cy - 48.0), Color(_col["hudLine"], 0.55 * a), 2.0)
+	draw_line(Vector2(cxm - 280.0 * appear, cy + 40.0), Vector2(cxm + 280.0 * appear, cy + 40.0), Color(_col["hudLine"], 0.4 * a), 1.6)
+	draw_circle(Vector2(cxm - 292.0 * appear, cy - 3.0), 5.0, Color(_col["hudLine"], 0.8 * a))
+	draw_circle(Vector2(cxm + 292.0 * appear, cy - 3.0), 5.0, Color(_col["hudLine"], 0.8 * a))
+	var sub := str(_gameplay.get("subtitle", "长坂坡 · 单骑救主"))
+	_shadow_text(cxm, cy + 10.0, sub, 44, Color(_col["hudLine"], a))
+	_center_text(cxm, cy + 72.0, "常山赵子龙", 22, Color(_col["text"], a * 0.9))
+
+func _draw_overlays(env: Dictionary) -> void:
 	if paused and result == "":
 		draw_rect(Rect2(0, 0, _logical.x, _view_h), Color(0.02, 0.02, 0.03, 0.62))
-		_center_text(_logical.x * 0.5, _view_h * 0.5, _hud_text("paused", "已暂停 · 按 P 继续"), 40, _col["text"])
+		var cy := _view_h * 0.5
+		NgeActionArt.draw_lacquer_panel(self, Rect2(110, cy - 106.0, 500, 212), _col, 16.0, 1.0)
+		var ptext := _hud_text("paused", "已暂停 · 按 P 继续")
+		_shadow_text(360.0, cy + 4.0, ptext, _fit_size(ptext, 38, 22, 430.0), _col["text"])
+		draw_line(Vector2(200, cy + 34.0), Vector2(320, cy + 34.0), Color(_col["hudLine"], 0.45), 1.6)
+		draw_line(Vector2(400, cy + 34.0), Vector2(520, cy + 34.0), Color(_col["hudLine"], 0.45), 1.6)
+		draw_colored_polygon(PackedVector2Array([Vector2(360, cy + 28.0), Vector2(366, cy + 34.0), Vector2(360, cy + 40.0), Vector2(354, cy + 34.0)]), _col["hudLine"])
+		_center_text(360.0, cy + 70.0, "点击右上角「继续」回到战场", 20, _col["muted"])
 		return
 	if result == "":
+		_draw_intro_card()
 		return
 	var cfg := _dict_of(_result_cfg.get(result, {}))
 	var title := str(cfg.get("title", "单骑救主" if result == "victory" else "救主未成"))
@@ -2032,23 +2140,46 @@ func _draw_overlays() -> void:
 	var shift := (_view_h - _logical.y) * 0.5
 	var restart_rect := _restart_rect()
 	draw_rect(Rect2(0, 0, _logical.x, _view_h), Color(0.02, 0.02, 0.03, 0.72))
-	draw_rect(Rect2(80, 360 + shift, 560, 486), Color(_col["hudBg"], 0.96))
-	draw_rect(Rect2(80, 360 + shift, 560, 486), Color(accent, 0.8), false, 3.0)
-	_center_text(_logical.x * 0.5, 470.0 + shift, title, 72, accent)
-	# subtitle wrap by width
-	var size_px := 24
-	while size_px > 15 and _text_width(subtitle, size_px) > 500.0:
-		size_px -= 1
-	_center_text(_logical.x * 0.5, 536.0 + shift, subtitle, size_px, _col["text"])
+	draw_circle(Vector2(360.0, 470.0 + shift), 320.0, Color(accent, 0.045))
+	draw_circle(Vector2(360.0, 470.0 + shift), 210.0, Color(accent, 0.06))
+	var pr := Rect2(64, 330.0 + shift, 592, 540)
+	NgeActionArt.draw_lacquer_panel(self, pr, _col, 16.0, 1.0, accent)
+	# scroll rollers above / below the plaque
+	for ry in [pr.position.y - 10.0, pr.end.y - 8.0]:
+		draw_colored_polygon(PackedVector2Array([
+			Vector2(pr.position.x + 12.0, ry), Vector2(pr.end.x - 12.0, ry),
+			Vector2(pr.end.x - 16.0, ry + 18.0), Vector2(pr.position.x + 16.0, ry + 18.0),
+		]), Color(0.2, 0.13, 0.09, 0.96))
+		draw_line(Vector2(pr.position.x + 14.0, ry + 3.0), Vector2(pr.end.x - 14.0, ry + 3.0), Color(accent, 0.5), 2.0)
+		draw_circle(Vector2(pr.position.x + 8.0, ry + 9.0), 9.0, Color(0.3, 0.2, 0.12, 0.98))
+		draw_circle(Vector2(pr.end.x - 8.0, ry + 9.0), 9.0, Color(0.3, 0.2, 0.12, 0.98))
+		draw_circle(Vector2(pr.position.x + 8.0, ry + 9.0), 3.5, Color(accent, 0.85))
+		draw_circle(Vector2(pr.end.x - 8.0, ry + 9.0), 3.5, Color(accent, 0.85))
+	# title + seal stamp + divider
+	_shadow_text(360.0, 452.0 + shift, title, 72, accent)
+	NgeActionArt.draw_seal(self, Rect2(556, 388.0 + shift, 48, 48), Color(1.0, 0.93, 0.8), Color(0.58, 0.11, 0.12), _col)
+	_center_text(580.0, 420.0 + shift, "战" if result == "victory" else "败", 26, Color(1.0, 0.93, 0.8))
+	draw_line(Vector2(180, 478.0 + shift), Vector2(330, 478.0 + shift), Color(accent, 0.5), 1.8)
+	draw_line(Vector2(390, 478.0 + shift), Vector2(540, 478.0 + shift), Color(accent, 0.5), 1.8)
+	draw_colored_polygon(PackedVector2Array([Vector2(360, 471.0 + shift), Vector2(367, 478.0 + shift), Vector2(360, 485.0 + shift), Vector2(353, 478.0 + shift)]), accent)
+	# subtitle
+	if not subtitle.is_empty():
+		_shadow_text(360.0, 518.0 + shift, subtitle, _fit_size(subtitle, 24, 14, 500.0), _col["text"])
+	# stat cards (kills / score / progress)
 	var kills_word := _hud_text("kills", "击杀 {kills}").replace("{kills}", str(kills))
 	var score_word := _hud_text("score", "分数 {score}").replace("{score}", str(score))
-	var summary := "%s   ·   %s   ·   进度 %d%%" % [kills_word, score_word, int(floor(progress() * 100.0))]
-	_center_text(_logical.x * 0.5, 600.0 + shift, summary, 22, _col["muted"])
+	var stats := [kills_word, score_word, "进度 %d%%" % int(floor(progress() * 100.0))]
+	for i in 3:
+		var cr := Rect2(100.0 + float(i) * 176.0, 542.0 + shift, 168.0, 54.0)
+		NgeActionArt.draw_button_plate(self, cr, _col, false, false)
+		_center_text(cr.position.x + cr.size.x * 0.5, cr.position.y + 35.0, stats[i], _fit_size(stats[i], 22, 12, 132.0), _col["text"] if i < 2 else accent)
 	var badge := "阿斗：已背负" if has_baby else "阿斗：未救"
 	if has_sword:
 		badge += "   ·   青釭剑：在手"
-	_center_text(_logical.x * 0.5, 644.0 + shift, badge, 20, _col["baby"] if has_baby else _col["muted"])
-	# restart button
-	draw_rect(restart_rect, Color(accent, 0.28))
-	draw_rect(restart_rect, Color(accent, 0.9), false, 3.0)
-	_center_text(restart_rect.position.x + restart_rect.size.x * 0.5, restart_rect.position.y + 50.0, button, 32, _col["text"])
+	_shadow_text(360.0, 636.0 + shift, badge, _fit_size(badge, 21, 14, 480.0), _col["baby"] if has_baby else _col["muted"])
+	# restart button (gold highlight + pulse glow)
+	var pulse := 0.5 + 0.5 * sin(clock * 3.6)
+	draw_circle(restart_rect.get_center(), 112.0 + pulse * 6.0, Color(accent, 0.06))
+	NgeActionArt.draw_button_plate(self, restart_rect, _col, true, true)
+	draw_colored_polygon(NgeActionArt.chamfer_rect(Rect2(restart_rect.position + Vector2(22.0, 9.0), Vector2(restart_rect.size.x - 44.0, 20.0)), 8.0), Color(accent, 0.16 + 0.08 * pulse))
+	_shadow_text(restart_rect.position.x + restart_rect.size.x * 0.5, restart_rect.position.y + 51.0, button, 32, _col["text"])
