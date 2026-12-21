@@ -108,6 +108,7 @@ func _run() -> void:
 	_test_config_variants()
 	_test_view_metrics()
 	_test_art_2pt5d()
+	_test_anime_art()
 	_test_audio()
 
 func _test_pack_data() -> void:
@@ -565,6 +566,67 @@ func _test_art_2pt5d() -> void:
 		_step(game, 1.0 / 30.0, {"attack": true, "dodge": i % 5 == 0})
 	_check("2.5D VFX particle list stays capped during play", game._particles.size() <= NgeActionArt.PARTICLE_CAP, str(game._particles.size()))
 	_check("2.5D afterimage list stays capped during play", game._afterimages.size() <= NgeActionArt.MAX_AFTERIMAGES, str(game._afterimages.size()))
+	_dispose(game)
+
+
+func _test_anime_art() -> void:
+	# T1359 bright anime / cel-shaded art direction: palette, geometry helpers.
+	var pal := NgeActionArt.anime_palette()
+	_check("anime palette exposes >= 47 keys", pal.size() >= 47, str(pal.size()))
+	var all_colors := true
+	for k in pal.keys():
+		if typeof(pal[k]) != TYPE_COLOR:
+			all_colors = false
+	_check("anime palette values are all Colors", all_colors)
+	_check("anime palette keeps every legacy resolve_palette key", NgeActionArt.resolve_palette({}).size() == pal.size() and pal.has("armor") and pal.has("cape") and pal.has("gold"))
+	_check("anime palette ignores the legacy midnight theme", str(NgeActionArt.resolve_palette({"cape": "#00ff88"})) == str(NgeActionArt.resolve_palette({"cape": "#00ff88"}, NgeActionArt.FALLBACK_PALETTE)) and pal["cape"] != Color.from_string("#00ff88", Color.WHITE))
+	# brightness / saturation: bright sky, vivid accents, dark deep-indigo outline.
+	var sky_top: Color = pal["skyTop"]
+	var sky_mid: Color = pal["skyMid"]
+	var sky_bot: Color = pal["skyBottom"]
+	var outline: Color = pal["outline"]
+	_check("anime sky is bright + high saturation (blue -> violet -> pink)", sky_top.get_luminance() > 0.30 and sky_mid.get_luminance() > 0.35 and sky_bot.get_luminance() > 0.55 and sky_mid.s > 0.65 and sky_bot.s > 0.35, "%.2f/%.2f/%.2f" % [sky_top.get_luminance(), sky_mid.get_luminance(), sky_bot.get_luminance()])
+	_check("anime outline is a dark deep indigo", outline.get_luminance() < 0.18 and outline.b > outline.r and outline.b > outline.g, str(outline))
+	var cape: Color = pal["cape"]
+	var sword: Color = pal["sword"]
+	var baby: Color = pal["baby"]
+	var boss: Color = pal["boss"]
+	_check("anime accent roles: red-pink cape, cyan sword, warm gold baby, purple boss", cape.r > 0.85 and cape.g < 0.35 and sword.b > 0.85 and sword.g > 0.8 and baby.r > 0.9 and baby.g > 0.7 and boss.b > 0.8 and boss.r > boss.g, "%s/%s/%s/%s" % [cape.to_html(false), sword.to_html(false), baby.to_html(false), boss.to_html(false)])
+	var grass: Color = pal["grass"]
+	var road: Color = pal["ground"]
+	_check("anime terrain: vivid teal grass + indigo-blue stone road", grass.g > grass.r + 0.3 and grass.get_luminance() > 0.3 and road.b > road.r + 0.3 and road.b > road.g, "%s/%s" % [grass.to_html(false), road.to_html(false)])
+	_check("anime HUD palette is bright (blue card, white text, cyan glow, gold line)", (pal["hudBlue"] as Color).get_luminance() > 0.2 and (pal["text"] as Color) == Color.WHITE and (pal["hudGlow"] as Color).b > 0.85 and (pal["hudLine"] as Color).r > 0.8)
+	# cel-shading primitives stay pure + deterministic.
+	var rr := NgeActionArt.rounded_rect(Rect2(0, 0, 120, 18), 9.0)
+	_check("rounded_rect capsule stays triangulatable (no seam duplicates)", rr.size() == 18 and not Geometry2D.triangulate_polygon(rr).is_empty(), str(rr.size()))
+	var dup := PackedVector2Array([Vector2(0, 0), Vector2(10, 0), Vector2(10, 0), Vector2(10, 10), Vector2(0, 10)])
+	_check("dedup_poly drops repeated vertices + closing dup", NgeActionArt.dedup_poly(dup).size() == 4 and NgeActionArt.dedup_poly(PackedVector2Array([Vector2(0, 0), Vector2(5, 5), Vector2(0, 0)])).size() == 2)
+	var bad := PackedVector2Array([Vector2(-14, -42), Vector2(-52, 8), Vector2(-22, 4), Vector2(-26, -40)])
+	_check("self-intersecting cel patch is detected before drawing", Geometry2D.triangulate_polygon(bad).is_empty())
+	var sl := NgeActionArt.slanted_rect(Rect2(0, 0, 100, 20), 12.0)
+	_check("slanted_rect is a parallelogram ribbon", sl.size() == 4 and absf(sl[0].x - 12.0) < 0.001 and absf(sl[2].x - 88.0) < 0.001 and sl[0].y == sl[1].y and sl[2].y == sl[3].y)
+	var star := NgeActionArt.star_pts(Vector2(5, 5), 10.0, 3.0, 4, 0.0)
+	_check("star_pts makes an 8-point sparkle with outer/inner radii", star.size() == 8 and absf(star[0].distance_to(Vector2(5, 5)) - 10.0) < 0.001 and absf(star[1].distance_to(Vector2(5, 5)) - 3.0) < 0.001)
+	var cl := NgeActionArt.closed(PackedVector2Array([Vector2(0, 0), Vector2(1, 0), Vector2(1, 1)]))
+	_check("closed() appends the first vertex", cl.size() == 4 and cl[3] == cl[0])
+	var bar_small := NgeActionArt._bar_fill_pts(Rect2(96, 55, 272, 18), 272.0 * 0.25)
+	var bar_big := NgeActionArt._bar_fill_pts(Rect2(96, 55, 272, 18), 272.0 * 0.75)
+	var max_small := 0.0
+	var max_big := 0.0
+	for p in bar_small:
+		max_small = maxf(max_small, p.x)
+	for p in bar_big:
+		max_big = maxf(max_big, p.x)
+	_check("_bar_fill_pts capsule fill tracks ratio + triangulates", not Geometry2D.triangulate_polygon(bar_small).is_empty() and not Geometry2D.triangulate_polygon(bar_big).is_empty() and max_big > max_small + 100.0 and max_big <= 96.0 + 272.0 + 0.01, "%.1f/%.1f" % [max_small, max_big])
+	# deterministic anime clouds carry puffs so the sky builder stays compatible.
+	var c1 := NgeActionArt.build_clouds(1343)
+	var c2 := NgeActionArt.build_clouds(1343)
+	_check("anime cumulus clouds deterministic with puffs", c1.size() >= 6 and str(c1[0]) == str(c2[0]) and (c1[0]["puffs"] as Array).size() >= 5 and float(c1[0]["puffs"][0]["rx"]) > 0.0)
+	_check("T1356 caps + actor outline constants preserved", NgeActionArt.PARTICLE_CAP == 180 and NgeActionArt.MAX_AFTERIMAGES == 10 and NgeActionActors.OUTLINE.get_luminance() < 0.18 and NgeActionActors.SKIN.get_luminance() > 0.75)
+	# the live game parses the anime palette (not the legacy dark theme).
+	var game := _new_game()
+	_check("game uses the anime palette at runtime", str(game._col) == str(pal) and (game._col["cape"] as Color) == cape and (game._col["hudBlue"] as Color) == (pal["hudBlue"] as Color))
+	_check("game background clear colour is bright indigo (not black)", game._col["skyTop"] != Color(0.015, 0.016, 0.022) and (game._col["hudBg"] as Color).b > (game._col["hudBg"] as Color).r)
 	_dispose(game)
 
 func _test_config_variants() -> void:
