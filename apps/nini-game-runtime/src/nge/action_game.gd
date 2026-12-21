@@ -8,8 +8,13 @@ extends Control
 ## (no external art assets) and can be driven headlessly from tests through
 ## `step(delta, input)` without any input device or scene tree processing.
 ##
-## Logical canvas: `logicalSize` (720x1280 portrait), fitted and centered into
-## whatever viewport size the runtime has (letterboxed, never stretched).
+## Logical canvas: `logicalSize` (720x1280 portrait). Tall portrait viewports
+## (phones/tablets taller than 9:16, e.g. 393x852 / 390x844) keep the 720
+## logical width and expand the logical view height (`720 * vp.y / vp.x`) so the
+## stage fills the whole screen edge-to-edge; wider viewports (landscape /
+## desktop) stay uniformly scaled and centered (letterboxed, never stretched).
+## On Web the top HUD shifts down by CSS `env(safe-area-inset-top)` so the notch
+## / Dynamic Island never covers HUD buttons.
 
 signal event_emitted(name: String, payload: Dictionary)
 
@@ -48,6 +53,15 @@ var _font_path := ""
 var _font_loaded := false
 var _font_checked := false
 var _logical := Vector2(720, 1280)
+var _view_scale := 1.0
+var _view_offset := Vector2.ZERO
+var _view_w := 720.0
+var _view_h := 1280.0
+var _safe_top_css := 0.0
+var _safe_css_w := 0.0
+var _safe_probe_vp := Vector2.ZERO
+var _safe_top := 0.0
+var _start_pos := Vector2(360, 140)
 var _stage_length := 6400.0
 var _lane_width := 720.0
 var _margin := 48.0
@@ -160,7 +174,8 @@ func setup(gameplay: Dictionary, seed_value: int = 1343, font_path: String = "")
 	_margin = float(_stage.get("margin", 48.0))
 	_scroll_anchor = clampf(float(_stage.get("scrollAnchor", 0.62)), 0.2, 0.9)
 	var start_vec := _vec2_from(_stage.get("start", [360, 140]), Vector2(360, 140))
-	_cam_min = start_vec.y - (1.0 - _scroll_anchor) * _logical.y
+	_start_pos = start_vec
+	_cam_min = _cam_min_for_view()
 	_bridge_start = float(_stage.get("bridgeStart", _stage_length - 800.0))
 	_stage_name = str(_stage.get("name", "长坂坡"))
 	_bridge_name = str(_stage.get("bridgeName", "长坂桥"))
@@ -284,13 +299,141 @@ func _enemy_hp_scale() -> float:
 func _enemy_dmg_scale() -> float:
 	return float(_difficulty.get("enemyDamage", 1.0))
 
+# ---------------------------------------------------------------- viewport
+
+## View metrics for a viewport size: uniform scale + logical view box.
+##   * tall viewport (aspect narrower than 9:16, e.g. 393x852): scale = vp.x/720,
+##     offset = (0, 0), view_h = 720 * vp.y / vp.x (>= logical.y) -> fills the
+##     screen edge-to-edge, the logical height grows instead of letterboxing;
+##   * wide viewport (landscape / desktop): the original uniform fit centered
+##     in the viewport (letterboxed, never stretched).
+func _view_metrics_for(vp: Vector2) -> Dictionary:
+	if vp.x <= 0.0001 or vp.y <= 0.0001:
+		return {"scale": 1.0, "offset": Vector2.ZERO, "view_w": _logical.x, "view_h": _logical.y}
+	var scale_factor := minf(vp.x / _logical.x, vp.y / _logical.y)
+	if scale_factor <= 0.0001:
+		return {"scale": 1.0, "offset": Vector2.ZERO, "view_w": _logical.x, "view_h": _logical.y}
+	var natural_h := vp.y / scale_factor
+	if natural_h > _logical.y:
+		return {
+			"scale": scale_factor,
+			"offset": Vector2.ZERO,
+			"view_w": _logical.x,
+			"view_h": natural_h,
+		}
+	return {
+		"scale": scale_factor,
+		"offset": (vp - _logical * scale_factor) * 0.5,
+		"view_w": _logical.x,
+		"view_h": _logical.y,
+	}
+
+func _viewport_size() -> Vector2:
+	var vp := get_viewport_rect().size
+	if vp.x <= 1.0 or vp.y <= 1.0:
+		vp = size
+	return vp
+
+func _refresh_view(vp: Vector2 = Vector2.ZERO) -> void:
+	if vp.x <= 1.0 or vp.y <= 1.0:
+		vp = _viewport_size()
+	if vp.x <= 1.0 or vp.y <= 1.0:
+		return
+	var metrics := _view_metrics_for(vp)
+	_view_scale = float(metrics["scale"])
+	_view_offset = Vector2(metrics["offset"])
+	_view_w = float(metrics["view_w"])
+	_view_h = float(metrics["view_h"])
+	_cam_min = _cam_min_for_view()
+	_ensure_safe_top(vp)
+	_safe_top = _safe_top_for(_safe_top_css, _safe_css_w, vp, _view_scale)
+
+## Convert a CSS-px safe-area inset into canvas logical units. The Godot root
+## viewport uses stretch `canvas_items` / `aspect=expand`, so `vp` is NOT in CSS
+## px: CSS px per canvas unit = (css width / vp width) * _view_scale.
+static func _safe_top_for(safe_css: float, css_w: float, vp: Vector2, scale_factor: float) -> float:
+	if safe_css <= 0.0 or css_w <= 0.0 or vp.x <= 0.0001 or scale_factor <= 0.0001:
+		return 0.0
+	var css_per_unit := (css_w / vp.x) * scale_factor
+	if css_per_unit <= 0.0001:
+		return 0.0
+	return safe_css / css_per_unit
+
+## Top safe-area inset in CSS px, read on Web through a hidden probe div
+## (`padding-top: env(safe-area-inset-top)`) plus the CSS viewport width. Any JS
+## failure degrades to 0; non-Web builds (desktop / PICO / headless tests) always
+## return 0. Re-probed only when the viewport size changes (orientation/resize).
+func _ensure_safe_top(vp: Vector2) -> void:
+	if not OS.has_feature("web"):
+		_safe_top_css = 0.0
+		_safe_css_w = 0.0
+		return
+	if _safe_probe_vp.is_equal_approx(vp):
+		return
+	_safe_probe_vp = vp
+	_safe_top_css = 0.0
+	_safe_css_w = 0.0
+	var js = Engine.get_singleton("JavaScriptBridge")
+	if js == null:
+		return
+	var raw: Variant = js.eval(
+		"(function(){try{"
+		+ "var d=document.getElementById('nini-safe-top-probe');"
+		+ "if(!d){"
+		+ "var host=document.body||document.documentElement;"
+		+ "if(!host){return '{}';}"
+		+ "d=document.createElement('div');"
+		+ "d.id='nini-safe-top-probe';"
+		+ "d.style.cssText='position:fixed;top:0;left:0;width:0;height:0;padding-top:env(safe-area-inset-top,0px);visibility:hidden;pointer-events:none;';"
+		+ "host.appendChild(d);"
+		+ "}"
+		+ "var v=parseFloat(window.getComputedStyle(d).paddingTop);"
+		+ "if(!isFinite(v)||v<0||v>400){v=0;}"
+		+ "var w=Number(window.innerWidth)||0;"
+		+ "return JSON.stringify({top:v,w:w});"
+		+ "}catch(e){return '{}';}})()"
+	)
+	if typeof(raw) != TYPE_STRING:
+		return
+	var parsed: Variant = JSON.parse_string(str(raw))
+	if typeof(parsed) != TYPE_DICTIONARY:
+		return
+	_safe_top_css = clampf(float(parsed.get("top", 0.0)), 0.0, 400.0)
+	_safe_css_w = maxf(0.0, float(parsed.get("w", 0.0)))
+
+func _bottom_shift() -> float:
+	return _view_h - _logical.y
+
+func _restart_rect() -> Rect2:
+	var shift := (_view_h - _logical.y) * 0.5
+	return Rect2(RESTART_RECT.position + Vector2(0.0, shift), RESTART_RECT.size)
+
+func _pause_rect() -> Rect2:
+	return Rect2(PAUSE_RECT.position + Vector2(0.0, _safe_top), PAUSE_RECT.size)
+
+func _mute_rect() -> Rect2:
+	return Rect2(MUTE_RECT.position + Vector2(0.0, _safe_top), MUTE_RECT.size)
+
+func _joy_center() -> Vector2:
+	return JOY_CENTER + Vector2(0.0, _bottom_shift())
+
+func _attack_center() -> Vector2:
+	return ATTACK_CENTER + Vector2(0.0, _bottom_shift())
+
+func _dodge_center() -> Vector2:
+	return DODGE_CENTER + Vector2(0.0, _bottom_shift())
+
+func _cam_min_for_view() -> float:
+	return _start_pos.y - (1.0 - _scroll_anchor) * _view_h
+
 func _cam_y() -> float:
-	var anchor_offset := (1.0 - _scroll_anchor) * _logical.y
-	var top_cam := maxf(_cam_min, _stage_length - _logical.y)
-	return clampf(player_pos.y - anchor_offset, _cam_min, top_cam)
+	var cam_min := _cam_min_for_view()
+	var anchor_offset := (1.0 - _scroll_anchor) * _view_h
+	var top_cam := maxf(cam_min, _stage_length - _view_h)
+	return clampf(player_pos.y - anchor_offset, cam_min, top_cam)
 
 func _wy_to_screen(wy: float, cam: float) -> float:
-	return _logical.y - (wy - cam)
+	return _view_h - (wy - cam)
 
 func progress() -> float:
 	return clampf(player_pos.y / maxf(1.0, _stage_length), 0.0, 1.0)
@@ -1189,18 +1332,17 @@ func _live_move() -> Vector2:
 	return v
 
 func _to_logical(pos: Vector2) -> Vector2:
-	var vp := get_viewport_rect().size
-	if vp.x <= 0.0 or vp.y <= 0.0:
+	_refresh_view()
+	if _view_scale <= 0.0001:
 		return pos
-	var scale_factor := minf(vp.x / _logical.x, vp.y / _logical.y)
-	if scale_factor <= 0.0001:
-		return pos
-	var offset := (vp - _logical * scale_factor) * 0.5
-	return (pos - offset) / scale_factor
+	# Tall viewports have offset (0, 0) (pos / scale); wide viewports keep the
+	# original offset + scale inverse transform. Same metrics as `_draw()`.
+	return (pos - _view_offset) / _view_scale
 
 func _process(delta: float) -> void:
 	if not _configured or _host_paused:
 		return
+	_refresh_view()
 	var input := {
 		"move": _live_move(),
 		"attack": _edge_attack,
@@ -1269,22 +1411,22 @@ func _handle_pointer_down(viewport_pos: Vector2, index: int) -> void:
 	unlock_audio()
 	var p := _to_logical(viewport_pos)
 	if result != "":
-		if RESTART_RECT.has_point(p):
+		if _restart_rect().has_point(p):
 			_btn_restart = true
 		return
-	if PAUSE_RECT.has_point(p):
+	if _pause_rect().has_point(p):
 		_edge_pause = true
 		return
-	if MUTE_RECT.has_point(p):
+	if _mute_rect().has_point(p):
 		_edge_mute = true
 		return
-	if p.distance_to(ATTACK_CENTER) <= ATTACK_RADIUS:
+	if p.distance_to(_attack_center()) <= ATTACK_RADIUS:
 		_edge_attack = true
 		return
-	if p.distance_to(DODGE_CENTER) <= DODGE_RADIUS:
+	if p.distance_to(_dodge_center()) <= DODGE_RADIUS:
 		_edge_dodge = true
 		return
-	if p.x <= 360.0 and p.y >= 880.0:
+	if p.x <= 360.0 and p.y >= 880.0 + _bottom_shift():
 		_joy_active = true
 		_joy_origin = p
 		_joy_index = index
@@ -1341,15 +1483,12 @@ func _draw() -> void:
 	if not _configured:
 		return
 	_ensure_font()
-	var vp := get_viewport_rect().size
-	if vp.x <= 1.0 or vp.y <= 1.0:
-		vp = size
+	var vp := _viewport_size()
 	if vp.x <= 1.0 or vp.y <= 1.0:
 		return
+	_refresh_view(vp)
 	draw_rect(Rect2(Vector2.ZERO, vp), Color(0.015, 0.016, 0.022))
-	var scale_factor := minf(vp.x / _logical.x, vp.y / _logical.y)
-	var offset := (vp - _logical * scale_factor) * 0.5
-	draw_set_transform(offset, 0.0, Vector2(scale_factor, scale_factor))
+	draw_set_transform(_view_offset, 0.0, Vector2(_view_scale, _view_scale))
 	var cam := _cam_y()
 	if shake > 0.0:
 		var amp := shake * 26.0
@@ -1386,7 +1525,7 @@ func _draw_background(cam: float) -> void:
 	for i in bands:
 		var t := float(i) / float(bands - 1)
 		var col := top.lerp(bottom, t)
-		draw_rect(Rect2(0.0, float(i) * _logical.y / float(bands), _logical.x, _logical.y / float(bands) + 1.0), col)
+		draw_rect(Rect2(0.0, float(i) * _view_h / float(bands), _logical.x, _view_h / float(bands) + 1.0), col)
 	# moon + halo
 	var moon_pos := Vector2(568.0, 138.0 - cam * 0.04)
 	draw_circle(moon_pos, 96.0, Color(_col["moon"], 0.07))
@@ -1433,15 +1572,15 @@ func _draw_background(cam: float) -> void:
 	var ground_top := 400.0
 	var ground: Color = _col["ground"]
 	var ground_far: Color = _col["groundFar"]
-	draw_rect(Rect2(0.0, ground_top, _logical.x, _logical.y - ground_top), ground)
+	draw_rect(Rect2(0.0, ground_top, _logical.x, _view_h - ground_top), ground)
 	draw_rect(Rect2(0.0, ground_top, _logical.x, 60.0), ground_far)
 	# lane edges
-	draw_rect(Rect2(0.0, ground_top, _margin * 0.72, _logical.y - ground_top), _col["ink"].lightened(0.03))
-	draw_rect(Rect2(_logical.x - _margin * 0.72, ground_top, _margin * 0.72, _logical.y - ground_top), _col["ink"].lightened(0.03))
+	draw_rect(Rect2(0.0, ground_top, _margin * 0.72, _view_h - ground_top), _col["ink"].lightened(0.03))
+	draw_rect(Rect2(_logical.x - _margin * 0.72, ground_top, _margin * 0.72, _view_h - ground_top), _col["ink"].lightened(0.03))
 	# ink splashes scrolling with the camera
 	for splash in _splashes:
 		var sy := _wy_to_screen(float(splash["y"]), cam)
-		if sy < ground_top - 20.0 or sy > _logical.y + 30.0:
+		if sy < ground_top - 20.0 or sy > _view_h + 30.0:
 			continue
 		draw_circle(Vector2(float(splash["x"]), sy), float(splash["rx"]) * 0.5, Color(0.04, 0.03, 0.05, 0.32))
 	# depth lines on the lane
@@ -1450,7 +1589,7 @@ func _draw_background(cam: float) -> void:
 	for i in 10:
 		var wy := first_line + float(i) * line_step
 		var sy := _wy_to_screen(wy, cam)
-		if sy < ground_top or sy > _logical.y:
+		if sy < ground_top or sy > _view_h:
 			continue
 		draw_line(Vector2(_margin, sy), Vector2(_lane_width - _margin, sy), Color(0.52, 0.36, 0.3, 0.08), 2.0)
 	# torches along the lane edges
@@ -1459,7 +1598,7 @@ func _draw_background(cam: float) -> void:
 	for i in 8:
 		var wy := first_torch + float(i) * torch_step
 		var sy := _wy_to_screen(wy, cam)
-		if sy < ground_top + 20.0 or sy > _logical.y - 40.0:
+		if sy < ground_top + 20.0 or sy > _view_h - 40.0:
 			continue
 		for side in 2:
 			var tx := _margin * 0.36 if side == 0 else _logical.x - _margin * 0.36
@@ -1469,9 +1608,9 @@ func _draw_background(cam: float) -> void:
 			draw_circle(Vector2(tx, sy - 54.0), 7.0 + fl * 3.0, Color(fire, 0.85))
 	# 长坂桥 (wooden bridge at the end of the stage)
 	var bridge_top_wy := _bridge_start
-	if cam + _logical.y >= bridge_top_wy - 200.0:
-		var top_sy := clampf(_wy_to_screen(bridge_top_wy + 900.0, cam), ground_top, _logical.y)
-		var bottom_sy := clampf(_wy_to_screen(bridge_top_wy - 100.0, cam), ground_top, _logical.y)
+	if cam + _view_h >= bridge_top_wy - 200.0:
+		var top_sy := clampf(_wy_to_screen(bridge_top_wy + 900.0, cam), ground_top, _view_h)
+		var bottom_sy := clampf(_wy_to_screen(bridge_top_wy - 100.0, cam), ground_top, _view_h)
 		if bottom_sy > top_sy + 4.0:
 			draw_rect(Rect2(_margin - 18.0, top_sy, _lane_width - _margin * 2.0 + 36.0, bottom_sy - top_sy), Color(0.3, 0.2, 0.14, 0.92))
 			var planks := 24
@@ -1495,7 +1634,7 @@ func _draw_background(cam: float) -> void:
 			_center_text(_logical.x * 0.5, label_y, _bridge_name, 34, Color(_col["hudLine"], 0.9))
 	# embers floating over the whole scene
 	for ember_p in _embers:
-		var ey := fposmod(float(ember_p["y"]) - cam * float(ember_p["parallax"]) * 0.6 + clock * float(ember_p["speed"]), 1500.0) - 110.0
+		var ey := fposmod(float(ember_p["y"]) - cam * float(ember_p["parallax"]) * 0.6 + clock * float(ember_p["speed"]), _view_h + 220.0) - 110.0
 		var ex := float(ember_p["x"]) + sin(clock * 1.4 + float(ember_p["phase"])) * 26.0
 		if ey < ground_top:
 			continue
@@ -1528,7 +1667,7 @@ func _draw_world(cam: float) -> void:
 		_center_text(float(fx.get("x", 0.0)), sy, str(fx.get("text", "")), 24, col)
 
 func _wy_screen(wy: float, cam: float) -> float:
-	return _logical.y - (wy - cam)
+	return _view_h - (wy - cam)
 
 func _draw_zhaoyun(cam: float) -> void:
 	var sy := _wy_screen(player_pos.y, cam)
@@ -1776,99 +1915,110 @@ func _draw_hud() -> void:
 	var text_col: Color = _col["text"]
 	var muted_col: Color = _col["muted"]
 	var line_col: Color = _col["hudLine"]
+	# T1354: top HUD is shifted down by the Web safe-area inset so the Dynamic
+	# Island / notch never covers the buttons; the sky/background stays visible
+	# above it (never a solid black block).
+	var top := _safe_top
+	var pause_rect := _pause_rect()
+	var mute_rect := _mute_rect()
 	# top band
-	draw_rect(Rect2(0, 0, _logical.x, 164), Color(bg, 0.78))
-	draw_line(Vector2(0, 164), Vector2(_logical.x, 164), Color(line_col, 0.35), 2.0)
+	draw_rect(Rect2(0, top, _logical.x, 164), Color(bg, 0.78))
+	draw_line(Vector2(0, top + 164), Vector2(_logical.x, top + 164), Color(line_col, 0.35), 2.0)
 	# title
-	_ftext(Vector2(24, 44), _hud_text("title", str(_gameplay.get("title", ""))), 30, text_col)
+	_ftext(Vector2(24, top + 44), _hud_text("title", str(_gameplay.get("title", ""))), 30, text_col)
 	# hp bar
 	var hp_ratio := clampf(float(hp) / float(maxi(1, max_hp)), 0.0, 1.0)
-	draw_rect(Rect2(24, 58, 250, 16), _col["hpBg"])
-	draw_rect(Rect2(24, 58, 250.0 * hp_ratio, 16), _col["hp"])
-	draw_rect(Rect2(24, 58, 250, 16), Color(line_col, 0.35), false, 1.5)
+	draw_rect(Rect2(24, top + 58, 250, 16), _col["hpBg"])
+	draw_rect(Rect2(24, top + 58, 250.0 * hp_ratio, 16), _col["hp"])
+	draw_rect(Rect2(24, top + 58, 250, 16), Color(line_col, 0.35), false, 1.5)
 	var hp_label := _hud_text("hp", "气血 {hp}/{maxHp}")
 	hp_label = hp_label.replace("{hp}", str(maxi(0, hp))).replace("{maxHp}", str(max_hp))
-	_ftext(Vector2(284, 72), hp_label, 18, text_col)
+	_ftext(Vector2(284, top + 72), hp_label, 18, text_col)
 	# progress bar
 	var pct := int(floor(progress() * 100.0))
-	draw_rect(Rect2(24, 86, 420, 10), Color(_col["groundFar"], 0.9))
-	draw_rect(Rect2(24, 86, 420.0 * progress(), 10), _col["progress"])
-	draw_rect(Rect2(24, 86, 420, 10), Color(line_col, 0.3), false, 1.0)
+	draw_rect(Rect2(24, top + 86, 420, 10), Color(_col["groundFar"], 0.9))
+	draw_rect(Rect2(24, top + 86, 420.0 * progress(), 10), _col["progress"])
+	draw_rect(Rect2(24, top + 86, 420, 10), Color(line_col, 0.3), false, 1.0)
 	var prog_label := _hud_text("progress", "长坂坡进度 {progressPct}%")
 	prog_label = prog_label.replace("{progressPct}", str(pct))
-	_ftext(Vector2(456, 97), prog_label, 16, text_col)
+	_ftext(Vector2(456, top + 97), prog_label, 16, text_col)
 	# kills / score
 	var kills_label := _hud_text("kills", "击杀 {kills}").replace("{kills}", str(kills))
 	var score_label := _hud_text("score", "分数 {score}").replace("{score}", str(score))
-	_ftext(Vector2(24, 128), kills_label, 22, text_col)
-	_ftext(Vector2(148, 128), score_label, 22, _col["gold"])
+	_ftext(Vector2(24, top + 128), kills_label, 22, text_col)
+	_ftext(Vector2(148, top + 128), score_label, 22, _col["gold"])
 	# baby / sword status
 	var baby_label := _hud_text("babyCarried" if has_baby else "baby", "阿斗：已背负" if has_baby else "阿斗：未救")
-	_ftext(Vector2(24, 154), baby_label, 18, _col["baby"] if has_baby else muted_col)
+	_ftext(Vector2(24, top + 154), baby_label, 18, _col["baby"] if has_baby else muted_col)
 	var sword_label := _hud_text("swordOwned" if has_sword else "sword", "青釭剑：在手" if has_sword else "青釭剑：未得")
-	_ftext(Vector2(200, 154), sword_label, 18, _col["sword"] if has_sword else muted_col)
+	_ftext(Vector2(200, top + 154), sword_label, 18, _col["sword"] if has_sword else muted_col)
 	# pause / mute buttons
 	var pause_text := _hud_text("resume" if paused else "pause", "继续" if paused else "暂停")
-	draw_rect(PAUSE_RECT, Color(_col["groundFar"], 0.92))
-	draw_rect(PAUSE_RECT, Color(line_col, 0.55), false, 1.5)
-	_center_text(PAUSE_RECT.position.x + PAUSE_RECT.size.x * 0.5, PAUSE_RECT.position.y + 29.0, pause_text, 20, text_col)
+	draw_rect(pause_rect, Color(_col["groundFar"], 0.92))
+	draw_rect(pause_rect, Color(line_col, 0.55), false, 1.5)
+	_center_text(pause_rect.position.x + pause_rect.size.x * 0.5, pause_rect.position.y + 29.0, pause_text, 20, text_col)
 	var mute_text := _hud_text("unmute" if muted else "mute", "开音" if muted else "静音")
-	draw_rect(MUTE_RECT, Color(_col["groundFar"], 0.92))
-	draw_rect(MUTE_RECT, Color(line_col, 0.55), false, 1.5)
-	_center_text(MUTE_RECT.position.x + MUTE_RECT.size.x * 0.5, MUTE_RECT.position.y + 29.0, mute_text, 20, text_col)
+	draw_rect(mute_rect, Color(_col["groundFar"], 0.92))
+	draw_rect(mute_rect, Color(line_col, 0.55), false, 1.5)
+	_center_text(mute_rect.position.x + mute_rect.size.x * 0.5, mute_rect.position.y + 29.0, mute_text, 20, text_col)
 	# boss bar
 	if boss_active and not boss.is_empty():
 		var boss_name := str(boss.get("name", ""))
 		var phase_label := _boss_phase_label(boss_phase_index)
 		var boss_label := _hud_text("boss", "{bossName} · {bossPhase}")
 		boss_label = boss_label.replace("{bossName}", boss_name).replace("{bossPhase}", phase_label)
-		_center_text(_logical.x * 0.5, 190.0, boss_label, 22, _col["text"])
+		_center_text(_logical.x * 0.5, top + 190.0, boss_label, 22, _col["text"])
 		var bmax := maxf(1.0, float(boss.get("maxHp", 1.0)))
 		var bratio := clampf(float(boss.get("hp", 0.0)) / bmax, 0.0, 1.0)
-		draw_rect(Rect2(110, 200, 500, 16), Color(0.1, 0.05, 0.12, 0.92))
-		draw_rect(Rect2(110, 200, 500.0 * bratio, 16), _col["boss"].lightened(0.25))
-		draw_rect(Rect2(110, 200, 500, 16), Color(line_col, 0.5), false, 1.5)
+		draw_rect(Rect2(110, top + 200, 500, 16), Color(0.1, 0.05, 0.12, 0.92))
+		draw_rect(Rect2(110, top + 200, 500.0 * bratio, 16), _col["boss"].lightened(0.25))
+		draw_rect(Rect2(110, top + 200, 500, 16), Color(line_col, 0.5), false, 1.5)
 		# phase tick marks
 		var phases := _array_of(_boss_cfg.get("phases", []))
 		for i in range(1, phases.size()):
 			var at_pct := float(_dict_of(phases[i]).get("atHpPct", 0.0))
 			var tx := 110.0 + 500.0 * at_pct / 100.0
-			draw_line(Vector2(tx, 198), Vector2(tx, 218), Color(line_col, 0.7), 2.0)
+			draw_line(Vector2(tx, top + 198), Vector2(tx, top + 218), Color(line_col, 0.7), 2.0)
 	# announce banner
 	if announce_text != "":
-		_center_text(_logical.x * 0.5, 250.0, announce_text, 30, _col["hudLine"])
-	# dialogue banner
+		_center_text(_logical.x * 0.5, top + 250.0, announce_text, 30, _col["hudLine"])
+	# dialogue banner (anchored above the bottom controls on tall viewports)
 	if not dialogue_queue.is_empty():
 		var dtext := str(dialogue_queue[0].get("text", ""))
-		draw_rect(Rect2(30, 862, 660, 76), Color(bg, 0.88))
-		draw_rect(Rect2(30, 862, 660, 76), Color(line_col, 0.5), false, 2.0)
+		var dlg_y := 862.0 + _bottom_shift()
+		draw_rect(Rect2(30, dlg_y, 660, 76), Color(bg, 0.88))
+		draw_rect(Rect2(30, dlg_y, 660, 76), Color(line_col, 0.5), false, 2.0)
 		var size_px := 22
 		while size_px > 14 and _text_width(dtext, size_px) > 620.0:
 			size_px -= 1
-		_center_text(_logical.x * 0.5, 910.0, dtext, size_px, text_col)
+		_center_text(_logical.x * 0.5, dlg_y + 48.0, dtext, size_px, text_col)
 
 func _draw_controls() -> void:
+	# T1354: controls are anchored to the bottom edge of the (dynamic) view.
+	var joy_center := _joy_center()
+	var attack_center := _attack_center()
+	var dodge_center := _dodge_center()
 	# virtual joystick (left bottom)
-	var joy_base := _joy_origin if _joy_active else JOY_CENTER
+	var joy_base := _joy_origin if _joy_active else joy_center
 	var active_col := Color(_col["hudLine"], 0.55) if _joy_active else Color(_col["muted"], 0.3)
 	draw_circle(joy_base, JOY_RADIUS, Color(_col["hudBg"], 0.35))
 	draw_arc(joy_base, JOY_RADIUS, 0.0, TAU, 32, active_col, 3.0)
 	draw_circle(joy_base + _touch_move * JOY_RADIUS, 34.0, Color(_col["hudLine"], 0.45 if _joy_active else 0.2))
 	# attack button
 	var atk_col: Color = _col["cape"] if attack_cd <= 0.0 else Color(0.35, 0.2, 0.2)
-	draw_circle(ATTACK_CENTER, ATTACK_RADIUS, Color(atk_col, 0.45))
-	draw_arc(ATTACK_CENTER, ATTACK_RADIUS, 0.0, TAU, 32, Color(_col["hudLine"], 0.75), 4.0)
-	_center_text(ATTACK_CENTER.x, ATTACK_CENTER.y + 14.0, _hud_text("attack", "刺"), 44, _col["text"])
+	draw_circle(attack_center, ATTACK_RADIUS, Color(atk_col, 0.45))
+	draw_arc(attack_center, ATTACK_RADIUS, 0.0, TAU, 32, Color(_col["hudLine"], 0.75), 4.0)
+	_center_text(attack_center.x, attack_center.y + 14.0, _hud_text("attack", "刺"), 44, _col["text"])
 	# dodge button
 	var dodge_col: Color = _col["sword"] if dodge_cd <= 0.0 else Color(0.3, 0.35, 0.4)
-	draw_circle(DODGE_CENTER, DODGE_RADIUS, Color(dodge_col, 0.4))
-	draw_arc(DODGE_CENTER, DODGE_RADIUS, 0.0, TAU, 28, Color(_col["hudLine"], 0.65), 3.0)
-	_center_text(DODGE_CENTER.x, DODGE_CENTER.y + 10.0, _hud_text("dodge", "闪"), 30, _col["text"])
+	draw_circle(dodge_center, DODGE_RADIUS, Color(dodge_col, 0.4))
+	draw_arc(dodge_center, DODGE_RADIUS, 0.0, TAU, 28, Color(_col["hudLine"], 0.65), 3.0)
+	_center_text(dodge_center.x, dodge_center.y + 10.0, _hud_text("dodge", "闪"), 30, _col["text"])
 
 func _draw_overlays() -> void:
 	if paused and result == "":
-		draw_rect(Rect2(0, 0, _logical.x, _logical.y), Color(0.02, 0.02, 0.03, 0.62))
-		_center_text(_logical.x * 0.5, 640.0, _hud_text("paused", "已暂停 · 按 P 继续"), 40, _col["text"])
+		draw_rect(Rect2(0, 0, _logical.x, _view_h), Color(0.02, 0.02, 0.03, 0.62))
+		_center_text(_logical.x * 0.5, _view_h * 0.5, _hud_text("paused", "已暂停 · 按 P 继续"), 40, _col["text"])
 		return
 	if result == "":
 		return
@@ -1877,24 +2027,28 @@ func _draw_overlays() -> void:
 	var subtitle := str(cfg.get("subtitle", ""))
 	var button := str(cfg.get("button", _hud_text("restart", "再战长坂")))
 	var accent: Color = _col["gold"] if result == "victory" else _col["hp"]
-	draw_rect(Rect2(0, 0, _logical.x, _logical.y), Color(0.02, 0.02, 0.03, 0.72))
-	draw_rect(Rect2(80, 360, 560, 486), Color(_col["hudBg"], 0.96))
-	draw_rect(Rect2(80, 360, 560, 486), Color(accent, 0.8), false, 3.0)
-	_center_text(_logical.x * 0.5, 470.0, title, 72, accent)
+	# T1354: the result panel keeps its 1280-height-relative layout, shifted by
+	# half of the extra tall-view height so it stays vertically centered.
+	var shift := (_view_h - _logical.y) * 0.5
+	var restart_rect := _restart_rect()
+	draw_rect(Rect2(0, 0, _logical.x, _view_h), Color(0.02, 0.02, 0.03, 0.72))
+	draw_rect(Rect2(80, 360 + shift, 560, 486), Color(_col["hudBg"], 0.96))
+	draw_rect(Rect2(80, 360 + shift, 560, 486), Color(accent, 0.8), false, 3.0)
+	_center_text(_logical.x * 0.5, 470.0 + shift, title, 72, accent)
 	# subtitle wrap by width
 	var size_px := 24
 	while size_px > 15 and _text_width(subtitle, size_px) > 500.0:
 		size_px -= 1
-	_center_text(_logical.x * 0.5, 536.0, subtitle, size_px, _col["text"])
+	_center_text(_logical.x * 0.5, 536.0 + shift, subtitle, size_px, _col["text"])
 	var kills_word := _hud_text("kills", "击杀 {kills}").replace("{kills}", str(kills))
 	var score_word := _hud_text("score", "分数 {score}").replace("{score}", str(score))
 	var summary := "%s   ·   %s   ·   进度 %d%%" % [kills_word, score_word, int(floor(progress() * 100.0))]
-	_center_text(_logical.x * 0.5, 600.0, summary, 22, _col["muted"])
+	_center_text(_logical.x * 0.5, 600.0 + shift, summary, 22, _col["muted"])
 	var badge := "阿斗：已背负" if has_baby else "阿斗：未救"
 	if has_sword:
 		badge += "   ·   青釭剑：在手"
-	_center_text(_logical.x * 0.5, 644.0, badge, 20, _col["baby"] if has_baby else _col["muted"])
+	_center_text(_logical.x * 0.5, 644.0 + shift, badge, 20, _col["baby"] if has_baby else _col["muted"])
 	# restart button
-	draw_rect(RESTART_RECT, Color(accent, 0.28))
-	draw_rect(RESTART_RECT, Color(accent, 0.9), false, 3.0)
-	_center_text(RESTART_RECT.position.x + RESTART_RECT.size.x * 0.5, RESTART_RECT.position.y + 50.0, button, 32, _col["text"])
+	draw_rect(restart_rect, Color(accent, 0.28))
+	draw_rect(restart_rect, Color(accent, 0.9), false, 3.0)
+	_center_text(restart_rect.position.x + restart_rect.size.x * 0.5, restart_rect.position.y + 50.0, button, 32, _col["text"])

@@ -152,6 +152,64 @@ if [[ "${missing}" -ne 0 ]]; then
   exit 1
 fi
 
+# T1354: Godot's exported index.html ships a default viewport meta without
+# `viewport-fit=cover` and no full-screen CSS, so on notched phones (iOS
+# WKWebView / Safari) the layout viewport can be inset by the safe area and the
+# canvas never reaches the screen edges. Post-process the exported page:
+#   * viewport meta: keep user-scalable=no / initial-scale=1.0, add
+#     maximum-scale=1.0 and viewport-fit=cover;
+#   * inject <style id="nini-fullscreen"> before </head> so html/body/#canvas
+#     fill the viewport with no gaps, no scroll and no touch-action panning.
+# The Cloudflare beacon (html/head_include) is untouched.
+echo "Post-processing ${INDEX_HTML} (viewport-fit=cover + fullscreen canvas CSS)"
+if ! command -v python3 >/dev/null 2>&1; then
+  echo "error: python3 is required to post-process ${INDEX_HTML}." >&2
+  exit 1
+fi
+python3 - "${INDEX_HTML}" <<'PY'
+import re
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+html = path.read_text(encoding="utf-8")
+
+viewport_content = (
+    "width=device-width, user-scalable=no, initial-scale=1.0, "
+    "maximum-scale=1.0, viewport-fit=cover"
+)
+viewport_tag = '<meta name="viewport" content="%s">' % viewport_content
+meta_re = re.compile(r'<meta\b[^>]*\bname=["\']viewport["\'][^>]*>', re.IGNORECASE)
+if meta_re.search(html):
+    html = meta_re.sub(viewport_tag, html, count=1)
+elif "</head>" in html:
+    html = html.replace("</head>", "  " + viewport_tag + "\n</head>", 1)
+else:
+    raise SystemExit("error: index.html has no </head> to inject the viewport meta")
+
+fullscreen_css = (
+    '<style id="nini-fullscreen">\n'
+    "html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #000; overflow: hidden; overscroll-behavior: none; }\n"
+    "body { position: fixed; inset: 0; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }\n"
+    "#canvas { width: 100%; height: 100%; display: block; touch-action: none; }\n"
+    "#status { max-width: 100%; }\n"
+    "</style>\n"
+)
+if 'id="nini-fullscreen"' not in html:
+    if "</head>" not in html:
+        raise SystemExit("error: index.html has no </head> to inject the fullscreen style")
+    html = html.replace("</head>", fullscreen_css + "</head>", 1)
+
+if "viewport-fit=cover" not in html or 'id="nini-fullscreen"' not in html:
+    raise SystemExit("error: post-processing failed: viewport-fit=cover / fullscreen style missing")
+path.write_text(html, encoding="utf-8")
+PY
+if ! grep -q "viewport-fit=cover" "${INDEX_HTML}" || ! grep -q 'id="nini-fullscreen"' "${INDEX_HTML}"; then
+  echo "error: ${INDEX_HTML} is missing viewport-fit=cover or the fullscreen style." >&2
+  exit 1
+fi
+echo "index.html: viewport-fit=cover + fullscreen canvas CSS injected"
+
 # The built-in packs are data resources under res://builtin_packs and the pck
 # stores their paths in plain text; fail loudly if they were excluded.
 for pack in com.nini.demo.blocks com.nini.demo.vr-screen com.nini.game.zhaoyun-rescue; do
@@ -172,6 +230,6 @@ echo
 echo "Next steps:"
 echo "  local check:  python3 -m http.server 8080 --directory ${OUT_DIR}"
 echo "                open http://127.0.0.1:8080/index.html?pack=com.nini.demo.blocks"
-echo "                open http://127.0.0.1:8080/index.html?pack=com.nini.game.zhaoyun-rescue (portrait, 9:16)"
+echo "                open http://127.0.0.1:8080/index.html?pack=com.nini.game.zhaoyun-rescue (portrait, fullscreen)"
 echo "  embed in web console: serve ${OUT_DIR} at /games/nge/web/ (or set VITE_NGE_WEB_BASE)"
 echo "  deploy:       scripts/deploy-nge-web.sh --src ${OUT_DIR}"

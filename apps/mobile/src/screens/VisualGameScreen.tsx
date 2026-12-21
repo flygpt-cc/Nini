@@ -53,6 +53,12 @@ import { radius, spacing, useThemedStyles, type Palette } from '../theme';
  *   - swipe / system back must not leave the game: the screen swallows
  *     `hardwareBackPress` while mounted, and `EntertainmentScreen` no longer
  *     wraps it in `DetailBack` (which would add `SwipeBack` on iOS).
+ *
+ * T1354: the WebView is truly edge-to-edge (`contentInsetAdjustmentBehavior=
+ * "never"`, `automaticallyAdjustContentInsets={false}`, zero `contentInset`,
+ * `overScrollMode="never"`); the runtime HTML uses `viewport-fit=cover` and
+ * fills the entire screen itself, so the game canvas reaches the notch and the
+ * bottom edge on every phone.
  */
 type LoadStatus = 'loading' | 'ready' | 'error';
 
@@ -217,6 +223,13 @@ export function VisualGameScreen({
               setSupportMultipleWindows={false}
               scrollEnabled={false}
               bounces={false}
+              // T1354: true edge-to-edge on iOS/Android — the WebView must not
+              // inset its content for the safe area (the runtime reads
+              // env(safe-area-inset-top) itself and shifts the HUD instead).
+              contentInsetAdjustmentBehavior="never"
+              automaticallyAdjustContentInsets={false}
+              contentInset={{ top: 0, left: 0, bottom: 0, right: 0 }}
+              overScrollMode="never"
               onTouchStart={hideBar}
               onTouchMove={hideBar}
               onLoadStart={handleLoadStart}

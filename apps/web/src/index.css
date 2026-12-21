@@ -15503,17 +15503,18 @@ button.context-chip[aria-expanded='true'] {
   overflow-wrap: anywhere;
 }
 
-/* §T1343 竖版视觉卡（portrait）：9:16 画布居中。旧横屏卡的规则保持原样，
-   只有带 `--portrait` 的播放器使用这套布局；颜色仍只用设计 token。 */
+/* §T1343 竖版视觉卡（portrait）。旧横屏卡的规则保持原样，只有带
+   `--portrait` 的播放器使用这套布局；颜色仍只用设计 token。 */
+/* T1354：竖版卡片同样铺满整个 player body（不再锁 9:16 居中框）。
+   Godot 动作游戏在竖屏视口里保持 720 逻辑宽度、动态扩展逻辑可视高度，
+   iframe 铺满 390x844 后画面直达四边，上下不再出现黑带。 */
 .nge-player--portrait .nge-player-body {
-  container-type: size;
-  align-items: center;
-  justify-content: center;
+  align-items: stretch;
+  justify-content: flex-start;
 }
 
 .nge-player--portrait .nge-player-frame {
-  flex: none;
-  width: min(100cqw, calc(100cqh * 9 / 16));
-  height: min(100cqh, calc(100cqw * 16 / 9));
-  aspect-ratio: 9 / 16;
+  flex: 1 1 auto;
+  width: 100%;
+  height: 100%;
 }

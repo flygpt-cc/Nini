@@ -17,6 +17,10 @@
  *   4. the Cloudflare Web Analytics beacon is present with the nini token;
  *   5. the game iframe loads `/games/nge/web/index.html?pack=<pack>&mode=play`
  *      full-screen on a pure black page, with a `<noscript>` 「开始游戏」 fallback;
+ *      the iframe is `position: fixed; inset: 0; width/height: 100%` with no
+ *      9:16 box, so once the runtime export carries `viewport-fit=cover` +
+ *      fullscreen CSS (T1354, build-web-runtime.sh post-process) the shared
+ *      page fills the screen edge-to-edge without any change here;
  *   6. the floating bar matches T1352 (top edge, exit / share, 3 s auto-hide,
  *      hides on interaction with the same-origin game frame, top-centre reveal
  *      hotspot) and the WeChat JS-SDK is only loaded inside `MicroMessenger`.
@@ -177,6 +181,13 @@ test('full-screen iframe loads the runtime pack on a black page with a noscript 
     assert.match(
       html,
       /#game \{\s*\n\s*position: fixed;\s*\n\s*inset: 0;\s*\n\s*width: 100%;\s*\n\s*height: 100%;\s*\n\s*border: 0;\s*\n\s*background: #000;/,
+    );
+    // T1354: the shared page must not reintroduce a 9:16 / aspect-ratio box —
+    // it relies on the runtime export filling the iframe edge-to-edge.
+    assert.equal(
+      /#game \{[^}]*aspect-ratio|letterbox/i.test(html),
+      false,
+      `${page.slug} iframe must stay full-viewport (no 9:16 letterbox)`,
     );
 
     // Without JS (or if the iframe fails), a direct 「开始游戏」 link is offered.

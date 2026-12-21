@@ -98,6 +98,22 @@ test('WebView 关键 props：游戏可跑、WebAudio 可播、不滚动不回弹
   assert.match(screen, /handleShouldStart/);
 });
 
+test('T1354 WebView 真全屏 edge-to-edge：不内缩安全区、不溢出滚动、不回退 T1352', () => {
+  for (const prop of [
+    'contentInsetAdjustmentBehavior="never"',
+    'automaticallyAdjustContentInsets={false}',
+    'contentInset={{ top: 0, left: 0, bottom: 0, right: 0 }}',
+    'overScrollMode="never"',
+  ]) {
+    assert.ok(screen.includes(prop), `VisualGameScreen WebView 缺少 T1354 全屏属性 ${prop}`);
+  }
+  // T1352 的禁返回手势 / 浮标贴顶 / 分享分享页不回退
+  assert.match(screen, /allowsBackForwardNavigationGestures=\{false\}/);
+  assert.match(screen, /const shareUrl = useMemo\(\(\) => visualShareUrl\(card\), \[card\]\);/);
+  assert.match(screen, /BackHandler\.addEventListener\('hardwareBackPress', \(\) => true\)/);
+  assert.match(screen, /top: spacing\.xs,/);
+});
+
 test('加载中 / 失败 / 不支持三态都有可见 UI 与可点的出口', () => {
   assert.match(screen, /ActivityIndicator/);
   assert.match(screen, /testID="visual-game-loading"/);
