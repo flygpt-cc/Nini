@@ -150,6 +150,14 @@ var _hp_lag := 0.0
 var _boss_lag := 0.0
 var _zf_strike := 0.0
 var _dust_timer := 0.0
+# T1360 visual-only arcade combo / boss warning state (never read by gameplay)
+var _combo_count := 0
+var _combo_timer := 0.0
+var _combo_pop := 0.0
+var _boss_warn_timer := 0.0
+var _boss_warn_shown := false
+var _wave_banner_timer := 0.0
+var _wave_banner_index := 0
 
 func _ready() -> void:
 	if not _configured:
@@ -245,9 +253,10 @@ func _parse_difficulty(key: String) -> void:
 		_difficulty = {"enemyHp": 1.0, "enemyDamage": 1.0, "scoreScale": 1.0}
 
 func _parse_colors() -> void:
-	# T1359: bright anime palette — the legacy midnight theme keys stay in the
-	# pack data (unchanged) but the action art direction ignores them.
-	_col = NgeActionArt.anime_palette()
+	# T1360: 90s arcade Three-Kingdoms pixel palette — the legacy midnight theme
+	# keys stay in the pack data (unchanged) but the action art direction ignores
+	# them (and T1359's anime palette) so the look is always the arcade one.
+	_col = NgeActionArt.arcade_palette()
 
 func _build_ambient() -> void:
 	var rng := RandomNumberGenerator.new()
@@ -572,6 +581,13 @@ func reset_run(emit_restart: bool = true) -> void:
 	_boss_lag = 0.0
 	_zf_strike = 0.0
 	_dust_timer = 0.0
+	_combo_count = 0
+	_combo_timer = 0.0
+	_combo_pop = 0.0
+	_boss_warn_timer = 0.0
+	_boss_warn_shown = false
+	_wave_banner_timer = 0.0
+	_wave_banner_index = 0
 	if _audio != null:
 		_audio.set_paused(false)
 		_audio.set_muted(muted)
@@ -719,8 +735,33 @@ func _update_visual_timers(delta: float) -> void:
 		_boss_lag = 0.0
 	if _zf_strike > 0.0:
 		_zf_strike = maxf(0.0, _zf_strike - delta * 2.6)
+	# T1360 pure-visual arcade combo / boss WARNING timers (no gameplay effect)
+	if _combo_timer > 0.0:
+		_combo_timer = maxf(0.0, _combo_timer - delta)
+		if _combo_timer <= 0.0:
+			_combo_count = 0
+	if _combo_pop > 0.0:
+		_combo_pop = maxf(0.0, _combo_pop - delta)
+	if _boss_warn_timer > 0.0:
+		_boss_warn_timer = maxf(0.0, _boss_warn_timer - delta)
+	if boss_active and not _boss_warn_shown:
+		_boss_warn_shown = true
+		_boss_warn_timer = 1.7
+	if not boss_active and boss.is_empty():
+		_boss_warn_shown = false
+	if _wave_banner_timer > 0.0:
+		_wave_banner_timer = maxf(0.0, _wave_banner_timer - delta)
+	if wave_index > _wave_banner_index:
+		_wave_banner_index = wave_index
+		_wave_banner_timer = 1.4
 	NgeActionArt.step_particles(_particles, delta)
 	NgeActionArt.step_afterimages(_afterimages, delta)
+
+## T1360: bump the purely visual arcade HIT counter (1.5 s window).
+func _combo_register() -> void:
+	_combo_count += 1
+	_combo_timer = 1.5
+	_combo_pop = 0.16
 
 func _push_particle(p: Dictionary) -> void:
 	NgeActionArt.push_particle(_particles, p)
@@ -843,7 +884,10 @@ func _resolve_attack() -> void:
 		if float(enemy["hp"]) <= 0.0:
 			to_kill.append(enemy)
 	if hit_any:
+		_combo_register()
 		_play_sfx(_sfx_name("hit", "hit"))
+		# T1360 pixel hit spark flash + white slash blocks at the strike point
+		_burst(player_pos + attack_dir * 60.0, "flash", Color(1.0, 0.95, 0.78), 1, 0.0, 18.0, 0.22, 0.0, 0.0)
 	for enemy in to_kill:
 		_kill_enemy(enemy)
 	if boss_active and not boss.is_empty():
@@ -861,6 +905,7 @@ func _resolve_attack() -> void:
 			_burst(bpos + Vector2(0, -24), "blood", _col["blood"], 6, 180.0, 3.2, 0.45, 1.2)
 			_burst(bpos + Vector2(0, -30), "spark", Color(1.0, 0.86, 0.5), 6, 260.0, 2.8, 0.32, 0.8)
 			_burst(bpos + Vector2(0, -30), "flash", _col["boss"].lightened(0.4), 1, 0.0, 16.0, 0.22, 0.0, 0.0)
+			_combo_register()
 			_emit("hit", {"target": str(boss.get("type", "boss")), "damage": snappedf(damage, 0.01), "hp": snappedf(float(boss["hp"]), 0.01)})
 			_play_sfx(_sfx_name("hit", "hit"))
 			_update_boss_phase()
@@ -1604,7 +1649,7 @@ func _draw() -> void:
 	if vp.x <= 1.0 or vp.y <= 1.0:
 		return
 	_refresh_view(vp)
-	draw_rect(Rect2(Vector2.ZERO, vp), Color(0.10, 0.12, 0.40))
+	draw_rect(Rect2(Vector2.ZERO, vp), _col.get("skyTop", Color("#0A0E3A")))
 	var cam := _cam_y()
 	if shake > 0.0:
 		var amp := shake * 26.0
@@ -1625,6 +1670,7 @@ func _draw() -> void:
 		"lane": _lane_width,
 		"margin": _margin,
 		"bridge": _bridge_start,
+		"font": _font_obj(),
 	}
 	_draw_background(env, cam)
 	_draw_world(env, cam)
@@ -1633,7 +1679,17 @@ func _draw() -> void:
 	_draw_hud()
 	_draw_controls()
 	_draw_overlays(env)
+	# T1360: light CRT scanline / bezel overlay over the whole arcade screen
+	NgeActionArt.draw_crt(self, _view_w, _view_h, 1.0)
 	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+
+## 5x7 arcade bitmap text (ASCII labels: 1P / SCORE / K.O. / HIT / COMBO ...).
+func _px_text(pos: Vector2, text: String, scale: float, color: Color, align: int = 0, outline_col: Variant = null, ow: int = 1) -> void:
+	var oc: Color = _col["outline"] if outline_col == null else Color(outline_col)
+	NgeActionArt.draw_pixel_text(self, text, pos.x, pos.y, scale, color, oc, ow, align)
+
+func _px_width(text: String, scale: float) -> float:
+	return NgeActionArt.pixel_text_width(text, scale)
 
 func _ftext(pos: Vector2, text: String, size_px: int, color: Color, align: int = 0, width: float = -1.0) -> void:
 	var f := _font_obj()
@@ -1659,30 +1715,40 @@ func _draw_background(env: Dictionary, cam: float) -> void:
 	NgeActionArt.draw_ground(self, env, cam)
 	var label_p := NgeActionArt.draw_bridge(self, env, cam, _bridge_start, _lane_width, _margin)
 	if label_p.x >= 0.0:
-		# anime signboard on the bridge (cream plaque, blue border, gold stars)
-		var bw := 196.0
-		var bh := 54.0
-		var plaque := Rect2(label_p.x - bw * 0.5, label_p.y - bh * 0.5, bw, bh)
-		NgeActionArt.draw_card(self, plaque, _col, Color("#FFF1D0"), _col["hudGlow"], 14.0, 1.0, true)
-		NgeActionArt.sparkle(self, Vector2(plaque.position.x + 20.0, plaque.position.y + 12.0), 9.0, _col["gold"], 0.3)
-		NgeActionArt.sparkle(self, Vector2(plaque.end.x - 20.0, plaque.position.y + 12.0), 9.0, _col["gold"], 0.6)
-		_center_text(label_p.x + 1.8, label_p.y + 12.6, _bridge_name, 34, Color(0.10, 0.08, 0.32, 0.85))
-		_center_text(label_p.x, label_p.y + 11.0, _bridge_name, 34, Color("#E0284E"))
-	# floating sakura petals + golden sparkles over the whole scene (deterministic seeded list)
-	var ember: Color = _col["ember"]
+		# T1360 arcade plaque on the bridge: black lacquer board, gold pixel frame,
+		# red side studs, thick gold-outlined 长坂桥 lettering.
+		var bw := 216.0
+		var bh := 62.0
+		var plaque := Rect2(NgeActionArt.pix_floor(label_p.x - bw * 0.5, 4.0), NgeActionArt.pix_floor(label_p.y - bh * 0.5, 4.0), bw, bh)
+		draw_rect(Rect2(plaque.position.x - 8.0, plaque.position.y - 8.0, plaque.size.x + 16.0, plaque.size.y + 16.0), Color(0.02, 0.02, 0.08, 0.55))
+		draw_rect(Rect2(plaque.position.x - 4.0, plaque.position.y - 4.0, plaque.size.x + 8.0, plaque.size.y + 8.0), _col["outline"])
+		draw_rect(Rect2(plaque.position.x - 2.0, plaque.position.y - 2.0, plaque.size.x + 4.0, plaque.size.y + 4.0), _col["hudLine"])
+		draw_rect(plaque, Color("#100C2C"))
+		draw_rect(Rect2(plaque.position.x, plaque.position.y, plaque.size.x, 4.0), Color("#2A2460"))
+		draw_rect(Rect2(plaque.position.x, plaque.end.y - 4.0, plaque.size.x, 4.0), Color("#060414"))
+		for sx in [plaque.position.x + 8.0, plaque.end.x - 16.0]:
+			draw_rect(Rect2(sx, plaque.position.y + 10.0, 8.0, 8.0), _col["cape"])
+			draw_rect(Rect2(sx, plaque.end.y - 18.0, 8.0, 8.0), _col["cape"])
+		_center_text(label_p.x + 3.0, label_p.y + 12.0, _bridge_name, 36, _col["outline"])
+		_center_text(label_p.x, label_p.y + 9.0, _bridge_name, 36, _col["hudLine"])
+	# drifting pixel embers + paper talismans over the whole scene (seeded list)
 	for ember_p in _embers:
 		var ey := fposmod(float(ember_p["y"]) - cam * float(ember_p["parallax"]) * 0.6 + clock * float(ember_p["speed"]), _view_h + 220.0) - 110.0
 		if ey < NgeActionArt.horizon_y(_view_h) * 0.5:
 			continue
-		var ex := float(ember_p["x"]) + sin(clock * 1.4 + float(ember_p["phase"])) * 26.0
+		var ex := NgeActionArt.pix_floor(float(ember_p["x"]) + sin(clock * 1.4 + float(ember_p["phase"])) * 26.0, 4.0)
 		var ea := 0.55 + 0.35 * sin(clock * 4.0 + float(ember_p["phase"]))
-		var er := float(ember_p["r"])
-		if int(ember_p["x"]) % 3 == 0:
-			draw_circle(Vector2(ex, ey), er * 2.6, Color(ember, ea * 0.18))
-			NgeActionArt.sparkle(self, Vector2(ex, ey), er * 3.0, Color(_col["hudLine"], ea * 0.95), clock + float(ember_p["phase"]))
+		var er := 4.0 if float(ember_p["r"]) > 3.0 else 4.0
+		var eyq := NgeActionArt.pix_floor(ey, 4.0)
+		if int(ember_p["x"]) % 5 == 0:
+			# paper talisman block
+			draw_rect(Rect2(ex, eyq, er * 1.5, er * 2.0), Color(0.96, 0.9, 0.72, ea * 0.9))
+			draw_rect(Rect2(ex + 1.0, eyq + 1.0, 2.0, 2.0), Color(0.8, 0.12, 0.14, ea))
+		elif int(ember_p["x"]) % 3 == 0:
+			NgeActionArt.sparkle(self, Vector2(ex, eyq), er * 2.4, Color(_col["hudLine"], ea * 0.9), 0.0)
 		else:
-			var pcol: Color = _col["petal"] if int(ember_p["x"]) % 3 == 1 else Color("#FF6F9E")
-			NgeActionArt.ellipse(self, ex, ey, er * 2.0, er * 1.1, Color(pcol, ea * 0.85), 8, clock * 1.2 + float(ember_p["phase"]))
+			var pcol: Color = Color("#FFC832") if int(ember_p["x"]) % 2 == 0 else Color("#FF6A1E")
+			draw_rect(Rect2(ex, eyq, er, er), Color(pcol, ea * 0.85))
 	NgeActionArt.base_xform(self, env)
 
 func _draw_atmosphere_overlay(env: Dictionary) -> void:
@@ -1760,9 +1826,24 @@ func _draw_fx_text(fx: Dictionary, env: Dictionary, cam: float) -> void:
 	var col: Color = fx.get("color", _col["gold"])
 	var sy := p3.y - t * 74.0 - 8.0 * sin(clampf(t / maxf(0.01, life), 0.0, 1.0) * PI)
 	var pop := 1.0 + 0.28 * clampf(1.0 - t / 0.14, 0.0, 1.0)
-	var size_px := int(round(28.0 * pop * clampf(p3.z, 0.8, 1.25)))
 	var text := str(fx.get("text", ""))
+	if _is_arcade_digits(text):
+		# T1360: damage numbers in the 5x7 arcade bitmap font, chunky & outlined
+		var scale := roundf(maxf(2.0, 3.0 * pop * clampf(p3.z, 0.8, 1.25)))
+		var w := _px_width(text, scale)
+		_px_text(Vector2(p3.x - w * 0.5, sy - 7.0 * scale), text, scale, Color(col.r, col.g, col.b, alpha), 0, Color(_col["outline"], 0.95 * alpha), 1)
+		return
+	var size_px := int(round(28.0 * pop * clampf(p3.z, 0.8, 1.25)))
 	_outline_text(p3.x, sy, text, size_px, Color(col.r, col.g, col.b, alpha), Color(_col["outline"], 0.95 * alpha), 2.4)
+
+func _is_arcade_digits(text: String) -> bool:
+	if text.is_empty():
+		return false
+	for i in text.length():
+		var ch := text.substr(i, 1)
+		if not ("0123456789+-".contains(ch)):
+			return false
+	return true
 
 func _draw_zhaoyun(env: Dictionary, cam: float) -> void:
 	var p3 := _proj(player_pos.x, player_pos.y, cam)
@@ -1873,22 +1954,21 @@ func _outline_text(center_x: float, y: float, text: String, size_px: int, color:
 	var w := _text_width(text, size_px)
 	var x := center_x - w * 0.5
 	var oc := Color(outline_col.r, outline_col.g, outline_col.b, outline_col.a * color.a)
-	if ow >= 2.8:
-		var diag := ow * 0.72
-		for d in [Vector2(-ow, 0), Vector2(ow, 0), Vector2(0, -ow), Vector2(0, ow), Vector2(-diag, -diag), Vector2(diag, -diag), Vector2(-diag, diag), Vector2(diag, diag)]:
-			_ftext(Vector2(x + d.x, y + d.y), text, size_px, oc)
-	else:
-		for d in [Vector2(-ow, 0), Vector2(ow, 0), Vector2(0, -ow), Vector2(0, ow)]:
-			_ftext(Vector2(x + d.x, y + d.y), text, size_px, oc)
-	_ftext(Vector2(x + ow * 0.5, y + ow * 0.9), text, size_px, Color(0.05, 0.04, 0.24, 0.42 * color.a))
+	var o := maxf(ow, 2.0) * 1.35
+	var diag := o * 0.75
+	for d in [Vector2(-o, 0), Vector2(o, 0), Vector2(0, -o), Vector2(0, o), Vector2(-diag, -diag), Vector2(diag, -diag), Vector2(-diag, diag), Vector2(diag, diag)]:
+		_ftext(Vector2(x + d.x, y + d.y), text, size_px, oc)
+	# hard arcade drop shadow block (no soft blur)
+	_ftext(Vector2(x + o, y + o * 1.25), text, size_px, Color(0.02, 0.02, 0.08, 0.85 * color.a))
 	_ftext(Vector2(x, y), text, size_px, color)
 
 func _outline_text_left(x: float, y: float, text: String, size_px: int, color: Color, outline_col: Color, ow: float = 2.2) -> void:
 	var oc := Color(outline_col.r, outline_col.g, outline_col.b, outline_col.a * color.a)
-	var diag := ow * 0.72
-	for d in [Vector2(-ow, 0), Vector2(ow, 0), Vector2(0, -ow), Vector2(0, ow), Vector2(-diag, -diag), Vector2(diag, -diag), Vector2(-diag, diag), Vector2(diag, diag)]:
+	var o := maxf(ow, 2.0) * 1.35
+	var diag := o * 0.75
+	for d in [Vector2(-o, 0), Vector2(o, 0), Vector2(0, -o), Vector2(0, o), Vector2(-diag, -diag), Vector2(diag, -diag), Vector2(-diag, diag), Vector2(diag, diag)]:
 		_ftext(Vector2(x + d.x, y + d.y), text, size_px, oc)
-	_ftext(Vector2(x + ow * 0.5, y + ow * 0.9), text, size_px, Color(0.05, 0.04, 0.24, 0.42 * color.a))
+	_ftext(Vector2(x + o, y + o * 1.25), text, size_px, Color(0.02, 0.02, 0.08, 0.85 * color.a))
 	_ftext(Vector2(x, y), text, size_px, color)
 
 func _shadow_text(center_x: float, y: float, text: String, size_px: int, color: Color) -> void:
@@ -1896,72 +1976,88 @@ func _shadow_text(center_x: float, y: float, text: String, size_px: int, color: 
 
 func _speaker_color(speaker: String) -> Color:
 	if speaker.contains("赵") or speaker.contains("子龙") or speaker.contains("云"):
-		return Color("#3D7BFF")
+		return Color("#2A58E0")
 	if speaker.contains("糜") or speaker.contains("夫人"):
-		return Color("#FF6FA8")
+		return Color("#C83A6A")
 	if speaker.contains("张飞") or speaker.contains("翼德"):
-		return Color("#FF3D63")
+		return Color("#C8202C")
 	if speaker.contains("郃") or speaker.contains("曹") or speaker.contains("夏") or speaker.contains("侯"):
-		return Color("#8F3DFF")
+		return Color("#7A2AD0")
 	if speaker.contains("阿斗") or speaker.contains("刘"):
-		return Color("#FFB13B")
-	return Color("#2FB8D8")
+		return Color("#D8901E")
+	return Color("#1E8A9A")
+
 
 func _draw_status_badge(r: Rect2, label: String, accent: Color, owned: bool, icon_kind: int) -> void:
-	var ic := Vector2(r.position.x + 17.0, r.position.y + r.size.y * 0.5)
-	if owned:
-		NgeActionArt.draw_card(self, r, _col, accent.darkened(0.18), Color(1, 1, 1), r.size.y * 0.5, 1.0, true)
-		draw_circle(ic, 12.2, _col["outline"])
-		draw_circle(ic, 10.6, Color(1, 1, 1))
-		draw_circle(ic, 8.8, accent.lightened(0.3))
-	else:
-		NgeActionArt.draw_card(self, r, _col, Color("#2A3A9E"), Color(0.72, 0.84, 1.0), r.size.y * 0.5, 0.9, true)
-		draw_circle(ic, 11.2, _col["outline"])
-		draw_circle(ic, 9.6, Color("#4A5ED0"))
-	var ia := 1.0 if owned else 0.55
+	var outline: Color = _col["outline"]
+	var g := 4.0
+	var fill: Color = accent.darkened(0.25) if owned else Color("#1E2254")
+	var border: Color = accent.lightened(0.25) if owned else Color("#666AB0")
+	NgeActionArt.draw_button_plate(self, r, _col, false, false)
+	# overwrite plate body with owned / locked pixel colours
+	draw_rect(Rect2(r.position.x, r.position.y, r.size.x, r.size.y), fill)
+	draw_rect(Rect2(r.position.x, r.position.y, r.size.x, g), fill.lightened(0.35))
+	draw_rect(Rect2(r.position.x, r.end.y - g, r.size.x, g), fill.darkened(0.4))
+	draw_rect(Rect2(r.position.x, r.position.y, g, r.size.y), fill.lightened(0.2))
+	draw_rect(Rect2(r.end.x - g, r.position.y, g, r.size.y), fill.darkened(0.4))
+	draw_rect(Rect2(r.position.x - g, r.position.y - g, r.size.x + g * 2.0, g), outline)
+	draw_rect(Rect2(r.position.x - g, r.end.y, r.size.x + g * 2.0, g), outline)
+	draw_rect(Rect2(r.position.x - g, r.position.y - g, g, r.size.y + g * 2.0), outline)
+	draw_rect(Rect2(r.end.x, r.position.y - g, g, r.size.y + g * 2.0), outline)
+	# pixel icon box
+	var ic := Rect2(r.position.x + 8.0, r.position.y + 8.0, 30.0, 30.0)
+	draw_rect(Rect2(ic.position.x - g, ic.position.y - g, ic.size.x + g * 2.0, ic.size.y + g * 2.0), outline)
+	draw_rect(ic, Color("#0C0A26") if not owned else accent.darkened(0.5))
 	if icon_kind == 0:
-		# cute anime baby face icon
-		draw_circle(ic, 6.6, Color("#FFE8D2") if owned else Color("#8E9AE0"))
-		draw_circle(ic + Vector2(-2.4, -0.8), 1.7, Color("#1B1550"))
-		draw_circle(ic + Vector2(2.4, -0.8), 1.7, Color("#1B1550"))
-		draw_circle(ic + Vector2(-2.8, -1.4), 0.7, Color("#FFFFFF"))
-		draw_circle(ic + Vector2(2.0, -1.4), 0.7, Color("#FFFFFF"))
-		draw_arc(ic + Vector2(0.0, 1.2), 2.4, 0.2, PI - 0.2, 6, Color(_col["cape"], ia), 1.6, true)
-		draw_arc(ic, 7.4, PI * 0.2, PI * 1.1, 8, Color(_col["cape"]), 2.0, true)
+		# pixel 阿斗 swaddle blocks (gold bundle + cream face)
+		var bc := ic.get_center()
+		var c_ok: Color = _col["baby"] if owned else Color("#6A6A98")
+		draw_rect(Rect2(bc.x - 8.0, bc.y - 10.0, 16.0, 20.0), c_ok)
+		draw_rect(Rect2(bc.x - 8.0, bc.y - 10.0, 16.0, 4.0), c_ok.lightened(0.35))
+		draw_rect(Rect2(bc.x - 4.0, bc.y - 6.0, 8.0, 8.0), Color("#FFF0D0") if owned else Color("#9A9AC0"))
+		draw_rect(Rect2(bc.x - 2.0, bc.y - 3.0, 2.0, 2.0), outline)
+		draw_rect(Rect2(bc.x + 1.0, bc.y - 3.0, 2.0, 2.0), outline)
+		draw_rect(Rect2(bc.x - 8.0, bc.y + 4.0, 16.0, 3.0), _col["cape"] if owned else Color("#4A4A78"))
 	else:
-		# glowing cyan sword icon
-		draw_line(ic + Vector2(-6.6, 6.6), ic + Vector2(6.8, -6.8), _col["outline"], 6.0, true)
-		draw_line(ic + Vector2(-6.4, 6.4), ic + Vector2(6.6, -6.6), _col["sword"] if owned else Color("#8E9AE0"), 3.4, true)
-		draw_line(ic + Vector2(-6.2, 0.2), ic + Vector2(-1.8, 6.0), _col["gold"] if owned else Color("#8E9AE0"), 3.0, true)
+		# pixel 青釭剑 blocks (diagonal blade + gold guard)
+		var cc := ic.get_center()
+		var s_col: Color = _col["sword"] if owned else Color("#6A6A98")
+		for k in 5:
+			draw_rect(Rect2(cc.x - 9.0 + float(k) * 4.0, cc.y + 7.0 - float(k) * 4.0, 5.0, 5.0), outline)
+			draw_rect(Rect2(cc.x - 8.0 + float(k) * 4.0, cc.y + 6.0 - float(k) * 4.0, 3.0, 3.0), s_col)
+		draw_rect(Rect2(cc.x - 10.0, cc.y + 4.0, 6.0, 3.0), _col["gold"] if owned else Color("#6A6A98"))
 		if owned:
-			NgeActionArt.sparkle(self, ic + Vector2(7.0, -7.0), 6.0, Color(1, 1, 1, 0.95), 0.3)
-	var label_col: Color = Color("#FFFFFF") if owned else Color("#C6D2FF")
-	var fs := _fit_size(label, 14, 9, r.size.x - 36.0)
-	_ftext(Vector2(r.position.x + 30.5, r.position.y + 26.0), label, fs, label_col)
+			NgeActionArt.sparkle(self, Vector2(cc.x + 8.0, cc.y - 8.0), 7.0, Color(1, 1, 1, 0.95), 0.0)
+	var label_col: Color = Color("#FFFFFF") if owned else Color("#B4B8E8")
+	var fs := _fit_size(label, 15, 10, r.size.x - 50.0)
+	_ftext(Vector2(r.position.x + 44.0, r.position.y + 28.0), label, fs, label_col)
 
 func _draw_hud_icon(r: Rect2, kind: int) -> void:
 	var icon_col := Color("#FFFFFF")
-	var cx := r.position.x + 21.0
+	var cx := r.position.x + 22.0
 	var cy := r.position.y + r.size.y * 0.5
 	if kind == 0:
-		# pause bars
-		draw_rect(Rect2(cx - 6.6, cy - 8.6, 5.0, 17.2), icon_col)
-		draw_rect(Rect2(cx + 1.6, cy - 8.6, 5.0, 17.2), icon_col)
+		# pause bars (pixel blocks)
+		draw_rect(Rect2(cx - 8.0, cy - 10.0, 6.0, 20.0), icon_col)
+		draw_rect(Rect2(cx + 2.0, cy - 10.0, 6.0, 20.0), icon_col)
+		draw_rect(Rect2(cx - 8.0, cy - 10.0, 6.0, 4.0), Color(0, 0, 0, 0.25))
+		draw_rect(Rect2(cx + 2.0, cy - 10.0, 6.0, 4.0), Color(0, 0, 0, 0.25))
 	elif kind == 2:
-		# play triangle
-		draw_colored_polygon(PackedVector2Array([Vector2(cx - 5.6, cy - 8.6), Vector2(cx + 8.0, cy), Vector2(cx - 5.6, cy + 8.6)]), icon_col)
+		# play triangle (pixel steps)
+		for k in 5:
+			var w := 4.0 + float(k) * 3.0
+			draw_rect(Rect2(cx - 8.0, cy - 10.0 + float(k) * 4.0, w * 2.0, 4.5), icon_col)
 	else:
-		# speaker + waves / mute slash
-		draw_colored_polygon(PackedVector2Array([
-			Vector2(cx - 8.6, cy - 3.4), Vector2(cx - 4.4, cy - 3.4), Vector2(cx + 1.0, cy - 8.8),
-			Vector2(cx + 1.0, cy + 8.8), Vector2(cx - 4.4, cy + 3.4), Vector2(cx - 8.6, cy + 3.4),
-		]), icon_col)
+		# pixel speaker + waves / mute slash
+		draw_rect(Rect2(cx - 11.0, cy - 5.0, 6.0, 10.0), icon_col)
+		draw_rect(Rect2(cx - 5.0, cy - 9.0, 5.0, 18.0), icon_col)
+		draw_rect(Rect2(cx - 1.0, cy - 6.0, 4.0, 12.0), icon_col)
 		if muted:
-			draw_line(Vector2(cx + 2.0, cy - 5.8), Vector2(cx + 9.6, cy + 5.8), _col["hp"], 3.0, true)
-			draw_line(Vector2(cx + 9.6, cy - 5.8), Vector2(cx + 2.0, cy + 5.8), _col["hp"], 3.0, true)
+			draw_rect(Rect2(cx + 3.0, cy - 2.0, 12.0, 4.0), _col["hp"])
+			draw_rect(Rect2(cx + 7.0, cy - 7.0, 4.0, 14.0), _col["hp"])
 		else:
-			draw_arc(Vector2(cx + 1.0, cy), 5.0, -0.8, 0.8, 8, icon_col, 2.2, true)
-			draw_arc(Vector2(cx + 1.0, cy), 9.4, -0.8, 0.8, 10, Color(icon_col, 0.85), 2.0, true)
+			for k in 2:
+				draw_rect(Rect2(cx + 5.0 + float(k) * 4.0, cy - 6.0 - float(k) * 3.0, 3.0, 12.0 + float(k) * 6.0), icon_col)
 
 func _draw_hud() -> void:
 	var bg: Color = _col["hudBg"]
@@ -1977,33 +2073,36 @@ func _draw_hud() -> void:
 	var top := _safe_top
 	var pause_rect := _pause_rect()
 	var mute_rect := _mute_rect()
-	# top band: bright translucent royal-blue wash + cyan/gold hairline
-	draw_rect(Rect2(0, top, _logical.x, 164), Color(bg, 0.46))
-	draw_rect(Rect2(0, top, _logical.x, 22), Color(0.10, 0.14, 0.50, 0.30))
-	draw_rect(Rect2(0, top + 156, _logical.x, 8), Color(0.06, 0.05, 0.30, 0.24))
-	draw_line(Vector2(0, top + 164), Vector2(_logical.x, top + 164), Color(glow, 0.85), 3.0)
-	draw_line(Vector2(0, top + 167), Vector2(_logical.x, top + 167), Color(line_col, 0.7), 1.4)
-	# left status card (glossy deep-blue rounded glass panel)
-	NgeActionArt.draw_lacquer_panel(self, Rect2(12, top + 8, 500, 150), _col, 12.0, 1.0)
-	# circular anime hero avatar (silver ponytail / cyan eyes / gold ring)
-	NgeActionArt.draw_hero_avatar(self, Vector2(52, top + 54), 34.0, _col, clock)
-	# bold white-outlined title
-	var title_text := _hud_text("title", str(_gameplay.get("title", "")))
-	var title_size := _fit_size(title_text, 26, 15, 392.0)
-	_outline_text_left(96.0, top + 41.0, title_text, title_size, text_col, outline, 2.4)
-	var title_w := _text_width(title_text, title_size)
-	draw_line(Vector2(96.0, top + 47.0), Vector2(minf(498.0, 96.0 + title_w), top + 47.0), Color(gold, 0.9), 2.0)
-	# glossy HP capsule with lag bar + gloss sweep
+	# ---- arcade top frame: dark navy plate, gold bottom rule, red accent lip
+	draw_rect(Rect2(0, top, _logical.x, 164), Color(bg, 0.86))
+	draw_rect(Rect2(0, top, _logical.x, 4), Color(0.02, 0.02, 0.08, 0.9))
+	draw_rect(Rect2(0, top + 156, _logical.x, 8), Color(0.02, 0.02, 0.08, 0.92))
+	draw_rect(Rect2(0, top + 160, _logical.x, 4), line_col)
+	draw_rect(Rect2(0, top + 164, _logical.x, 4), _col["cape"])
+	# subtle inner scanline blocks on the HUD plate
+	for i in 4:
+		draw_rect(Rect2(0, top + 28.0 + float(i) * 32.0, _logical.x, 2.0), Color(1, 1, 1, 0.03))
+	# ---- 1P + square pixel portrait + name
+	_px_text(Vector2(16, top + 6), "1P", 2.0, gold, 0, outline, 1)
+	NgeActionArt.draw_hero_avatar(self, Vector2(44, top + 50), 28.0, _col, clock)
+	_outline_text_left(84.0, top + 50.0, "赵云", 26, text_col, outline, 2.6)
+	# ---- segmented HP gauge (yellow / green / orange → red) + HP digits
 	var hp_ratio := clampf(float(hp) / float(maxi(1, max_hp)), 0.0, 1.0)
-	var hp_rect := Rect2(96, top + 55, 272, 18)
-	NgeActionArt.draw_gold_bar(self, hp_rect, hp_ratio, _col["hp"].lightened(0.38), _col["hp"].darkened(0.05), _hp_lag / float(maxi(1, max_hp)), _col)
-	var hp_label := _hud_text("hp", "气血 {hp}/{maxHp}")
-	hp_label = hp_label.replace("{hp}", str(maxi(0, hp))).replace("{maxHp}", str(max_hp))
-	_outline_text_left(382.0, top + 70.0, hp_label, _fit_size(hp_label, 16, 11, 120.0), text_col, outline, 1.8)
-	# progress capsule with colourful milestone star nodes (糜夫人 / 夏侯恩 / 长坂桥 / 张郃)
-	var prog_rect := Rect2(96, top + 88, 272, 12)
+	var hp_hi: Color = Color("#FFD43C") if hp_ratio > 0.5 else (Color("#FFA020") if hp_ratio > 0.25 else Color("#FF3B30"))
+	var hp_lo: Color = Color("#4CE04C") if hp_ratio > 0.5 else (Color("#FF7A20") if hp_ratio > 0.25 else Color("#E02020"))
+	# hit flash: blink the gauge bright when invulnerable (just hurt)
+	var hp_flash := invuln > 0.0 and invuln > float(_player_cfg.get("hurtInvulnerable", 0.9)) - 0.2
+	var hp_rect := Rect2(150, top + 22, 212, 20)
+	NgeActionArt.draw_gold_bar(self, hp_rect, hp_ratio, hp_hi, hp_lo, _hp_lag / float(maxi(1, max_hp)), _col)
+	if hp_flash:
+		draw_rect(Rect2(hp_rect.position.x - 4.0, hp_rect.position.y - 4.0, hp_rect.size.x + 8.0, hp_rect.size.y + 8.0), Color(1, 1, 1, 0.22 + 0.2 * absf(sin(clock * 30.0))))
+	var hp_digits := "%03d" % maxi(0, hp)
+	_px_text(Vector2(372, top + 18), hp_digits, 2.0, Color("#FFFFFF"), 0, outline, 1)
+	_px_text(Vector2(372, top + 40), "HP", 1.5, muted_col, 0, outline, 1)
+	# ---- progress gauge (stage advance) with milestone pixel blocks
+	var prog_rect := Rect2(84, top + 72, 520, 14)
+	NgeActionArt.draw_gold_bar(self, prog_rect, progress(), Color("#FFD43C"), Color("#FF8A1E"), progress(), _col)
 	var pct := int(floor(progress() * 100.0))
-	NgeActionArt.draw_gold_bar(self, prog_rect, progress(), _col["progress"].lightened(0.4), _col["progress"].darkened(0.05), progress(), _col)
 	var node_defs := [
 		{"frac": 1850.0 / maxf(1.0, _stage_length), "col": _col["baby"]},
 		{"frac": 3250.0 / maxf(1.0, _stage_length), "col": _col["sword"]},
@@ -2015,84 +2114,96 @@ func _draw_hud() -> void:
 		var done := progress() >= float(nd["frac"]) - 0.004
 		var nc: Color = nd["col"]
 		var ny := prog_rect.position.y + prog_rect.size.y * 0.5
-		draw_circle(Vector2(nx, ny), 9.6, outline)
-		draw_circle(Vector2(nx, ny), 8.0, Color(1, 1, 1))
-		draw_circle(Vector2(nx, ny), 6.2, nc if done else Color("#5A62C8"))
-		if done:
-			draw_circle(Vector2(nx, ny), 2.8, Color(nc.lightened(0.6)))
-			NgeActionArt.sparkle(self, Vector2(nx, ny), 12.0, Color(1, 1, 1, 0.95), 0.3)
-	var prog_label := _hud_text("progress", "长坂坡进度 {progressPct}%")
-	prog_label = prog_label.replace("{progressPct}", str(pct))
-	_outline_text_left(382.0, top + 100.0, prog_label, _fit_size(prog_label, 15, 10, 120.0), text_col, outline, 1.8)
-	# kills / score mini cards (bright blue cards + gold sparkles)
-	var kills_label := _hud_text("kills", "击杀 {kills}").replace("{kills}", str(kills))
-	var score_label := _hud_text("score", "分数 {score}").replace("{score}", str(score))
-	NgeActionArt.draw_button_plate(self, Rect2(24, top + 110, 116, 40), _col, false, false)
-	_ftext(Vector2(44, top + 137), kills_label, _fit_size(kills_label, 20, 12, 86.0), text_col)
-	NgeActionArt.draw_button_plate(self, Rect2(146, top + 110, 128, 40), _col, false, false)
-	_ftext(Vector2(166, top + 137), score_label, _fit_size(score_label, 20, 12, 98.0), gold)
-	# 阿斗 / 青釭剑 status badges (bright when owned)
-	_draw_status_badge(Rect2(276, top + 110, 116, 40), _hud_text("babyCarried" if has_baby else "baby", "阿斗：已背负" if has_baby else "阿斗：未救"), _col["baby"], has_baby, 0)
-	_draw_status_badge(Rect2(396, top + 110, 112, 40), _hud_text("swordOwned" if has_sword else "sword", "青釭剑：在手" if has_sword else "青釭剑：未得"), _col["sword"], has_sword, 1)
-	# round bright pause / mute buttons (white icons, thick deep-indigo + white rings)
+		draw_rect(Rect2(nx - 6.0, ny - 6.0, 12.0, 12.0), outline)
+		draw_rect(Rect2(nx - 4.0, ny - 4.0, 8.0, 8.0), nc if done else Color("#4A4E88"))
+	# stage label: pixel STAGE 1 + 长坂坡 + progress %
+	_px_text(Vector2(84, top + 90), "STAGE 1", 2.0, gold, 0, outline, 1)
+	_outline_text_left(190.0, top + 104.0, _stage_name, 18, text_col, outline, 2.2)
+	_px_text(Vector2(692, top + 90), "%d%%" % pct, 2.0, Color("#FFFFFF"), 2, outline, 1)
+	# ---- KILL box + 阿斗 / 青釭剑 pixel badges + SCORE box
+	var kill_box := Rect2(14, top + 112, 112, 44)
+	NgeActionArt.draw_button_plate(self, kill_box, _col, false, false)
+	_px_text(Vector2(kill_box.position.x + 10.0, kill_box.position.y + 7.0), "KILL", 2.0, gold, 0, outline, 1)
+	_px_text(Vector2(kill_box.position.x + 10.0, kill_box.position.y + 23.0), "%02d" % kills, 2.5, Color("#FFFFFF"), 0, outline, 1)
+	_draw_status_badge(Rect2(134, top + 112, 162, 44), _hud_text("babyCarried" if has_baby else "baby", "阿斗：已背负" if has_baby else "阿斗：未救"), _col["baby"], has_baby, 0)
+	_draw_status_badge(Rect2(302, top + 112, 162, 44), _hud_text("swordOwned" if has_sword else "sword", "青釭剑：在手" if has_sword else "青釭剑：未得"), _col["sword"], has_sword, 1)
+	var score_box := Rect2(472, top + 112, 226, 44)
+	NgeActionArt.draw_button_plate(self, score_box, _col, false, false)
+	_px_text(Vector2(score_box.position.x + 10.0, score_box.position.y + 6.0), "SCORE", 2.0, gold, 0, outline, 1)
+	_px_text(Vector2(score_box.position.x + 10.0, score_box.position.y + 22.0), "%06d" % maxi(0, score), 2.5, Color("#FFFFFF"), 0, outline, 1)
+	# ---- square arcade pause / mute buttons (keeps the original hit rects)
 	for pair in [[pause_rect, 0 if not paused else 2, muted], [mute_rect, 1, muted]]:
 		var rct: Rect2 = pair[0]
 		var knd: int = pair[1]
-		var bc := Vector2(rct.position.x + 21.0, rct.position.y + 21.0)
-		draw_circle(bc + Vector2(0.0, 2.0), 23.0, Color(0.05, 0.04, 0.24, 0.35))
-		draw_circle(bc, 22.0, outline)
-		draw_circle(bc, 20.0, Color(1, 1, 1))
-		draw_circle(bc, 17.4, Color("#3D6BFF") if knd != 1 or not muted else Color("#8A5BE8"))
-		draw_circle(bc + Vector2(-4.0, -5.0), 8.6, Color(1, 1, 1, 0.38))
-		draw_arc(bc, 18.4, -PI * 0.9, -PI * 0.2, 12, Color(1, 1, 1, 0.85), 2.2, true)
+		NgeActionArt.draw_button_plate(self, rct, _col, knd == 2, knd == 1 and muted)
 		_draw_hud_icon(rct, knd)
 		var pause_text := _hud_text("resume" if paused else "pause", "继续" if paused else "暂停")
 		var mute_text := _hud_text("unmute" if muted else "mute", "开音" if muted else "静音")
-		_outline_text_left(rct.position.x + 46.0, rct.position.y + 28.0, pause_text if knd != 1 else mute_text, 17, text_col, outline, 2.0)
-	# boss bar: anime boss gauge (purple→pink gradient, gold/white frame, phase ticks, hit flash)
+		_outline_text_left(rct.position.x + 42.0, rct.position.y + 28.0, pause_text if knd != 1 else mute_text, 18, text_col, outline, 2.0)
+	# ---- boss gauge: black plate + gold/purple frame, segmented bar, phase ticks
 	if boss_active and not boss.is_empty():
 		var boss_name := str(boss.get("name", ""))
 		var phase_label := _boss_phase_label(boss_phase_index)
 		var boss_label := _hud_text("boss", "{bossName} · {bossPhase}")
 		boss_label = boss_label.replace("{bossName}", boss_name).replace("{bossPhase}", phase_label)
-		NgeActionArt.draw_lacquer_panel(self, Rect2(52, top + 170, 616, 68), _col, 12.0, 1.0, _col["boss"].lightened(0.45))
-		# diamond boss emblem with glowing red eyes
-		var bce := Vector2(88.0, top + 204.0)
-		draw_colored_polygon(NgeActionArt.star_pts(bce, 30.0, 24.0, 4, 0.0), outline)
-		draw_colored_polygon(NgeActionArt.star_pts(bce, 26.4, 21.0, 4, 0.0), Color(1, 1, 1))
-		draw_colored_polygon(NgeActionArt.star_pts(bce, 23.4, 18.6, 4, 0.0), _col["boss"])
-		draw_colored_polygon(NgeActionArt.star_pts(bce, 17.0, 13.4, 4, 0.0), _col["boss"].darkened(0.35))
-		draw_circle(bce + Vector2(-7.0, 0.6), 3.2, Color("#FF2E63"))
-		draw_circle(bce + Vector2(7.0, 0.6), 3.2, Color("#FF2E63"))
-		draw_circle(bce + Vector2(-7.8, -0.4), 1.1, Color("#FFFFFF"))
-		draw_circle(bce + Vector2(6.2, -0.4), 1.1, Color("#FFFFFF"))
+		NgeActionArt.draw_lacquer_panel(self, Rect2(48, top + 174, 624, 72), _col, 8.0, 1.0, _col["boss"].lightened(0.45))
+		# pixel skull emblem block (purple/gold with glowing red eyes)
+		var bce := Vector2(84.0, top + 210.0)
+		draw_rect(Rect2(bce.x - 20.0, bce.y - 22.0, 40.0, 44.0), outline)
+		draw_rect(Rect2(bce.x - 16.0, bce.y - 18.0, 32.0, 36.0), _col["hudLine"])
+		draw_rect(Rect2(bce.x - 12.0, bce.y - 14.0, 24.0, 28.0), _col["boss"])
+		draw_rect(Rect2(bce.x - 9.0, bce.y - 10.0, 7.0, 6.0), Color("#FF2E48"))
+		draw_rect(Rect2(bce.x + 2.0, bce.y - 10.0, 7.0, 6.0), Color("#FF2E48"))
+		draw_rect(Rect2(bce.x - 9.0, bce.y - 10.0, 3.0, 2.0), Color("#FFF4B0"))
+		draw_rect(Rect2(bce.x + 2.0, bce.y - 10.0, 3.0, 2.0), Color("#FFF4B0"))
+		draw_rect(Rect2(bce.x - 6.0, bce.y + 6.0, 12.0, 3.0), outline)
 		var bmax := maxf(1.0, float(boss.get("maxHp", 1.0)))
 		var bratio := clampf(float(boss.get("hp", 0.0)) / bmax, 0.0, 1.0)
 		var hit_b := float(boss.get("hit_flash", 0.0)) > 0.0
-		_outline_text(380.0, top + 192.0, boss_label, 21, Color("#FFFFFF").lerp(Color("#FFE066"), 0.9 if hit_b else 0.0), outline, 2.4)
-		var bar_rect := Rect2(118, top + 202, 520, 17)
-		NgeActionArt.draw_gold_bar(self, bar_rect, bratio, Color("#C56BFF"), _col["hp"], _boss_lag / bmax, _col)
+		var bname_col: Color = Color("#FFFFFF").lerp(Color("#FFE066"), 0.9 if hit_b else 0.0)
+		_outline_text(396.0, top + 198.0, boss_label, 21, bname_col, outline, 2.4)
+		var bar_rect := Rect2(116, top + 208, 520, 20)
+		NgeActionArt.draw_gold_bar(self, bar_rect, bratio, Color("#D85BFF"), Color("#C8202C"), _boss_lag / bmax, _col)
 		var phases := _array_of(_boss_cfg.get("phases", []))
 		for i in range(1, phases.size()):
 			var at_pct := float(_dict_of(phases[i]).get("atHpPct", 0.0))
 			var tx := bar_rect.position.x + bar_rect.size.x * at_pct / 100.0
-			draw_line(Vector2(tx, bar_rect.position.y - 5.0), Vector2(tx, bar_rect.end.y + 5.0), outline, 5.2, true)
-			draw_line(Vector2(tx, bar_rect.position.y - 5.0), Vector2(tx, bar_rect.end.y + 5.0), line_col, 2.6, true)
-			draw_colored_polygon(NgeActionArt.star_pts(Vector2(tx, bar_rect.position.y - 8.0), 8.0, 5.4, 4, 0.0), outline)
-			draw_colored_polygon(NgeActionArt.star_pts(Vector2(tx, bar_rect.position.y - 8.0), 5.6, 3.6, 4, 0.0), line_col)
+			draw_rect(Rect2(tx - 3.0, bar_rect.position.y - 6.0, 6.0, bar_rect.size.y + 12.0), outline)
+			draw_rect(Rect2(tx - 2.0, bar_rect.position.y - 5.0, 4.0, bar_rect.size.y + 10.0), line_col)
 		if hit_b:
 			var ha := clampf(float(boss.get("hit_flash", 0.0)) / 0.2, 0.0, 1.0)
-			draw_colored_polygon(NgeActionArt.rounded_rect(bar_rect.grow(4.0), 12.0), Color(1.0, 0.96, 0.86, 0.35 * ha))
-	# announce ribbon (slanted bright blue→pink band, bold white text)
+			draw_rect(Rect2(bar_rect.position.x - 4.0, bar_rect.position.y - 4.0, bar_rect.size.x + 8.0, bar_rect.size.y + 8.0), Color(1.0, 0.96, 0.86, 0.35 * ha))
+	# ---- WARNING!! / WAVE banner (pure visual arcade big pixel text)
+	if _boss_warn_timer > 0.0 and not boss.is_empty():
+		var total_w := 1.7
+		var t_w := total_w - _boss_warn_timer
+		var blink := fposmod(t_w, 0.24) < 0.16
+		var wa := clampf(_boss_warn_timer / 0.3, 0.0, 1.0) * clampf(t_w / 0.1, 0.0, 1.0)
+		var wy := top + 276.0
+		draw_rect(Rect2(0, wy - 8.0, _logical.x, 76.0), Color(0.02, 0.02, 0.08, 0.72 * wa))
+		draw_rect(Rect2(0, wy - 8.0, _logical.x, 4.0), Color(_col["cape"], 0.9 * wa))
+		draw_rect(Rect2(0, wy + 64.0, _logical.x, 4.0), Color(_col["cape"], 0.9 * wa))
+		var wcol: Color = Color("#FFE45C") if blink else Color("#FF3B30")
+		_px_text(Vector2(360, wy), "WARNING!!", 6.0, Color(wcol, wa), 1, Color(outline, wa), 1)
+	elif _wave_banner_timer > 0.0:
+		var wa2 := clampf(_wave_banner_timer / 0.3, 0.0, 1.0) * clampf((1.4 - _wave_banner_timer) / 0.15, 0.0, 1.0)
+		var wy2 := top + 282.0
+		draw_rect(Rect2(0, wy2 - 8.0, _logical.x, 66.0), Color(0.02, 0.02, 0.08, 0.62 * wa2))
+		draw_rect(Rect2(0, wy2 - 8.0, _logical.x, 4.0), Color(_col["hudLine"], 0.9 * wa2))
+		draw_rect(Rect2(0, wy2 + 54.0, _logical.x, 4.0), Color(_col["hudLine"], 0.9 * wa2))
+		_px_text(Vector2(360, wy2), "WAVE %d" % maxi(1, wave_index), 5.0, Color("#FFE45C", wa2), 1, Color(outline, wa2), 1)
+	# ---- announce banner (arcade red band with gold pixel border)
 	if announce_text != "" and announce_timer > 0.0:
 		var total := maxf(0.01, float(_dialogue_cfg.get("announceSeconds", 2.6)))
 		var since := total - announce_timer
 		var open_t := clampf(since / 0.22, 0.0, 1.0) * clampf(announce_timer / 0.28, 0.0, 1.0)
-		var aw := clampf(_text_width(announce_text, 27) + 150.0, 290.0, 650.0)
-		var ay := top + 247.0
+		var aw := clampf(_text_width(announce_text, 27) + 170.0, 300.0, 660.0)
+		var ay := top + 258.0
 		NgeActionArt.draw_brush_banner(self, _logical.x * 0.5, ay, aw, 50.0, _col, open_t)
 		_outline_text(_logical.x * 0.5, ay + 35.0, announce_text, 27, Color(1, 1, 1, open_t), outline, 2.8)
-	# dialogue card (anime: translucent blue glass, speaker medallion + coloured nameplate)
+	# ---- arcade combo counter (right side, pure visual)
+	_draw_combo(top)
+	# ---- dialogue box: black lacquer plate + gold pixel frame + square portrait
 	if not dialogue_queue.is_empty():
 		var head: Dictionary = dialogue_queue[0]
 		var dtext := str(head.get("text", ""))
@@ -2109,17 +2220,40 @@ func _draw_hud() -> void:
 		var remain := float(head.get("remaining", total_d))
 		var appear := clampf((total_d - remain) / 0.16, 0.0, 1.0)
 		var dlg_y := 850.0 + _bottom_shift() + (1.0 - appear) * 12.0
-		NgeActionArt.draw_lacquer_panel(self, Rect2(26, dlg_y, 668, 94), _col, 12.0, 0.35 + 0.65 * appear, Color(1.0, 1.0, 1.0))
+		NgeActionArt.draw_lacquer_panel(self, Rect2(20, dlg_y, 680, 104), _col, 10.0, 0.5 + 0.5 * appear, _col["hudLine"])
 		if not speaker.is_empty():
 			var sp_col := _speaker_color(speaker)
-			NgeActionArt.draw_speaker_avatar(self, Vector2(74.0, dlg_y + 47.0), 30.0, sp_col, _col, clock)
-			var sw := _text_width(speaker, 21) + 46.0
-			var srect := Rect2(112.0, dlg_y - 14.0, sw, 34.0)
-			NgeActionArt.draw_card(self, srect, _col, sp_col.darkened(0.12), Color(1, 1, 1), 17.0, 1.0, true)
-			NgeActionArt.sparkle(self, Vector2(srect.position.x + 16.0, srect.position.y + 17.0), 7.0, Color(1, 1, 1, 0.95), 0.3)
-			_outline_text(srect.position.x + sw * 0.5 + 6.0, srect.position.y + 24.0, speaker, 21, Color("#FFFFFF"), _col["outline"], 2.2)
-		var size_px := _fit_size(dtext, 24, 14, 540.0)
-		_outline_text(380.0, dlg_y + 60.0, dtext, size_px, Color(text_col, appear), _col["outline"], 2.4)
+			NgeActionArt.draw_speaker_avatar(self, Vector2(66.0, dlg_y + 54.0), 28.0, sp_col, _col, clock)
+			var sw := _text_width(speaker, 20) + 48.0
+			var srect := Rect2(108.0, dlg_y - 16.0, sw, 32.0)
+			NgeActionArt.draw_button_plate(self, srect, _col, false, has_baby and false)
+			draw_rect(Rect2(srect.position.x, srect.position.y, srect.size.x, srect.size.y), sp_col)
+			draw_rect(Rect2(srect.position.x, srect.position.y, srect.size.x, 4.0), sp_col.lightened(0.35))
+			_outline_text(srect.position.x + sw * 0.5, srect.position.y + 23.0, speaker, 20, Color("#FFFFFF"), outline, 2.2)
+		var size_px := _fit_size(dtext, 24, 14, 556.0)
+		_outline_text_left(110.0, dlg_y + 68.0, dtext, size_px, Color(text_col, appear), outline, 2.4)
+
+## T1360: arcade HIT xN / COMBO counter + CRITICAL! flash (visual only).
+func _draw_combo(top: float) -> void:
+	if _combo_count < 2 or _combo_timer <= 0.0:
+		return
+	var pop := clampf(_combo_pop / 0.16, 0.0, 1.0)
+	var cy := top + 302.0
+	var rx := 692.0
+	var flash := fposmod(clock, 0.16) < 0.08
+	_px_text(Vector2(rx, cy), "HIT", 3.0, Color("#FFFFFF"), 2, _col["outline"], 1)
+	var num_str := "x%d" % _combo_count
+	var sc := 7.0 + pop * 2.0
+	_px_text(Vector2(rx, cy + 26.0), num_str, sc, Color("#FFE45C") if not flash else Color("#FFFFFF"), 2, Color("#C8202C"), 1)
+	_px_text(Vector2(rx, cy + 26.0 + 7.0 * sc + 6.0), "COMBO", 2.5, Color("#FF8A1E"), 2, _col["outline"], 1)
+	# remaining combo-time blocks
+	var w := 132.0
+	var ratio := clampf(_combo_timer / 1.5, 0.0, 1.0)
+	draw_rect(Rect2(rx - w - 4.0, cy + 26.0 + 7.0 * sc + 32.0, w + 8.0, 12.0), _col["outline"])
+	draw_rect(Rect2(rx - w, cy + 26.0 + 7.0 * sc + 36.0, w * ratio, 4.0), _col["hudLine"])
+	if _combo_count >= 5:
+		var cr_blink := fposmod(clock, 0.22) < 0.12
+		_px_text(Vector2(rx, cy + 26.0 + 7.0 * sc + 56.0), "CRITICAL!", 3.0, Color("#FF3B30") if cr_blink else Color("#FFE45C"), 2, _col["outline"], 1)
 
 func _draw_controls() -> void:
 	# T1354: controls are anchored to the bottom edge of the (dynamic) view.
@@ -2127,99 +2261,84 @@ func _draw_controls() -> void:
 	var attack_center := _attack_center()
 	var dodge_center := _dodge_center()
 	var outline: Color = _col["outline"]
-	# virtual joystick (left bottom): glowing cyan ring + glossy star thumb
+	var gold: Color = _col["hudLine"]
+	# ---- arcade joystick: dark octagonal base + gold ring + red ball top
 	var joy_base := _joy_origin if _joy_active else joy_center
 	NgeActionArt.draw_joy_ring(self, joy_base, JOY_RADIUS, _col, _joy_active, clock)
 	var thumb := joy_base + _touch_move * JOY_RADIUS
-	draw_circle(thumb + Vector2(0.0, 3.0), 39.0, Color(0.05, 0.04, 0.24, 0.35))
-	draw_circle(thumb, 38.0, outline)
-	draw_circle(thumb, 35.8, Color(1, 1, 1))
-	draw_circle(thumb, 32.8, Color("#FFD43F") if _joy_active else Color("#FFCA3A"))
-	draw_circle(thumb + Vector2(-7.0, -9.0), 19.0, Color(1.0, 0.97, 0.82, 0.78))
-	draw_circle(thumb + Vector2(-10.0, -13.0), 8.6, Color(1, 1, 1, 0.75))
-	NgeActionArt.sparkle(self, thumb, 15.0, Color(1, 1, 1, 0.95 if _joy_active else 0.68), clock * 0.8)
-	draw_arc(thumb, 34.0, -PI * 0.86, -PI * 0.2, 14, Color(1, 1, 1, 0.8), 2.6, true)
+	var tx := NgeActionArt.pix_floor(thumb.x, 4.0)
+	var ty := NgeActionArt.pix_floor(thumb.y, 4.0)
+	NgeActionArt.px_blob(self, tx, ty + 4.0, 36.0, 34.0, Color(0.02, 0.02, 0.08, 0.6), 4.0)
+	NgeActionArt.px_blob(self, tx, ty, 34.0, 34.0, outline, 4.0)
+	NgeActionArt.px_blob(self, tx, ty, 30.0, 30.0, Color("#C8202C"), 4.0)
+	NgeActionArt.px_blob(self, tx - 8.0, ty - 9.0, 16.0, 14.0, Color("#E84040"), 4.0)
+	NgeActionArt.px_blob(self, tx - 12.0, ty - 14.0, 7.0, 6.0, Color("#FFB0A0"), 4.0)
+	NgeActionArt.px_blob(self, tx + 10.0, ty + 12.0, 14.0, 10.0, Color("#8A1020"), 4.0)
+	draw_rect(Rect2(tx - 12.0, ty - 4.0, 24.0, 8.0), Color(1, 1, 1, 0.28))
 	if not _joy_active:
-		_outline_text(joy_center.x, joy_center.y + JOY_RADIUS + 26.0, "移动", 18, Color("#FFFFFF"), outline, 2.2)
-	# attack button (刺): big glossy pink-red anime skill button + cooldown wedge + white outlined glyph
+		_outline_text(joy_center.x, joy_center.y + JOY_RADIUS + 28.0, "移动", 18, Color("#FFFFFF"), outline, 2.2)
+	# ---- A button (刺): red arcade button + gold rim + cooldown wedge + 刺
 	var atk_cd_total := maxf(0.01, float(_player_cfg.get("attackCooldown", 0.30)))
 	var atk_ready := attack_cd <= 0.0001
 	var atk_glow := clampf(attack_anim / maxf(0.01, float(_player_cfg.get("attackRecover", 0.22))), 0.0, 1.0)
 	NgeActionArt.draw_ornate_action_ring(self, attack_center, ATTACK_RADIUS, _col, _col["cape"], atk_ready, atk_glow, clock, false)
 	if not atk_ready:
-		NgeActionArt.draw_cooldown_wedge(self, attack_center, ATTACK_RADIUS - 4.0, clampf(attack_cd / atk_cd_total, 0.0, 1.0), Color(0.07, 0.06, 0.28, 0.62))
+		NgeActionArt.draw_cooldown_wedge(self, attack_center, ATTACK_RADIUS - 4.0, clampf(attack_cd / atk_cd_total, 0.0, 1.0), Color(0.03, 0.03, 0.10, 0.68))
 	var atk_text := _hud_text("attack", "刺")
-	_outline_text(attack_center.x, attack_center.y + 17.0, atk_text, 48, Color("#FFFFFF") if atk_ready else Color(0.84, 0.88, 1.0, 0.85), outline, 3.8)
+	_outline_text(attack_center.x, attack_center.y + 17.0, atk_text, 48, Color("#FFFFFF") if atk_ready else Color(0.82, 0.84, 0.92, 0.85), outline, 3.8)
+	_px_text(Vector2(attack_center.x - ATTACK_RADIUS + 14.0, attack_center.y - ATTACK_RADIUS + 6.0), "A", 3.0, gold, 0, outline, 1)
 	if atk_glow > 0.0:
-		draw_arc(attack_center, ATTACK_RADIUS + 11.0 + atk_glow * 6.0, 0.0, TAU, 44, Color(1.0, 0.95, 0.86, 0.62 * atk_glow), 3.6, true)
-	# dodge button (闪): glossy cyan-blue anime skill button + cooldown wedge
+		NgeActionArt.px_ring(self, attack_center, ATTACK_RADIUS + 10.0 + atk_glow * 6.0, 2.5, Color(1.0, 0.95, 0.86, 0.7 * atk_glow), 6.0)
+	# ---- B button (闪): blue arcade button + cooldown wedge + 闪
 	var dodge_cd_total := maxf(0.01, float(_player_cfg.get("dodgeCooldown", 0.60)))
 	var dodge_ready := dodge_cd <= 0.0001
 	var dodge_glow := 1.0 if dodge_timer > 0.0 else 0.0
-	NgeActionArt.draw_ornate_action_ring(self, dodge_center, DODGE_RADIUS, _col, _col["sword"], dodge_ready, dodge_glow, clock, true)
+	NgeActionArt.draw_ornate_action_ring(self, dodge_center, DODGE_RADIUS, _col, Color("#1E58E0"), dodge_ready, dodge_glow, clock, true)
 	if not dodge_ready:
-		NgeActionArt.draw_cooldown_wedge(self, dodge_center, DODGE_RADIUS - 3.0, clampf(dodge_cd / dodge_cd_total, 0.0, 1.0), Color(0.07, 0.06, 0.28, 0.62))
+		NgeActionArt.draw_cooldown_wedge(self, dodge_center, DODGE_RADIUS - 3.0, clampf(dodge_cd / dodge_cd_total, 0.0, 1.0), Color(0.03, 0.03, 0.10, 0.68))
 	var dodge_text := _hud_text("dodge", "闪")
-	_outline_text(dodge_center.x, dodge_center.y + 12.0, dodge_text, 33, Color("#FFFFFF") if dodge_ready else Color(0.84, 0.88, 1.0, 0.85), outline, 3.2)
+	_outline_text(dodge_center.x, dodge_center.y + 12.0, dodge_text, 33, Color("#FFFFFF") if dodge_ready else Color(0.82, 0.84, 0.92, 0.85), outline, 3.2)
+	_px_text(Vector2(dodge_center.x - DODGE_RADIUS + 10.0, dodge_center.y - DODGE_RADIUS + 4.0), "B", 2.5, gold, 0, outline, 1)
 
 func _draw_intro_card() -> void:
-	# ~1.1 s chapter title card driven purely by gameplay elapsed time (never
-	# blocks input, never changes state; resets with the run).
+	# T1360: ~1.15 s arcade "STAGE 1 长坂坡 / GO!" title card driven purely by
+	# gameplay elapsed time (never blocks input, never changes state; resets
+	# with the run).
 	if elapsed < 0.0 or elapsed >= 1.15:
 		return
-	var appear := clampf(elapsed / 0.2, 0.0, 1.0)
-	var fade := clampf((1.15 - elapsed) / 0.4, 0.0, 1.0)
+	var appear := clampf(elapsed / 0.15, 0.0, 1.0)
+	var fade := clampf((1.15 - elapsed) / 0.35, 0.0, 1.0)
 	var a := minf(appear, fade)
 	if a <= 0.01:
 		return
-	var cy := _view_h * 0.42
-	var cxm := _logical.x * 0.5
-	var hw := 300.0 * appear
-	var skew := 24.0
-	# slanted bright blue → pink ribbon with thick outline, white border, gloss
-	var outer := PackedVector2Array([
-		Vector2(cxm - hw + skew, cy - 50.0), Vector2(cxm + hw + skew, cy - 50.0),
-		Vector2(cxm + hw - skew, cy + 44.0), Vector2(cxm - hw - skew, cy + 44.0),
-	])
-	draw_colored_polygon(PackedVector2Array([
-		Vector2(cxm - hw + skew - 5.0, cy - 55.0), Vector2(cxm + hw + skew + 5.0, cy - 55.0),
-		Vector2(cxm + hw - skew + 5.0, cy + 49.0), Vector2(cxm - hw - skew - 5.0, cy + 49.0),
-	]), Color(_col["outline"], 0.95 * a))
-	draw_colored_polygon(PackedVector2Array([
-		Vector2(cxm - hw + skew - 2.0, cy - 52.0), Vector2(cxm + hw + skew + 2.0, cy - 52.0),
-		Vector2(cxm + hw - skew + 2.0, cy + 46.0), Vector2(cxm - hw - skew - 2.0, cy + 46.0),
-	]), Color(1, 1, 1, 0.95 * a))
-	draw_colored_polygon(outer, Color(_col["hudBlue"], 0.94 * a))
-	draw_colored_polygon(PackedVector2Array([
-		Vector2(cxm + 30.0 + skew, cy - 50.0), Vector2(cxm + hw + skew, cy - 50.0),
-		Vector2(cxm + hw - skew, cy + 44.0), Vector2(cxm + 30.0 - skew, cy + 44.0),
-	]), Color("#FF4D9E", 0.82 * a))
-	draw_colored_polygon(PackedVector2Array([
-		Vector2(cxm - hw + skew + 10.0, cy - 46.0), Vector2(cxm + hw + skew - 12.0, cy - 46.0),
-		Vector2(cxm + hw + skew - 26.0, cy - 14.0), Vector2(cxm - hw + skew - 2.0, cy - 14.0),
-	]), Color(1, 1, 1, 0.18 * a))
-	draw_polyline(NgeActionArt.closed(outer), Color(_col["hudGlow"], 0.95 * a), 2.6, true)
-	draw_line(Vector2(cxm - hw - 12.0, cy + 40.0), Vector2(cxm + hw + 12.0, cy + 40.0), Color(_col["hudLine"], 0.9 * a), 2.6, true)
-	NgeActionArt.sparkle(self, Vector2(cxm - hw - 16.0, cy - 42.0), 18.0 * appear, Color(_col["hudLine"], a), 0.3)
-	NgeActionArt.sparkle(self, Vector2(cxm + hw + 16.0, cy + 34.0), 15.0 * appear, Color(1, 1, 1, a), 0.6)
-	NgeActionArt.sparkle(self, Vector2(cxm + hw - 40.0, cy - 44.0), 11.0 * appear, Color(1, 1, 1, a), 0.2)
-	var sub := str(_gameplay.get("subtitle", "长坂坡 · 单骑救主"))
-	_outline_text(cxm, cy + 10.0, sub, 44, Color(1, 1, 1, a), _col["outline"], 3.4)
-	_outline_text(cxm, cy + 74.0, "常山赵子龙", 23, Color(_col["hudLine"], a), _col["outline"], 2.4)
+	var cy := _view_h * 0.40
+	var outline: Color = _col["outline"]
+	# black band with gold pixel borders (tall enough for STAGE / name / GO!)
+	draw_rect(Rect2(0, cy - 80.0, _logical.x, 250.0), Color(0.02, 0.02, 0.08, 0.80 * a))
+	draw_rect(Rect2(0, cy - 80.0, _logical.x, 6.0), Color(_col["hudLine"], 0.95 * a))
+	draw_rect(Rect2(0, cy + 164.0, _logical.x, 6.0), Color(_col["hudLine"], 0.95 * a))
+	draw_rect(Rect2(0, cy - 72.0, _logical.x, 2.0), Color(_col["cape"], 0.9 * a))
+	draw_rect(Rect2(0, cy + 160.0, _logical.x, 2.0), Color(_col["cape"], 0.9 * a))
+	# STAGE 1 (5x7 pixel font)
+	_px_text(Vector2(360.0, cy - 56.0), "STAGE 1", 6.0, Color("#FFE45C", a), 1, Color(outline, a), 1)
+	# Chinese stage name
+	_outline_text(360.0, cy + 40.0, _stage_name, 50, Color(1, 1, 1, a), outline, 3.8)
+	# GO! blinks in after the stage name
+	if elapsed >= 0.48:
+		var go_a := clampf((elapsed - 0.48) / 0.12, 0.0, 1.0) * fade
+		var blink := fposmod(elapsed, 0.24) < 0.14
+		var go_col: Color = Color("#FFFFFF") if blink else Color("#FFC81E")
+		_px_text(Vector2(360.0, cy + 92.0), "GO!", 7.0, Color(go_col, go_a), 1, Color(outline, go_a), 1)
 
 func _draw_overlays(env: Dictionary) -> void:
 	if paused and result == "":
-		draw_rect(Rect2(0, 0, _logical.x, _view_h), Color(0.09, 0.11, 0.42, 0.56))
+		draw_rect(Rect2(0, 0, _logical.x, _view_h), Color(0.02, 0.02, 0.08, 0.68))
 		var cy := _view_h * 0.5
-		NgeActionArt.draw_lacquer_panel(self, Rect2(96, cy - 108.0, 528, 216), _col, 16.0, 1.0)
-		NgeActionArt.sparkle(self, Vector2(128.0, cy - 86.0), 14.0, _col["hudLine"], 0.3)
-		NgeActionArt.sparkle(self, Vector2(592.0, cy + 84.0), 12.0, _col["hudGlow"], 0.6)
+		NgeActionArt.draw_lacquer_panel(self, Rect2(96, cy - 112.0, 528, 224), _col, 14.0, 1.0, _col["hudLine"])
+		_px_text(Vector2(360.0, cy - 80.0), "PAUSE", 6.0, _col["hudLine"], 1, _col["outline"], 1)
 		var ptext := _hud_text("paused", "已暂停 · 按 P 继续")
-		_outline_text(360.0, cy + 4.0, ptext, _fit_size(ptext, 38, 22, 440.0), Color("#FFFFFF"), _col["outline"], 3.0)
-		draw_line(Vector2(196, cy + 34.0), Vector2(318, cy + 34.0), Color(_col["hudGlow"], 0.9), 2.4, true)
-		draw_line(Vector2(402, cy + 34.0), Vector2(524, cy + 34.0), Color(_col["hudGlow"], 0.9), 2.4, true)
-		NgeActionArt.sparkle(self, Vector2(360, cy + 34.0), 12.0, _col["hudLine"], clock * 0.6)
-		_center_text(360.0, cy + 70.0, "点击右上角「继续」回到战场", 20, _col["muted"])
+		_outline_text(360.0, cy + 46.0, ptext, _fit_size(ptext, 34, 20, 440.0), Color("#FFFFFF"), _col["outline"], 3.0)
+		_center_text(360.0, cy + 84.0, "点击右上角「继续」回到战场", 20, _col["muted"])
 		return
 	if result == "":
 		_draw_intro_card()
@@ -2230,7 +2349,7 @@ func _draw_overlays(env: Dictionary) -> void:
 	var button := str(cfg.get("button", _hud_text("restart", "再战长坂")))
 	var victory := result == "victory"
 	var accent: Color = _col["gold"] if victory else _col["hp"]
-	var accent2: Color = Color("#FF8A3D") if victory else Color("#8F3DFF")
+	var accent2: Color = Color("#FF8A1E") if victory else Color("#8A2AE0")
 	# T1354: the result panel keeps its 1280-height-relative layout, shifted by
 	# half of the extra tall-view height so it stays vertically centered.
 	var shift := (_view_h - _logical.y) * 0.5
@@ -2238,56 +2357,58 @@ func _draw_overlays(env: Dictionary) -> void:
 	var cxm := _logical.x * 0.5
 	var center := Vector2(cxm, 470.0 + shift)
 	var outline: Color = _col["outline"]
-	# translucent royal-blue wash + anime radial speed lines + confetti / star dust
-	draw_rect(Rect2(0, 0, _logical.x, _view_h), Color(0.08, 0.09, 0.40, 0.62))
-	NgeActionArt.draw_speed_rays(self, center, 150.0, 920.0, 46, accent.lightened(0.25), clock * 0.22)
-	NgeActionArt.draw_speed_rays(self, center, 110.0, 780.0, 32, Color("#FF6FA8") if victory else Color("#5CF2FF"), -clock * 0.16 + 0.1)
-	NgeActionArt.draw_confetti(self, center, clock, 440.0, 28, _col)
-	var pr := Rect2(56, 334.0 + shift, 608, 540)
-	NgeActionArt.draw_lacquer_panel(self, pr, _col, 18.0, 1.0, accent)
-	# slanted accent ribbon behind the title
-	var rib := PackedVector2Array([
-		Vector2(84.0, 392.0 + shift), Vector2(636.0, 392.0 + shift),
-		Vector2(612.0, 462.0 + shift), Vector2(108.0, 462.0 + shift),
-	])
-	draw_colored_polygon(PackedVector2Array([
-		Vector2(80.0, 388.0 + shift), Vector2(640.0, 388.0 + shift),
-		Vector2(616.0, 466.0 + shift), Vector2(104.0, 466.0 + shift),
-	]), Color(outline, 0.95))
-	draw_colored_polygon(rib, Color(accent.darkened(0.35), 0.92))
-	draw_colored_polygon(PackedVector2Array([
-		Vector2(360.0, 392.0 + shift), Vector2(636.0, 392.0 + shift),
-		Vector2(612.0, 462.0 + shift), Vector2(360.0, 462.0 + shift),
-	]), Color(accent2, 0.62))
-	draw_polyline(NgeActionArt.closed(rib), Color(1, 1, 1, 0.95), 2.4, true)
-	# giant outlined anime title + star badge emblem
-	_outline_text(cxm, 446.0 + shift, title, _fit_size(title, 74, 46, 470.0), Color("#FFF7D6") if victory else Color("#FFFFFF"), outline, 4.6)
-	NgeActionArt.draw_star_badge(self, Vector2(584.0, 430.0 + shift), 34.0, accent.lightened(0.32), accent2, _col, clock * 0.4)
-	# divider with a centre sparkle
-	draw_line(Vector2(150, 486.0 + shift), Vector2(326, 486.0 + shift), Color(accent, 0.95), 2.6, true)
-	draw_line(Vector2(394, 486.0 + shift), Vector2(570, 486.0 + shift), Color(accent, 0.95), 2.6, true)
-	NgeActionArt.sparkle(self, Vector2(360, 486.0 + shift), 14.0, accent, clock * 0.6)
+	# dark arcade backdrop + pixel rays + pixel confetti blocks
+	draw_rect(Rect2(0, 0, _logical.x, _view_h), Color(0.02, 0.02, 0.08, 0.80))
+	NgeActionArt.draw_speed_rays(self, center, 150.0, 920.0, 40, accent.lightened(0.25), clock * 0.18)
+	NgeActionArt.draw_speed_rays(self, center, 120.0, 780.0, 28, Color("#C8202C") if victory else Color("#2E8AE0"), -clock * 0.14 + 0.1)
+	NgeActionArt.draw_confetti(self, center, clock, 440.0, 30, _col)
+	# main plate: double gold pixel frame with notched corners
+	var pr := Rect2(48, 326.0 + shift, 624, 566)
+	NgeActionArt.draw_lacquer_panel(self, pr, _col, 16.0, 1.0, accent)
+	# top arcade verdict line: STAGE CLEAR / GAME OVER
+	var verdict := "STAGE CLEAR" if victory else "GAME OVER"
+	var vcol: Color = Color("#FFE45C") if victory else Color("#FF3B30")
+	_px_text(Vector2(cxm, 356.0 + shift), verdict, 4.5, vcol, 1, outline, 1)
+	# giant Chinese title
+	_outline_text(cxm, 456.0 + shift, title, _fit_size(title, 76, 46, 470.0), Color("#FFF4C8") if victory else Color("#FFFFFF"), outline, 4.6)
+	# pixel star badge right of the title
+	NgeActionArt.draw_star_badge(self, Vector2(596.0, 420.0 + shift), 30.0, accent.lightened(0.32), accent2, _col, 0.0)
+	# divider blocks
+	for i in 8:
+		draw_rect(Rect2(120.0 + float(i) * 62.0, 482.0 + shift, 40.0, 4.0), accent if i % 2 == 0 else outline)
 	# subtitle
 	if not subtitle.is_empty():
-		_outline_text(cxm, 524.0 + shift, subtitle, _fit_size(subtitle, 25, 14, 520.0), Color("#FFFFFF"), outline, 2.6)
-	# bright stat cards (kills / score / progress)
+		_outline_text(cxm, 520.0 + shift, subtitle, _fit_size(subtitle, 24, 14, 520.0), Color("#FFFFFF"), outline, 2.6)
+	# three arcade stat boxes: KILL / SCORE / STAGE
 	var kills_word := _hud_text("kills", "击杀 {kills}").replace("{kills}", str(kills))
 	var score_word := _hud_text("score", "分数 {score}").replace("{score}", str(score))
+	var score_val := "%06d" % score
 	var stats := [kills_word, score_word, "进度 %d%%" % int(floor(progress() * 100.0))]
-	var card_cols := [Color("#3D6BFF"), Color("#FF5E8A"), accent if victory else Color("#2FB8D8")]
+	var labels := ["KILL", "SCORE", "STAGE"]
+	var card_cols := [Color("#1E3A9A"), Color("#9A1A2A"), Color("#1A6A3A") if victory else Color("#1A6A8A")]
 	for i in 3:
-		var cr := Rect2(88.0 + float(i) * 184.0, 542.0 + shift, 176.0, 60.0)
-		NgeActionArt.draw_card(self, cr, _col, card_cols[i], Color(1, 1, 1), 16.0)
-		NgeActionArt.sparkle(self, Vector2(cr.position.x + 18.0, cr.position.y + 15.0), 8.0, Color(1, 1, 1, 0.95), 0.3)
-		_outline_text(cr.position.x + cr.size.x * 0.5, cr.position.y + 39.0, stats[i], _fit_size(stats[i], 24, 12, 150.0), Color("#FFFFFF"), outline, 2.2)
+		var cr := Rect2(78.0 + float(i) * 192.0, 546.0 + shift, 180.0, 84.0)
+		NgeActionArt.draw_button_plate(self, cr, _col, false, false)
+		draw_rect(Rect2(cr.position.x, cr.position.y, cr.size.x, cr.size.y), card_cols[i])
+		draw_rect(Rect2(cr.position.x, cr.position.y, cr.size.x, 4.0), card_cols[i].lightened(0.35))
+		draw_rect(Rect2(cr.position.x, cr.end.y - 4.0, cr.size.x, 4.0), card_cols[i].darkened(0.42))
+		_px_text(Vector2(cr.position.x + cr.size.x * 0.5, cr.position.y + 10.0), labels[i], 2.5, accent, 1, outline, 1)
+		if i == 1:
+			_px_text(Vector2(cr.position.x + cr.size.x * 0.5, cr.position.y + 36.0), score_val, 3.0, Color("#FFFFFF"), 1, outline, 1)
+		else:
+			_outline_text(cr.position.x + cr.size.x * 0.5, cr.position.y + 58.0, stats[i], _fit_size(stats[i], 24, 12, 156.0), Color("#FFFFFF"), outline, 2.2)
 	var badge := "阿斗：已背负" if has_baby else "阿斗：未救"
 	if has_sword:
 		badge += "   ·   青釭剑：在手"
-	_outline_text(cxm, 638.0 + shift, badge, _fit_size(badge, 21, 14, 480.0), _col["baby"] if has_baby else _col["muted"], outline, 2.2)
-	# restart button: bright gold pill + pulse glow + sparkle
+	_outline_text(cxm, 662.0 + shift, badge, _fit_size(badge, 21, 14, 480.0), _col["baby"] if has_baby else _col["muted"], outline, 2.2)
+	# restart button: gold/red bevel plate + pulse glow blocks + blinking PUSH START
 	var pulse := 0.5 + 0.5 * sin(clock * 3.6)
-	draw_circle(restart_rect.get_center(), 118.0 + pulse * 7.0, Color(accent, 0.18))
+	var rc := restart_rect.get_center()
+	for i in 2:
+		var pad := 8.0 + float(i) * 10.0 + pulse * 6.0
+		draw_rect(Rect2(restart_rect.position.x - pad, restart_rect.position.y - pad, restart_rect.size.x + pad * 2.0, restart_rect.size.y + pad * 2.0), Color(accent, 0.10 + 0.08 * pulse), false)
 	NgeActionArt.draw_button_plate(self, restart_rect, _col, true, true)
-	NgeActionArt.sparkle(self, Vector2(restart_rect.position.x + 30.0, restart_rect.position.y + 22.0), 13.0 + 3.0 * pulse, Color(1, 1, 1, 0.95), clock)
-	NgeActionArt.sparkle(self, Vector2(restart_rect.end.x - 30.0, restart_rect.end.y - 20.0), 10.0, Color(1, 1, 1, 0.9), -clock * 0.8)
-	_outline_text(restart_rect.position.x + restart_rect.size.x * 0.5, restart_rect.position.y + 52.0, button, 32, Color("#FFFFFF"), outline, 3.2)
+	_outline_text(rc.x, restart_rect.position.y + 50.0, button, 32, Color("#FFFFFF"), outline, 3.2)
+	var blink_push := fposmod(clock, 0.8) < 0.55
+	if blink_push:
+		_px_text(Vector2(rc.x, restart_rect.position.y - 24.0), "PUSH START", 2.5, Color("#FFE45C"), 1, outline, 1)

@@ -108,7 +108,8 @@ func _run() -> void:
 	_test_config_variants()
 	_test_view_metrics()
 	_test_art_2pt5d()
-	_test_anime_art()
+	_test_arcade_pixel_art()
+	_test_arcade_combo_visual()
 	_test_audio()
 
 func _test_pack_data() -> void:
@@ -569,34 +570,61 @@ func _test_art_2pt5d() -> void:
 	_dispose(game)
 
 
-func _test_anime_art() -> void:
-	# T1359 bright anime / cel-shaded art direction: palette, geometry helpers.
-	var pal := NgeActionArt.anime_palette()
-	_check("anime palette exposes >= 47 keys", pal.size() >= 47, str(pal.size()))
+func _test_arcade_pixel_art() -> void:
+	# T1360 90s arcade Three-Kingdoms pixel-art direction: palette, pixel
+	# quantisation, 5x7 arcade bitmap font, CRT constants, geometry helpers.
+	var pal := NgeActionArt.arcade_palette()
+	_check("arcade palette exposes >= 47 keys", pal.size() >= 47, str(pal.size()))
 	var all_colors := true
 	for k in pal.keys():
 		if typeof(pal[k]) != TYPE_COLOR:
 			all_colors = false
-	_check("anime palette values are all Colors", all_colors)
-	_check("anime palette keeps every legacy resolve_palette key", NgeActionArt.resolve_palette({}).size() == pal.size() and pal.has("armor") and pal.has("cape") and pal.has("gold"))
-	_check("anime palette ignores the legacy midnight theme", str(NgeActionArt.resolve_palette({"cape": "#00ff88"})) == str(NgeActionArt.resolve_palette({"cape": "#00ff88"}, NgeActionArt.FALLBACK_PALETTE)) and pal["cape"] != Color.from_string("#00ff88", Color.WHITE))
-	# brightness / saturation: bright sky, vivid accents, dark deep-indigo outline.
+	_check("arcade palette values are all Colors", all_colors)
+	_check("arcade palette keeps every legacy resolve_palette key", NgeActionArt.resolve_palette({}).size() == pal.size() and pal.has("armor") and pal.has("cape") and pal.has("gold"))
+	_check("arcade palette ignores the legacy midnight theme", str(NgeActionArt.resolve_palette({"cape": "#00ff88"})) == str(NgeActionArt.resolve_palette({"cape": "#00ff88"}, NgeActionArt.FALLBACK_PALETTE)) and pal["cape"] != Color.from_string("#00ff88", Color.WHITE))
+	_check("arcade palette accessor aliases anime_palette()", str(NgeActionArt.anime_palette()) == str(pal))
+	# deep indigo night sky + fiery orange horizon (16-bit high-saturation)
 	var sky_top: Color = pal["skyTop"]
 	var sky_mid: Color = pal["skyMid"]
 	var sky_bot: Color = pal["skyBottom"]
+	var sky_glow: Color = pal["skyGlow"]
 	var outline: Color = pal["outline"]
-	_check("anime sky is bright + high saturation (blue -> violet -> pink)", sky_top.get_luminance() > 0.30 and sky_mid.get_luminance() > 0.35 and sky_bot.get_luminance() > 0.55 and sky_mid.s > 0.65 and sky_bot.s > 0.35, "%.2f/%.2f/%.2f" % [sky_top.get_luminance(), sky_mid.get_luminance(), sky_bot.get_luminance()])
-	_check("anime outline is a dark deep indigo", outline.get_luminance() < 0.18 and outline.b > outline.r and outline.b > outline.g, str(outline))
+	_check("arcade night sky is deep indigo -> ultramarine -> purple (not T1359 pink)", sky_top.get_luminance() < 0.12 and sky_top.b > sky_top.r * 1.5 and sky_mid.b > sky_mid.r and sky_bot.r > sky_bot.g * 1.2 and sky_bot.get_luminance() < 0.40, "%.2f/%.2f/%.2f" % [sky_top.get_luminance(), sky_mid.get_luminance(), sky_bot.get_luminance()])
+	_check("arcade horizon glow is fiery orange (high saturation)", sky_glow.r > 0.9 and sky_glow.g > 0.35 and sky_glow.g < 0.7 and sky_glow.b < 0.35 and sky_glow.s > 0.7, str(sky_glow.to_html(false)))
+	_check("arcade outline is near-black ink", outline.get_luminance() < 0.10 and outline.a > 0.99, str(outline))
 	var cape: Color = pal["cape"]
 	var sword: Color = pal["sword"]
 	var baby: Color = pal["baby"]
 	var boss: Color = pal["boss"]
-	_check("anime accent roles: red-pink cape, cyan sword, warm gold baby, purple boss", cape.r > 0.85 and cape.g < 0.35 and sword.b > 0.85 and sword.g > 0.8 and baby.r > 0.9 and baby.g > 0.7 and boss.b > 0.8 and boss.r > boss.g, "%s/%s/%s/%s" % [cape.to_html(false), sword.to_html(false), baby.to_html(false), boss.to_html(false)])
+	var fire: Color = pal["fire"]
+	_check("arcade accent roles: crimson cape, cyan sword, gold baby, purple boss, orange-gold fire", cape.r > 0.8 and cape.g < 0.25 and sword.b > 0.85 and sword.g > 0.8 and baby.r > 0.9 and baby.g > 0.75 and boss.b > 0.8 and boss.r > boss.g and fire.r > 0.9 and fire.g > 0.6, "%s/%s/%s/%s/%s" % [cape.to_html(false), sword.to_html(false), baby.to_html(false), boss.to_html(false), fire.to_html(false)])
 	var grass: Color = pal["grass"]
 	var road: Color = pal["ground"]
-	_check("anime terrain: vivid teal grass + indigo-blue stone road", grass.g > grass.r + 0.3 and grass.get_luminance() > 0.3 and road.b > road.r + 0.3 and road.b > road.g, "%s/%s" % [grass.to_html(false), road.to_html(false)])
-	_check("anime HUD palette is bright (blue card, white text, cyan glow, gold line)", (pal["hudBlue"] as Color).get_luminance() > 0.2 and (pal["text"] as Color) == Color.WHITE and (pal["hudGlow"] as Color).b > 0.85 and (pal["hudLine"] as Color).r > 0.8)
-	# cel-shading primitives stay pure + deterministic.
+	var wood: Color = pal["wood"]
+	_check("arcade terrain: jade green field + slate indigo road + warm timber", grass.g > grass.r + 0.25 and road.b > road.r + 0.2 and wood.r > wood.b + 0.4, "%s/%s/%s" % [grass.to_html(false), road.to_html(false), wood.to_html(false)])
+	_check("arcade HUD palette: black-navy plate, gold line, white text, cyan glow", (pal["hudBg"] as Color).get_luminance() < 0.10 and (pal["text"] as Color) == Color.WHITE and (pal["hudLine"] as Color).r > 0.9 and (pal["hudLine"] as Color).g > 0.6 and (pal["hudGlow"] as Color).b > 0.85)
+	# pixel quantisation helpers (pure)
+	_check("pixel grid constants: scene 4 / actor 2 logical units", NgeActionArt.PIX == 4.0 and NgeActionArt.ACTOR_PIX == 2.0)
+	_check("pix_floor snaps down to the pixel grid", absf(NgeActionArt.pix_floor(10.5, 4.0) - 8.0) < 0.001 and absf(NgeActionArt.pix_floor(-1.0, 4.0) + 4.0) < 0.001)
+	_check("pix_snap rounds to the nearest grid line", absf(NgeActionArt.pix_snap(10.5, 4.0) - 12.0) < 0.001 and absf(NgeActionArt.pix_snap(9.0, 4.0) - 8.0) < 0.001)
+	_check("quantize_px returns coarse integer cell indices", NgeActionArt.quantize_px(0.0) == 0 and NgeActionArt.quantize_px(3.9) == 0 and NgeActionArt.quantize_px(4.0) == 1 and NgeActionArt.quantize_px(15.9) == 3)
+	# 5x7 arcade bitmap font (pure): glyph shapes + width + fallback
+	var glyph_a := NgeActionArt.pixel_glyph("A")
+	var glyph_1 := NgeActionArt.pixel_glyph("1")
+	var glyphs_ok := glyph_a.size() == 7 and glyph_1.size() == 7
+	for row in glyph_a:
+		if str(row).length() != 5:
+			glyphs_ok = false
+	for row in glyph_1:
+		if str(row).length() != 5:
+			glyphs_ok = false
+	_check("pixel font glyphs are 5x7 bitmaps", glyphs_ok and str(glyph_a[0]) == "01110" and str(glyph_1[0]) == "00100")
+	_check("pixel font is case-insensitive with blank fallback", str(NgeActionArt.pixel_glyph("a")) == str(glyph_a) and str(NgeActionArt.pixel_glyph("?")) == str(NgeActionArt.PIXEL_FONT["?"]) and str(NgeActionArt.pixel_glyph("£")) == str(NgeActionArt.PIXEL_FONT[" "]))
+	_check("pixel_text_width computes 5x7 glyph advance (6*scale per char)", absf(NgeActionArt.pixel_text_width("STAGE 1", 4.0) - 164.0) < 0.001 and absf(NgeActionArt.pixel_text_width("1P", 3.0) - 33.0) < 0.001 and NgeActionArt.pixel_text_width("", 3.0) == 0.0 and absf(NgeActionArt.pixel_text_height(2.0) - 14.0) < 0.001, str(NgeActionArt.pixel_text_width("STAGE 1", 4.0)))
+	_check("pixel font covers digits, uppercase A-Z and arcade punctuation", NgeActionArt.PIXEL_FONT.has("0") and NgeActionArt.PIXEL_FONT.has("9") and NgeActionArt.PIXEL_FONT.has("Z") and NgeActionArt.PIXEL_FONT.has("!") and NgeActionArt.PIXEL_FONT.has(":") and NgeActionArt.PIXEL_FONT.has("-") and NgeActionArt.PIXEL_FONT.has("."))
+	# CRT scanline constants
+	_check("CRT overlay constants: scanline every 3-4 units at 6-12% alpha", NgeActionArt.CRT_SPACING >= 2.0 and NgeActionArt.CRT_SPACING <= 4.0 and NgeActionArt.CRT_ALPHA >= 0.06 and NgeActionArt.CRT_ALPHA <= 0.12, "spacing=%.1f alpha=%.2f" % [NgeActionArt.CRT_SPACING, NgeActionArt.CRT_ALPHA])
+	# geometry helpers kept from T1359 (still pure + deterministic)
 	var rr := NgeActionArt.rounded_rect(Rect2(0, 0, 120, 18), 9.0)
 	_check("rounded_rect capsule stays triangulatable (no seam duplicates)", rr.size() == 18 and not Geometry2D.triangulate_polygon(rr).is_empty(), str(rr.size()))
 	var dup := PackedVector2Array([Vector2(0, 0), Vector2(10, 0), Vector2(10, 0), Vector2(10, 10), Vector2(0, 10)])
@@ -604,9 +632,9 @@ func _test_anime_art() -> void:
 	var bad := PackedVector2Array([Vector2(-14, -42), Vector2(-52, 8), Vector2(-22, 4), Vector2(-26, -40)])
 	_check("self-intersecting cel patch is detected before drawing", Geometry2D.triangulate_polygon(bad).is_empty())
 	var sl := NgeActionArt.slanted_rect(Rect2(0, 0, 100, 20), 12.0)
-	_check("slanted_rect is a parallelogram ribbon", sl.size() == 4 and absf(sl[0].x - 12.0) < 0.001 and absf(sl[2].x - 88.0) < 0.001 and sl[0].y == sl[1].y and sl[2].y == sl[3].y)
+	_check("slanted_rect is a parallelogram", sl.size() == 4 and absf(sl[0].x - 12.0) < 0.001 and absf(sl[2].x - 88.0) < 0.001 and sl[0].y == sl[1].y and sl[2].y == sl[3].y)
 	var star := NgeActionArt.star_pts(Vector2(5, 5), 10.0, 3.0, 4, 0.0)
-	_check("star_pts makes an 8-point sparkle with outer/inner radii", star.size() == 8 and absf(star[0].distance_to(Vector2(5, 5)) - 10.0) < 0.001 and absf(star[1].distance_to(Vector2(5, 5)) - 3.0) < 0.001)
+	_check("star_pts makes an 8-point star with outer/inner radii", star.size() == 8 and absf(star[0].distance_to(Vector2(5, 5)) - 10.0) < 0.001 and absf(star[1].distance_to(Vector2(5, 5)) - 3.0) < 0.001)
 	var cl := NgeActionArt.closed(PackedVector2Array([Vector2(0, 0), Vector2(1, 0), Vector2(1, 1)]))
 	_check("closed() appends the first vertex", cl.size() == 4 and cl[3] == cl[0])
 	var bar_small := NgeActionArt._bar_fill_pts(Rect2(96, 55, 272, 18), 272.0 * 0.25)
@@ -617,16 +645,53 @@ func _test_anime_art() -> void:
 		max_small = maxf(max_small, p.x)
 	for p in bar_big:
 		max_big = maxf(max_big, p.x)
-	_check("_bar_fill_pts capsule fill tracks ratio + triangulates", not Geometry2D.triangulate_polygon(bar_small).is_empty() and not Geometry2D.triangulate_polygon(bar_big).is_empty() and max_big > max_small + 100.0 and max_big <= 96.0 + 272.0 + 0.01, "%.1f/%.1f" % [max_small, max_big])
-	# deterministic anime clouds carry puffs so the sky builder stays compatible.
+	_check("_bar_fill_pts fill tracks ratio + triangulates", not Geometry2D.triangulate_polygon(bar_small).is_empty() and not Geometry2D.triangulate_polygon(bar_big).is_empty() and max_big > max_small + 100.0 and max_big <= 96.0 + 272.0 + 0.01, "%.1f/%.1f" % [max_small, max_big])
+	# deterministic clouds keep puffs (sky builder compatibility) + pixel builder flags
 	var c1 := NgeActionArt.build_clouds(1343)
 	var c2 := NgeActionArt.build_clouds(1343)
-	_check("anime cumulus clouds deterministic with puffs", c1.size() >= 6 and str(c1[0]) == str(c2[0]) and (c1[0]["puffs"] as Array).size() >= 5 and float(c1[0]["puffs"][0]["rx"]) > 0.0)
-	_check("T1356 caps + actor outline constants preserved", NgeActionArt.PARTICLE_CAP == 180 and NgeActionArt.MAX_AFTERIMAGES == 10 and NgeActionActors.OUTLINE.get_luminance() < 0.18 and NgeActionActors.SKIN.get_luminance() > 0.75)
-	# the live game parses the anime palette (not the legacy dark theme).
+	_check("pixel clouds deterministic with puffs", c1.size() >= 6 and str(c1[0]) == str(c2[0]) and (c1[0]["puffs"] as Array).size() >= 5 and float(c1[0]["puffs"][0]["rx"]) > 0.0)
+	var decor := NgeActionArt.build_decor(1343, 6400.0, 5600.0, 720.0)
+	var flags_ok := true
+	for item in decor["village"]:
+		if str(item.get("flag", "")) == "":
+			flags_ok = false
+	_check("banner items carry 曹 / 刘 / 赵 flag glyphs", flags_ok and str((decor["village"] as Array)[4]["flag"]) == "刘" and str((decor["village"] as Array)[0]["kind"]) == "house" and str((decor["village"] as Array)[1]["kind"]) == "house")
+	_check("T1356 caps + arcade actor pixel constants preserved", NgeActionArt.PARTICLE_CAP == 180 and NgeActionArt.MAX_AFTERIMAGES == 10 and NgeActionActors.OUTLINE.get_luminance() < 0.10 and NgeActionActors.SKIN.get_luminance() > 0.75 and NgeActionActors.P == 2.0)
+	# the live game parses the arcade palette (not the legacy/anime one).
 	var game := _new_game()
-	_check("game uses the anime palette at runtime", str(game._col) == str(pal) and (game._col["cape"] as Color) == cape and (game._col["hudBlue"] as Color) == (pal["hudBlue"] as Color))
-	_check("game background clear colour is bright indigo (not black)", game._col["skyTop"] != Color(0.015, 0.016, 0.022) and (game._col["hudBg"] as Color).b > (game._col["hudBg"] as Color).r)
+	_check("game uses the arcade palette at runtime", str(game._col) == str(pal) and (game._col["cape"] as Color) == cape and (game._col["hudBg"] as Color) == (pal["hudBg"] as Color))
+	_check("game background clear colour is deep arcade indigo", game._col["skyTop"] == pal["skyTop"] and (game._col["hudBg"] as Color).b > (game._col["hudBg"] as Color).r and (game._col["hudBg"] as Color).get_luminance() < 0.1)
+	_check("arcade palette replaces T1359 anime pink/violet sky", pal["skyTop"] != Color("#2B5CFF") and pal["skyBottom"] != Color("#FF8FB8") and pal["petal"] != Color("#FF9EC4"))
+	_dispose(game)
+
+func _test_arcade_combo_visual() -> void:
+	# T1360 pure-visual HIT combo counter: hits within 1.5 s increment, timeout
+	# clears; it never appears in state_snapshot / events (no gameplay effect).
+	var game := _new_game()
+	game.unlock_audio()
+	_check("combo starts at zero", game._combo_count == 0 and game._combo_timer == 0.0)
+	game.player_pos = Vector2(360, 140)
+	_step(game, 1.0, {"move": Vector2(0, 1)})
+	_check("combo test wave active", game.enemies.size() == 3)
+	var target: Dictionary = game.enemies[0]
+	game.player_pos = Vector2(float(target["x"]), float(target["y"]) - 110.0)
+	game.facing = Vector2(0, 1)
+	var snap_before: Dictionary = game.state_snapshot()
+	_step(game, 0.3, {"attack": true})
+	_check("hit registers combo (count >= 1, timer > 0)", game._combo_count >= 1 and game._combo_timer > 0.0 and game._combo_pop > 0.0, "count=%d timer=%.2f" % [game._combo_count, game._combo_timer])
+	var snap_after: Dictionary = game.state_snapshot()
+	_check("combo state stays out of state_snapshot (visual only)", not snap_after.has("combo") and snap_before.keys() == snap_after.keys())
+	# idle for > 1.5 s: the combo counter times out and clears
+	game.hp = game.max_hp
+	_step(game, 1.7, {})
+	_check("combo clears after 1.5 s without hits", game._combo_count == 0 and game._combo_timer == 0.0 and game._combo_pop == 0.0, "count=%d timer=%.2f" % [game._combo_count, game._combo_timer])
+	# boss WARNING + WAVE banners are visual-only timers; reset clears them
+	game._wave_banner_timer = 1.0
+	game._boss_warn_timer = 1.0
+	_step(game, 1.2, {})
+	_check("arcade banner timers tick down to zero", game._wave_banner_timer == 0.0 and game._boss_warn_timer == 0.0)
+	game.reset_run(false)
+	_check("reset_run clears arcade visual timers", game._combo_count == 0 and game._wave_banner_timer == 0.0 and game._wave_banner_index == 0 and game._boss_warn_timer == 0.0)
 	_dispose(game)
 
 func _test_config_variants() -> void:
