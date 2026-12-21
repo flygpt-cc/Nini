@@ -54,6 +54,16 @@ import { radius, spacing, useThemedStyles, type Palette } from '../theme';
  *     `hardwareBackPress` while mounted, and `EntertainmentScreen` no longer
  *     wraps it in `DetailBack` (which would add `SwipeBack` on iOS).
  *
+ * T1355: users reported "退出和分享看不到" — the T1352 timer started at mount,
+ * so it had already expired while the 31 MB wasm was still loading, and the
+ * hidden reveal hotspot was invisible and sat in the notch / Dynamic Island.
+ *   - loading / error keep the bar visible and never start the auto-hide
+ *     timer; only `status === 'ready'` starts a 5 s timer (was 2.5 s);
+ *   - `hideBar` only hides while ready (touching the loading screen keeps it);
+ *   - the hidden reveal handle is a small visible translucent pill (48×22,
+ *     three dots) placed below the safe area (`insets.top + spacing.xs`) so it
+ *     never lands on the Dynamic Island / notch.
+ *
  * T1354: the WebView is truly edge-to-edge (`contentInsetAdjustmentBehavior=
  * "never"`, `automaticallyAdjustContentInsets={false}`, zero `contentInset`,
  * `overScrollMode="never"`); the runtime HTML uses `viewport-fit=cover` and
@@ -95,15 +105,20 @@ export function VisualGameScreen({
   // `onLoadEnd` also fires after a failed load; a ref keeps it from clearing
   // the error state that `onError` / `onHttpError` just set.
   const failed = useRef(false);
-  // T1352: the floating bar auto-hides while playing; a top-centre hotspot
+  // T1352: the floating bar auto-hides while playing; a top-centre handle
   // brings it back. Error keeps it visible so 退出 is always reachable.
+  // T1355: only a ready game starts the 5 s timer (loading / error keep the
+  // bar visible — the wasm load used to outlast the old 2.5 s timer).
   const [barVisible, setBarVisible] = useState(true);
-  const hideBar = useCallback(() => setBarVisible(false), []);
+  const hideBar = useCallback(() => {
+    if (status !== 'ready') return;
+    setBarVisible(false);
+  }, [status]);
   const showBar = useCallback(() => setBarVisible(true), []);
 
   useEffect(() => {
-    if (!barVisible || status === 'error') return undefined;
-    const timer = setTimeout(() => setBarVisible(false), 2500);
+    if (!barVisible || status !== 'ready') return undefined;
+    const timer = setTimeout(() => setBarVisible(false), 5000);
     return () => clearTimeout(timer);
   }, [barVisible, status]);
 
@@ -310,12 +325,20 @@ export function VisualGameScreen({
       ) : (
         <Pressable
           testID="visual-game-bar-reveal"
-          style={styles.barReveal}
+          style={[styles.barReveal, { top: insets.top + spacing.xs }]}
           onPress={showBar}
           hitSlop={8}
           accessibilityRole="button"
           accessibilityLabel={t('entertainment.visual.showControls')}
-        />
+        >
+          {/* T1355: visible pill handle (three dots) — the old transparent
+              hotspot was undiscoverable and landed in the notch / island. */}
+          <View style={styles.barRevealPill} pointerEvents="none">
+            <View style={styles.barRevealDot} />
+            <View style={styles.barRevealDot} />
+            <View style={styles.barRevealDot} />
+          </View>
+        </Pressable>
       )}
     </View>
   );
@@ -353,19 +376,41 @@ const makeStyles = (palette: Palette) =>
       justifyContent: 'center',
       paddingHorizontal: spacing.xs,
     },
-    // T1352: transparent top-centre hotspot that brings the hidden bar back.
-    // Smaller than the bar and never intercepts game gestures while the bar is
-    // visible (only rendered when hidden).
+    // T1352: top-centre hotspot that brings the hidden bar back; T1355: it is
+    // now a visible pill handle placed below the safe area (inline `top`), so
+    // it is discoverable and touchable outside the Dynamic Island / notch.
+    // Never intercepts game gestures while the bar is visible (only rendered
+    // when hidden).
     barReveal: {
       position: 'absolute',
       top: 0,
       left: '50%',
       marginLeft: -60,
       width: 120,
-      height: 36,
+      height: 44,
       zIndex: 11,
       elevation: 11,
+      alignItems: 'flex-start',
+      justifyContent: 'center',
       backgroundColor: 'transparent',
+    },
+    barRevealPill: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 4,
+      width: 48,
+      height: 22,
+      borderRadius: 999,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: 'rgba(255,255,255,0.28)',
+      backgroundColor: 'rgba(0,0,0,0.55)',
+    },
+    barRevealDot: {
+      width: 4,
+      height: 4,
+      borderRadius: 2,
+      backgroundColor: 'rgba(255,255,255,0.85)',
     },
     floatAction: { fontSize: 13, fontWeight: '600', color: '#ffffff' },
     floatTitle: {

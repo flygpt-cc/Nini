@@ -21,9 +21,11 @@
  *      9:16 box, so once the runtime export carries `viewport-fit=cover` +
  *      fullscreen CSS (T1354, build-web-runtime.sh post-process) the shared
  *      page fills the screen edge-to-edge without any change here;
- *   6. the floating bar matches T1352 (top edge, exit / share, 3 s auto-hide,
- *      hides on interaction with the same-origin game frame, top-centre reveal
- *      hotspot) and the WeChat JS-SDK is only loaded inside `MicroMessenger`.
+ *   6. the floating bar matches T1352/T1355 (top edge, exit / share, 5 s
+ *      auto-hide, hides on interaction with the same-origin game frame,
+ *      iframe `load` re-shows the bar and restarts the timer, and a visible
+ *      three-dot reveal pill below the safe area) and the WeChat JS-SDK is
+ *      only loaded inside `MicroMessenger`.
  */
 
 import assert from 'node:assert/strict';
@@ -200,7 +202,7 @@ test('full-screen iframe loads the runtime pack on a black page with a noscript 
   }
 });
 
-test('T1352-style floating bar: top edge, exit / share, auto-hide, reveal hotspot', () => {
+test('T1352/T1355-style floating bar: top edge, exit / share, 5 s auto-hide, visible reveal pill', () => {
   for (const page of PAGES) {
     const { html } = loadPage(page);
 
@@ -208,9 +210,10 @@ test('T1352-style floating bar: top edge, exit / share, auto-hide, reveal hotspo
     assert.match(html, /<button id="exit" type="button" aria-label="退出">退出<\/button>/);
     assert.match(html, /<span class="title">[^<]+<\/span>/);
     assert.match(html, /<button id="share" type="button" aria-label="分享">分享<\/button>/);
+    // T1355: visible three-dot pill inside the reveal button.
     assert.match(
       html,
-      /<button id="reveal" class="reveal" type="button" aria-label="显示控制栏" hidden><\/button>/,
+      /<button id="reveal" class="reveal" type="button" aria-label="显示控制栏" hidden><span class="reveal-dots" aria-hidden="true"><span><\/span><span><\/span><span><\/span><\/span><\/button>/,
     );
 
     // Pinned to the very top edge, translucent capsule, 44px targets.
@@ -219,21 +222,34 @@ test('T1352-style floating bar: top edge, exit / share, auto-hide, reveal hotspo
       /\.bar \{[^}]*top: 4px;[^}]*left: 8px;[^}]*right: 8px;[^}]*min-height: 44px;[^}]*border-radius: 999px;[^}]*background: rgba\(0, 0, 0, 0\.55\);/,
     );
     assert.match(html, /\.bar button \{[^}]*min-height: 44px;[^}]*min-width: 44px;/);
+    // Reveal handle sits below the safe area, 120x44 hit area + 48x22 pill.
     assert.match(
       html,
-      /\.reveal \{[^}]*top: 0;[^}]*width: 120px;[^}]*height: 36px;[^}]*background: transparent;/,
+      /\.reveal \{[^}]*top: calc\(env\(safe-area-inset-top, 0px\) \+ 4px\);[^}]*width: 120px;[^}]*height: 44px;[^}]*background: transparent;/,
+    );
+    assert.match(html, /\.reveal\[hidden\]\s*\{\s*display: none;\s*\}/);
+    assert.match(
+      html,
+      /\.reveal-dots \{[^}]*width: 48px;[^}]*height: 22px;[^}]*border-radius: 999px;[^}]*border: 1px solid rgba\(255, 255, 255, 0\.28\);[^}]*background: rgba\(0, 0, 0, 0\.55\);/,
+    );
+    assert.match(
+      html,
+      /\.reveal-dots span \{[^}]*width: 4px;[^}]*height: 4px;[^}]*border-radius: 50%;[^}]*background: rgba\(255, 255, 255, 0\.85\);/,
     );
 
-    // 3 s auto-hide + interaction inside the same-origin game iframe hides it.
+    // 5 s auto-hide + interaction inside the same-origin game iframe hides it.
     assert.match(
       html,
-      /setTimeout\(function \(\) \{[\s\S]{0,120}hideBar\(\);[\s\S]{0,40}\}, 3000\)/,
+      /setTimeout\(function \(\) \{[\s\S]{0,120}hideBar\(\);[\s\S]{0,40}\}, 5000\)/,
     );
     assert.match(html, /var doc = frame\.contentDocument;/);
     assert.match(html, /doc\.addEventListener\('pointerdown', hideBar, true\);/);
     assert.match(html, /doc\.addEventListener\('touchstart', hideBar, true\);/);
     assert.match(html, /doc\.addEventListener\('keydown', hideBar, true\);/);
-    assert.match(html, /frame\.addEventListener\('load', bindFrame\);/);
+    assert.match(
+      html,
+      /frame\.addEventListener\('load', function \(\) \{\s*\n\s*bindFrame\(\);\s*\n\s*showBar\(\);/,
+    );
     assert.match(html, /reveal\.addEventListener\('click', showBar\);/);
 
     // Exit: back when there is history, otherwise the site root.

@@ -668,33 +668,44 @@ test('T1351 fullscreen player CSS: floating header over a full-viewport black st
   assert.equal(/\brgba?\(/.test(block), false, 'T1351 CSS must consume tokens');
 });
 
-test('T1352 auto-hide bar + reveal hotspot + overscroll lock (player + CSS)', () => {
+test('T1352/T1355 auto-hide bar + visible reveal handle + overscroll lock (player + CSS)', () => {
   const src = readFileSync(path.join(webRoot, 'src/components/VisualGamePlayer.tsx'), 'utf8');
-  // bar auto-hides after 3 s; error / exited keep it visible; hide is guarded
+  // bar auto-hides after 5 s while running only; error / exited keep it visible
   assert.match(src, /const \[barVisible, setBarVisible\] = useState\(true\);/);
-  assert.match(
-    src,
-    /if \(!barVisible \|\| state\.phase === 'error' \|\| state\.phase === 'exited'\) return undefined;/,
-  );
-  assert.match(src, /setTimeout\(\(\) => setBarVisible\(false\), 3000\)/);
-  assert.match(src, /if \(phase === 'error' \|\| phase === 'exited'\) return;/);
+  assert.match(src, /if \(!barVisible \|\| state\.phase !== 'running'\) return undefined;/);
+  assert.match(src, /setTimeout\(\(\) => setBarVisible\(false\), 5000\)/);
+  assert.doesNotMatch(src, /setBarVisible\(false\), 3000\)/);
+  assert.match(src, /if \(stateRef\.current\.phase !== 'running'\) return;/);
   // touching/clicking the game area (including same-origin iframe doc) hides it
   assert.match(src, /onPointerDown=\{hideBar\}/);
   assert.match(src, /contentDocument/);
   assert.match(src, /doc\.addEventListener\('pointerdown', onInteract, true\)/);
   assert.match(src, /doc\.removeEventListener\('pointerdown', onInteract, true\)/);
-  // hidden bar renders only the transparent top-centre hotspot
+  // hidden bar renders the visible pill handle (three dots)
   assert.match(src, /\{barVisible \? \(\s*<header className="nge-player-head">/);
   assert.match(src, /data-testid="nge-player-bar-reveal"/);
   assert.match(src, /aria-label=\{t\('entertainment\.visual\.showControls'\)\}/);
   assert.match(src, /onClick=\{showBar\}/);
+  assert.match(src, /<span className="nge-player-bar-reveal-pill" aria-hidden="true">/);
+  assert.equal((src.match(/className="nge-player-bar-reveal-dot"/g) ?? []).length, 3);
 
   const css = readFileSync(path.join(webRoot, 'src/index.css'), 'utf8');
   assert.match(css, /\.nge-player \{[^}]*overscroll-behavior: none;/);
-  assert.match(css, /\.nge-player-bar-reveal \{[^}]*position: absolute;[^}]*top: 0;/);
-  assert.match(css, /\.nge-player-bar-reveal \{[^}]*width: 120px;[^}]*height: 36px;/);
+  assert.match(
+    css,
+    /\.nge-player-bar-reveal \{[^}]*position: absolute;[^}]*top: calc\(env\(safe-area-inset-top, 0px\) \+ 4px\);/,
+  );
+  assert.match(css, /\.nge-player-bar-reveal \{[^}]*width: 120px;[^}]*height: 44px;/);
   assert.match(css, /\.nge-player-bar-reveal \{[^}]*background: transparent;/);
-  // still token-only in the T1351/T1352 block
+  assert.match(
+    css,
+    /\.nge-player-bar-reveal-pill \{[^}]*width: 48px;[^}]*height: 22px;[^}]*border-radius: 999px;[^}]*border: 1px solid var\(--nge-float-border\);[^}]*background: var\(--nge-float-bg\);/,
+  );
+  assert.match(
+    css,
+    /\.nge-player-bar-reveal-dot \{[^}]*width: 4px;[^}]*height: 4px;[^}]*border-radius: 50%;[^}]*background: var\(--nge-float-text\);/,
+  );
+  // still token-only in the T1351/T1352/T1355 block
   const block = css.slice(css.indexOf('.nge-player {'), css.indexOf('.nge-player--portrait'));
   assert.equal(/#[0-9a-fA-F]{3,8}\b/.test(block), false, 'T1352 CSS must consume tokens');
   assert.equal(/\brgba?\(/.test(block), false, 'T1352 CSS must consume tokens');

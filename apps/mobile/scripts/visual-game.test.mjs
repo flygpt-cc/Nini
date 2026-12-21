@@ -192,9 +192,9 @@ test('T1351 全屏沉浸：StatusBar hidden、无 header 占位、root 黑色铺
   assert.match(screen, /stage: \{ flex: 1, backgroundColor: '#000000' \}/);
   assert.match(screen, /webview: \{ flex: 1, backgroundColor: '#000000' \}/);
   // T1352: 浮标已贴顶（top: spacing.xs），不再被 safe-area 顶下去；
-  // SafeArea insets 仍用于错误/不支持态避让。
+  // SafeArea insets 仍用于错误/不支持态避让，T1355 的唤回柄也用 insets.top 避开灵动岛。
   assert.match(screen, /top: spacing\.xs,/);
-  assert.doesNotMatch(screen, /insets\.top \+ spacing\.xs/);
+  assert.match(screen, /insets\.top \+ spacing\.xs/);
   assert.match(screen, /paddingTop: insets\.top \+ 64/);
 });
 
@@ -253,26 +253,34 @@ test('视觉游戏文案 zh / en 齐全，占位符两边一致', () => {
   assert.deepEqual(placeholders(i18n.MESSAGES['entertainment.visual.httpError'].zh), ['status']);
 });
 
-test('T1352 浮标自动隐藏 + 触摸游戏隐藏 + 顶部热区唤回 + 错误态常显', () => {
-  // 初始可见，2.5s 自动隐藏；每次显示重新计时；error 强制显示
+test('T1352/T1355 浮标自动隐藏 + 触摸游戏隐藏 + 可见唤回柄 + 错误态常显', () => {
+  // 初始可见；loading/error 保持可见不启动计时，只有 ready 才 5s 自动隐藏；
+  // 每次显示重新计时；error 强制显示
   assert.match(screen, /const \[barVisible, setBarVisible\] = useState\(true\);/);
-  assert.match(screen, /const hideBar = useCallback\(\(\) => setBarVisible\(false\), \[\]\);/);
+  assert.match(screen, /const hideBar = useCallback\(\(\) => \{\s*\n\s*if \(status !== 'ready'\) return;\s*\n\s*setBarVisible\(false\);/);
   assert.match(screen, /const showBar = useCallback\(\(\) => setBarVisible\(true\), \[\]\);/);
-  assert.match(screen, /if \(!barVisible \|\| status === 'error'\) return undefined;/);
-  assert.match(screen, /setTimeout\(\(\) => setBarVisible\(false\), 2500\)/);
+  assert.match(screen, /if \(!barVisible \|\| status !== 'ready'\) return undefined;/);
+  assert.match(screen, /setTimeout\(\(\) => setBarVisible\(false\), 5000\)/);
+  assert.doesNotMatch(screen, /setBarVisible\(false\), 2500\)/);
   assert.match(screen, /if \(status === 'error'\) setBarVisible\(true\);/);
   // 操作游戏（触摸 stage / WebView）立即隐藏，且不抢占游戏手势
   assert.match(screen, /onTouchStart=\{hideBar\}/);
   assert.match(screen, /onTouchMove=\{hideBar\}/);
   assert.match(screen, /onStartShouldSetResponderCapture=\{\(\) => false\}/);
-  // 隐藏时不渲染浮标（不接收触摸）；只渲染透明热区唤回
+  // 隐藏时不渲染浮标（不接收触摸）；渲染位于安全区下方的可见胶囊唤回柄
   assert.match(screen, /\{barVisible \? \(\s*<View testID="visual-game-floating-bar"/);
   assert.match(screen, /testID="visual-game-bar-reveal"/);
+  assert.match(screen, /style=\{\[styles\.barReveal, \{ top: insets\.top \+ spacing\.xs \}\]\}/);
   assert.match(screen, /onPress=\{showBar\}/);
   assert.match(screen, /accessibilityLabel=\{t\('entertainment\.visual\.showControls'\)\}/);
+  assert.match(screen, /<View style=\{styles\.barRevealPill\} pointerEvents="none">/);
+  assert.equal((screen.match(/styles\.barRevealDot/g) ?? []).length, 3, '胶囊内三个白点');
   assert.match(screen, /width: 120/);
-  assert.match(screen, /height: 36/);
+  assert.match(screen, /height: 44/);
   assert.match(screen, /backgroundColor: 'transparent'/);
+  // 可见胶囊：48×22、半透明深底、白边、999 圆角、三点
+  assert.match(screen, /barRevealPill: \{\s*flexDirection: 'row',[\s\S]*?width: 48,[\s\S]*?height: 22,[\s\S]*?borderRadius: 999,[\s\S]*?borderColor: 'rgba\(255,255,255,0\.28\)',[\s\S]*?backgroundColor: 'rgba\(0,0,0,0\.55\)',/);
+  assert.match(screen, /barRevealDot: \{\s*width: 4,\s*\n\s*height: 4,[\s\S]*?backgroundColor: 'rgba\(255,255,255,0\.85\)',/);
 });
 
 test('T1352 禁止滑动/返回键退出：BackHandler 吞返回 + 保留 WebView 手势关闭', () => {

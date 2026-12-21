@@ -15372,20 +15372,44 @@ button.context-chip[aria-expanded='true'] {
   cursor: default;
 }
 
-/* T1352：浮标自动隐藏后的顶部中间透明热区（只占 120×36，不挡游戏）。 */
+/* T1352/T1355：浮标自动隐藏后顶部的可见唤回柄（外层 120×44 可点区域，内层
+   48×22 半透明胶囊 + 三点）；放在安全区下方，避开刘海 / 灵动岛。 */
 .nge-player-bar-reveal {
   position: absolute;
-  top: 0;
+  top: calc(env(safe-area-inset-top, 0px) + 4px);
   left: 50%;
   transform: translateX(-50%);
   z-index: 5;
   width: 120px;
-  height: 36px;
+  height: 44px;
   padding: 0;
   border: 0;
   background: transparent;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
   appearance: none;
   cursor: pointer;
+}
+
+.nge-player-bar-reveal-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  width: 48px;
+  height: 22px;
+  border-radius: 999px;
+  border: 1px solid var(--nge-float-border);
+  background: var(--nge-float-bg);
+}
+
+.nge-player-bar-reveal-dot {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--nge-float-text);
+  opacity: 0.85;
 }
 
 .nge-player-share-note {

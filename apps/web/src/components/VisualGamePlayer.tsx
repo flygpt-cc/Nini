@@ -18,6 +18,12 @@
  * and is brought back by a transparent top-centre hotspot
  * (`nge-player-bar-reveal`). Error / exited states keep the bar visible.
  *
+ * T1355: only `phase === 'running'` starts the 5 s auto-hide timer (the old
+ * 3 s timer expired while the 31 MB wasm was still loading, so 退出 / 分享 were
+ * gone before the game appeared); `hideBar` is a no-op outside `running`; the
+ * reveal handle is a visible 48×22 pill with three dots placed below the safe
+ * area so it is neither invisible nor under the notch / Dynamic Island.
+ *
  * All pure logic (URL, share URL, trust check, validation, state machine) lives
  * in `../lib/entertainment/ngeWebPlayer.ts` and is unit-tested in Node; this
  * file only binds it to the DOM.
@@ -107,21 +113,22 @@ export function VisualGamePlayer({
   const [state, setState] = useState<NgePlayerState>(() => initialNgePlayerState(card.packId));
   const stateRef = useRef(state);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
-  // T1352: auto-hide floating bar + reveal hotspot.
+  // T1352: auto-hide floating bar + reveal handle.
+  // T1355: only hide while the game is actually running; loading/paused/error
+  // keep the bar visible, error/exited also force it back on.
   const [barVisible, setBarVisible] = useState(true);
   const frameBarCleanup = useRef<(() => void) | null>(null);
   const hideBar = useCallback(() => {
-    const phase = stateRef.current.phase;
-    if (phase === 'error' || phase === 'exited') return;
+    if (stateRef.current.phase !== 'running') return;
     setBarVisible(false);
   }, []);
   const showBar = useCallback(() => setBarVisible(true), []);
 
-  // Auto-hide after 3 s while the game is actually running; error / exited
-  // keep the bar visible so 退出 / 重试 are always reachable.
+  // Auto-hide after 5 s while the game is actually running; loading and
+  // error / exited keep the bar visible so 退出 / 重试 are always reachable.
   useEffect(() => {
-    if (!barVisible || state.phase === 'error' || state.phase === 'exited') return undefined;
-    const timer = setTimeout(() => setBarVisible(false), 3000);
+    if (!barVisible || state.phase !== 'running') return undefined;
+    const timer = setTimeout(() => setBarVisible(false), 5000);
     return () => clearTimeout(timer);
   }, [barVisible, state.phase]);
 
@@ -384,7 +391,15 @@ export function VisualGamePlayer({
           data-testid="nge-player-bar-reveal"
           aria-label={t('entertainment.visual.showControls')}
           onClick={showBar}
-        />
+        >
+          {/* T1355: visible pill handle (three dots) instead of an invisible
+              hotspot that sat under the notch / Dynamic Island. */}
+          <span className="nge-player-bar-reveal-pill" aria-hidden="true">
+            <span className="nge-player-bar-reveal-dot" />
+            <span className="nge-player-bar-reveal-dot" />
+            <span className="nge-player-bar-reveal-dot" />
+          </span>
+        </button>
       )}
       {shareNote ? (
         <div className="nge-player-share-note" data-testid="nge-player-share-note" role="status">
