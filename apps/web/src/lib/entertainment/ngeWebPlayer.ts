@@ -24,6 +24,17 @@ export const NGE_WEB_BASE_DEFAULT = '/games/nge/web/index.html';
 export const NGE_LOAD_TIMEOUT_MS = 20_000;
 export const NGE_PACK_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 
+/**
+ * Static H5 share pages (T1353): `/game/<slug>.html` carries the Open Graph
+ * card (title / description / image) and embeds the runtime iframe. Only the
+ * two web-runnable packs have one; anything else falls back to the runtime URL.
+ */
+export const NGE_SHARE_PAGE_PATHS: Readonly<Record<string, string>> = {
+  'com.nini.demo.blocks': 'blocks.html',
+  'com.nini.game.zhaoyun-rescue': 'zhaoyun.html',
+};
+const NGE_SHARE_FALLBACK_ORIGIN = 'https://nini.flygpt.cc';
+
 /** Capability bits the web host offers: packDelivery|save|liveConfig|perfHud. */
 export const WEB_HOST_CAPABILITIES = 1 | 2 | 16 | 32;
 /** Mirrors `BRIDGE_ALL_CAPABILITIES` in `@nini/game-contract`. */
@@ -188,13 +199,18 @@ export function buildNgeWebUrl(
 }
 
 /**
- * Build the shareable standalone H5 player URL (T1351): the link a browser or
- * WeChat can open directly, with no host bridge (`bridge=web` is removed, as
- * is `origin` — the standalone player starts the pack itself) and an empty
- * hash. Relative bases are resolved against `pageOrigin` so the shared link is
- * always absolute; an absolute base (CDN / dev host) stays absolute. A
- * relative base without `pageOrigin` is rejected instead of emitting an
- * unusable `http://nini.invalid/...` link.
+ * Build the shareable standalone H5 URL (T1351 / T1353):
+ *
+ *   - Known web-runnable games (`blocks`, `zhaoyun-rescue`) return their static
+ *     share page, `<pageOrigin>/game/<slug>.html`, whose Open Graph tags make
+ *     the link a full title / description / image card and whose iframe starts
+ *     the pack itself. `pageOrigin` (e.g. `https://nini.flygpt.cc`, or the dev
+ *     origin) wins; an absolute base falls back to its own origin; otherwise
+ *     the deployed origin is used.
+ *   - Any other pack id keeps the T1351 runtime link: `<base>?pack=&mode=`
+ *     with `bridge=web`, `origin` and the hash removed. Relative bases are
+ *     resolved against `pageOrigin` (a relative base without `pageOrigin` is
+ *     rejected instead of emitting an unusable `http://nini.invalid/...` link).
  */
 export function buildNgeShareUrl(
   base: string,
@@ -206,6 +222,19 @@ export function buildNgeShareUrl(
   const rawBase = base.trim().length > 0 ? base.trim() : NGE_WEB_BASE_DEFAULT;
   const origin = typeof options.pageOrigin === 'string' ? options.pageOrigin.trim() : '';
   const absolute = /^[a-z][a-z0-9+.-]*:/i.test(rawBase);
+  const slug = NGE_SHARE_PAGE_PATHS[options.packId];
+  if (slug) {
+    let shareOrigin = origin;
+    if (shareOrigin.length === 0 && absolute) {
+      try {
+        shareOrigin = new URL(rawBase).origin;
+      } catch {
+        shareOrigin = '';
+      }
+    }
+    if (shareOrigin.length === 0) shareOrigin = NGE_SHARE_FALLBACK_ORIGIN;
+    return new URL(`/game/${slug}`, shareOrigin).toString();
+  }
   if (!absolute && origin.length === 0) {
     throw new Error('relative base requires pageOrigin');
   }

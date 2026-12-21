@@ -15,7 +15,12 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { WebView } from 'react-native-webview';
 
-import { NGE_WEB_BASE, visualGameUrl, type VisualGameCard } from '../entertainment/visual';
+import {
+  NGE_WEB_BASE,
+  visualGameUrl,
+  visualShareUrl,
+  type VisualGameCard,
+} from '../entertainment/visual';
 import { t } from '../i18n';
 import { radius, spacing, useThemedStyles, type Palette } from '../theme';
 
@@ -31,9 +36,10 @@ import { radius, spacing, useThemedStyles, type Palette } from '../theme';
  *
  * T1351: the game is immersive — the WebView fills the whole screen (status bar
  * hidden, no layout-height header) and a translucent floating bar sits over the
- * top edge with 退出 / title / 分享. 分享 shares the standalone H5 player URL
- * (the same `?pack=…&mode=…` link a browser opens), via the OS share sheet;
- * iOS gets the URL as a URL activity item, Android gets it as message text.
+ * top edge with 退出 / title / 分享. 分享 shares the standalone H5 share page
+ * (`/game/<slug>.html`, T1353) whose Open Graph tags provide the card title /
+ * description / image; iOS gets the URL as a URL activity item, Android gets it
+ * as message text. The WebView itself still loads the runtime URL directly.
  *
  * Leaving the page unmounts the WebView, which stops the game loop and its
  * WebAudio. Only the player's own host is allowed inside the WebView; any
@@ -74,6 +80,8 @@ export function VisualGameScreen({
   const styles = useThemedStyles(makeStyles);
   const insets = useSafeAreaInsets();
   const url = useMemo(() => visualGameUrl(card, baseUrl ? { baseUrl } : {}), [card, baseUrl]);
+  // T1353: share the static H5 share page (OG card), never the bare runtime URL.
+  const shareUrl = useMemo(() => visualShareUrl(card), [card]);
   const allowedHost = useMemo(() => hostOf(url ?? NGE_WEB_BASE), [url]);
   const [attempt, setAttempt] = useState(0);
   const [status, setStatus] = useState<LoadStatus>(url ? 'loading' : 'error');
@@ -116,15 +124,16 @@ export function VisualGameScreen({
     void Linking.openURL(url).catch(() => undefined);
   }, [url]);
 
-  // Share the standalone H5 player link (works in a browser / WeChat). iOS
-  // needs the URL as an NSURL activity item (`url` + `subject` option);
-  // Android ignores `url` and reads `message`, so it gets the same link text.
+  // Share the static H5 share page (works in a browser / WeChat, with a full
+  // title / description / image card). iOS needs the URL as an NSURL activity
+  // item (`url` + `subject` option); Android ignores `url` and reads `message`,
+  // so it gets the same link text. Hidden when the card has no share URL.
   const share = useCallback(() => {
-    if (!url) return;
+    if (!shareUrl) return;
     const content =
       Platform.OS === 'ios'
-        ? { title: card.title, url, subject: card.title }
-        : { title: card.title, message: url };
+        ? { title: card.title, url: shareUrl, subject: card.title }
+        : { title: card.title, message: shareUrl };
     const options = Platform.OS === 'ios' ? { subject: card.title } : undefined;
     void Share.share(content, options).catch(() => {
       Alert.alert(
@@ -132,7 +141,7 @@ export function VisualGameScreen({
         t('entertainment.visual.shareFailedBody'),
       );
     });
-  }, [card.title, url]);
+  }, [card.title, shareUrl]);
 
   const handleLoadStart = useCallback(() => {
     failed.current = false;
@@ -272,7 +281,7 @@ export function VisualGameScreen({
           <Text style={styles.floatTitle} numberOfLines={1}>
             {card.title}
           </Text>
-          {url ? (
+          {shareUrl ? (
             <Pressable
               testID="visual-game-share"
               style={({ pressed }) => [styles.floatButton, pressed ? styles.pressed : null]}

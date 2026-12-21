@@ -147,14 +147,15 @@ test('buildNgeWebUrl: default relative base, params, existing query, absolute ba
   );
 });
 
-test('buildNgeShareUrl (T1351): standalone H5 link with pack/mode, no bridge/origin, absolute URL', () => {
-  // zhaoyun + relative base + page origin → the exact link a browser opens
+test('buildNgeShareUrl (T1353): static OG share page for known games, runtime fallback otherwise', () => {
+  // Known web-runnable games → their static share page (absolute URL on the
+  // page origin), no pack/mode/bridge/origin query.
   assert.equal(
     player.buildNgeShareUrl('/games/nge/web/index.html', {
       packId: 'com.nini.game.zhaoyun-rescue',
       pageOrigin: 'https://nini.flygpt.cc',
     }),
-    'https://nini.flygpt.cc/games/nge/web/index.html?pack=com.nini.game.zhaoyun-rescue&mode=play',
+    'https://nini.flygpt.cc/game/zhaoyun.html',
   );
   assert.equal(
     player.buildNgeShareUrl('/games/nge/web/index.html', {
@@ -162,29 +163,51 @@ test('buildNgeShareUrl (T1351): standalone H5 link with pack/mode, no bridge/ori
       mode: 'play',
       pageOrigin: 'https://nini.flygpt.cc',
     }),
-    'https://nini.flygpt.cc/games/nge/web/index.html?pack=com.nini.demo.blocks&mode=play',
+    'https://nini.flygpt.cc/game/blocks.html',
   );
-  // absolute base stays absolute (dev / CDN host)
+  // local dev uses the current page origin
+  assert.equal(
+    player.buildNgeShareUrl('/games/nge/web/index.html', {
+      packId: 'com.nini.game.zhaoyun-rescue',
+      pageOrigin: 'http://127.0.0.1:5173',
+    }),
+    'http://127.0.0.1:5173/game/zhaoyun.html',
+  );
+  // pageOrigin missing + absolute base → use the base's origin
   assert.equal(
     player.buildNgeShareUrl('http://127.0.0.1:8080/games/nge/web/index.html', {
       packId: 'com.nini.demo.blocks',
+    }),
+    'http://127.0.0.1:8080/game/blocks.html',
+  );
+  // no origin at all → deployed origin fallback (still an absolute share URL)
+  assert.equal(
+    player.buildNgeShareUrl('/games/nge/web/index.html', { packId: 'com.nini.demo.blocks' }),
+    'https://nini.flygpt.cc/game/blocks.html',
+  );
+  assert.equal(player.NGE_SHARE_PAGE_PATHS['com.nini.game.zhaoyun-rescue'], 'zhaoyun.html');
+
+  // Unknown pack → T1351 runtime standalone URL (absolute base stays absolute)
+  assert.equal(
+    player.buildNgeShareUrl('http://127.0.0.1:8080/games/nge/web/index.html', {
+      packId: 'com.example.unknown',
       pageOrigin: 'http://127.0.0.1:5173',
     }),
-    'http://127.0.0.1:8080/games/nge/web/index.html?pack=com.nini.demo.blocks&mode=play',
+    'http://127.0.0.1:8080/games/nge/web/index.html?pack=com.example.unknown&mode=play',
   );
   // existing bridge/origin query is dropped, hash cleared, other params kept
   assert.equal(
     player.buildNgeShareUrl(
       '/x/index.html?v=2&bridge=web&origin=https%3A%2F%2Fnini.flygpt.cc#hash',
       {
-        packId: 'com.nini.demo.blocks',
+        packId: 'com.example.unknown',
         mode: 'spectate',
         pageOrigin: 'https://nini.flygpt.cc',
       },
     ),
-    'https://nini.flygpt.cc/x/index.html?v=2&pack=com.nini.demo.blocks&mode=spectate',
+    'https://nini.flygpt.cc/x/index.html?v=2&pack=com.example.unknown&mode=spectate',
   );
-  // invalid pack id / relative base without page origin are rejected
+  // invalid pack id / unknown pack with relative base and no page origin are rejected
   assert.throws(
     () =>
       player.buildNgeShareUrl('/games/nge/web/index.html', {
@@ -194,7 +217,7 @@ test('buildNgeShareUrl (T1351): standalone H5 link with pack/mode, no bridge/ori
     /invalid pack id/,
   );
   assert.throws(
-    () => player.buildNgeShareUrl('/games/nge/web/index.html', { packId: 'com.nini.demo.blocks' }),
+    () => player.buildNgeShareUrl('/games/nge/web/index.html', { packId: 'com.example.unknown' }),
     /relative base requires pageOrigin/,
   );
 });
@@ -649,7 +672,10 @@ test('T1352 auto-hide bar + reveal hotspot + overscroll lock (player + CSS)', ()
   const src = readFileSync(path.join(webRoot, 'src/components/VisualGamePlayer.tsx'), 'utf8');
   // bar auto-hides after 3 s; error / exited keep it visible; hide is guarded
   assert.match(src, /const \[barVisible, setBarVisible\] = useState\(true\);/);
-  assert.match(src, /if \(!barVisible \|\| state\.phase === 'error' \|\| state\.phase === 'exited'\) return undefined;/);
+  assert.match(
+    src,
+    /if \(!barVisible \|\| state\.phase === 'error' \|\| state\.phase === 'exited'\) return undefined;/,
+  );
   assert.match(src, /setTimeout\(\(\) => setBarVisible\(false\), 3000\)/);
   assert.match(src, /if \(phase === 'error' \|\| phase === 'exited'\) return;/);
   // touching/clicking the game area (including same-origin iframe doc) hides it

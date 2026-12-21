@@ -137,8 +137,15 @@ test('进入视觉游戏是一个 detail flow：直接渲染（无 DetailBack / 
     home,
     /if \(flow\.name === 'visual'\) \{[\s\S]{0,320}?return <VisualGameScreen card=\{flow\.card\} onClose=\{leaveVisual\} \/>;/,
   );
-  const visualBranch = home.slice(home.indexOf("if (flow.name === 'visual')"), home.indexOf('return (\n    <ScrollView testID="entertainment-home"'));
-  assert.doesNotMatch(visualBranch, /<DetailBack|<SwipeBack/, 'visual 分支不能包 DetailBack/SwipeBack');
+  const visualBranch = home.slice(
+    home.indexOf("if (flow.name === 'visual')"),
+    home.indexOf('return (\n    <ScrollView testID="entertainment-home"'),
+  );
+  assert.doesNotMatch(
+    visualBranch,
+    /<DetailBack|<SwipeBack/,
+    'visual 分支不能包 DetailBack/SwipeBack',
+  );
   // 其它三个详情分支（confirm / run / replay）仍有 DetailBack
   assert.equal((home.match(/<DetailBack enabled=\{active\} onBack=\{/g) ?? []).length, 3);
 
@@ -192,11 +199,29 @@ test('T1351 顶部浮标：半透明、绝对定位、退出 + 标题 + 分享',
   assert.match(screen, /onPress=\{share\}/);
   assert.match(screen, /Share\.share\(content, options\)/);
   assert.match(screen, /Platform\.OS === 'ios'/);
-  assert.match(screen, /\{ title: card\.title, url, subject: card\.title \}/);
-  assert.match(screen, /\{ title: card\.title, message: url \}/);
+  assert.match(screen, /\{ title: card\.title, url: shareUrl, subject: card\.title \}/);
+  assert.match(screen, /\{ title: card\.title, message: shareUrl \}/);
   assert.match(screen, /Alert\.alert\(/);
   assert.match(screen, /t\('entertainment\.visual\.shareFailedTitle'\)/);
   assert.match(screen, /t\('entertainment\.visual\.shareFailedBody'\)/);
+});
+
+test('T1353 分享链接指向静态分享页（visualShareUrl），不再分享运行时 URL', () => {
+  assert.match(screen, /import \{[^}]*visualShareUrl[^}]*\} from '\.\.\/entertainment\/visual';/);
+  // 页面 WebView 继续加载运行时 URL；分享另走分享页 URL。
+  assert.match(screen, /visualGameUrl\(card/);
+  assert.match(screen, /const shareUrl = useMemo\(\(\) => visualShareUrl\(card\), \[card\]\);/);
+  assert.match(screen, /if \(!shareUrl\) return;/);
+  // 分享内容里的链接是 shareUrl，不是 url
+  assert.match(screen, /\{ title: card\.title, url: shareUrl, subject: card\.title \}/);
+  assert.match(screen, /\{ title: card\.title, message: shareUrl \}/);
+  assert.match(screen, /\[card\.title, shareUrl\]/);
+  // shareUrl 为空时隐藏分享按钮
+  assert.match(screen, /\{shareUrl \? \(\s*<Pressable\s+testID="visual-game-share"/);
+  // 运行时 URL 不再作为分享内容
+  assert.doesNotMatch(screen, /\{ title: card\.title, url, subject: card\.title \}/);
+  assert.doesNotMatch(screen, /\{ title: card\.title, message: url \}/);
+  assert.doesNotMatch(screen, /\{url \? \(\s*<Pressable\s+testID="visual-game-share"/);
 });
 
 test('视觉游戏文案 zh / en 齐全，占位符两边一致', () => {
@@ -241,7 +266,10 @@ test('T1352 禁止滑动/返回键退出：BackHandler 吞返回 + 保留 WebVie
   // WebView 内禁止滑动历史返回仍在
   assert.match(screen, /allowsBackForwardNavigationGestures=\{false\}/);
   // EntertainmentScreen 的 visual 分支不再包 DetailBack
-  assert.match(home, /if \(flow\.name === 'visual'\) \{\s*\n(?:\s*\/\/.*\n)*\s*return <VisualGameScreen card=\{flow\.card\} onClose=\{leaveVisual\} \/>;/);
+  assert.match(
+    home,
+    /if \(flow\.name === 'visual'\) \{\s*\n(?:\s*\/\/.*\n)*\s*return <VisualGameScreen card=\{flow\.card\} onClose=\{leaveVisual\} \/>;/,
+  );
 });
 
 test('T1352 App 全屏接线：onFullscreenChange 上报 + 黑底 + 去 insets.top + 退出恢复', () => {
@@ -249,13 +277,22 @@ test('T1352 App 全屏接线：onFullscreenChange 上报 + 黑底 + 去 insets.t
   assert.match(home, /onFullscreenChange\?: \(fullscreen: boolean\) => void;/);
   assert.match(home, /const fullscreen = flow\.name === 'visual';/);
   assert.match(home, /onFullscreenChange\?\.\(active && fullscreen\)/);
-  assert.match(app, /const \[entertainmentFullscreen, setEntertainmentFullscreen\] = useState\(false\);/);
+  assert.match(
+    app,
+    /const \[entertainmentFullscreen, setEntertainmentFullscreen\] = useState\(false\);/,
+  );
   assert.match(app, /onFullscreenChange=\{setEntertainmentFullscreen\}/);
   // 全屏时 root 黑底、顶部安全区 paddingTop 0 且黑底、demo banner 不显示
   assert.match(app, /styles\.rootFullscreen/);
   assert.match(app, /rootFullscreen: \{\s*\n\s*backgroundColor: '#000000',\s*\n\s*\},/);
-  assert.match(app, /topSafeAreaFullscreen: \{\s*\n\s*paddingTop: 0,\s*\n\s*backgroundColor: '#000000',\s*\n\s*\},/);
-  assert.match(app, /entertainmentFullscreen\s*\?\s*styles\.topSafeAreaFullscreen\s*:\s*\{ paddingTop: insets\.top \}/);
+  assert.match(
+    app,
+    /topSafeAreaFullscreen: \{\s*\n\s*paddingTop: 0,\s*\n\s*backgroundColor: '#000000',\s*\n\s*\},/,
+  );
+  assert.match(
+    app,
+    /entertainmentFullscreen\s*\?\s*styles\.topSafeAreaFullscreen\s*:\s*\{ paddingTop: insets\.top \}/,
+  );
   assert.match(app, /!entertainmentFullscreen && config\?\.mode === 'demo'/);
   assert.match(app, /hidden=\{entertainmentFullscreen\}/);
 });
