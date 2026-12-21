@@ -14,15 +14,21 @@
  *      裁了要报 `truncated`；
  *   2. 标题：守护进程给的 `title` 优先，缺省回落调用方标签；角色大写；时间戳
  *      缺失不崩；
- *   3. 系统分享面板只拿裸 URL（微信按页面自己的 Open Graph 重建卡片）；
- *   4. 接线：`share` 是对话栈的详情页（`backKind('share') === 'backTo'`，无
+ *   3. 系统分享面板按平台构造：iOS 必须收到 `url`（NSURL），否则 React Native
+ *      0.88 只把 `message` 当 NSString 发出去，微信收到纯文本、不会按页面
+ *      Open Graph 建带标题 / 描述 / 缩略图的链接卡片；Android 忽略 `url`，
+ *      仍要 `title + message`。iOS 的 `message` 必须为空（否则 NSString + NSURL
+ *      两个 item，微信又按文本处理）；`subject` 走 `ShareOptions`；
+ *   4. 缩略图 `apps/web/public/brand/og-image-1200x630.png` 仍是 1200x630 PNG
+ *      且 ≤ 32 KiB（微信分享缩略图的常见上限，超了卡片就不显示图）；
+ *   5. 接线：`share` 是对话栈的详情页（`backKind('share') === 'backTo'`，无
  *      chrome），`App.tsx` 换页并把 `onOpenShare` 交给 `ChatScreen`，预览页有
  *      右上角分享 / 底部复制 / 撤销三个入口，且 ≥44pt。
  */
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -62,6 +68,8 @@ execFileSync(
 
 const {
   SHARE_PREVIEW_MAX_BYTES,
+  shareContentForPlatform,
+  shareOptionsForPlatform,
   sharePayload,
   sharePreviewBody,
   sharePreviewRole,
@@ -196,15 +204,62 @@ test('sharePreviewTitle prefers the daemon title, falls back to the caller label
   assert.equal(sharePreviewTitle(null, '兜底'), '兜底');
 });
 
-test('sharePayload hands the system share sheet the bare URL (WeChat builds the card)', () => {
+test('sharePayload carries the URL both as a value (url) and as text (message)', () => {
   assert.deepEqual(sharePayload(link, '分享链接'), {
     title: '这条消息的标题',
+    url: link.url,
     message: link.url,
   });
   assert.deepEqual(sharePayload({ ...link, title: '' }, '分享链接'), {
     title: '分享链接',
+    url: link.url,
     message: link.url,
   });
+});
+
+/* ------------------------------------------- 3b. per-platform share content */
+
+test('shareContentForPlatform: iOS gets { title, url, subject } and no message', () => {
+  const content = shareContentForPlatform(sharePayload(link, '分享链接'), 'ios');
+  assert.deepEqual(content, {
+    title: '这条消息的标题',
+    url: link.url,
+    subject: '这条消息的标题',
+  });
+  // A bare URL NSString alongside the NSURL makes WeChat treat the share as
+  // plain text again — iOS must get the URL item only.
+  assert.equal('message' in content, false, 'iOS content must not carry message');
+  assert.equal(content.url, link.url);
+  // Empty title falls back to the caller label (「分享链接」), never ''.
+  assert.deepEqual(
+    shareContentForPlatform(sharePayload({ ...link, title: '  ' }, '分享链接'), 'ios'),
+    { title: '分享链接', url: link.url, subject: '分享链接' },
+  );
+});
+
+test('shareContentForPlatform: Android (and friends) get { title, message }', () => {
+  const android = shareContentForPlatform(sharePayload(link, '分享链接'), 'android');
+  assert.deepEqual(android, { title: '这条消息的标题', message: link.url });
+  assert.equal('url' in android, false, 'Android ignores url; keep the payload minimal');
+  assert.equal(android.message, link.url);
+  assert.deepEqual(
+    shareContentForPlatform(sharePayload({ ...link, title: '' }, '分享链接'), 'android'),
+    { title: '分享链接', message: link.url },
+  );
+  // Any non-iOS platform falls into the title + message branch.
+  assert.deepEqual(shareContentForPlatform(sharePayload(link, '分享链接'), 'web'), {
+    title: '这条消息的标题',
+    message: link.url,
+  });
+});
+
+test('shareOptionsForPlatform: iOS gets subject from options, others get nothing', () => {
+  const payload = sharePayload(link, '分享链接');
+  const ios = shareContentForPlatform(payload, 'ios');
+  // RN 0.88 reads `subject` from ShareOptions (`Share.js`), never from content.
+  assert.deepEqual(shareOptionsForPlatform(ios, 'ios'), { subject: '这条消息的标题' });
+  const android = shareContentForPlatform(payload, 'android');
+  assert.equal(shareOptionsForPlatform(android, 'android'), undefined);
 });
 
 /* --------------------------------------------------------- 4. wiring */
@@ -243,7 +298,14 @@ test('SharePreviewScreen: top-right 分享, bottom copy / revoke, ≥44pt target
   assert.match(screen, /testID="share-preview-back"/);
   assert.match(screen, /testID="share-preview-copy"/);
   assert.match(screen, /testID="share-preview-revoke"/);
-  assert.match(screen, /Share\.share\(sharePayload\(link, t\('mobile\.share\.title'\)\)\)/);
+  assert.match(screen, /import \{[^}]*\bPlatform\b[^}]*\} from 'react-native';/);
+  assert.match(
+    screen,
+    /shareContentForPlatform\(\s*sharePayload\(link, t\('mobile\.share\.title'\)\),\s*Platform\.OS,?\s*\)/,
+  );
+  // The iOS share must not regress to the text-only payload RN turned into a bare URL.
+  assert.doesNotMatch(screen, /Share\.share\(sharePayload\(/);
+  assert.match(screen, /shareOptionsForPlatform\(content, Platform\.OS\)/);
   // The preview reuses the daemon's rules and the message from the store.
   assert.match(screen, /sharePreviewBody\(message\)/);
   assert.match(screen, /sharePreviewTitle\(link, t\('mobile\.share\.title'\)\)/);
@@ -255,4 +317,33 @@ test('SharePreviewScreen: top-right 分享, bottom copy / revoke, ≥44pt target
     (pkg.scripts?.test ?? '').includes('node scripts/share-preview.test.mjs'),
     'apps/mobile/package.json test script must wire the new test file',
   );
+});
+
+/* --------------------------------------------- 5. share thumbnail (og:image) */
+
+test('the share thumbnail is a 1200x630 PNG and small enough for WeChat (≤ 32 KiB)', () => {
+  const imagePath = path.join(repoRoot, 'apps/web/public/brand/og-image-1200x630.png');
+  const size = statSync(imagePath).size;
+  assert.ok(size > 0, 'og-image-1200x630.png must not be empty');
+  // WeChat drops the card thumbnail when the image is too large; keep it
+  // under the common 32 KiB ceiling (was 352045 bytes: no thumbnail shown).
+  assert.ok(size <= 32768, `og-image-1200x630.png is ${size} bytes, must be <= 32768`);
+
+  const header = readFileSync(imagePath).subarray(0, 24);
+  // PNG signature + IHDR (width / height big-endian at bytes 16..24).
+  assert.deepEqual(
+    [...header.subarray(0, 8)],
+    [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a],
+    'og-image-1200x630.png must be a real PNG',
+  );
+  assert.equal(header.subarray(12, 16).toString('ascii'), 'IHDR', 'first chunk must be IHDR');
+  assert.equal(header.readUInt32BE(16), 1200, 'width must stay 1200');
+  assert.equal(header.readUInt32BE(20), 630, 'height must stay 630');
+  // The share page advertises these dimensions; the file must match them.
+  const daemon = readFileSync(
+    path.join(repoRoot, 'apps/nini-service/nini_service/share_api.py'),
+    'utf8',
+  );
+  assert.match(daemon, /SHARE_OG_IMAGE_PATH\s*=\s*"\/brand\/og-image-1200x630\.png"/);
+  assert.match(daemon, /SHARE_OG_IMAGE_ALT|og:image:width/);
 });
