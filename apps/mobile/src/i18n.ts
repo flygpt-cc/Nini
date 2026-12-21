@@ -5408,6 +5408,40 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '已向宿主发送视觉游戏启动请求。',
     en: 'Sent the visual game launch request to the host.',
   },
+  // T1349 — the NGE web player runs in an in-app WebView; every state of that
+  // screen (loading / error / retry / browser fallback) has copy here.
+  'entertainment.visual.loading': {
+    zh: '正在加载游戏…',
+    en: 'Loading game…',
+  },
+  'entertainment.visual.error': {
+    zh: '游戏加载失败，请检查网络后重试。',
+    en: 'The game failed to load. Check your connection and try again.',
+  },
+  'entertainment.visual.httpError': {
+    zh: '游戏加载失败（HTTP {status}），请稍后重试。',
+    en: 'The game failed to load (HTTP {status}). Please try again later.',
+  },
+  'entertainment.visual.retry': {
+    zh: '重试',
+    en: 'Retry',
+  },
+  'entertainment.visual.back': {
+    zh: '返回',
+    en: 'Back',
+  },
+  'entertainment.visual.openBrowser': {
+    zh: '在浏览器打开',
+    en: 'Open in browser',
+  },
+  'entertainment.visual.unsupportedTitle': {
+    zh: '此端暂不支持',
+    en: 'Not supported on this device',
+  },
+  'entertainment.visual.unsupportedBody': {
+    zh: '这个视觉游戏需要 PICO / 桌面运行时，手机端暂不可玩。',
+    en: 'This visual game needs the PICO / desktop runtime and cannot be played on this phone.',
+  },
   'entertainment.class.B': {
     zh: '主持人',
     en: 'Host',

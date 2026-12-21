@@ -2,10 +2,10 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { BUILT_IN_PACKS, builtInPack } from '@nini/game-runtime/packs';
 import type { GamePack, GameState } from '@nini/game-runtime';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { classLabelKey, offlinePackList, packCards, type PackCard } from '../entertainment/catalog';
-import { launchVisualCard, visualCards } from '../entertainment/visual';
+import { visualCards, visualGameUrl, type VisualGameCard } from '../entertainment/visual';
 import { DetailBack } from '../components/DetailBack';
 import {
   createLocalAgentPort,
@@ -37,6 +37,7 @@ import { radius, spacing, useThemedStyles, type Palette } from '../theme';
 
 import { EntertainmentReplayScreen } from './EntertainmentReplayScreen';
 import { EntertainmentRunScreen } from './EntertainmentRunScreen';
+import { VisualGameScreen } from './VisualGameScreen';
 
 /**
  * 娱乐 (T771) — the home of the entertainment tab.
@@ -55,7 +56,8 @@ type Flow =
   | { name: 'home' }
   | { name: 'confirm'; pack: GamePack }
   | { name: 'run'; pack: GamePack; session: GameSession; resumed: boolean }
-  | { name: 'replay'; entry: ReplayEntry };
+  | { name: 'replay'; entry: ReplayEntry }
+  | { name: 'visual'; card: VisualGameCard };
 
 export function EntertainmentScreen({
   active = true,
@@ -74,9 +76,9 @@ export function EntertainmentScreen({
   const visual = useMemo(() => visualCards(), []);
 
   const [flow, setFlow] = useState<Flow>({ name: 'home' });
-  // T1332: confirm / run / replay are detail pages (no app chrome). Report the
-  // flag to App; an inactive pane always reports `false` and re-asserts when it
-  // comes back to the front.
+  // T1332/T1349: confirm / run / replay / visual are detail pages (no app
+  // chrome). Report the flag to App; an inactive pane always reports `false`
+  // and re-asserts when it comes back to the front.
   const detail = flow.name !== 'home';
   useEffect(() => {
     onDetailChange?.(active && detail);
@@ -306,6 +308,27 @@ export function EntertainmentScreen({
     void refresh();
   }, [refresh]);
 
+  /**
+   * T1349: a NGE visual card opens the in-app WebView player (`VisualGameScreen`)
+   * when the card has a web-runnable platform. PICO/desktop-only cards say so
+   * out loud — the old placeholder only wrote a notice at the top of the list,
+   * which is off-screen when the user taps a card lower down.
+   */
+  const openVisual = useCallback((card: VisualGameCard) => {
+    if (!visualGameUrl(card)) {
+      Alert.alert(
+        t('entertainment.visual.unsupportedTitle'),
+        t('entertainment.visual.unsupportedBody'),
+      );
+      return;
+    }
+    setNotice(null);
+    setFlow({ name: 'visual', card });
+  }, []);
+
+  /** Visual game back: home (same as its header onClose). */
+  const leaveVisual = useCallback(() => setFlow({ name: 'home' }), []);
+
   const startDaily = useCallback(() => {
     const record = daily.record;
     if (!record) return;
@@ -413,6 +436,14 @@ export function EntertainmentScreen({
     );
   }
 
+  if (flow.name === 'visual') {
+    return (
+      <DetailBack enabled={active} onBack={leaveVisual}>
+        <VisualGameScreen card={flow.card} onClose={leaveVisual} />
+      </DetailBack>
+    );
+  }
+
   return (
     <ScrollView testID="entertainment-home" style={styles.root} contentContainerStyle={styles.content}>
       <Text style={styles.title}>{t('entertainment.home.title')}</Text>
@@ -512,14 +543,7 @@ export function EntertainmentScreen({
           key={card.id}
           testID={`entertainment-visual-${card.packId}`}
           style={styles.card}
-          onPress={() => {
-            const result = launchVisualCard(card);
-            setNotice(
-              result.kind === 'bridge'
-                ? t('entertainment.home.visualLaunched')
-                : t('entertainment.home.visualPlaceholder'),
-            );
-          }}
+          onPress={() => openVisual(card)}
           accessibilityRole="button"
           accessibilityLabel={card.title}
         >

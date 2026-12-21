@@ -6,8 +6,12 @@
  * this module adds `kind: 'visual'` cards backed by NGE `.ngepack` entries and
  * the `nini.hostbridge/1` launch message. The launch helper is a host bridge
  * call when a host is available (Web iframe/parent) and an honest placeholder
- * otherwise (no runtime embedded yet on device) — both are pure and testable
- * without a device.
+ * otherwise — both are pure and testable without a device.
+ *
+ * T1349: on device the games run in the hosted NGE web player inside a
+ * WebView. `visualGameUrl` builds the standalone player URL (`?pack=…&mode=…`)
+ * for cards that have a web-capable platform; PICO/desktop-only cards return
+ * `null` so the caller can say so instead of silently doing nothing.
  */
 
 import type { CardKind } from './catalog';
@@ -84,7 +88,7 @@ export const VISUAL_CARDS: readonly VisualGameCard[] = [
     oneLiner: '长坂坡竖版动作闯关 · Hard Techno 音效',
     gameFormat: 'nge.pack/1',
     version: '1.0.0',
-    platforms: ['pico', 'desktop', 'web'],
+    platforms: ['pico', 'desktop', 'web', 'ios', 'android'],
     packHash: '32c388267df3b213bd8dfac342b3776ec907e3c58f239955c6fa2e8af8894bcf',
     entry: 'play',
     orientation: 'portrait',
@@ -93,6 +97,35 @@ export const VISUAL_CARDS: readonly VisualGameCard[] = [
 
 const PACK_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const PLATFORMS: readonly VisualPlatform[] = ['pico', 'ios', 'android', 'web', 'desktop'];
+
+/** Hosted standalone NGE web player (T1349). */
+export const NGE_WEB_BASE = 'https://nini.flygpt.cc/games/nge/web/index.html';
+
+/**
+ * Platforms whose player is the web runtime. Native iOS/Android run the same
+ * player inside the app's WebView, so they count as web-runnable too.
+ */
+const WEB_RUNNABLE: readonly VisualPlatform[] = ['web', 'ios', 'android'];
+
+/**
+ * Standalone player URL for a card, or `null` when the card cannot run on the
+ * mobile web runtime (e.g. `com.nini.demo.vr-screen`, PICO / desktop only).
+ *
+ * The player (`main.gd`) reads `pack` and `mode` from the URL query and starts
+ * the pack itself — no iframe host and no postMessage. `packId` is encoded so
+ * a caller-supplied base can never be turned into a second query parameter.
+ */
+export function visualGameUrl(
+  card: VisualGameCard,
+  options: { baseUrl?: string; mode?: VisualLaunchMode } = {},
+): string | null {
+  if (!card.platforms.some((platform) => WEB_RUNNABLE.includes(platform))) return null;
+  if (!PACK_ID_RE.test(card.packId)) return null;
+  const base = options.baseUrl ?? NGE_WEB_BASE;
+  const mode = options.mode ?? card.entry;
+  const query = `pack=${encodeURIComponent(card.packId)}&mode=${encodeURIComponent(mode)}`;
+  return `${base}${base.includes('?') ? '&' : '?'}${query}`;
+}
 
 /** Cards without an explicit orientation are landscape (T1342 behaviour). */
 export function visualOrientation(card: VisualGameCard): VisualOrientation {
