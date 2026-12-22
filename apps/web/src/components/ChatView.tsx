@@ -83,7 +83,8 @@ import { Composer } from './Composer';
 import { ComposerDock } from './ComposerDock';
 import { EchoNotice } from './EchoNotice';
 import { CopyButton } from './CopyButton';
-import { copyText as copyToClipboard } from '../lib/clipboard';
+import { copyText as copyToClipboard, copyWithFeedback } from '../lib/clipboard';
+import { ContextMenu, type ContextMenuItem } from './ContextMenu';
 import {
   openSharePage,
   parseShareLink,
@@ -659,6 +660,9 @@ const MessageRow = memo(function MessageRow({
   const capabilities = useStore((state) => state.server?.capabilities);
   /** T1337: this message's share link (create / copy / revoke). */
   const share = useMessageShare(sessionId ?? null, id);
+  /** T1368: right-click quick actions on this message row. */
+  const [messageMenu, setMessageMenu] = useState<{ x: number; y: number } | null>(null);
+  const closeMessageMenu = useCallback(() => setMessageMenu(null), []);
   if (!message) return null;
   const streaming = message.status === 'streaming';
   // No usage means no label: an engine notice (checkpoint / empty / tool-only)
@@ -677,8 +681,115 @@ const MessageRow = memo(function MessageRow({
     authorBadge && authorBadge.hue !== null
       ? ({ '--author-hue': authorBadge.hue } as CSSProperties)
       : undefined;
+
+  /* ------------------------------------------- T1368 消息右键快捷菜单 */
+  // 复用现有动作，不新造状态：复制走 copyWithFeedback（与 CopyButton 同文案），
+  // 收藏走 store.toggleFavorite（离线/上限逻辑在 store 里），分享走 useMessageShare。
+  const messageMenuItems: ContextMenuItem[] = [];
+  if (messageMenu) {
+    const favoriteNow = favorites.some((item) => item.id === message.id);
+    messageMenuItems.push({
+      label: t('action.copy'),
+      glyph: '⧉',
+      disabled: !copyText,
+      title: t('chat.copy.aria'),
+      ariaLabel: t('chat.copy.aria'),
+      testId: 'message-context-copy',
+      onSelect: () => {
+        if (!copyText) return;
+        void copyWithFeedback(copyText).then((toast) => notify(toast.text, toast.kind));
+      },
+    });
+    const starLabel = t(favoriteNow ? 'favorites.unstar' : 'favorites.star');
+    messageMenuItems.push({
+      label: starLabel,
+      glyph: favoriteNow ? '★' : '☆',
+      disabled: !copyText,
+      title: starLabel,
+      ariaLabel: starLabel,
+      testId: 'message-context-favorite',
+      onSelect: () => {
+        if (!copyText) return;
+        toggleFavorite({
+          id: message.id,
+          sessionId: sessionId ?? null,
+          sessionTitle: session?.title ?? null,
+          role: message.role,
+          text: copyText,
+          model: session?.model ?? null,
+          at: message.created_at,
+        });
+      },
+    });
+    if (share.link) {
+      messageMenuItems.push({
+        label: t('share.copy'),
+        glyph: '⧉',
+        disabled: share.busy !== null,
+        title: t('share.copy'),
+        ariaLabel: t('share.copy'),
+        testId: 'message-context-share-copy',
+        onSelect: () => void share.copy(),
+      });
+      messageMenuItems.push({
+        label: share.busy === 'revoke' ? t('share.revoking') : t('share.revoke'),
+        glyph: '⊘',
+        disabled: share.busy !== null,
+        title: t('share.revoke'),
+        ariaLabel: t('share.revoke'),
+        testId: 'message-context-share-revoke',
+        onSelect: () => void share.revoke(),
+      });
+    } else {
+      messageMenuItems.push({
+        label: t('share.action'),
+        glyph: '↗',
+        disabled: !copyText || share.busy !== null,
+        title: t('share.action'),
+        ariaLabel: t('share.action'),
+        testId: 'message-context-share',
+        onSelect: () => void share.create(),
+      });
+    }
+    messageMenuItems.push({
+      label: t('favorites.download'),
+      glyph: '⤓',
+      disabled: !copyText,
+      title: t('favorites.download'),
+      ariaLabel: t('favorites.download'),
+      testId: 'message-context-download',
+      onSelect: () => {
+        if (!copyText) return;
+        const ok = downloadTurn(
+          messageTurnDocument({
+            text: copyText,
+            role: message.role,
+            model: session?.model ?? null,
+            createdAt: message.created_at,
+            title: session?.title ?? null,
+            sessionId,
+          }),
+        );
+        notify(
+          t(ok ? 'favorites.downloaded' : 'favorites.downloadFailed'),
+          ok ? 'success' : 'error',
+        );
+      },
+    });
+  }
+
   return (
-    <article className={clsx('msg', `msg-${message.role}`)} data-message-id={message.id}>
+    <article
+      className={clsx('msg', `msg-${message.role}`)}
+      data-message-id={message.id}
+      onContextMenu={(event) => {
+        // T1368：右键 = 快捷操作；拦住 WebView 原生菜单，子元素（代码块/按钮）
+        // 冒泡上来也只在这里开一个菜单。
+        event.preventDefault();
+        event.stopPropagation();
+        setMessageMenu({ x: event.clientX, y: event.clientY });
+      }}
+    >
       <div className="msg-frame">
         <header className="msg-head">
           {authorBadge && (
@@ -872,6 +983,16 @@ const MessageRow = memo(function MessageRow({
           )}
         </div>
       </div>
+      {messageMenu && messageMenuItems.length > 0 && (
+        <ContextMenu
+          x={messageMenu.x}
+          y={messageMenu.y}
+          items={messageMenuItems}
+          onClose={closeMessageMenu}
+          label={t('contextMenu.message')}
+          testId="message-context-menu"
+        />
+      )}
     </article>
   );
 });
