@@ -365,15 +365,29 @@ export function AppLayout({ view = 'chat' }: { view?: 'chat' | 'insights' | 'set
    * request in the meantime and single-flights, so this costs one call).
    */
   const probeGit = useStore((state) => state.probeGit);
+  const projects = useStore((state) => state.projects);
+  const selectedProject = useStore((state) => state.selectedProject);
+  const server = useStore((state) => state.server);
   const gitSessionId = activeSession?.id ?? null;
+  /**
+   * T1365 — 新建会话状态（`ChatView` 是 `AgentLaunch`）没有 active session，
+   * 但桌面 git 浮球仍应出现：选中项目的目录优先，其次工作区，作为 `?root=`
+   * 探测目标；在新建会话页切换项目时，这个值变化会触发重新探测。
+   */
+  const selectedProjectPath = selectedProject
+    ? (projects?.find((item) => item.id === selectedProject)?.path ?? '')
+    : '';
+  const gitNewSessionRoot = selectedProjectPath.trim() || server?.workspace?.trim() || null;
   const transport = useStore((state) => state.transport);
   useEffect(() => {
-    void probeGit(gitSessionId);
-    // `transport` / `visible` are dependencies on purpose: a probe asked for
-    // before the connection exists (or while the page was hidden, where it sends
-    // nothing) is repeated as soon as the connection/foreground lands. The store
-    // single-flights and caches, so this still costs one request per host+session.
-  }, [probeGit, gitSessionId, transport, visible]);
+    void probeGit(gitSessionId, gitSessionId ? null : gitNewSessionRoot);
+    // `transport` / `visible` / `gitNewSessionRoot` are dependencies on purpose:
+    // a probe asked for before the connection exists (or while the page was
+    // hidden, where it sends nothing) is repeated as soon as the
+    // connection/foreground lands; a project switch in the new-session screen
+    // re-probes the new directory. The store single-flights and caches, so this
+    // still costs one request per host+target.
+  }, [probeGit, gitSessionId, gitNewSessionRoot, transport, visible]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
