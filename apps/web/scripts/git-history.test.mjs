@@ -596,7 +596,13 @@ test('the history tab is lazy and the diff lives in its own window', () => {
 
   assert.match(commitWindow, /data-testid="git-commit-window"/, 'detail is its own window');
   assert.match(commitWindow, /data-testid="git-commit-close"/, 'can be closed');
-  assert.match(commitWindow, /classifyDiff/, 'reuses the shared diff classifier');
+  assert.match(commitWindow, /splitDiff/, 'T1367: uses the side-by-side splitter');
+  assert.match(commitWindow, /data-layout="side-by-side"/, 'T1367: diff is rendered side-by-side');
+  assert.match(commitWindow, /git-split-row/, 'T1367: stable row testid/data hooks');
+  assert.match(commitWindow, /data-side=/, 'T1367: left/right cells are addressable');
+  assert.match(commitWindow, /git\.commit\.old/, 'T1367: old column header is translated');
+  assert.match(commitWindow, /git\.commit\.new/, 'T1367: new column header is translated');
+  assert.doesNotMatch(commitWindow, /classifyDiff/, 'T1367: unified single-column path is replaced');
   assert.match(commitWindow, /diff-line/, 'reuses the diff line styling');
   assert.match(commitWindow, /beginDrag/, 'can be dragged');
   assert.match(commitWindow, /beginResize/, 'can be resized');

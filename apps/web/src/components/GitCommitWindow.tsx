@@ -3,20 +3,21 @@
  * history tab.
  *
  * 用户需求：「git 支持查看历史log 标明时间、作者、标题、改动内容」—— 历史列表
- * 只展示摘要，点某条提交后在独立浮窗看完整的改动文件列表与 unified diff（与
+ * 只展示摘要，点某条提交后在独立浮窗看完整的改动文件列表与改动内容（与
  * `GitDiffWindow` 同一套可拖动 / 可缩放 / 记住位置的行为），不在浮窗里撑开。
- * 复用 `classifyDiff` 与 `.diff-line` 行级配色；关掉只清 commit，不影响 git 面板。
+ * T1367：「提交详情采用左右两两对比」—— 用 `splitDiff` 把 unified diff 渲染成
+ * 旧 / 新两列 side-by-side（`GitDiffWindow` 仍保留单列 unified）。单元格复用
+ * `.diff-line` 行级配色；关掉只清 commit，不影响 git 面板。
  */
 
 import { useEffect, useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
 
-import { classifyDiff } from '../lib/diffLines';
+import { splitDiff, type SplitDiffSide } from '../lib/diffSplit';
 import { t } from '../lib/i18n';
 import {
   clampGitBox,
   commitFileBadge,
-  defaultGitBox,
   formatGitTime,
   loadGitBox,
   moveGitBox,
@@ -34,6 +35,40 @@ function viewport(): { width: number; height: number } {
   return { width: window.innerWidth, height: window.innerHeight };
 }
 
+/**
+ * T1367: the commit window shows two columns side-by-side, so its default box is
+ * wider than `defaultGitBox` (which stays 420px for the single-column git panel
+ * and diff window). It still shrinks with the viewport and is clamped below.
+ */
+function defaultCommitBox(vp: { width: number; height: number }): GitBox {
+  const width = Math.min(860, Math.max(420, vp.width - 48));
+  const height = Math.min(640, Math.max(260, Math.round(vp.height * 0.7)));
+  return {
+    x: Math.max(12, vp.width - width - 24),
+    y: Math.max(12, vp.height - height - 100),
+    width,
+    height,
+  };
+}
+
+/** One side of a change row: line-number gutter + cell reusing `.diff-line`. */
+function SplitCell({ side, sideName }: { side: SplitDiffSide; sideName: 'left' | 'right' }) {
+  return (
+    <div
+      className={`git-split-cell diff-line is-${side.kind}`}
+      data-testid="git-split-cell"
+      data-side={sideName}
+      data-kind={side.kind}
+      data-line={side.line ?? ''}
+    >
+      <span className="git-split-num" aria-hidden="true">
+        {side.line ?? ''}
+      </span>
+      <span className="git-split-text">{side.text || ' '}</span>
+    </div>
+  );
+}
+
 export function GitCommitWindow() {
   useLang();
   const commit = useStore((state) => state.gitCommit);
@@ -43,7 +78,7 @@ export function GitCommitWindow() {
   const [box, setBox] = useState<GitBox>(() => {
     const saved =
       typeof window === 'undefined' ? null : loadGitBox(window.localStorage, COMMIT_BOX_KEY);
-    return clampGitBox(saved ?? defaultGitBox(viewport()), viewport());
+    return clampGitBox(saved ?? defaultCommitBox(viewport()), viewport());
   });
   const dragRef = useRef<{ pointer: number; x: number; y: number } | null>(null);
   const resizeRef = useRef<{ pointer: number; x: number; y: number } | null>(null);
@@ -56,7 +91,7 @@ export function GitCommitWindow() {
 
   if (!commit && !loading && !error) return null;
 
-  const lines = commit ? classifyDiff(commit.diff) : [];
+  const rows = commit ? splitDiff(commit.diff) : [];
 
   const beginDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
     if ((event.target as HTMLElement).closest('button')) return;
@@ -188,13 +223,39 @@ export function GitCommitWindow() {
               {t('git.commit.truncated')}
             </p>
           )}
-          {lines.length > 0 ? (
-            <div className="git-diff-body diff-lines" data-testid="git-commit-diff-lines">
-              {lines.map((line, index) => (
-                <div key={index} className={`diff-line is-${line.kind}`}>
-                  {line.text || ' '}
-                </div>
-              ))}
+          {rows.length > 0 ? (
+            <div
+              className="git-diff-body diff-lines git-split-diff"
+              data-testid="git-commit-diff-lines"
+              data-layout="side-by-side"
+            >
+              <div className="git-split-head" data-testid="git-split-head">
+                <span className="git-split-side-label">{t('git.commit.old')}</span>
+                <span className="git-split-side-label">{t('git.commit.new')}</span>
+              </div>
+              {rows.map((row, index) =>
+                row.kind === 'change' ? (
+                  <div
+                    key={index}
+                    className="git-split-row"
+                    data-testid="git-split-row"
+                    data-kind="change"
+                  >
+                    <SplitCell side={row.left} sideName="left" />
+                    <SplitCell side={row.right} sideName="right" />
+                  </div>
+                ) : (
+                  <div
+                    key={index}
+                    className={`git-split-row is-full diff-line is-${row.kind}`}
+                    data-testid="git-split-row"
+                    data-kind={row.kind}
+                    data-side="full"
+                  >
+                    <span className="git-split-full">{row.text || ' '}</span>
+                  </div>
+                ),
+              )}
             </div>
           ) : (
             <p className="git-muted small" data-testid="git-commit-diff-empty">
