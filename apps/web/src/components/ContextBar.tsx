@@ -45,6 +45,7 @@ import {
   modelChipLabel,
   modelChipMode,
   moveFailureMessage,
+  newSessionProjectChip,
   projectChip,
   runProjectMove,
   type ContextProject,
@@ -89,6 +90,8 @@ export function ContextBar({
   const capabilities = server?.capabilities;
   const serverModel = server?.model ?? null;
   const projects = useStore((state) => state.projects);
+  const selectedProject = useStore((state) => state.selectedProject);
+  const selectProject = useStore((state) => state.selectProject);
   const agents = useStore((state) => state.agents);
   const agentSelection = useStore((state) => state.agentSelection);
   const notify = useStore((state) => state.notify);
@@ -134,16 +137,33 @@ export function ContextBar({
           }),
     [echo, capabilities, server?.effective, connectionMode, projects, session],
   );
+  // T1362 — the no-session (new-session) state has no row to name a project
+  // from, so its chip follows the stored pick instead: 「全部项目」 or the
+  // selected project's name. Same capability gate as `projectChip`; echo still
+  // has no project.
+  const newProject = useMemo(
+    () =>
+      echo || session
+        ? null
+        : newSessionProjectChip({
+            capabilities,
+            effective: server?.effective,
+            transport: connectionMode,
+            projects,
+            selected: selectedProject,
+          }),
+    [echo, session, capabilities, server?.effective, connectionMode, projects, selectedProject],
+  );
   const switcher = useMemo(
     () =>
-      project
+      project || newProject
         ? projectSwitcherModel({
             capabilities,
             projects,
-            selected: project.projectId,
+            selected: project ? project.projectId : selectedProject,
           })
         : null,
-    [capabilities, projects, project],
+    [capabilities, projects, project, newProject, selectedProject],
   );
   const agent = useMemo(
     () => (echo ? null : agentChip({ catalogue: agents, session, engine })),
@@ -355,8 +375,16 @@ export function ContextBar({
   const pickProject = useCallback(
     async (id: string | null) => {
       setPicking(false);
+      // T1362: in the new-session state the chip only chooses the project the
+      // next session is filed under — `selectProject` persists the pick and
+      // re-reads the list scope. There is no session to move: no confirm
+      // dialog and no PATCH.
+      if (!session) {
+        void selectProject(id);
+        return;
+      }
       // `null` is 全部项目 — a *list* scope, not a session move.
-      if (!id || !session) return;
+      if (!id) return;
       const picked = (projects ?? []).find((item) => item.id === id);
       if (!picked) return;
       const target: ContextProject = { id: picked.id, name: picked.name, path: picked.path };
@@ -398,6 +426,7 @@ export function ContextBar({
       roots,
       ensureWorkspaceRoots,
       registerProjectRoot,
+      selectProject,
     ],
   );
 
@@ -445,6 +474,48 @@ export function ContextBar({
                       ? () => {
                           // The popover goes away first: its outside-click
                           // listener must not race the dialog that replaces it.
+                          setRevealNew(false);
+                          setPicking(false);
+                          setAdding(true);
+                        }
+                      : undefined
+                  }
+                />
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* T1362: new-session state — same chip/menu, but a pick only calls
+            `selectProject` (no move confirmation, no PATCH). Echo never gets
+            here (`newProject` is null for echo). */}
+        {!project && newProject && switcher && (
+          <div className="context-item">
+            <button
+              type="button"
+              className={clsx('context-chip', 'context-project', picking && 'is-open')}
+              data-context="project"
+              data-testid="context-project"
+              aria-haspopup="dialog"
+              aria-expanded={picking}
+              aria-label={t('context.project.chip', { name: newProject.label })}
+              title={t('context.project.chooseNew')}
+              onClick={() => setPicking((value) => !value)}
+            >
+              <span className="context-chip-text" data-project-label="1">
+                {newProject.label}
+              </span>
+            </button>
+            {picking && (
+              <div className="context-pop">
+                <ProjectMenu
+                  model={switcher}
+                  initialEmptyOpen={revealNew}
+                  onSelect={(id) => void pickProject(id)}
+                  onClose={() => setPicking(false)}
+                  onAddProject={
+                    canAdd
+                      ? () => {
                           setRevealNew(false);
                           setPicking(false);
                           setAdding(true);

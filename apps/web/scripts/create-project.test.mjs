@@ -353,6 +353,36 @@ test('a picked project sends `project` and no `cwd`', async () => {
 });
 
 /* -------------------------------------------------------------------------- */
+/* 1b. T1362 — the UI pick (selectProject) reaches the next new session      */
+/* -------------------------------------------------------------------------- */
+
+test('selectProject() scopes the list and the next POST carries that project', async () => {
+  reset();
+  await connect();
+  await flush();
+  assert.equal(useStore.getState().selectedProject, null);
+
+  // The new-session project dropdown calls exactly this store action.
+  await useStore.getState().selectProject('prj_web');
+  await flush();
+  assert.equal(useStore.getState().selectedProject, 'prj_web');
+  assert.equal(storage.get('nini.web.project'), 'prj_web', 'the pick is persisted');
+
+  await useStore.getState().newSession('切项目后');
+  await flush();
+
+  assert.equal(posts.length, 1, `one create, got ${JSON.stringify(posts)}`);
+  assert.equal(posts[0].project, 'prj_web', 'the newly selected project is sent');
+  assert.equal('cwd' in posts[0], false, 'the daemon fills the project root');
+  assert.equal(useStore.getState().sessions.ses_new_1.project_id, 'prj_web');
+  assert.equal(
+    calls.filter((call) => call.method === 'PATCH').length,
+    0,
+    'picking a project for a new session never PATCHes anything',
+  );
+});
+
+/* -------------------------------------------------------------------------- */
 /* 2. no pick ⇒ today's body, byte for byte                                   */
 /* -------------------------------------------------------------------------- */
 

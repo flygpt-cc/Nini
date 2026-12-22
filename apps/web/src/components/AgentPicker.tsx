@@ -32,6 +32,7 @@ import type { Session } from '../lib/types';
 import { useLang } from '../lib/useLang';
 import { useStore } from '../store/useStore';
 import { AgentAddDialog, AgentRemoveDialog } from './AgentAddDialog';
+import { ProjectSelect } from './ProjectSelect';
 
 /**
  * Inline "this agent needs a login" row: badge + a real link to the URL the
@@ -283,6 +284,10 @@ export function AgentLaunch() {
   return (
     <div className="agent-launch">
       <AgentSelect id="agent-launch-select" />
+      {/* T1362: the new session is filed under the picked project (same
+          `selectedProject` the sidebar scope and `newSession()` read). Hidden
+          without `projects.select`, so old daemons/guests keep the old DOM. */}
+      <ProjectSelect id="agent-launch-project" testId="new-session-project-trigger" />
       <button type="button" className="btn small primary" disabled={!connected} onClick={create}>
         {t('action.newSession')}
       </button>

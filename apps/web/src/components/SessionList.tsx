@@ -44,6 +44,7 @@ import { useStore } from '../store/useStore';
 import '../styles/session-actions.css';
 import { AgentSelect } from './AgentPicker';
 import { PinIcon } from './PinIcon';
+import { ProjectSelect } from './ProjectSelect';
 import { SessionDeleteDialog } from './SessionDeleteDialog';
 import { SessionFilters } from './SessionFilters';
 import { SessionLocalSearch } from './SessionLocalSearch';
@@ -664,6 +665,9 @@ export function SessionList({
           {/* T818: the picker is always available (Nini first), and the row
               only exists when `sessions.create` is allowed. */}
           <AgentSelect id="session-create-agent" />
+          {/* T1362: the new session's project — same control/gate as the filter
+              row; hidden entirely without `projects.select`. */}
+          <ProjectSelect id="session-create-project" testId="session-create-project-trigger" />
           <input
             autoFocus
             value={title}

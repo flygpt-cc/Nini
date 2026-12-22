@@ -43,7 +43,9 @@ import { hasWorkspacesCapability } from './projectAdd';
 import type { PolicyTransport } from '../../../mobile/src/sessions/effective-policy';
 import {
   canSelectProject,
+  hasProjectsCapability,
   projectOfSession,
+  projectQueryValue,
   sessionHeaderLocation,
   type ProjectEntry,
 } from './projects';
@@ -111,6 +113,47 @@ export function projectChip(input: {
     projectName: name,
     root: project?.path || (typeof session.cwd === 'string' ? session.cwd : ''),
     label,
+  };
+}
+
+/* ------------------------------------------------- new-session project chip */
+
+export interface NewSessionProjectChip {
+  /** The picked project id, or `''` for 全部项目 / an unknown stored id. */
+  projectId: string;
+  /** Project name, or 「全部项目」 when nothing is picked. */
+  label: string;
+}
+
+/**
+ * T1362 — the project chip while **no session is open** (the new-session state).
+ *
+ * `null` is exactly the pre-project console: no `projects.select` (or no
+ * `projects.list` at all), or an echo engine (echo has no project — the same
+ * rule `projectChip` applies to an open session). The chip only picks the
+ * project the next `newSession()` is filed under, so there is no path/root:
+ * the label is the picked project's name or 「全部项目」.
+ */
+export function newSessionProjectChip(input: {
+  capabilities: unknown;
+  /** T842: `/api/info.effective`, absent on an old daemon. */
+  effective?: unknown;
+  /** T842: `connectionMode`, only for the pre-T834 fallback chain. */
+  transport?: PolicyTransport;
+  projects: readonly ProjectEntry[] | null | undefined;
+  selected?: string | null;
+  /** Engine of the new-session state (`newSessionEngine`); echo has no project. */
+  echo?: boolean;
+}): NewSessionProjectChip | null {
+  if (input.echo) return null;
+  if (!hasProjectsCapability(input.capabilities)) return null;
+  if (!canSelectProject(input.capabilities, input.effective, input.transport)) return null;
+  const projects = input.projects ?? [];
+  const selected = projectQueryValue(input.selected);
+  const picked = selected ? projects.find((project) => project.id === selected) : undefined;
+  return {
+    projectId: picked?.id ?? '',
+    label: picked?.name ?? t('project.all'),
   };
 }
 

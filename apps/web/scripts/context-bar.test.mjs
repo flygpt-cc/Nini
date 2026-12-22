@@ -55,6 +55,7 @@ const {
   modelChipMode,
   moveFailureMessage,
   moveSessionOnServer,
+  newSessionProjectChip,
   projectChip,
   projectMovePlan,
   runProjectMove,
@@ -743,4 +744,84 @@ test('8. 能力位缺失的降级：项目隐藏 / 模型只读 / agent 常显',
   assert.match(contextBar, /\{project && switcher && \(/, '项目 chip 有能力位门禁');
   assert.match(contextBar, /data-testid="context-model-readonly"/, '只读模型 chip 存在');
   assert.match(contextBar, /\{agent && \(/, 'agent chip 不设门禁');
+});
+
+/* -------------------------------------------------------------------------- */
+/* 9. T1362 — new-session project chip (no session open)                      */
+/* -------------------------------------------------------------------------- */
+
+test('9. T1362: newSessionProjectChip — 无 session 时才成立，全部项目/当前项目，能力位门禁', () => {
+  i18n.setLang('zh');
+  const base = { capabilities: CAPABILITIES, projects: PROJECTS };
+  const all = newSessionProjectChip({ ...base, selected: null });
+  assert.deepEqual(all, { projectId: '', label: '全部项目' });
+  const picked = newSessionProjectChip({ ...base, selected: 'prj_nini' });
+  assert.deepEqual(picked, { projectId: 'prj_nini', label: 'nini' });
+  // A stale stored id falls back to 全部项目 instead of inventing a row.
+  assert.deepEqual(newSessionProjectChip({ ...base, selected: 'prj_gone' }), {
+    projectId: '',
+    label: '全部项目',
+  });
+
+  // No projects.select → null (guest may list but not pick).
+  assert.equal(
+    newSessionProjectChip({
+      capabilities: ['files', 'projects.list'],
+      projects: PROJECTS,
+      selected: 'prj_nini',
+    }),
+    null,
+  );
+  // No projects.list capability at all → null (old daemon).
+  assert.equal(
+    newSessionProjectChip({ capabilities: ['files'], projects: PROJECTS, selected: 'prj_nini' }),
+    null,
+  );
+  assert.equal(newSessionProjectChip({ ...base, selected: 'prj_nini', echo: true }), null);
+  // Effective deny wins over the feature list.
+  assert.equal(
+    newSessionProjectChip({
+      ...base,
+      selected: 'prj_nini',
+      effective: { capabilities: ['sessions.list'], source: 'default' },
+    }),
+    null,
+  );
+  // English copy.
+  i18n.setLang('en');
+  assert.equal(newSessionProjectChip({ ...base, selected: null }).label, 'All projects');
+  i18n.setLang('zh');
+});
+
+test('9b. T1362: ContextBar new-session pick only calls selectProject — no confirm, no PATCH', async () => {
+  const contextBar = read('components/ContextBar.tsx');
+  // The no-session branch returns before `runProjectMove` (the move path).
+  assert.match(
+    contextBar,
+    /if \(!session\) \{\s*void selectProject\(id\);\s*return;\s*\}/,
+    'no session: selectProject then return',
+  );
+  assert.match(
+    contextBar,
+    /\{!project && newProject && switcher && \(/,
+    'new-session chip is rendered next to (not instead of) the session chip',
+  );
+  assert.match(contextBar, /data-testid="context-project"/);
+  assert.match(contextBar, /newSessionProjectChip\(/);
+
+  // Store level: an open-session move still PATCHes exactly once, while a plain
+  // selectProject (what the new-session chip calls) only re-reads the scoped list.
+  await connect();
+  calls.length = 0;
+  await useStore.getState().selectProject('prj_other');
+  await flush();
+  assert.equal(
+    calls.filter((call) => call.method === 'PATCH').length,
+    0,
+    'picking a project for the next session sends no PATCH',
+  );
+  assert.ok(
+    calls.some((call) => call.path === '/api/sessions' && call.method === 'GET'),
+    'selectProject re-reads the session list under the new scope',
+  );
 });

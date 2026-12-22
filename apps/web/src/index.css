@@ -2220,6 +2220,40 @@ textarea {
   flex: 1 1 100%;
 }
 
+/* T1362 — the new session's project dropdown (ProjectSelect). Reuses the
+ * switcher's trigger + popover; in the narrow sidebar create row it takes a
+ * full row of its own so the input + button keep their one-line shape. */
+.project-select {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.project-select-label {
+  flex: none;
+  font-size: 11.5px;
+  letter-spacing: 0.02em;
+  color: var(--text-faint);
+}
+
+.project-select .session-project-switcher {
+  flex: 1;
+  min-width: 120px;
+}
+
+.session-create:has(.project-select) {
+  flex-wrap: wrap;
+}
+
+.session-create .project-select {
+  flex: 1 1 100%;
+}
+
+.session-create .project-select .session-project-trigger {
+  height: 28px;
+}
+
 .session-create input {
   flex: 1;
   min-width: 0;
@@ -9320,10 +9354,22 @@ html.nini-bg *::after {
 /* Empty-chat launch row (no session open). */
 .agent-launch {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: center;
   gap: 8px;
   margin-top: 14px;
+}
+
+/* The launch row's project dropdown keeps a readable width next to AgentSelect. */
+.agent-launch .project-select {
+  max-width: 240px;
+}
+
+.agent-launch .project-select .session-project-trigger {
+  height: 24px;
+  font-family: var(--mono);
+  font-size: 11px;
 }
 
 /* Pending login: only rendered when `/api/agents` says `auth.required`, so a
