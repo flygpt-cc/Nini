@@ -7958,6 +7958,11 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '分享失败，请稍后重试',
     en: 'Share failed — try again later',
   },
+  // T1368 — right-click quick actions (context menu aria labels). Item labels
+  // reuse `action.copy` / `session.*` / `favorites.*` / `share.*`.
+  'contextMenu.label': { zh: '快捷操作', en: 'Quick actions' },
+  'contextMenu.session': { zh: '会话快捷操作', en: 'Session quick actions' },
+  'contextMenu.message': { zh: '消息快捷操作', en: 'Message quick actions' },
 };
 
 /** `?lang=` and the stored choice both beat the browser language. */

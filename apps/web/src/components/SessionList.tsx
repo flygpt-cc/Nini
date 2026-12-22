@@ -43,6 +43,7 @@ import { useLang } from '../lib/useLang';
 import { useStore } from '../store/useStore';
 import '../styles/session-actions.css';
 import { AgentSelect } from './AgentPicker';
+import { ContextMenu, type ContextMenuItem } from './ContextMenu';
 import { PinIcon } from './PinIcon';
 import { ProjectSelect } from './ProjectSelect';
 import { SessionDeleteDialog } from './SessionDeleteDialog';
@@ -205,6 +206,17 @@ export function SessionList({
   const [actionsUp, setActionsUp] = useState(false);
   /** 打开菜单的那个 `⋯`：弹窗定位的 anchor，也是关闭后焦点要回去的地方。 */
   const actionsTriggerRef = useRef<HTMLButtonElement | null>(null);
+  /**
+   * T1368 — 会话行右键快捷菜单（置顶 / 重命名 / 删除）。
+   * 与 `⋯` 菜单互斥：同一时刻只允许一个菜单在 DOM 里（testid 也不重复）。
+   */
+  const [contextMenu, setContextMenu] = useState<{
+    session: Session;
+    x: number;
+    y: number;
+    anchor: HTMLElement;
+  } | null>(null);
+  const closeContextMenu = useCallback(() => setContextMenu(null), []);
   const actionsMenuRef = useRef<HTMLDivElement | null>(null);
   /** Tab 离开菜单时不要抢回焦点（浏览器要把焦点交给下一个控件）。 */
   const skipActionsRestoreRef = useRef(false);
@@ -230,6 +242,8 @@ export function SessionList({
    * 空间，交给 `actionsMenuSide`（lib/sessionActionsMenu.ts）判断。
    */
   const toggleActions = (session: Session, trigger: HTMLButtonElement) => {
+    // 右键菜单和 `⋯` 菜单互斥：打开一个先关另一个。
+    setContextMenu(null);
     if (actionsFor === session.id) {
       closeActions();
       return;
@@ -376,6 +390,7 @@ export function SessionList({
 
   const openSheet = (parent: Session, summary: SubagentSummary | null, childId: string | null) => {
     setActionsFor(null);
+    setContextMenu(null);
     setSheet({ parent, summary, childId });
   };
   const canPin = connected && Boolean(server?.capabilities?.includes('sessions.pin'));
@@ -529,6 +544,45 @@ export function SessionList({
   const project = canPickProject ? (projectNameOf(server?.workspace) ?? '—') : null;
   const model = server?.model || '—';
   const sourceNote = effectiveSourceNote(server?.effective);
+
+  /* ------------------------------------------- T1368 会话行右键快捷菜单 */
+  // 菜单项与 `⋯` 菜单完全同源：置顶看 rowCanPin、重命名看 rowCanRename，
+  // 删除始终可点；区别只是入口是行的 onContextMenu 而不是 `⋯` 按钮。
+  const contextItems: ContextMenuItem[] = [];
+  if (contextMenu) {
+    const target = sessions[contextMenu.session.id] ?? contextMenu.session;
+    const title = target.title;
+    const pinnedNow = isPinnedSession(target);
+    if (rowCanPin(target)) {
+      contextItems.push({
+        label: pinnedNow ? t('session.unpin') : t('session.pin'),
+        icon: <PinIcon filled={pinnedNow} size={13} />,
+        title: pinnedNow ? t('session.unpinAria', { title }) : t('session.pinAria', { title }),
+        ariaLabel: pinnedNow ? t('session.unpinAria', { title }) : t('session.pinAria', { title }),
+        testId: `context-session-pin-${target.id}`,
+        onSelect: () => void setSessionPinned(target.id, !pinnedNow),
+      });
+    }
+    if (rowCanRename(target)) {
+      contextItems.push({
+        label: t('session.rename'),
+        glyph: '✎',
+        title: t('session.renameAria', { title }),
+        ariaLabel: t('session.renameAria', { title }),
+        testId: `context-session-rename-${target.id}`,
+        onSelect: () => openRename(target, contextMenu.anchor),
+      });
+    }
+    contextItems.push({
+      label: t('session.delete'),
+      glyph: '⌫',
+      danger: true,
+      title: t('session.deleteAria', { title }),
+      ariaLabel: t('session.deleteAria', { title }),
+      testId: `context-session-delete-${target.id}`,
+      onSelect: () => openDelete(target, contextMenu.anchor),
+    });
+  }
 
   return (
     <div className="session-list">
@@ -831,6 +885,20 @@ export function SessionList({
                         data-pinned={pinned ? 'true' : undefined}
                         data-can-rename={rowRename ? 'true' : undefined}
                         data-subagents={summary ? summary.total : undefined}
+                        onContextMenu={(event) => {
+                          // T1368：桌面端右键 = 快捷操作。必须拦住 WebView 原生菜单，
+                          // 也不让事件冒泡到列表/父容器再开第二个菜单。
+                          event.preventDefault();
+                          event.stopPropagation();
+                          closeActions();
+                          const main = event.currentTarget.querySelector<HTMLElement>('.session-item');
+                          setContextMenu({
+                            session,
+                            x: event.clientX,
+                            y: event.clientY,
+                            anchor: main ?? event.currentTarget,
+                          });
+                        }}
                       >
                         <button
                           type="button"
@@ -1152,6 +1220,17 @@ export function SessionList({
           summary={sheet.summary}
           initialChildId={sheet.childId}
           onClose={() => setSheet(null)}
+        />
+      )}
+
+      {contextMenu && contextItems.length > 0 && (
+        <ContextMenu
+          x={contextMenu.x}
+          y={contextMenu.y}
+          items={contextItems}
+          onClose={closeContextMenu}
+          label={t('contextMenu.session')}
+          testId={`session-context-menu-${contextMenu.session.id}`}
         />
       )}
     </div>

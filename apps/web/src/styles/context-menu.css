@@ -1,0 +1,115 @@
+/* ------------------------------------------------------------------ 右键快捷菜单
+ * T1368 用户需求：桌面端右键 = 快捷操作（会话列表行：置顶 / 重命名 / 删除；
+ * 消息：复制 / 收藏 / 分享 / 下载）。
+ *
+ * 浮层本身是 fixed 定位（`lib/contextMenu.ts` 算 left/top，视口边缘翻转+夹紧），
+ * z-index 高于普通浮窗（running / subagents ≤ 72、git-menu 70、nge-player 80），
+ * 低于全屏 lightbox（200）。视觉与 `session-actions-menu` / `git-menu` 同一套变量。
+ */
+
+.context-menu {
+  position: fixed;
+  z-index: 150;
+  display: flex;
+  flex-direction: column;
+  min-width: 168px;
+  max-width: calc(100vw - 16px);
+  padding: 4px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--bg-raised-2);
+  box-shadow: var(--shadow-pop);
+  animation: context-menu-in 90ms ease-out;
+}
+
+@keyframes context-menu-in {
+  from {
+    opacity: 0;
+    transform: translateY(-2px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.context-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 34px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font-size: 12.5px;
+  line-height: 1.2;
+  text-align: left;
+  cursor: pointer;
+}
+
+.context-menu-item:hover:not(:disabled),
+.context-menu-item:focus-visible {
+  background: var(--bg-selected);
+  outline: none;
+}
+
+.context-menu-item:focus-visible {
+  --ring-gap: var(--bg-raised-2);
+  box-shadow: var(--ring);
+}
+
+.context-menu-item:disabled {
+  color: var(--text-faint);
+  cursor: default;
+  opacity: 0.55;
+}
+
+.context-menu-glyph {
+  display: inline-grid;
+  place-items: center;
+  width: 16px;
+  flex: none;
+  font-size: 13px;
+  line-height: 1;
+  color: var(--text-muted);
+}
+
+.context-menu-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 破坏性操作（删除会话）：文字与图标都用 `--err`，hover 底是它的低透明度版本。 */
+.context-menu-item.is-danger,
+.context-menu-item.is-danger .context-menu-glyph {
+  color: var(--err);
+}
+
+.context-menu-item.is-danger:hover:not(:disabled),
+.context-menu-item.is-danger:focus-visible {
+  background: color-mix(in srgb, var(--err) 16%, transparent);
+}
+
+.context-menu-item.is-danger:disabled {
+  color: var(--err);
+}
+
+/* 触屏 / 窄屏：菜单项按 44px 触控位给（与 session-actions 同一口径）。 */
+@media (hover: none) {
+  .context-menu {
+    min-width: 188px;
+  }
+
+  .context-menu-item {
+    min-height: 44px;
+    font-size: 13.5px;
+  }
+
+  .context-menu-glyph {
+    font-size: 15px;
+  }
+}
