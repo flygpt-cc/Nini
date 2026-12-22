@@ -28,6 +28,7 @@ panel's job is to say "这里不是 git 仓库", not to look broken.
 
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -46,10 +47,31 @@ STATUS_TIMEOUT = 10.0
 #: A fetch talks to the network; still bounded so the panel never hangs.
 FETCH_TIMEOUT = 20.0
 BRANCH_TIMEOUT = 6.0
-LOG_TIMEOUT = 6.0
+LOG_TIMEOUT = 10.0
 #: One page of branches/commits is plenty for a floating panel.
 MAX_BRANCHES = 200
 MAX_COMMITS = 20
+#: History page size: the route clamps `limit` into 1..MAX_LOG_LIMIT.
+DEFAULT_LOG_LIMIT = 30
+MAX_LOG_LIMIT = 100
+#: `git show --patch` can print a huge diff for a vendored/generated file; a
+#: floating window is not a file viewer, so the text is cut at a bounded size
+#: and flagged `truncated: true` instead of shipping megabytes over the wire.
+MAX_COMMIT_DIFF = 200_000
+
+_SHA_RE = re.compile(r"^[0-9a-fA-F]{4,40}$")
+
+#: `git diff-tree --name-status` letters → the same words `/status` uses.
+_COMMIT_STATUS_WORDS = {
+    "A": "added",
+    "D": "deleted",
+    "M": "modified",
+    "R": "renamed",
+    "C": "copied",
+    "T": "typechange",
+    "U": "conflict",
+    "X": "unknown",
+}
 
 _STATUS_WORDS = {
     "M": "modified",
@@ -286,6 +308,352 @@ def _commits(git: str, root: Path, rev_range: str) -> list[dict[str, str]]:
         sha, _, subject = line.partition("\t")
         rows.append({"sha": sha, "subject": subject})
     return rows
+
+
+# ----------------------------------------------------------------- read: log
+#
+# `git log` answers history in one bounded read; every argv is fixed (no shell)
+# and file names travel NUL-separated (`-z`) so spaces, CJK and renames survive.
+# Output is split on the ASCII record separator we put in `--format`; both
+# `--name-status` and `--numstat` emit one NUL-separated record per commit, which
+# are then joined by sha. A repository without commits (`HEAD` unresolved) simply
+# has no entries — that is not an error.
+
+
+def _run_log(argv: list[str], *, cwd: Path) -> tuple[int, str, str]:
+    """Bounded `git` call for history/detail; a timeout is a soft failure."""
+    try:
+        return _run(argv, timeout=LOG_TIMEOUT, cwd=cwd)
+    except subprocess.TimeoutExpired:
+        return 124, "", "git timed out"
+
+
+def _split_records(out: str) -> list[tuple[str, str]]:
+    """`<header>\\0<body>` records, separated by the `%x1e` marker we put in `--format`."""
+    records: list[tuple[str, str]] = []
+    for chunk in out.split("\x1e"):
+        if not chunk:
+            continue
+        header, sep, rest = chunk.partition("\0")
+        records.append((header.strip("\n"), rest if sep else ""))
+    return records
+
+
+def _stat_number(raw: str) -> int | None:
+    """`-` is binary (no line counts); anything non-numeric is also unknown."""
+    return int(raw) if raw.isdigit() else None
+
+
+def _parse_numstat(rest: str) -> list[dict[str, Any]]:
+    """Rows of `--numstat -z`: `add\\tdel\\tpath\\0` or `add\\tdel\\t\\0old\\0new\\0`."""
+    tokens = rest.split("\0")
+    rows: list[dict[str, Any]] = []
+    index = 0
+    while index < len(tokens):
+        token = tokens[index].lstrip("\n") if index == 0 else tokens[index]
+        index += 1
+        if not token:
+            continue
+        parts = token.split("\t")
+        if len(parts) < 2:
+            continue
+        path = parts[2] if len(parts) >= 3 else ""
+        old_path: str | None = None
+        if not path:
+            if index + 1 >= len(tokens):
+                break
+            old_path = tokens[index]
+            path = tokens[index + 1]
+            index += 2
+        rows.append(
+            {
+                "path": path,
+                "old_path": old_path,
+                "additions": _stat_number(parts[0].strip()),
+                "deletions": _stat_number(parts[1].strip()),
+            }
+        )
+    return rows
+
+
+def _parse_name_status(rest: str) -> list[dict[str, Any]]:
+    """Rows of `--name-status -z`: `A\\0path\\0` or `R100\\0old\\0new\\0`."""
+    tokens = rest.split("\0")
+    rows: list[dict[str, Any]] = []
+    index = 0
+    while index < len(tokens):
+        token = tokens[index].lstrip("\n") if index == 0 else tokens[index]
+        index += 1
+        if not token:
+            continue
+        code = token.strip()[:1].upper()
+        word = _COMMIT_STATUS_WORDS.get(code, "modified")
+        if code in {"R", "C"}:
+            if index + 1 >= len(tokens):
+                break
+            old_path = tokens[index]
+            path = tokens[index + 1]
+            index += 2
+        else:
+            if index >= len(tokens):
+                break
+            old_path = None
+            path = tokens[index]
+            index += 1
+        rows.append({"path": path, "status": word, "old_path": old_path})
+    return rows
+
+
+def _commit_header(header: str) -> dict[str, str] | None:
+    """`%H\\x1f%an\\x1f%ae\\x1f%aI\\x1f%s` → fields; `None` when malformed."""
+    parts = header.split("\x1f", 4)
+    if len(parts) < 5:
+        return None
+    sha = parts[0].strip()
+    if not sha:
+        return None
+    return {
+        "sha": sha,
+        "author": parts[1],
+        "author_email": parts[2],
+        "date": parts[3],
+        "subject": parts[4],
+    }
+
+
+def _entry(header: dict[str, str], files: list[dict[str, Any]]) -> dict[str, Any]:
+    sha = header["sha"]
+    return {
+        "sha": sha,
+        "short_sha": sha[:8],
+        "author": header["author"],
+        "author_email": header["author_email"],
+        "date": header["date"],
+        "subject": header["subject"],
+        "files": files,
+        "additions": sum(f["additions"] or 0 for f in files),
+        "deletions": sum(f["deletions"] or 0 for f in files),
+        "file_count": len(files),
+    }
+
+
+def _merge_files(
+    statuses: list[dict[str, Any]], nums: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Join name-status rows (semantic status) with numstat rows (line counts)."""
+    by_pair = {(n["old_path"], n["path"]): n for n in nums}
+    by_path = {n["path"]: n for n in nums}
+    files: list[dict[str, Any]] = []
+    for index, status in enumerate(statuses):
+        stat: dict[str, Any] | None = None
+        if index < len(nums) and len(statuses) == len(nums):
+            candidate = nums[index]
+            if candidate["path"] == status["path"] and candidate["old_path"] == status["old_path"]:
+                stat = candidate
+        if stat is None:
+            stat = by_pair.get((status["old_path"], status["path"])) or by_path.get(status["path"])
+        files.append(
+            {
+                "path": status["path"],
+                "status": status["status"],
+                "additions": stat["additions"] if stat else None,
+                "deletions": stat["deletions"] if stat else None,
+                "old_path": status["old_path"],
+            }
+        )
+    return files
+
+
+def _log_entries(git: str, root: Path, limit: int) -> list[dict[str, Any]]:
+    # An empty repository has no HEAD; `git log` would exit 128 with a scary
+    # message. That is a normal state for a freshly `git init`ed folder.
+    code, head, _ = _run_log([git, "rev-parse", "--verify", "--quiet", "HEAD"], cwd=root)
+    if code != 0 or not head.strip():
+        return []
+    meta_fields = "%x1e%H%x1f%an%x1f%ae%x1f%aI%x1f%s"
+    code, meta_out, _ = _run_log(
+        [git, "log", f"--max-count={limit}", "--no-color", f"--format={meta_fields}", "-z"],
+        cwd=root,
+    )
+    if code != 0:
+        return []
+    code_ns, ns_out, _ = _run_log(
+        [
+            git,
+            "log",
+            f"--max-count={limit}",
+            "--no-color",
+            "--format=%x1e%H",
+            "--name-status",
+            "-z",
+            "-M",
+        ],
+        cwd=root,
+    )
+    statuses: dict[str, list[dict[str, Any]]] = {}
+    if code_ns == 0:
+        for header, rest in _split_records(ns_out):
+            statuses[header.strip()] = _parse_name_status(rest)
+    code_num, num_out, _ = _run_log(
+        [
+            git,
+            "log",
+            f"--max-count={limit}",
+            "--no-color",
+            "--format=%x1e%H",
+            "--numstat",
+            "-z",
+            "-M",
+        ],
+        cwd=root,
+    )
+    stats: dict[str, list[dict[str, Any]]] = {}
+    if code_num == 0:
+        for header, rest in _split_records(num_out):
+            stats[header.strip()] = _parse_numstat(rest)
+    entries: list[dict[str, Any]] = []
+    for header, _rest in _split_records(meta_out):
+        fields = _commit_header(header)
+        if fields is None:
+            continue
+        sha = fields["sha"]
+        files = _merge_files(statuses.get(sha, []), stats.get(sha, []))
+        entries.append(_entry(fields, files))
+    return entries
+
+
+def _commit_files(git: str, root: Path, sha: str) -> list[dict[str, Any]]:
+    """Files one commit touched: status and line counts (`--root` covers the first commit)."""
+    code_ns, ns_out, _ = _run_log(
+        [
+            git,
+            "diff-tree",
+            "--no-commit-id",
+            "-r",
+            "-M",
+            "--root",
+            "--name-status",
+            "-z",
+            sha,
+        ],
+        cwd=root,
+    )
+    code_num, num_out, _ = _run_log(
+        [git, "diff-tree", "--no-commit-id", "-r", "-M", "--root", "--numstat", "-z", sha],
+        cwd=root,
+    )
+    statuses = _parse_name_status(ns_out) if code_ns == 0 and ns_out else []
+    stats = _parse_numstat(num_out) if code_num == 0 and num_out else []
+    if not statuses and stats:
+        statuses = [
+            {"path": item["path"], "status": "modified", "old_path": item["old_path"]}
+            for item in stats
+        ]
+    return _merge_files(statuses, stats)
+
+
+def _branch_name(git: str, root: Path) -> str:
+    code, out, _ = _run(
+        [git, "symbolic-ref", "--short", "-q", "HEAD"], timeout=BRANCH_TIMEOUT, cwd=root
+    )
+    return out.strip() if code == 0 else ""
+
+
+@router.get("/log")
+async def git_log(
+    request: Request,
+    root: str | None = None,
+    session: str | None = None,
+    limit: int = DEFAULT_LOG_LIMIT,
+) -> dict[str, Any]:
+    """Recent commit history of the current branch: time, author, subject, changed files.
+
+    Read-only and lazy like `/status`. A directory that is not a repository (and
+    an empty repository) answers `is_git: false` / `entries: []` with 200; a
+    machine without `git` is the same 501 `git_not_installed` as `/diff`.
+    """
+    directory = await _root(request, root, session)
+    git = _git()
+    if git is None:
+        raise ApiError(501, "git_not_installed", "git is not available on this machine")
+    payload: dict[str, Any] = {
+        "is_git": False,
+        "root": str(directory),
+        "branch": "",
+        "entries": [],
+    }
+    top = _repo_root(git, directory)
+    if top is None:
+        return payload
+    bounded = max(1, min(limit, MAX_LOG_LIMIT))
+    payload["is_git"] = True
+    payload["root"] = str(top)
+    payload["branch"] = _branch_name(git, top)
+    payload["entries"] = _log_entries(git, top, bounded)
+    return payload
+
+
+@router.get("/commit")
+async def git_commit(
+    request: Request,
+    root: str | None = None,
+    session: str | None = None,
+    sha: str = "",
+) -> dict[str, Any]:
+    """One commit's metadata, touched files and unified patch (`truncated` when huge)."""
+    directory = await _root(request, root, session)
+    raw_sha = (sha or "").strip()
+    if not _SHA_RE.fullmatch(raw_sha):
+        raise ApiError(422, "invalid_sha", "sha must be 4..40 hexadecimal characters")
+    git = _git()
+    if git is None:
+        raise ApiError(501, "git_not_installed", "git is not available on this machine")
+    payload: dict[str, Any] = {"is_git": False, "root": str(directory), "commit": None}
+    top = _repo_root(git, directory)
+    if top is None:
+        return payload
+    payload["is_git"] = True
+    payload["root"] = str(top)
+    code, resolved, _ = _run_log(
+        [git, "rev-parse", "--verify", "--quiet", f"{raw_sha}^{{commit}}"], cwd=top
+    )
+    full_sha = resolved.strip()
+    if code != 0 or not full_sha:
+        raise ApiError(404, "commit_not_found", f"unknown commit {raw_sha!r}")
+    code, meta_out, _ = _run_log(
+        [
+            git,
+            "show",
+            "-s",
+            "--no-color",
+            "--format=%H%x1f%an%x1f%ae%x1f%aI%x1f%s",
+            full_sha,
+        ],
+        cwd=top,
+    )
+    fields = _commit_header(meta_out.strip("\n")) if code == 0 else None
+    if fields is None:
+        raise ApiError(404, "commit_not_found", f"unknown commit {raw_sha!r}")
+    files = _commit_files(git, top, full_sha)
+    code, diff_out, diff_err = _run_log(
+        [git, "show", "--format=", "--patch", "--find-renames", "--no-color", full_sha],
+        cwd=top,
+    )
+    if code != 0:
+        raise ApiError(422, "git_failed", (diff_err or diff_out or "git show failed").strip())
+    truncated = len(diff_out) > MAX_COMMIT_DIFF
+    if truncated:
+        cut = diff_out[:MAX_COMMIT_DIFF]
+        newline = cut.rfind("\n")
+        if newline > MAX_COMMIT_DIFF // 2:
+            cut = cut[: newline + 1]
+        diff_out = cut
+    payload["commit"] = {
+        **_entry(fields, files),
+        "diff": diff_out,
+        "truncated": truncated,
+    }
+    return payload
 
 
 @router.get("/status")

@@ -32,6 +32,7 @@ import { ConsoleLogWindow } from './ConsoleLogWindow';
 import { CreationPane } from './CreationPane';
 import { EntertainmentPane } from './EntertainmentPane';
 import { FavoritesWindow } from './FavoritesWindow';
+import { GitCommitWindow } from './GitCommitWindow';
 import { GitDiffWindow } from './GitDiffWindow';
 import { GitFab } from './GitFab';
 import { GitPanel } from './GitPanel';
@@ -884,6 +885,7 @@ export function AppLayout({ view = 'chat' }: { view?: 'chat' | 'insights' | 'set
         <GitFab />
       )}
       <GitDiffWindow />
+      <GitCommitWindow />
       <FavoritesWindow />
       <StoreBusyNotice />
       <Toasts />

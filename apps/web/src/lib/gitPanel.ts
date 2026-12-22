@@ -60,6 +60,46 @@ export interface GitStatus {
 
 export type GitChangeGroup = 'staged' | 'unstaged' | 'untracked' | 'conflict';
 
+/** One file touched by a commit (from `GET /api/git/log` / `/commit`). */
+export interface GitCommitFile {
+  path: string;
+  /** added | modified | deleted | renamed | copied | typechange | conflict */
+  status: string;
+  /** null when git reports `-` (binary file: no line counts). */
+  additions: number | null;
+  deletions: number | null;
+  /** Original path for a rename/copy; null otherwise. */
+  oldPath: string | null;
+}
+
+/** One row of the history tab: time, author, subject, changed files. */
+export interface GitLogEntry {
+  sha: string;
+  shortSha: string;
+  author: string;
+  authorEmail: string;
+  /** ISO 8601 author date (`%aI`). */
+  date: string;
+  subject: string;
+  files: GitCommitFile[];
+  additions: number;
+  deletions: number;
+  fileCount: number;
+}
+
+/** A commit's full detail: the log entry plus the unified patch. */
+export interface GitCommitDetail extends GitLogEntry {
+  diff: string;
+  truncated: boolean;
+}
+
+export interface GitLog {
+  isGit: boolean;
+  root: string;
+  branch: string;
+  entries: GitLogEntry[];
+}
+
 function asRecord(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' ? (value as Record<string, unknown>) : {};
 }
@@ -70,6 +110,107 @@ function text(value: unknown, fallback = ''): string {
 
 function count(value: unknown): number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
+}
+
+function lineCount(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0
+    ? Math.floor(value)
+    : null;
+}
+
+function parseCommitFile(raw: unknown): GitCommitFile | null {
+  const data = asRecord(raw);
+  const path = text(data.path);
+  if (!path) return null;
+  return {
+    path,
+    status: text(data.status, 'modified'),
+    additions: lineCount(data.additions),
+    deletions: lineCount(data.deletions),
+    oldPath: typeof data.old_path === 'string' ? data.old_path : null,
+  };
+}
+
+function parseLogEntry(raw: unknown): GitLogEntry | null {
+  const data = asRecord(raw);
+  const sha = text(data.sha);
+  if (!sha) return null;
+  const files = parseList(data.files, parseCommitFile);
+  const shortSha = text(data.short_sha, sha.slice(0, 8));
+  return {
+    sha,
+    shortSha,
+    author: text(data.author),
+    authorEmail: text(data.author_email),
+    date: text(data.date),
+    subject: text(data.subject),
+    files,
+    additions: count(data.additions),
+    deletions: count(data.deletions),
+    fileCount: typeof data.file_count === 'number' ? count(data.file_count) : files.length,
+  };
+}
+
+/**
+ * `GET /api/git/log` → the history list. Tolerant on purpose: a 404 from an
+ * older daemon, a missing field or a non-object answer yields an empty list
+ * instead of breaking the panel.
+ */
+export function parseGitLog(raw: unknown): GitLog {
+  if (Array.isArray(raw)) {
+    return {
+      isGit: true,
+      root: '',
+      branch: '',
+      entries: parseList(raw, parseLogEntry),
+    };
+  }
+  const data = asRecord(raw);
+  return {
+    isGit: data.is_git === true,
+    root: text(data.root),
+    branch: text(data.branch),
+    entries: parseList(data.entries, parseLogEntry),
+  };
+}
+
+/** `GET /api/git/commit` → one commit's detail, or null when it has none. */
+export function parseGitCommit(raw: unknown): GitCommitDetail | null {
+  const data = asRecord(raw);
+  const commit = parseLogEntry(data.commit);
+  if (!commit) return null;
+  const payload = asRecord(data.commit);
+  return {
+    ...commit,
+    diff: text(payload.diff),
+    truncated: payload.truncated === true,
+  };
+}
+
+/** ISO 8601 → local `YYYY-MM-DD HH:mm`; an unparseable value is returned as-is. */
+export function formatGitTime(iso: string): string {
+  const value = (iso || '').trim();
+  if (!value) return '';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return iso;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(
+    date.getHours(),
+  )}:${pad(date.getMinutes())}`;
+}
+
+/** Letter badge for a file in a commit (same vocabulary as `changeBadge`). */
+export function commitFileBadge(file: GitCommitFile): string {
+  const map: Record<string, string> = {
+    added: 'A',
+    deleted: 'D',
+    renamed: 'R',
+    copied: 'C',
+    typechange: 'T',
+    conflict: '!',
+    modified: 'M',
+  };
+  return map[file.status] ?? 'M';
 }
 
 export function parseGitProbe(raw: unknown, fallbackRoot: string): GitProbe {

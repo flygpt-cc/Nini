@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 
@@ -241,6 +242,183 @@ def test_write_ops_refuse_paths_outside_the_repository(client: TestClient, repo:
     )
     assert escape.status_code == 422
     assert escape.json()["code"] in {"unprocessable", "validation_error"}
+
+
+def _history_repo(workspace: Path) -> Path:
+    """Three commits: CJK/space names, a rename, a binary file, two authors."""
+    root = workspace / "history"
+    root.mkdir()
+    _git(root, "init", "-q", "-b", "main")
+    _git(root, "config", "user.email", "alice@example.com")
+    _git(root, "config", "user.name", "Alice Zhang")
+    (root / "hello world.txt").write_text("one\ntwo\n")
+    _git(root, "add", "hello world.txt")
+    _git(root, "commit", "-q", "-m", "first: 初始版本")
+
+    (root / "中文 文件.txt").write_text("你好\n")
+    (root / "hello world.txt").write_text("one\ntwo\nthree\nfour\n")
+    _git(root, "add", "-A")
+    subprocess.run(  # noqa: S603 - tests only
+        ["git", "commit", "-q", "-m", "second: add 中文 file"],
+        cwd=str(root),
+        check=True,
+        env={
+            "GIT_AUTHOR_NAME": "李雷",
+            "GIT_AUTHOR_EMAIL": "lilei@example.com",
+            "GIT_COMMITTER_NAME": "李雷",
+            "GIT_COMMITTER_EMAIL": "lilei@example.com",
+            "PATH": os.environ.get("PATH", ""),
+            "HOME": os.environ.get("HOME", ""),
+        },
+    )
+
+    _git(root, "mv", "hello world.txt", "renamed file.txt")
+    (root / "renamed file.txt").write_text("one\ntwo\nthree\nfour\nfive\n")
+    (root / "data.bin").write_bytes(b"\x00\x01\x02\x03")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", "third: rename and binary")
+    return root
+
+
+def test_log_lists_time_author_subject_and_changed_files(
+    client: TestClient, workspace: Path
+) -> None:
+    from datetime import datetime
+
+    root = _history_repo(workspace)
+    response = client.get("/api/git/log", params={"root": str(root)})
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["is_git"] is True
+    assert body["root"] == str(root.resolve())
+    assert body["branch"] == "main"
+    entries = body["entries"]
+    assert [entry["subject"] for entry in entries] == [
+        "third: rename and binary",
+        "second: add 中文 file",
+        "first: 初始版本",
+    ]
+
+    newest = entries[0]
+    assert len(newest["sha"]) == 40
+    assert newest["short_sha"] == newest["sha"][:8]
+    assert newest["author"] == "Alice Zhang"
+    assert newest["author_email"] == "alice@example.com"
+    # author date is strict ISO 8601 (%aI), parseable on the client
+    datetime.fromisoformat(newest["date"])
+    assert newest["file_count"] == len(newest["files"]) == 2
+    files = {item["path"]: item for item in newest["files"]}
+    assert files["renamed file.txt"]["status"] == "renamed"
+    assert files["renamed file.txt"]["old_path"] == "hello world.txt"
+    assert files["renamed file.txt"]["additions"] == 1
+    assert files["data.bin"]["additions"] is None
+    assert files["data.bin"]["deletions"] is None
+    assert newest["additions"] == 1
+    assert newest["deletions"] == 0
+
+    middle = entries[1]
+    assert middle["author"] == "李雷"
+    assert middle["author_email"] == "lilei@example.com"
+    middle_files = {item["path"]: item for item in middle["files"]}
+    assert middle_files["中文 文件.txt"]["status"] == "added"
+    assert middle_files["中文 文件.txt"]["additions"] == 1
+    assert middle_files["hello world.txt"]["status"] == "modified"
+    assert middle_files["hello world.txt"]["additions"] == 2
+    assert middle["additions"] == 3
+
+    root_commit = entries[2]
+    assert root_commit["author"] == "Alice Zhang"
+    assert root_commit["file_count"] == 1
+    assert root_commit["files"][0]["path"] == "hello world.txt"
+    assert root_commit["files"][0]["status"] == "added"
+    assert root_commit["files"][0]["additions"] == 2
+
+    limited = client.get("/api/git/log", params={"root": str(root), "limit": 1}).json()
+    assert len(limited["entries"]) == 1
+    zero = client.get("/api/git/log", params={"root": str(root), "limit": 0}).json()
+    assert len(zero["entries"]) == 1, "limit is clamped to 1, never 0 or an error"
+    bad = client.get("/api/git/log", params={"root": str(root), "limit": "abc"})
+    assert bad.status_code == 422
+
+
+def test_log_on_an_empty_repo_and_a_plain_directory(client: TestClient, workspace: Path) -> None:
+    empty = workspace / "empty"
+    empty.mkdir()
+    _git(empty, "init", "-q", "-b", "main")
+    body = client.get("/api/git/log", params={"root": str(empty)}).json()
+    assert body["is_git"] is True
+    assert body["entries"] == [], "a repository with no commits has no history, not an error"
+    assert body["branch"] == "main"
+
+    plain = workspace / "plain-log"
+    plain.mkdir()
+    plain_body = client.get("/api/git/log", params={"root": str(plain)}).json()
+    assert plain_body["is_git"] is False
+    assert plain_body["entries"] == []
+
+
+def test_log_and_commit_refuse_paths_outside_the_writable_set(
+    client: TestClient, tmp_path: Path
+) -> None:
+    outside = tmp_path / "outside-history"
+    outside.mkdir()
+    log = client.get("/api/git/log", params={"root": str(outside)})
+    assert log.status_code == 422
+    assert log.json()["code"] == "root_not_allowed"
+    commit = client.get("/api/git/commit", params={"root": str(outside), "sha": "abcdef12"})
+    assert commit.status_code == 422
+    assert commit.json()["code"] == "root_not_allowed"
+
+
+def test_commit_detail_returns_patch_files_and_errors(client: TestClient, workspace: Path) -> None:
+    from nini_service.git_api import MAX_COMMIT_DIFF
+
+    root = _history_repo(workspace)
+    log = client.get("/api/git/log", params={"root": str(root)}).json()
+    newest = log["entries"][0]
+    detail = client.get("/api/git/commit", params={"root": str(root), "sha": newest["sha"][:7]})
+    assert detail.status_code == 200, detail.text
+    payload = detail.json()
+    assert payload["is_git"] is True
+    commit = payload["commit"]
+    assert commit["sha"] == newest["sha"]
+    assert commit["short_sha"] == newest["short_sha"]
+    assert commit["author"] == "Alice Zhang"
+    assert commit["subject"] == "third: rename and binary"
+    assert commit["truncated"] is False
+    assert "+five" in commit["diff"]
+    assert "rename from hello world.txt" in commit["diff"]
+    assert commit["file_count"] == 2
+
+    # The root commit has no parent: `git show` still prints it as all-added.
+    root_commit = log["entries"][-1]
+    first = client.get(
+        "/api/git/commit", params={"root": str(root), "sha": root_commit["sha"]}
+    ).json()["commit"]
+    assert "+one" in first["diff"]
+    assert first["files"][0]["status"] == "added"
+
+    for bad in ("zzzz", "abc", "--all", "a" * 41, "deadbeef!"):
+        response = client.get("/api/git/commit", params={"root": str(root), "sha": bad})
+        assert response.status_code == 422, bad
+        assert response.json()["code"] == "invalid_sha"
+
+    missing = client.get("/api/git/commit", params={"root": str(root), "sha": "0" * 40})
+    assert missing.status_code == 404
+    assert missing.json()["code"] == "commit_not_found"
+
+    # A large patch is cut at MAX_COMMIT_DIFF and says so.
+    (root / "big.txt").write_text("x\n" * (MAX_COMMIT_DIFF // 2 + 1000))
+    _git(root, "add", "big.txt")
+    _git(root, "commit", "-q", "-m", "big file")
+    big_sha = _git(root, "rev-parse", "HEAD").strip()
+    big = client.get("/api/git/commit", params={"root": str(root), "sha": big_sha}).json()
+    assert big["commit"]["truncated"] is True
+    assert len(big["commit"]["diff"]) <= MAX_COMMIT_DIFF
+    assert "+x" in big["commit"]["diff"]
+    latest = client.get("/api/git/log", params={"root": str(root), "limit": 1}).json()
+    assert latest["entries"][0]["subject"] == "big file"
+    assert latest["entries"][0]["file_count"] == 1
 
 
 def test_fetch_updates_the_remote_tracking_branch(client: TestClient, workspace: Path) -> None:

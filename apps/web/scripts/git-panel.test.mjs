@@ -143,3 +143,19 @@ test('an older daemon simply has no panel (404 is not an error)', () => {
     'state resets cleanly',
   );
 });
+
+test('T1366: history tab is lazy and opens a separate commit window', () => {
+  const commitWindow = read('../src/components/GitCommitWindow.tsx');
+  assert.match(panel, /data-testid="git-tab-history"/, 'history is a tab of the same panel');
+  assert.match(
+    panel,
+    /if \(!open \|\| tab !== 'history'\) return;[\s\S]{0,120}loadGitLog\(\)/,
+    'history is read only while its tab is open',
+  );
+  assert.doesNotMatch(panel, /setInterval/, 'still no polling');
+  assert.match(store, /\/api\/git\/log/, 'log endpoint');
+  assert.match(store, /\/api\/git\/commit/, 'commit detail endpoint');
+  assert.match(commitWindow, /data-testid="git-commit-window"/, 'commit detail window');
+  assert.match(layout, /<GitCommitWindow \/>/, 'mounted once with the panel and diff window');
+  assert.match(layout, /<GitDiffWindow \/>/, 'the diff window is still mounted');
+});

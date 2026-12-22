@@ -22,9 +22,11 @@ import {
   branchTrackingLabel,
   changeBadge,
   clampGitBox,
+  commitFileBadge,
   defaultGitBox,
   GIT_GROUP_ORDER,
   gitBranchLabel,
+  formatGitTime,
   groupChanges,
   loadGitBox,
   moveGitBox,
@@ -38,7 +40,7 @@ import {
 import { useLang } from '../lib/useLang';
 import { useStore } from '../store/useStore';
 
-type Tab = 'changes' | 'branches';
+type Tab = 'changes' | 'branches' | 'history';
 
 const GROUP_LABEL: Record<GitChangeGroup, string> = {
   staged: 'git.group.staged',
@@ -72,6 +74,12 @@ export function GitPanel() {
   const checkout = useStore((state) => state.gitCheckout);
   const createBranch = useStore((state) => state.gitCreateBranch);
   const notify = useStore((state) => state.notify);
+  const gitLog = useStore((state) => state.gitLog);
+  const gitLogLoading = useStore((state) => state.gitLogLoading);
+  const gitLogLoaded = useStore((state) => state.gitLogLoaded);
+  const gitLogError = useStore((state) => state.gitLogError);
+  const loadGitLog = useStore((state) => state.loadGitLog);
+  const loadGitCommit = useStore((state) => state.loadGitCommit);
 
   const [tab, setTab] = useState<Tab>('changes');
   const [leaving, setLeaving] = useState(false);
@@ -120,6 +128,15 @@ export function GitPanel() {
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
   }, []);
+
+  // History is lazy too: only the history tab reads `/api/git/log`; closing the
+  // panel sends nothing (no timers). A cleared `gitLogLoaded` (repo or branch
+  // switch) re-triggers the read for the new target; a loaded list is not
+  // re-read just because the component re-rendered.
+  useEffect(() => {
+    if (!open || tab !== 'history') return;
+    void loadGitLog();
+  }, [open, tab, status?.root, gitLogLoaded, loadGitLog]);
 
   /** Close with the shrink animation, then unmount (the ball grows back). */
   const requestClose = () => {
@@ -238,7 +255,10 @@ export function GitPanel() {
         <button
           type="button"
           className="icon-btn git-refresh"
-          onClick={() => void refresh()}
+          onClick={() => {
+            void refresh();
+            if (tab === 'history') void loadGitLog(true);
+          }}
           disabled={loading || busy}
           aria-label={t('git.action.refresh')}
           title={t('git.action.refresh')}
@@ -275,6 +295,16 @@ export function GitPanel() {
           onClick={() => setTab('branches')}
         >
           {t('git.tab.branches', { n: branches.length })}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'history'}
+          className={clsx('git-tab', tab === 'history' && 'is-active')}
+          onClick={() => setTab('history')}
+          data-testid="git-tab-history"
+        >
+          {t('git.tab.history')}
         </button>
       </div>
 
@@ -317,6 +347,66 @@ export function GitPanel() {
                 </ul>
               </div>
             ))
+          )
+        ) : tab === 'history' ? (
+          gitLogLoading && gitLog.length === 0 ? (
+            <p className="git-muted">{t('git.history.loading')}</p>
+          ) : gitLogError ? (
+            <p className="git-error" data-testid="git-history-error">
+              {t('git.history.error', { message: gitLogError })}
+            </p>
+          ) : gitLog.length === 0 ? (
+            <p className="git-muted" data-testid="git-history-empty">
+              {t('git.empty.history')}
+            </p>
+          ) : (
+            <ul className="git-log" data-testid="git-history-list">
+              {gitLog.map((entry) => (
+                <li key={entry.sha}>
+                  <button
+                    type="button"
+                    className="git-log-open"
+                    data-testid="git-log-entry"
+                    data-sha={entry.sha}
+                    title={entry.subject}
+                    onClick={() => void loadGitCommit(entry.sha)}
+                  >
+                    <span className="git-log-top">
+                      <span className="git-log-subject">{entry.subject}</span>
+                      <code className="git-log-sha">{entry.shortSha}</code>
+                    </span>
+                    <span className="git-log-meta">
+                      <span className="git-log-author" data-testid="git-log-author">
+                        {entry.author}
+                      </span>
+                      <span className="git-log-time" data-testid="git-log-time">
+                        {formatGitTime(entry.date)}
+                      </span>
+                      <span className="git-log-stat">
+                        {t('git.history.filesCount', { n: entry.fileCount })} ·{' '}
+                        <span className="git-log-add">+{entry.additions}</span>{' '}
+                        <span className="git-log-del">-{entry.deletions}</span>
+                      </span>
+                    </span>
+                    {entry.files.length > 0 && (
+                      <span className="git-log-files">
+                        {entry.files.slice(0, 4).map((file) => (
+                          <span className="git-log-file" key={file.path}>
+                            <span className="git-badge">{commitFileBadge(file)}</span>
+                            {file.path}
+                          </span>
+                        ))}
+                        {entry.files.length > 4 && (
+                          <span className="git-muted small">
+                            {t('git.history.moreFiles', { n: entry.files.length - 4 })}
+                          </span>
+                        )}
+                      </span>
+                    )}
+                  </button>
+                </li>
+              ))}
+            </ul>
           )
         ) : (
           <>
