@@ -1649,9 +1649,41 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '推理',
     en: 'Reasoning',
   },
+  'chat.reasoning.step': {
+    zh: '推理 {step}',
+    en: 'Reasoning {step}',
+  },
   'chat.reasoning.detail': {
     zh: '推理内容（可滚动）',
     en: 'Reasoning content (scrollable)',
+  },
+  'chat.reasoning.detailAction': {
+    zh: '详细',
+    en: 'Details',
+  },
+  'chat.reasoning.detailOpen': {
+    zh: '查看本回合全部推理',
+    en: 'Show all reasoning in this turn',
+  },
+  'chat.reasoning.detailTitle': {
+    zh: '本回合全部推理',
+    en: 'All reasoning in this turn',
+  },
+  'chat.reasoning.detailClose': {
+    zh: '关闭',
+    en: 'Close',
+  },
+  'chat.reasoning.detailEmpty': {
+    zh: '暂无推理',
+    en: 'No reasoning yet',
+  },
+  'chat.reasoning.detailStep': {
+    zh: '#{n}',
+    en: '#{n}',
+  },
+  'chat.reasoning.detailStreaming': {
+    zh: '生成中',
+    en: 'Streaming',
   },
   'chat.reasoning.tokens': {
     zh: '推理 · {tokens} tokens',

@@ -326,8 +326,8 @@ try {
   runner.check('A1 消息里出现推理块', a.blocks >= 1, `blocks=${a.blocks}`);
   runner.check('A2 收起时标记是一行 22px', a.markHeight === 22, `markHeight=${a.markHeight}`);
   runner.check(
-    'A3 标记文案只有「推理」（无步号）',
-    /^▸ ?推理$/.test(a.markText ?? ''),
+    'A3 标记文案显示「推理 1」（标明序号）',
+    /^▸ ?推理 1$/.test(a.markText ?? ''),
     JSON.stringify(a.markText),
   );
   runner.check('A4 默认收起 aria-expanded=false', a.ariaExpanded === 'false', a.ariaExpanded);
@@ -431,8 +431,8 @@ try {
   runner.check('F1 新步骤产生第二个推理块', f.blocks >= 2, `blocks=${f.blocks}`);
   runner.check('F2 新块默认收起', f.ariaExpanded === 'false', f.ariaExpanded);
   runner.check(
-    'F3 新块同样只写「推理」（步号不进界面）',
-    /^▸ ?推理$/.test(f.markText ?? ''),
+    'F3 新块显示「推理 2」（同回合步序递增）',
+    /^▸ ?推理 2$/.test(f.markText ?? ''),
     JSON.stringify(f.markText),
   );
 

@@ -81,8 +81,8 @@ function block(selector, from = 0) {
 
 /* ------------------------------------------- 1. 「第 N 步」彻底离场（反向） */
 
-test('1. 界面与 i18n 不再出现「第 N 步」（数据不动，只是不展示）', () => {
-  // i18n：没有任何一条会把 step 拼进用户可见文案。
+test('1. 回合状态本身不展示「第 N 步」；推理块按 2026-12-22 需求标明序号', () => {
+  // 回合状态 / 插话 / 续跑文案里不再把 step 拼进用户可见文案。
   const rendered = Object.entries(MESSAGES).flatMap(([key, entry]) => [
     [key, entry.zh],
     [key, entry.en],
@@ -91,11 +91,9 @@ test('1. 界面与 i18n 不再出现「第 N 步」（数据不动，只是不�
     ([, text]) => /第 \{[a-z]+\} 步/.test(text) || /step \{\w+\}/.test(text),
   );
   assert.deepEqual(stepCopy, [], 'i18n 里不能再有「第 {n} 步 / step {n}」');
-  assert.equal(Object.hasOwn(MESSAGES, 'chat.reasoning.step'), false, '推理步号 key 已删');
-
-  // 渲染：推理只写「推理」；chip / checkpoint 的 step 只作数据。
-  assert.match(reasoningBlock, /const label = t\('chat\.reasoning'\);/);
-  assert.doesNotMatch(reasoningBlock, /chat\.reasoning\.step/);
+  // 2026-12-22 用户要求推理标明序号：推理块使用 `chat.reasoning.step`。
+  assert.equal(Object.hasOwn(MESSAGES, 'chat.reasoning.step'), true, '推理步号 key 已加回');
+  assert.match(reasoningBlock, /t\('chat\.reasoning\.step', \{ step \}\)/);
   assert.equal(
     checkpoint.markerTitle({ messageId: 'm', attempt: 2, step: 64, at: 0 }),
     '第 2 次自动继续',

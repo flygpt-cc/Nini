@@ -32,7 +32,12 @@ import { panelTabs, type PanelKind } from '../lib/panelTabs';
 import { turnIsRunning } from '../lib/pendingTurn';
 import { growthAction, shouldStick } from '../lib/stableView';
 import { transcriptPlaceholder } from '../lib/transcriptPlaceholder';
-import { stepMapOf, type ReasoningPartLike, type ReasoningSource } from '../lib/reasoningPane';
+import {
+  reasoningStructureKey,
+  stepMapOf,
+  type ReasoningPartLike,
+  type ReasoningSource,
+} from '../lib/reasoningPane';
 import {
   formatToolDuration,
   group,
@@ -1408,12 +1413,17 @@ export function ChatView({
     : null;
 
   /**
-   * Part id → 推理步序（数据仍带步号，界面只显示 `▸ 推理`），以 prop 传给每条消息里的推理块。
-   * 跟 `blocks` 一样只依赖**结构**：delta 不重建这张表，收起态的标记因此是一行
-   * 不会跳的常量文本。`partById` 只用来读 `type`（part 创建时确定、永不变化），
+   * Part id → 推理步序（界面显示 `▸ 推理 N`），以 prop 传给每条消息里的推理块。
+   *
+   * `reasoningSources` / `reasoningStructureKey` 只读**结构**（消息 id / role /
+   * steer 与 part 的 id / type），delta 改写的 `text` 不参与。即使上游在某次
+   * 流式事件里换掉了 `messageById` / `partsById` 的引用，只要结构没变，key
+   * 就一样，`reasoningSteps` 复用同一张 Map（`useRef` 缓存），所有 `MessageRow`
+   * / `PartView` 的 memo 不会因为新 Map 身份被连带重渲染 —— 这是「不断闪烁」
+   * 的结构性根因。`partById` 只用来读 `type`（part 创建时确定、永不变化），
    * 所以从 `getState()` 取当前值就够。
    */
-  const reasoningSteps = useMemo(() => {
+  const reasoningSources = useMemo<ReasoningSource[]>(() => {
     const partByIdNow = useStore.getState().partById;
     const sources: ReasoningSource[] = [];
     for (const id of messageIds) {
@@ -1433,8 +1443,29 @@ export function ChatView({
         parts,
       });
     }
-    return stepMapOf(sources);
+    return sources;
   }, [messageIds, messageById, partsById]);
+
+  const reasoningStructure = useMemo(
+    () => reasoningStructureKey(reasoningSources),
+    [reasoningSources],
+  );
+
+  const reasoningStepsRef = useRef<{
+    structure: string;
+    steps: ReadonlyMap<string, number>;
+  }>({ structure: '\u0000', steps: new Map() });
+
+  const reasoningSteps = useMemo(() => {
+    const cached = reasoningStepsRef.current;
+    if (cached.structure === reasoningStructure) return cached.steps;
+    const next = {
+      structure: reasoningStructure,
+      steps: stepMapOf(reasoningSources),
+    };
+    reasoningStepsRef.current = next;
+    return next.steps;
+  }, [reasoningStructure, reasoningSources]);
 
   /**
    * The notice keeps the raw fields, so the banner reads in whatever language
