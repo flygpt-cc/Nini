@@ -2148,7 +2148,8 @@ fail-closed 处理（只有主机能答）。缺省时事件线格式与 pre-T13
   仍然只有 §40.1 的字段，客户端不需要、也拿不到别人的配对 id。
   *T1361 adapter 拓扑*：远端 adapter 上报 `question.requested` 时，在
   `QuestionRequest.author` 上回显它从 `prompt.author` 拿到的身份（可选字段，同形，
-  §40.2）；`GET /api/questions` 由 service 剥掉 `author`，所以客户端可见形状不变。
+  §40.2）；service 在 `GET /api/questions` 与 `question.requested` 事件广播边界都会
+  剥掉 `author`（总线里的副本保留给归因判定），所以客户端可见形状不变。
   adapter 不知道作者时省略该键；没有 `author` 的卡在 daemon 侧按 host-only /
   fail-closed 处理（只有主机能答，访客答不了）。
 - 访客回答归属判定：是他自己那次回合问的 → 允许；**机器主人可以回答任何一张**；

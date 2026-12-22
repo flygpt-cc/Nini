@@ -362,6 +362,52 @@ def test_the_wire_never_carries_the_author(workspace: Path, tmp_path: Path) -> N
     asyncio.run(scenario())
 
 
+# ------------------------------------------------------------------ T1361
+def test_question_requested_events_strip_author_at_the_service_boundary(
+    workspace: Path, tmp_path: Path
+) -> None:
+    """The adapter echoes `author` for the answer gate, never for clients.
+
+    The durable bus event keeps `QuestionRequest.author` so the service can
+    attribute the card, but every `/ws` copy (host and guest) must have the
+    field removed — otherwise a visitor would learn another's pairing id even
+    though `GET /api/questions` already whitelists the six §40 keys.
+    """
+
+    async def scenario() -> None:
+        async with cards(workspace, tmp_path / "home") as state:
+            author = {"kind": "guest", "id": state["id_a"], "label": "访客 A"}
+            card = await _card(state, author=author)
+            raw = {
+                "type": "question.requested",
+                "session": state["session"],
+                "data": {
+                    "request": {
+                        "id": card.id,
+                        "session": state["session"],
+                        "tool_call_id": "call_1",
+                        "created_at": "2026-12-22T00:00:00.000Z",
+                        "expires_at": None,
+                        "questions": QUESTIONS,
+                        "author": author,
+                    }
+                },
+            }
+            for scope in (
+                SessionScope(state["app"].state, None),
+                SessionScope(state["app"].state, state["a"]),
+            ):
+                shaped = await scope.prepare(raw)
+                assert shaped is not None
+                assert "author" not in shaped["data"]["request"]
+                assert shaped["data"]["request"]["id"] == card.id
+                assert shaped["data"]["request"]["questions"] == QUESTIONS
+            # The bus copy is untouched; only the per-connection copy is shaped.
+            assert raw["data"]["request"]["author"] == author
+
+    asyncio.run(scenario())
+
+
 # ------------------------------------------------------------------ T1255
 def test_a_multi_steer_card_is_answerable_by_every_steering_visitor(
     workspace: Path, tmp_path: Path

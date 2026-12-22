@@ -279,7 +279,8 @@ agent 主动推送，`seq` **由 agent 持久化**：
   `QuestionRequest.author` 上回显发起该回合的 `prompt.author`（与 §4.1 的
   `PermissionRequest.author` 同形、同一 `_turn_author` FIFO 来源）；不知道作者时
   **省略**这个键（不要伪造 `{"kind": "unknown"}`）。`QuestionRequest.author` 是可选的
-  仅归因字段：不上线给客户端（`GET /api/questions` 由 service 剥掉），缺省时线格式与
+  仅归因字段：不上线给客户端（service 在 `GET /api/questions` 与 `question.requested`
+  事件广播边界都会剥掉，总线副本保留），缺省时线格式与
   pre-T1361 逐字节一致。
 - **没有 `author` → 主机专属、fail-closed**：`RemoteRuntime.question_row` 把
   `question.requested` 上宣告的 `author` 原样记住（缺席保持 `None`），
