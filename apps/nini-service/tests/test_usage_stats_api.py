@@ -31,6 +31,7 @@ from typing import Any
 
 from fastapi.testclient import TestClient
 from nini_core.store import MIGRATIONS
+from nini_service.usage_api import usage_stats_available
 
 AUTH = "Authorization"
 
@@ -496,6 +497,23 @@ def test_t823_capability_is_advertised_for_local_runtime(app: Any) -> None:
     with TestClient(app) as client:
         info = client.get("/api/info", headers=_auth(app)).json()
     assert "usage.stats" in info["capabilities"], info.get("capabilities")
+
+
+def test_t823_usage_available_follows_local_runtime(tmp_path: Path) -> None:
+    """A core-router adapter still owns `console_calls`; a pure adapter does not."""
+
+    class Core:
+        kind = "core"
+
+    class Router:
+        kind = "adapter"
+        core_runtime = Core()
+
+    class Adapter:
+        kind = "adapter"
+
+    assert usage_stats_available(Router()) is True
+    assert usage_stats_available(Adapter()) is False
 
 
 def test_t823_large_table_uses_the_started_at_index_and_is_fast(tmp_path: Path) -> None:
