@@ -40,6 +40,7 @@ from .errors import (
     AdapterSessionMissing,
     AdapterTimeout,
     AdapterUnavailable,
+    CwdUnsupported,
     DeliveryUnsupported,
     ModelSwitchUnsupported,
     PinUnsupported,
@@ -318,6 +319,7 @@ OPTIONAL_CAPABILITIES: dict[str, tuple[str, str]] = {
     "subagent_summary": ("sessions.subagents", "_subagent_summary"),
     "pin_session": ("sessions.pin", "_pin_session"),
     "rename_session": ("sessions.rename", "_rename_session"),
+    "update_session": ("sessions.cwd", "_update_session"),
     "set_session_model": ("sessions.model", "_set_session_model"),
     # ADR-0006: only a multi-agent adapter answers `agents.list`, so the proxy
     # exposes `agents()` exactly when the capability is declared.
@@ -395,6 +397,7 @@ class RemoteRuntime:
     subagent_summary = _CapabilityHook("sessions.subagents", "_subagent_summary")
     pin_session = _CapabilityHook("sessions.pin", "_pin_session")
     rename_session = _CapabilityHook("sessions.rename", "_rename_session")
+    update_session = _CapabilityHook("sessions.cwd", "_update_session")
     set_session_model = _CapabilityHook("sessions.model", "_set_session_model")
     agents = _CapabilityHook("agents.multi", "_agents")
     remote_sessions = _CapabilityHook("sessions.remote", "_remote_sessions")
@@ -1045,12 +1048,13 @@ class RemoteRuntime:
         errors: dict[str, type[Exception]] = {
             "sessions.pin": PinUnsupported,
             "sessions.rename": RenameUnsupported,
+            "sessions.cwd": CwdUnsupported,
             "sessions.model": ModelSwitchUnsupported,
             "prompt.delivery": DeliveryUnsupported,
             "prompt.queue": DeliveryUnsupported,
         }
         error = errors.get(capability)
-        if error is None:  # pragma: no cover - only the three writers use this
+        if error is None:  # pragma: no cover - only the optional writers use this
             raise AdapterFailed(f"agent did not declare {capability!r}")
         raise error(f"agent {self.agent_id!r} does not support {capability!r}")
 
@@ -1394,6 +1398,29 @@ class RemoteRuntime:
         payload = await self._rpc("sessions.rename", {"id": session_id, "title": title})
         raw = payload.get("session") if isinstance(payload, Mapping) else payload
         return self._adopt(raw)
+
+    async def _update_session(self, session_id: str, **fields: Any) -> WireSession:
+        """Move/rename one session through the optional hooks (R2 / §35).
+
+        ``cwd`` is the agent-side workspace move (``sessions.cwd``); ``title``
+        stays on ``sessions.rename``. A caller may pass either or both — the
+        move is applied first so the rename answers for the session at its new
+        location. No fields at all is a caller bug (``ValueError``).
+        """
+        cwd = fields.get("cwd")
+        title = fields.get("title")
+        if cwd is None and title is None:
+            raise ValueError("update_session requires cwd or title")
+        session: WireSession | None = None
+        if cwd is not None:
+            self._require("sessions.cwd")
+            payload = await self._rpc("sessions.cwd", {"id": session_id, "cwd": cwd})
+            raw = payload.get("session") if isinstance(payload, Mapping) else payload
+            session = self._adopt(raw)
+        if title is not None:
+            session = await self._rename_session(session_id, str(title))
+        assert session is not None
+        return session
 
     async def _set_session_model(self, session_id: str, ref: str) -> WireSession:
         """Switch an existing session's future turns to ``ref`` (contract §35.5).

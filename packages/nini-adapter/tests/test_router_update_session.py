@@ -239,6 +239,31 @@ async def test_a_title_only_patch_on_an_agent_without_the_hook_still_renames(tmp
         await router.stop()
 
 
+async def test_a_move_is_routed_to_an_agent_that_declares_the_hook(tmp_path) -> None:
+    """A non-core agent with `update_session` serves the move through the router."""
+
+    class _MovableAcp(_AcpDouble):
+        async def update_session(self, session_id: str, **fields: Any) -> Session:
+            row = self.rows[session_id]
+            if fields.get("cwd") is not None:
+                row.cwd = fields["cwd"]
+            return row
+
+    acp = _MovableAcp()
+    registry = AgentRegistry(
+        [AgentSpec(id="acp", command=["true"], default=True, restart=False)],
+        factory=lambda spec: acp,
+    )
+    router = AgentRouter(registry, bindings=SessionBindings())
+    try:
+        router.bindings.set("ses_acp", "acp")
+        moved = await router.update_session("ses_acp", cwd="/tmp/new")
+        assert moved.cwd == "/tmp/new"
+        assert acp.rows["ses_acp"].cwd == "/tmp/new"
+    finally:
+        await router.stop()
+
+
 async def test_a_rename_on_the_core_profile_persists_in_the_agent(tmp_path) -> None:
     """Nini's own rename must not live only in the adapter cache.
 
