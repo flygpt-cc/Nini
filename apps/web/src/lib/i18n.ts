@@ -2478,6 +2478,14 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '二进制',
     en: 'binary',
   },
+  'git.commit.old': {
+    zh: '旧',
+    en: 'Old',
+  },
+  'git.commit.new': {
+    zh: '新',
+    en: 'New',
+  },
   'context.project.moveFailedFallback': {
     zh: '移动失败，会话没有变化，请稍后重试。',
     en: 'The move failed and the session is unchanged. Try again.',
