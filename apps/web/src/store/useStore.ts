@@ -137,7 +137,16 @@ import {
   writeFavoritesRemote,
   type FavoritesPort,
 } from '../lib/favoritesApi';
-import { parseGitProbe, parseGitStatus, type GitProbe, type GitStatus } from '../lib/gitPanel';
+import {
+  parseGitCommit,
+  parseGitLog,
+  parseGitProbe,
+  parseGitStatus,
+  type GitCommitDetail,
+  type GitLogEntry,
+  type GitProbe,
+  type GitStatus,
+} from '../lib/gitPanel';
 import { isSessionGoneError } from '../lib/sessionDelete';
 import {
   applyPinIntent,
@@ -798,6 +807,22 @@ export interface WebStore extends DataState {
   loadGitDiff(path: string, staged?: boolean, untracked?: boolean): Promise<void>;
   clearGitDiff(): void;
   /**
+   * T1366 — history tab: the recent commits of the current branch, read lazily
+   * only when the history tab is opened, and one commit's detail on row click.
+   * Both follow `gitTargetQuery` (`?session=` or the new-session `?root=`
+   * fallback) and are cleared whenever the repository target changes.
+   */
+  gitLog: GitLogEntry[];
+  gitLogLoading: boolean;
+  gitLogLoaded: boolean;
+  gitLogError: string | null;
+  loadGitLog(force?: boolean): Promise<void>;
+  gitCommit: GitCommitDetail | null;
+  gitCommitLoading: boolean;
+  gitCommitError: string | null;
+  loadGitCommit(sha: string): Promise<void>;
+  clearGitCommit(): void;
+  /**
    * Writes. Each returns the daemon's own failure message (dirty tree, detached
    * HEAD, …) so the panel can say what happened instead of "操作失败".
    */
@@ -1237,6 +1262,31 @@ function gitTargetQuery(state: Pick<WebStore, 'activeSessionId' | 'gitProbe'>): 
   const root = (probe?.root || '').trim();
   if (!probe?.isRoot || !root) return null;
   return `root=${encodeURIComponent(root)}`;
+}
+/**
+ * T1366 — history/commit state belongs to one repository target. Every place
+ * that swaps the probe / closes a non-repository / switches conversation spreads
+ * this so the previous repo's commits can never show under the new one.
+ */
+function gitHistoryCleared(): Pick<
+  WebStore,
+  | 'gitLog'
+  | 'gitLogLoading'
+  | 'gitLogLoaded'
+  | 'gitLogError'
+  | 'gitCommit'
+  | 'gitCommitLoading'
+  | 'gitCommitError'
+> {
+  return {
+    gitLog: [],
+    gitLogLoading: false,
+    gitLogLoaded: false,
+    gitLogError: null,
+    gitCommit: null,
+    gitCommitLoading: false,
+    gitCommitError: null,
+  };
 }
 /**
  * Who this connection talks to, as a plain string: `direct:<baseUrl>` or
@@ -3748,6 +3798,7 @@ export const useStore = create<WebStore>()((set, get) => {
       gitStatus: null,
       gitPanelOpen: false,
       gitDiff: null,
+      ...gitHistoryCleared(),
       ...emptyData,
     });
     // T656 — **memory-first list.** Paint the rows the user last saw for this
@@ -4082,6 +4133,13 @@ export const useStore = create<WebStore>()((set, get) => {
     gitError: null,
     gitDiff: null,
     gitBusy: false,
+    gitLog: [],
+    gitLogLoading: false,
+    gitLogLoaded: false,
+    gitLogError: null,
+    gitCommit: null,
+    gitCommitLoading: false,
+    gitCommitError: null,
     favorites: typeof window === 'undefined' ? [] : loadFavorites(window.localStorage),
     favoritesOpen: false,
     // Seeded from storage: a reload that lands mid-`connecting` must not write
@@ -4599,7 +4657,7 @@ export const useStore = create<WebStore>()((set, get) => {
       // nothing to remember.
       if (!target) {
         gitProbeDeferred = null;
-        set({ gitProbe: null, gitStatus: null, gitPanelOpen: false });
+        set({ gitProbe: null, gitStatus: null, gitPanelOpen: false, ...gitHistoryCleared() });
         return;
       }
       const transport = get().transport;
@@ -4609,7 +4667,7 @@ export const useStore = create<WebStore>()((set, get) => {
         // `bootstrap` re-runs it once the transport exists — instead of
         // answering "no git" for a question we never asked the daemon.
         gitProbeDeferred = target;
-        set({ gitProbe: null, gitStatus: null, gitPanelOpen: false });
+        set({ gitProbe: null, gitStatus: null, gitPanelOpen: false, ...gitHistoryCleared() });
         return;
       }
       if (!get().visible) {
@@ -4617,7 +4675,7 @@ export const useStore = create<WebStore>()((set, get) => {
         // The intent is kept and replayed by the layout when the page is
         // visible again — the same shape as the deferred history read.
         gitProbeDeferred = target;
-        set({ gitProbe: null, gitStatus: null, gitPanelOpen: false });
+        set({ gitProbe: null, gitStatus: null, gitPanelOpen: false, ...gitHistoryCleared() });
         return;
       }
       gitProbeDeferred = null;
@@ -4628,9 +4686,14 @@ export const useStore = create<WebStore>()((set, get) => {
       const key = gitProbeKey(target);
       const cached = gitProbeCache.get(key);
       if (cached) {
+        const previousRoot = get().gitProbe?.root ?? '';
+        const rootChanged = Boolean(previousRoot) && cached.root !== previousRoot;
         set({
           gitProbe: cached,
-          ...(cached.isRoot ? {} : { gitStatus: null, gitPanelOpen: false }),
+          ...(cached.isRoot
+            ? {}
+            : { gitStatus: null, gitPanelOpen: false, ...gitHistoryCleared() }),
+          ...(rootChanged ? gitHistoryCleared() : {}),
         });
         return;
       }
@@ -4670,9 +4733,14 @@ export const useStore = create<WebStore>()((set, get) => {
       const probe = await pending;
       if (get().transport !== transport) return;
       if (probe) gitProbeCache.set(key, probe);
+      const previousRoot = get().gitProbe?.root ?? '';
       set({
         gitProbe: probe,
-        ...(probe?.isRoot ? {} : { gitStatus: null, gitPanelOpen: false }),
+        ...(probe?.isRoot
+          ? previousRoot && probe.root !== previousRoot
+            ? gitHistoryCleared()
+            : {}
+          : { gitStatus: null, gitPanelOpen: false, ...gitHistoryCleared() }),
       });
     },
 
@@ -4708,6 +4776,71 @@ export const useStore = create<WebStore>()((set, get) => {
 
     clearGitDiff: () => set({ gitDiff: null }),
 
+    loadGitLog: async (force = false) => {
+      const state = get();
+      const transport = state.transport;
+      const target = gitTargetQuery(state);
+      if (!transport || !state.gitProbe?.isRoot || !target) return;
+      // Lazy: the history tab asks on open; a second render only re-reads when
+      // forced (refresh button / manual retry after an error).
+      if (!force && state.gitLogLoaded && !state.gitLogError) return;
+      set({ gitLogLoading: true, gitLogError: null });
+      try {
+        const query = new URLSearchParams(target);
+        query.set('limit', '30');
+        const raw = await transport.transport.request<unknown>('GET', `/api/git/log?${query}`);
+        // A new connection or a switched conversation/repository must never
+        // receive the previous target's answer.
+        if (get().transport !== transport || gitTargetQuery(get()) !== target) return;
+        const log = parseGitLog(raw);
+        set({
+          gitLog: log.entries,
+          gitLogLoading: false,
+          gitLogLoaded: true,
+          gitLogError: null,
+        });
+      } catch (error) {
+        if (isAbortError(error)) return;
+        if (get().transport !== transport || gitTargetQuery(get()) !== target) return;
+        set({ gitLogLoading: false, gitLogLoaded: false, gitLogError: errorMessage(error) });
+      }
+    },
+
+    loadGitCommit: async (sha) => {
+      const transport = get().transport;
+      const target = gitTargetQuery(get());
+      const value = (sha || '').trim();
+      if (!transport || !target || !value) return;
+      set({ gitCommitLoading: true, gitCommitError: null, gitCommit: null });
+      try {
+        const query = new URLSearchParams(target);
+        query.set('sha', value);
+        const raw = await transport.transport.request<unknown>('GET', `/api/git/commit?${query}`);
+        if (get().transport !== transport || gitTargetQuery(get()) !== target) return;
+        const detail = parseGitCommit(raw);
+        if (!detail) {
+          set({
+            gitCommitLoading: false,
+            gitCommit: null,
+            gitCommitError: t('git.commit.notFound'),
+          });
+          return;
+        }
+        set({ gitCommit: detail, gitCommitLoading: false, gitCommitError: null });
+      } catch (error) {
+        if (isAbortError(error)) return;
+        if (get().transport !== transport || gitTargetQuery(get()) !== target) return;
+        set({
+          gitCommitLoading: false,
+          gitCommit: null,
+          gitCommitError: errorMessage(error),
+        });
+      }
+    },
+
+    clearGitCommit: () =>
+      set({ gitCommit: null, gitCommitLoading: false, gitCommitError: null }),
+
     gitStage: async (paths) => gitWrite(get, set, '/api/git/stage', { paths }),
     gitUnstage: async (paths) => gitWrite(get, set, '/api/git/unstage', { paths }),
     gitDiscard: async (paths, untracked) =>
@@ -4733,7 +4866,7 @@ export const useStore = create<WebStore>()((set, get) => {
       const wasOpen = get().gitPanelOpen;
       // Nothing of the previous conversation may be shown under the new one; an
       // open window shows its loading line until the new repo's status lands.
-      set({ gitStatus: null, gitError: null, ...(wasOpen ? { gitLoading: true } : {}) });
+      set({ gitStatus: null, gitError: null, ...gitHistoryCleared(), ...(wasOpen ? { gitLoading: true } : {}) });
       await get().probeGit(sessionId);
       if (!wasOpen) return;
       if (get().gitProbe?.isRoot) await get().refreshGit();
@@ -4750,9 +4883,16 @@ export const useStore = create<WebStore>()((set, get) => {
         const raw = await transport.transport.request<unknown>('GET', `/api/git/status?${target}`);
         if (get().transport !== transport) return;
         const status = parseGitStatus(raw);
+        const previousRoot = get().gitStatus?.root ?? '';
+        const previousBranch = get().gitStatus?.branch ?? '';
+        // A different repository, a branch switch (checkout/new branch) or a
+        // disappeared repository invalidates the history/commit read.
+        const targetChanged =
+          previousRoot !== status.root || (previousBranch !== '' && previousBranch !== status.branch);
         set({
           gitStatus: status,
           gitLoading: false,
+          ...(targetChanged ? gitHistoryCleared() : {}),
           // A repository that disappeared (deleted, or `git init` reverted)
           // closes the window instead of leaving stale rows on screen.
           ...(status.root ? {} : { gitPanelOpen: false }),

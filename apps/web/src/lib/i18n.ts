@@ -2406,6 +2406,78 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '无',
     en: 'None',
   },
+  'git.tab.history': {
+    zh: '历史',
+    en: 'History',
+  },
+  'git.history.loading': {
+    zh: '读取提交历史…',
+    en: 'Reading commit history…',
+  },
+  'git.history.error': {
+    zh: '读取历史失败：{message}',
+    en: 'Could not read history: {message}',
+  },
+  'git.empty.history': {
+    zh: '还没有提交历史',
+    en: 'No commits yet',
+  },
+  'git.history.author': {
+    zh: '作者',
+    en: 'Author',
+  },
+  'git.history.time': {
+    zh: '时间',
+    en: 'Time',
+  },
+  'git.history.filesCount': {
+    zh: '{n} 个文件',
+    en: '{n} files',
+  },
+  'git.history.moreFiles': {
+    zh: '还有 {n} 个文件',
+    en: '+{n} more files',
+  },
+  'git.commit.title': {
+    zh: '提交详情',
+    en: 'Commit',
+  },
+  'git.commit.loading': {
+    zh: '读取提交…',
+    en: 'Reading commit…',
+  },
+  'git.commit.notFound': {
+    zh: '找不到这个提交',
+    en: 'Commit not found',
+  },
+  'git.commit.error': {
+    zh: '读取提交失败：{message}',
+    en: 'Could not read commit: {message}',
+  },
+  'git.commit.files': {
+    zh: '改动文件',
+    en: 'Changed files',
+  },
+  'git.commit.noFiles': {
+    zh: '这个提交没有文件改动',
+    en: 'This commit changed no files',
+  },
+  'git.commit.diff': {
+    zh: '改动内容',
+    en: 'Changes',
+  },
+  'git.commit.diffEmpty': {
+    zh: '（这个提交没有可显示的 diff）',
+    en: '(This commit has no diff to show)',
+  },
+  'git.commit.truncated': {
+    zh: 'diff 内容过长，已截断显示',
+    en: 'Diff is too long; only the beginning is shown',
+  },
+  'git.commit.binary': {
+    zh: '二进制',
+    en: 'binary',
+  },
   'context.project.moveFailedFallback': {
     zh: '移动失败，会话没有变化，请稍后重试。',
     en: 'The move failed and the session is unchanged. Try again.',
