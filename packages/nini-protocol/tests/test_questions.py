@@ -155,3 +155,28 @@ def test_answer_input_restricts_by_to_connected_clients():
     assert body.by == "web"
     with pytest.raises(ValidationError):
         AnswerQuestionsInput(answers=[["a"]], by="system")
+
+
+def test_question_request_author_is_omitted_when_not_attributed() -> None:
+    """T1361: a pre-T1361 / unattributed card stays byte-identical (no author key)."""
+    wire = _request().model_dump(mode="json")
+    assert "author" not in wire
+    assert QuestionRequest.model_validate(wire).author is None
+
+
+def test_question_request_author_round_trips_for_an_attributed_card() -> None:
+    guest = {"kind": "guest", "id": "pair-1", "label": "甲"}
+    request = _request(author=guest)
+    wire = request.model_dump(mode="json")
+    assert wire["author"] == guest
+    assert QuestionRequest.model_validate(wire).author is not None
+    assert QuestionRequest.model_validate(wire).author.kind == "guest"
+    event_wire = QuestionRequestedData(request=request).model_dump(mode="json")
+    assert event_wire["request"]["author"] == guest
+    assert "author" in QuestionRequest.model_json_schema(mode="serialization")["properties"]
+
+
+def test_question_request_author_accepts_host_and_rejects_unknown_kind() -> None:
+    assert _request(author={"kind": "host"}).model_dump(mode="json")["author"] == {"kind": "host"}
+    with pytest.raises(ValidationError):
+        _request(author={"kind": "robot"})

@@ -31,7 +31,22 @@ from urllib.parse import quote
 
 import httpx
 from nini_adapter.server import AdapterServer
-from nini_protocol import Message, Part, Session, SessionStatus, utcnow
+from nini_protocol import (
+    QUESTION_MAX_DESCRIPTION,
+    QUESTION_MAX_HEADER,
+    QUESTION_MAX_LABEL,
+    QUESTION_MAX_OPTIONS,
+    QUESTION_MAX_QUESTION,
+    QUESTION_MAX_QUESTIONS,
+    Message,
+    Part,
+    QuestionOption,
+    QuestionPrompt,
+    QuestionRequest,
+    Session,
+    SessionStatus,
+    utcnow,
+)
 
 from . import mapping
 from .live import (
@@ -54,6 +69,11 @@ CAPABILITIES: dict[str, Any] = {
     "sessions.delete": True,
     "sessions.rename": True,
     "permissions": True,
+    # T1361: opencode 2.4.5's `question` tool is implemented via forms; this
+    # adapter maps `form.created` → `question.requested` and answers through
+    # `questions.resolve`. `capabilities_for_wire` also derives the bit from
+    # the two overridden hooks.
+    "questions": True,
     # §36: opencode accepts a prompt while a turn is running (it queues it), so
     # this adapter takes the standard's `delivery`/`queue` values verbatim and
     # says so in the handshake — the daemon never has to guess for it.
@@ -62,6 +82,9 @@ CAPABILITIES: dict[str, Any] = {
 }
 
 REQUEST_TIMEOUT = 30.0
+#: T1361: bounded maps for pending decision-card forms / settled echo sets.
+QUESTION_INDEX_CAPACITY = 256
+QUESTION_MESSAGE_CAPACITY = 512
 
 
 def _ms(value: Any) -> datetime:
@@ -71,6 +94,243 @@ def _ms(value: Any) -> datetime:
         return datetime.fromtimestamp(float(value) / 1000.0, UTC)
     except (OverflowError, OSError, ValueError):
         return utcnow()
+
+
+def _iso_z(moment: datetime) -> str:
+    """A UTC instant rendered the way the wire expects (``…Z``, ms precision)."""
+    return moment.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def _tool_ref(name: str, call_id: str | None) -> str | dict[str, Any]:
+    """Part.tool accepts a bare name or ``{name, call_id}`` (T1293)."""
+    if call_id:
+        return {"name": name, "call_id": call_id}
+    return name
+
+
+def _question_options(
+    raw_field: Mapping[str, Any], *, workspace: str | None = None
+) -> tuple[list[dict[str, str]], list[dict[str, Any]]]:
+    """One opencode form field's options → Nini options + original-value meta."""
+    raw_options = raw_field.get("options")
+    if not isinstance(raw_options, list):
+        return [], []
+    public: list[dict[str, str]] = []
+    meta: list[dict[str, Any]] = []
+    for raw in raw_options:
+        if len(public) >= QUESTION_MAX_OPTIONS:
+            break
+        if not isinstance(raw, Mapping):
+            continue
+        raw_label = raw.get("label")
+        raw_value = raw.get("value")
+        label_source = (
+            raw_label
+            if isinstance(raw_label, str) and raw_label.strip()
+            else (raw_value if isinstance(raw_value, str) and raw_value.strip() else None)
+        )
+        if label_source is None:
+            continue
+        value = raw_value if isinstance(raw_value, str) and raw_value else label_source
+        label = mapping.sanitize_text(label_source, workspace)[:QUESTION_MAX_LABEL].strip()
+        if not label:
+            continue
+        raw_description = raw.get("description")
+        description = (
+            mapping.sanitize_text(raw_description, workspace)[:QUESTION_MAX_DESCRIPTION].strip()
+            if isinstance(raw_description, str)
+            else ""
+        )
+        public.append({"label": label, "description": description})
+        meta.append({"value": value, "label": label})
+    return public, meta
+
+
+def _form_question(
+    form: Any,
+    *,
+    created: Any = None,
+    workspace: str | None = None,
+    session_hint: str | None = None,
+) -> dict[str, Any] | None:
+    """One opencode ``Form.Info`` → Nini decision-card data, or ``None``.
+
+    Only ``metadata.kind == "question"`` forms map to Nini cards (opencode also
+    uses forms for MCP elicitation, which has no Nini equivalent and is ignored).
+    Malformed forms / fields are skipped, never raised: the SSE loop must not
+    die on one bad frame. Original option values and field keys are kept in the
+    returned ``fields`` meta so an answer can be mapped back for the reply.
+    """
+    if not isinstance(form, Mapping):
+        return None
+    form_id = form.get("id")
+    session_id = form.get("sessionID") or form.get("session_id") or session_hint
+    if not isinstance(form_id, str) or not form_id:
+        return None
+    if not isinstance(session_id, str) or not session_id:
+        return None
+    metadata = form.get("metadata")
+    if not isinstance(metadata, Mapping) or metadata.get("kind") != "question":
+        return None
+    tool = metadata.get("tool")
+    tool_call_id: str | None = None
+    message_id: str | None = None
+    if isinstance(tool, Mapping):
+        raw_call = tool.get("id")
+        tool_call_id = raw_call if isinstance(raw_call, str) and raw_call else None
+        raw_message = tool.get("messageID") or tool.get("message_id")
+        message_id = raw_message if isinstance(raw_message, str) and raw_message else None
+    raw_fields = form.get("fields")
+    if not isinstance(raw_fields, list):
+        return None
+    prompts: list[QuestionPrompt] = []
+    fields: list[dict[str, Any]] = []
+    seen_keys: set[str] = set()
+    for index, raw_field in enumerate(raw_fields):
+        if len(prompts) >= QUESTION_MAX_QUESTIONS:
+            break
+        if not isinstance(raw_field, Mapping):
+            continue
+        raw_key = raw_field.get("key")
+        key = raw_key if isinstance(raw_key, str) and raw_key else f"q{index}"
+        if key in seen_keys:
+            continue
+        multiple = raw_field.get("type") == "multiselect"
+        options, option_meta = _question_options(raw_field, workspace=workspace)
+        if not options:
+            continue
+        raw_title = raw_field.get("title")
+        title_text = raw_title if isinstance(raw_title, str) and raw_title.strip() else ""
+        header_source = title_text or f"Q {index + 1}"
+        header = (
+            mapping.sanitize_text(header_source, workspace)[:QUESTION_MAX_HEADER].strip()
+            or f"Q {index + 1}"
+        )
+        raw_description = raw_field.get("description")
+        description_text = (
+            raw_description
+            if isinstance(raw_description, str) and raw_description.strip()
+            else title_text
+        )
+        question = (
+            mapping.sanitize_text(description_text or f"Question {index + 1}", workspace)[
+                :QUESTION_MAX_QUESTION
+            ].strip()
+            or f"Question {index + 1}"
+        )
+        prompts.append(
+            QuestionPrompt(
+                question=question,
+                header=header,
+                options=[
+                    QuestionOption(label=option["label"], description=option["description"])
+                    for option in options
+                ],
+                multiple=multiple,
+            )
+        )
+        fields.append(
+            {
+                "key": key,
+                "type": "multiselect" if multiple else "string",
+                "options": option_meta,
+            }
+        )
+        seen_keys.add(key)
+    if not prompts:
+        return None
+    model = QuestionRequest(
+        id=form_id,
+        session=session_id,
+        tool_call_id=tool_call_id,
+        created_at=_ms(created) if created is not None else utcnow(),
+        expires_at=None,
+        questions=prompts,
+    )
+    return {
+        "form_id": form_id,
+        "session": session_id,
+        "tool_call_id": tool_call_id,
+        "message_id": message_id,
+        "request": model.model_dump(mode="json"),
+        "fields": fields,
+    }
+
+
+def _form_created_ms(form: Mapping[str, Any]) -> Any:
+    if form.get("created") is not None:
+        return form.get("created")
+    time_block = form.get("time")
+    if isinstance(time_block, Mapping):
+        return time_block.get("created")
+    return None
+
+
+def _answer_value(field: Mapping[str, Any], raw: str) -> str:
+    """A Nini answer label → the original opencode option ``value`` (else raw)."""
+    target = raw.strip().casefold()
+    for option in field.get("options") or []:
+        label = str(option.get("label") or "").strip().casefold()
+        value = option.get("value")
+        if value is not None and (label == target or str(value) == raw):
+            return str(value)
+    return raw
+
+
+def _answer_label(field: Mapping[str, Any], raw: str) -> str:
+    """An opencode stored ``value`` → the Nini option label (else raw)."""
+    for option in field.get("options") or []:
+        value = option.get("value")
+        label = option.get("label")
+        if (value is not None and str(value) == raw) or (label is not None and str(label) == raw):
+            return str(label) if label is not None else raw
+    return raw
+
+
+def _opencode_form_answer(
+    fields: list[Mapping[str, Any]], answers: Any
+) -> tuple[dict[str, Any], list[list[str]]]:
+    """Nini ``answers`` → opencode ``{"answer": {key: value}}`` + normalized answers.
+
+    Live probe finding (T1361): a ``type:"string"`` field MUST carry a scalar
+    string (an array is HTTP 400 ``FormInvalidAnswerError``); a
+    ``type:"multiselect"`` field carries an array of strings. Values are the
+    original option ``value`` (custom text stays as typed).
+    """
+    mapped: dict[str, Any] = {}
+    normalized: list[list[str]] = []
+    for index, field in enumerate(fields):
+        group = (
+            answers[index]
+            if isinstance(answers, list)
+            and index < len(answers)
+            and isinstance(answers[index], list)
+            else []
+        )
+        values = [value for value in group if isinstance(value, str)]
+        normalized.append(values)
+        key = str(field.get("key") or f"q{index}")
+        if field.get("type") == "multiselect":
+            mapped[key] = [_answer_value(field, value) for value in values]
+        else:
+            mapped[key] = _answer_value(field, values[0]) if values else ""
+    return mapped, normalized
+
+
+def _nini_answers(fields: list[Mapping[str, Any]], raw_answer: Any) -> list[list[str]]:
+    """opencode ``answer`` dict → Nini ``answers`` (one list per field, in order)."""
+    source = raw_answer if isinstance(raw_answer, Mapping) else {}
+    result: list[list[str]] = []
+    for field in fields:
+        raw = source.get(field.get("key"))
+        if field.get("type") == "multiselect":
+            items = raw if isinstance(raw, list) else ([] if raw is None else [raw])
+            result.append([_answer_label(field, item) for item in items if isinstance(item, str)])
+        elif isinstance(raw, str) and raw != "":
+            result.append([_answer_label(field, raw)])
+        else:
+            result.append([])
+    return result
 
 
 def _model_id(raw: Any) -> str | None:
@@ -171,14 +431,29 @@ def message_of(raw: Any, session_id: str) -> Message | None:
                     )
                 )
         elif ctype == "tool":
-            name = content.get("name")
+            raw_name = content.get("name")
+            name = raw_name if isinstance(raw_name, str) and raw_name else "tool"
+            raw_call = content.get("id")
+            call_id = raw_call if isinstance(raw_call, str) and raw_call else None
+            state_raw = content.get("state")
+            state: dict[str, Any] = {"status": _tool_status(content)}
+            if isinstance(state_raw, Mapping):
+                for key in ("input", "output", "error", "title"):
+                    if key in state_raw:
+                        state[key] = state_raw[key]
+            if "output" not in state and content.get("content") is not None:
+                state["output"] = content.get("content")
+            # T1361: opencode's real tool item carries the model call id (`id` =
+            # `call_…`). Keep the same deterministic part id the live synthetic
+            # `question` part uses, and expose `{name, call_id}` so Web/Mobile's
+            # `parsePart` / `questionForPart` can link a reloaded card inline.
             parts.append(
                 Part(
-                    id=f"{message_id}:tool:{index}",
+                    id=f"{message_id}:tool:{call_id}" if call_id else f"{message_id}:tool:{index}",
                     message_id=message_id,
                     type="tool",
-                    tool=name if isinstance(name, str) and name else "tool",
-                    state={"status": _tool_status(content)},
+                    tool=_tool_ref(name, call_id),
+                    state=state,
                 )
             )
     return Message(
@@ -230,6 +505,22 @@ class OpenCodeHttpAdapter(AdapterServer):
         #: `permission.replied`). Kept so a late click in Nini is answered
         #: idempotently without POSTing an already-expired reply.
         self._externally_resolved: dict[str, dict[str, Any]] = {}
+        #: T1361: ``form id → pending decision card``. One map for the card's
+        #: normalized request, original form field meta (keys/types/option
+        #: values for the reply mapping), and synthetic tool part linkage.
+        #: Bounded: an agent that leaks forms must not grow this forever.
+        self._questions: dict[str, dict[str, Any]] = {}
+        #: T1361: ``form id`` this adapter itself replied to (through
+        #: `questions.resolve` / `no_channel`), so the `form.replied` /
+        #: `form.cancelled` SSE echo is consumed instead of double-broadcast.
+        self._local_question_replies: set[str] = set()
+        #: T1361: settled card rows remembered briefly so a late / duplicate
+        #: answer is idempotent (first answer wins) instead of 404.
+        self._resolved_questions: dict[str, dict[str, Any]] = {}
+        #: T1361: assistant message ids this adapter already emitted
+        #: `message.created` for (bounded), so a form's synthetic tool part does
+        #: not duplicate a message start the delta stream already sent.
+        self._messages_created: dict[str, None] = {}
         #: T1224: ``session → [author, ...]`` — one FIFO entry per ``prompt()``
         #: this adapter sent whose turn has not ended yet. opencode can queue a
         #: prompt behind a running turn (§36 ``prompt.queue``), so one session
@@ -549,6 +840,459 @@ class OpenCodeHttpAdapter(AdapterServer):
             self._externally_resolved.pop(next(iter(self._externally_resolved)))
         self._externally_resolved[request_id] = known
 
+    # ----------------------------------------------------- decision cards (T1361)
+    def _remember_question(self, meta: dict[str, Any]) -> None:
+        request_id = meta["id"]
+        self._questions.pop(request_id, None)
+        self._questions[request_id] = meta
+        while len(self._questions) > QUESTION_INDEX_CAPACITY:
+            self._questions.pop(next(iter(self._questions)))
+
+    def _remember_resolved_question(self, row: dict[str, Any]) -> None:
+        request_id = str(row.get("id") or "")
+        if not request_id:
+            return
+        self._resolved_questions.pop(request_id, None)
+        self._resolved_questions[request_id] = dict(row)
+        while len(self._resolved_questions) > QUESTION_INDEX_CAPACITY:
+            self._resolved_questions.pop(next(iter(self._resolved_questions)))
+
+    def _remember_local_question_reply(self, form_id: str) -> None:
+        if len(self._local_question_replies) >= QUESTION_INDEX_CAPACITY:
+            self._local_question_replies.pop()
+        self._local_question_replies.add(form_id)
+
+    def _note_message(self, message_id: str) -> None:
+        if not message_id:
+            return
+        self._messages_created.pop(message_id, None)
+        self._messages_created[message_id] = None
+        while len(self._messages_created) > QUESTION_MESSAGE_CAPACITY:
+            self._messages_created.pop(next(iter(self._messages_created)))
+
+    def _message_known(self, message_id: str) -> bool:
+        return bool(message_id) and message_id in self._messages_created
+
+    def _question_row(
+        self,
+        card: Mapping[str, Any],
+        answers: list[list[str]],
+        by: str,
+        *,
+        status: str = "resolved",
+        reason: str | None = None,
+    ) -> dict[str, Any]:
+        request = card.get("request") if isinstance(card.get("request"), Mapping) else {}
+        return {
+            "id": request.get("id") or card.get("id"),
+            "session": request.get("session") or card.get("session"),
+            "tool_call_id": request.get("tool_call_id"),
+            "created_at": request.get("created_at"),
+            "expires_at": request.get("expires_at"),
+            "questions": request.get("questions") or [],
+            "status": status,
+            "answers": answers,
+            "by": by,
+            "reason": reason,
+        }
+
+    def _hydrate_question(
+        self, item: Mapping[str, Any], session_hint: str | None = None
+    ) -> dict[str, Any] | None:
+        """Store one fetched form as pending meta (no events, idempotent).
+
+        Used by `list_questions` and by `resolve_question` when the card was not
+        seen on SSE (adapter restart): a later resolve can still answer it.
+        """
+        form_id = str(item.get("form_id") or "")
+        if not form_id or form_id in self._resolved_questions:
+            return None
+        if form_id in self._local_question_replies:
+            return None
+        existing = self._questions.get(form_id)
+        if existing is not None:
+            return existing
+        session_id = item.get("session") or session_hint
+        if not isinstance(session_id, str) or not session_id:
+            return None
+        request = dict(item.get("request") or {})
+        request["session"] = session_id
+        author = self._turn_author(session_id)
+        if author is not None and "author" not in request:
+            request["author"] = dict(author)
+        message_id = item.get("message_id") or f"msg_question_{form_id}"
+        tool_call_id = item.get("tool_call_id")
+        part_id = (
+            f"{message_id}:tool:{tool_call_id}" if tool_call_id else f"{message_id}:tool:question"
+        )
+        meta = {
+            "id": form_id,
+            "session": session_id,
+            "request": request,
+            "fields": list(item.get("fields") or []),
+            "tool_call_id": tool_call_id,
+            "message_id": message_id,
+            "part_id": part_id,
+            "created_at": request.get("created_at"),
+        }
+        self._remember_question(meta)
+        return meta
+
+    async def _fetch_question_forms(self, session_id: str | None = None) -> list[dict[str, Any]]:
+        if session_id:
+            raw = await self._request("GET", f"/api/session/{session_id}/form")
+        else:
+            raw = await self._request("GET", "/api/form")
+        items = raw.get("data") if isinstance(raw, Mapping) else raw
+        if not isinstance(items, list):
+            return []
+        forms: list[dict[str, Any]] = []
+        for form in items:
+            if not isinstance(form, Mapping):
+                continue
+            item = _form_question(
+                form,
+                created=_form_created_ms(form),
+                workspace=self.workspace,
+                session_hint=session_id,
+            )
+            if item is not None:
+                forms.append(item)
+        return forms
+
+    def _question_public_row(self, meta: Mapping[str, Any]) -> dict[str, Any]:
+        request = meta.get("request") if isinstance(meta.get("request"), Mapping) else {}
+        row = dict(request)
+        row["session"] = request.get("session") or meta.get("session")
+        row.setdefault("questions", [])
+        return row
+
+    async def list_questions(self, session_id: str | None = None) -> list[dict[str, Any]]:
+        """T1361: pending decision cards from opencode's form endpoints (§40).
+
+        `GET /api/session/{sid}/form` (or `GET /api/form` when unscoped) lists the
+        opencode forms; only ``metadata.kind == "question"`` forms become cards.
+        Local pending cards / the author echoed on SSE are reused when known,
+        and fetched forms are hydrated into ``self._questions`` so a resolve
+        after an adapter restart still works (author absent → fail-closed).
+        An HTTP failure falls back to the locally pending rows instead of
+        failing the request.
+        """
+        rows: dict[str, dict[str, Any]] = {}
+        try:
+            items: list[dict[str, Any]] | None = await self._fetch_question_forms(session_id)
+        except Exception:  # noqa: BLE001 - a list failure must not kill the card path
+            log.warning(
+                "opencode-http: listing decision-card forms failed (session=%s)", session_id
+            )
+            items = None
+        if items is not None:
+            for item in items:
+                meta = self._hydrate_question(item, session_id)
+                if meta is None:
+                    continue
+                if session_id is not None and meta.get("session") != session_id:
+                    continue
+                rows[str(meta["id"])] = self._question_public_row(meta)
+        else:
+            for meta in list(self._questions.values()):
+                if session_id is not None and meta.get("session") != session_id:
+                    continue
+                rows[str(meta["id"])] = self._question_public_row(meta)
+        return sorted(rows.values(), key=lambda row: str(row.get("created_at") or ""))
+
+    async def _emit_question_tool_result(
+        self, card: Mapping[str, Any], *, status: str, output: Any
+    ) -> None:
+        message_id = card.get("message_id")
+        part_id = card.get("part_id")
+        if not isinstance(message_id, str) or not isinstance(part_id, str):
+            return
+        await self.emit(
+            "tool.result",
+            card.get("session"),
+            {
+                "message_id": message_id,
+                "part_id": part_id,
+                "status": status,
+                "output": output,
+            },
+        )
+
+    async def _form_detail(self, session_id: str, form_id: str) -> Mapping[str, Any]:
+        raw = await self._request("GET", f"/api/session/{session_id}/form/{form_id}")
+        if isinstance(raw, Mapping) and isinstance(raw.get("data"), Mapping):
+            return raw["data"]
+        return raw if isinstance(raw, Mapping) else {}
+
+    async def _settled_question_row(self, card: dict[str, Any], by: str) -> dict[str, Any]:
+        """A `409 FormAlreadySettledError` reply: report what opencode stored.
+
+        Do not overwrite the answer and do not emit a duplicate
+        `question.resolved`; the SSE frame (or an earlier answer) already owns
+        the announcement. The stored ``state.answer`` is mapped back to Nini's
+        label lists for the response row.
+        """
+        request_id = str(card["id"])
+        session_id = str(card["session"])
+        self._questions.pop(request_id, None)
+        detail: Mapping[str, Any] = {}
+        try:
+            detail = await self._form_detail(session_id, request_id)
+        except Exception:  # noqa: BLE001 - best-effort read of the settled state
+            log.warning(
+                "opencode-http: could not read settled form %s on session %s",
+                request_id,
+                session_id,
+            )
+        state = detail.get("state") if isinstance(detail.get("state"), Mapping) else {}
+        raw_answer = state.get("answer") if "answer" in state else detail.get("answer")
+        answers = _nini_answers(card.get("fields") or [], raw_answer)
+        stored_by = state.get("by") if state.get("by") in {"cli", "web", "mobile"} else None
+        row = self._question_row(card, answers, stored_by or by, status="resolved", reason=None)
+        self._remember_resolved_question(row)
+        return row
+
+    async def _withdraw_question(
+        self, card: dict[str, Any], by: str, reason: str | None
+    ) -> dict[str, Any]:
+        """Close a card without an answer (`reason="no_channel"` etc.)."""
+        request_id = str(card["id"])
+        session_id = str(card["session"])
+        empty = [[] for _ in card.get("fields") or []]
+        self._remember_local_question_reply(request_id)
+        try:
+            await self._request(
+                "DELETE",
+                f"/api/session/{session_id}/form/{request_id}?message={quote(str(reason or ''))}",
+            )
+        except RuntimeError as exc:
+            if _form_not_found(exc):
+                self._local_question_replies.discard(request_id)
+                self._questions.pop(request_id, None)
+                raise KeyError(request_id) from None
+            self._local_question_replies.discard(request_id)
+            raise
+        self._questions.pop(request_id, None)
+        row = self._question_row(card, empty, by, status="expired", reason=reason)
+        self._remember_resolved_question(row)
+        await self.emit(
+            "question.resolved",
+            session_id,
+            {
+                "request_id": request_id,
+                "answers": empty,
+                "by": by,
+                "tool_call_id": card.get("tool_call_id"),
+                "reason": reason,
+            },
+        )
+        await self._emit_question_tool_result(
+            card, status="completed", output={"answers": empty, "reason": reason}
+        )
+        return row
+
+    async def resolve_question(
+        self,
+        request_id: str,
+        answers: Any,
+        by: str = "cli",
+        *,
+        reason: str | None = None,
+    ) -> dict[str, Any]:
+        """T1361: deliver one decision-card answer to opencode's forms API.
+
+        A pending card known from SSE is answered directly; otherwise the pending
+        forms are refreshed over HTTP (adapter restart / missed frame). Unknown
+        ids raise ``KeyError`` — the adapter not-found sentinel the daemon maps
+        to ``404 unknown_question``. A card opencode already settled (409) is
+        reported from its stored state instead of overwriting the first answer.
+        """
+        card = self._questions.get(request_id)
+        if card is None and request_id not in self._resolved_questions:
+            try:
+                items = await self._fetch_question_forms(None)
+            except Exception:  # noqa: BLE001 - refresh is best-effort
+                log.warning("opencode-http: could not refresh forms for %s", request_id)
+                items = []
+            for item in items:
+                self._hydrate_question(item)
+            card = self._questions.get(request_id)
+        if card is None:
+            known = self._resolved_questions.get(request_id)
+            if known is not None:
+                return dict(known)
+            raise KeyError(request_id)
+        if reason is not None:
+            return await self._withdraw_question(card, by, reason)
+        session_id = str(card["session"])
+        fields = card.get("fields") or []
+        mapped, normalized = _opencode_form_answer(fields, answers)
+        self._remember_local_question_reply(request_id)
+        try:
+            await self._request(
+                "POST",
+                f"/api/session/{session_id}/form/{request_id}/reply",
+                {"answer": mapped},
+            )
+        except RuntimeError as exc:
+            if _form_not_found(exc):
+                self._local_question_replies.discard(request_id)
+                self._questions.pop(request_id, None)
+                raise KeyError(request_id) from None
+            if _form_already_settled(exc):
+                return await self._settled_question_row(card, by)
+            self._local_question_replies.discard(request_id)
+            raise
+        self._questions.pop(request_id, None)
+        row = self._question_row(card, normalized, by, status="resolved", reason=None)
+        self._remember_resolved_question(row)
+        await self.emit(
+            "question.resolved",
+            session_id,
+            {
+                "request_id": request_id,
+                "answers": normalized,
+                "by": by,
+                "tool_call_id": card.get("tool_call_id"),
+                "reason": None,
+            },
+        )
+        await self._emit_question_tool_result(
+            card, status="completed", output={"answers": normalized}
+        )
+        return row
+
+    async def _form_created(
+        self, session_id: str, data: Mapping[str, Any], event: Mapping[str, Any]
+    ) -> None:
+        """opencode `form.created` → synthetic assistant tool part + question card."""
+        form = data.get("form")
+        item = _form_question(
+            form,
+            created=event.get("created"),
+            workspace=self.workspace,
+            session_hint=session_id,
+        )
+        if item is None:
+            return
+        form_id = str(item["form_id"])
+        if (
+            form_id in self._questions
+            or form_id in self._local_question_replies
+            or form_id in self._resolved_questions
+        ):
+            return
+        session = str(item.get("session") or session_id)
+        request = dict(item["request"])
+        author = self._turn_author(session)
+        if author is not None:
+            request["author"] = dict(author)
+        message_id = item.get("message_id") or f"msg_question_{form_id}"
+        tool_call_id = item.get("tool_call_id")
+        part_id = (
+            f"{message_id}:tool:{tool_call_id}" if tool_call_id else f"{message_id}:tool:question"
+        )
+        meta = {
+            "id": form_id,
+            "session": session,
+            "request": request,
+            "fields": list(item.get("fields") or []),
+            "tool_call_id": tool_call_id,
+            "message_id": message_id,
+            "part_id": part_id,
+            "created_at": request.get("created_at"),
+        }
+        self._remember_question(meta)
+        if not self._message_known(message_id):
+            self._note_message(message_id)
+            await self.emit(
+                "message.created",
+                session,
+                {"message": {"id": message_id, "session": session, "role": "assistant"}},
+            )
+        input_data: dict[str, Any] = {"questions": request.get("questions") or []}
+        part = Part(
+            id=part_id,
+            message_id=message_id,
+            type="tool",
+            tool=_tool_ref("question", tool_call_id),
+            state={"status": "pending", "input": input_data},
+        )
+        await self.emit(
+            "part.updated",
+            session,
+            {"message_id": message_id, "part": part.model_dump(mode="json")},
+        )
+        tool_call: dict[str, Any] = {
+            "message_id": message_id,
+            "part_id": part_id,
+            "tool": "question",
+            "input": input_data,
+        }
+        if tool_call_id:
+            tool_call["call_id"] = tool_call_id
+        await self.emit("tool.call", session, tool_call)
+        await self.emit("question.requested", session, {"request": request})
+
+    async def _external_form_reply(self, session_id: str, data: Mapping[str, Any]) -> None:
+        """opencode `form.replied` → close a Nini card answered outside Nini."""
+        form_id = data.get("id") or data.get("formID") or data.get("form_id")
+        if not isinstance(form_id, str) or not form_id:
+            return
+        if form_id in self._local_question_replies:
+            self._local_question_replies.discard(form_id)
+            return
+        card = self._questions.pop(form_id, None)
+        if card is None:
+            return
+        answers = _nini_answers(card.get("fields") or [], data.get("answer"))
+        session = str(card.get("session") or session_id)
+        # OpenCode's own TUI/desktop is a human CLI-like decider; QuestionBy has
+        # no `external` literal (contract §40).
+        row = self._question_row(card, answers, "cli", status="resolved", reason=None)
+        self._remember_resolved_question(row)
+        await self.emit(
+            "question.resolved",
+            session,
+            {
+                "request_id": form_id,
+                "answers": answers,
+                "by": "cli",
+                "tool_call_id": card.get("tool_call_id"),
+                "reason": None,
+            },
+        )
+        await self._emit_question_tool_result(card, status="completed", output={"answers": answers})
+
+    async def _external_form_cancel(self, session_id: str, data: Mapping[str, Any]) -> None:
+        """opencode `form.cancelled` → close the card as system/aborted."""
+        form_id = data.get("id") or data.get("formID") or data.get("form_id")
+        if not isinstance(form_id, str) or not form_id:
+            return
+        if form_id in self._local_question_replies:
+            self._local_question_replies.discard(form_id)
+            return
+        card = self._questions.pop(form_id, None)
+        if card is None:
+            return
+        answers = [[] for _ in card.get("fields") or []]
+        session = str(card.get("session") or session_id)
+        row = self._question_row(card, answers, "system", status="expired", reason="aborted")
+        self._remember_resolved_question(row)
+        await self.emit(
+            "question.resolved",
+            session,
+            {
+                "request_id": form_id,
+                "answers": answers,
+                "by": "system",
+                "tool_call_id": card.get("tool_call_id"),
+                "reason": "aborted",
+            },
+        )
+        await self._emit_question_tool_result(card, status="error", output={"reason": "aborted"})
+
     # ------------------------------------------------------------ turn author
     def _queue_author(self, session_id: str, author: Any) -> None:
         """Remember who opened the turn this ``prompt`` is about to start.
@@ -713,6 +1457,12 @@ class OpenCodeHttpAdapter(AdapterServer):
             await self._permission(session_id, data)
         elif kind == "permission.replied":
             await self._external_permission_reply(session_id, data)
+        elif kind == "form.created":
+            await self._form_created(session_id, data, event)
+        elif kind == "form.replied":
+            await self._external_form_reply(session_id, data)
+        elif kind == "form.cancelled":
+            await self._external_form_cancel(session_id, data)
 
     async def _delta(self, session_id: str, data: Mapping[str, Any], part_type: str) -> None:
         text = data.get("delta")
@@ -731,6 +1481,7 @@ class OpenCodeHttpAdapter(AdapterServer):
         if part is None:
             part = Part(id=self._id(), message_id=message_id, type=part_type, text="")
             self._parts[key] = part
+            self._note_message(message_id)
             await self.emit(
                 "message.created",
                 session_id,
@@ -891,6 +1642,18 @@ def _permission_not_found(exc: BaseException) -> bool:
     return "HTTP 404" in text and "PermissionNotFoundError" in text
 
 
+def _form_not_found(exc: BaseException) -> bool:
+    """True when opencode answered `404 FormNotFoundError` for a form reply."""
+    text = str(exc)
+    return "HTTP 404" in text and "FormNotFoundError" in text
+
+
+def _form_already_settled(exc: BaseException) -> bool:
+    """True when opencode answered `409 FormAlreadySettledError` for a reply."""
+    text = str(exc)
+    return "HTTP 409" in text and "FormAlreadySettledError" in text
+
+
 #: T1225: opencode's ``permission.replied.reply`` → Nini's
 #: ``permission.resolved.decision``. opencode 2.4.5 schema
 #: ``components.schemas["Permission.Reply"]`` is ``once|always|reject``.
@@ -989,6 +1752,15 @@ def _event_session(data: Mapping[str, Any]) -> str | None:
         value = data.get(key)
         if isinstance(value, str) and value:
             return value
+    # T1361: a `form.created` frame nests its Form.Info under `data.form`
+    # (`{form: {id, sessionID, title, metadata, fields}}`); `form.replied` /
+    # `form.cancelled` carry `sessionID` at the top level.
+    form = data.get("form")
+    if isinstance(form, Mapping):
+        for key in ("sessionID", "session_id"):
+            value = form.get(key)
+            if isinstance(value, str) and value:
+                return value
     durable = data.get("durable")
     if isinstance(durable, Mapping):
         for key in ("aggregateID", "aggregate_id"):

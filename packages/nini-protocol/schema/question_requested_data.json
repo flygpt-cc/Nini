@@ -1,5 +1,47 @@
 {
   "$defs": {
+    "MessageAuthor": {
+      "additionalProperties": true,
+      "description": "Who sent one message — **for humans, never for the model** (T816).\n\nA session can be spoken to by the host and by several paired visitors. The\nwire carries that fact so a shared transcript is readable; the provider\npayload, the compaction input and every other model-facing view must not\n(identity pollutes the reasoning and is a prompt-injection surface).\n\n``kind`` is closed:\n\n* ``host``    — the machine owner. No ``id``/``label``: the host has nothing\n  to be told apart from.\n* ``guest``   — a paired visitor. ``id`` is the stable pairing id (a uuid,\n  *not* the code digest), ``label`` the display name **as of that message**\n  (a snapshot: renaming or revoking later never rewrites history).\n* ``unknown`` — no record (a pre-v14 message, or a runtime that cannot\n  attribute). Deliberately not ``host``: claiming the owner said it would be\n  a false statement about a shared conversation.",
+      "properties": {
+        "id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Id"
+        },
+        "kind": {
+          "default": "unknown",
+          "enum": [
+            "host",
+            "guest",
+            "unknown"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "label": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Label"
+        }
+      },
+      "title": "MessageAuthor",
+      "type": "object"
+    },
     "QuestionOption": {
       "additionalProperties": true,
       "description": "One selectable line of a decision card (contract §40).\n\n``label`` is what the user picks (1–5 words); ``description`` explains the\nconsequence. The client appends a \"type your own\" entry itself, so the model\nnever adds an ``Other`` option.",
@@ -64,8 +106,19 @@
     },
     "QuestionRequest": {
       "additionalProperties": true,
-      "description": "``question.requested.request`` / ``GET /api/questions`` item (contract §40).",
+      "description": "``question.requested.request`` / ``GET /api/questions`` item (contract §40).\n\n``author`` (T1361, contract §40.2 / §40.4.1) is **who opened the turn that\nasked this question** — the same shape a message carries (T816), and the same\nfact the daemon keeps in ``questions.author``. It is optional and omitted (not\n``null``) when the adapter cannot say, which keeps the pre-T1361 wire\nbyte-identical. An adapter that *can* say must echo the identity the daemon\nhanded it on ``prompt`` (``capability: prompt.author``); the daemon treats a\ncard with no author as the machine owner's to answer (host-only,\nfail-closed). ``GET /api/questions`` strips the field: it is attribution only,\nnever client-visible card data.",
       "properties": {
+        "author": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MessageAuthor"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "created_at": {
           "title": "Created At",
           "type": "string"

@@ -658,7 +658,18 @@ class QuestionPrompt(NiniModel):
 
 
 class QuestionRequest(NiniModel):
-    """``question.requested.request`` / ``GET /api/questions`` item (contract §40)."""
+    """``question.requested.request`` / ``GET /api/questions`` item (contract §40).
+
+    ``author`` (T1361, contract §40.2 / §40.4.1) is **who opened the turn that
+    asked this question** — the same shape a message carries (T816), and the same
+    fact the daemon keeps in ``questions.author``. It is optional and omitted (not
+    ``null``) when the adapter cannot say, which keeps the pre-T1361 wire
+    byte-identical. An adapter that *can* say must echo the identity the daemon
+    handed it on ``prompt`` (``capability: prompt.author``); the daemon treats a
+    card with no author as the machine owner's to answer (host-only,
+    fail-closed). ``GET /api/questions`` strips the field: it is attribution only,
+    never client-visible card data.
+    """
 
     id: str
     session: str
@@ -666,6 +677,7 @@ class QuestionRequest(NiniModel):
     created_at: Timestamp = Field(default_factory=utcnow)
     expires_at: Timestamp | None = None
     questions: list[QuestionPrompt] = Field(min_length=1, max_length=QUESTION_MAX_QUESTIONS)
+    author: MessageAuthor | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 # ---------------------------------------------------------------------------
