@@ -719,3 +719,80 @@ test('T1226 an unknown code still shows the server message verbatim (not blind)'
   assert.match(toast?.text ?? '', /future_code/);
   assert.match(toast?.text ?? '', /服务端新增的提示/);
 });
+
+/* -------------------------------------------------------------------------
+ * T1370 — reasoning + text in one turn: announce part type before deltas
+ * ---------------------------------------------------------------------- */
+
+test('T1370 reasoning then text keeps both parts when each part.updated precedes its deltas', () => {
+  // Real event order after the core fix: message.created -> reasoning
+  // part.updated(empty) -> reasoning deltas -> text part.updated(empty) ->
+  // text deltas -> trailing text snapshot -> trailing reasoning snapshot.
+  // Before the fix the reasoning deltas arrived without a preceding
+  // part.updated, were guessed into a `text` row, and the trailing reasoning
+  // snapshot overwrote that row: the 987-char answer vanished until reload.
+  const mid = 'msg_t1370';
+  const reasoningId = 'part_reasoning_1';
+  const textId = 'part_text_2';
+  const reasoningText = '先想清楚：正文必须保住。';
+  const body = '正'.repeat(987);
+
+  const events = [
+    envelope(1, 'message.created', { message: assistant(mid) }),
+    envelope(2, 'part.updated', {
+      message_id: mid,
+      part: { id: reasoningId, message_id: mid, session: SESSION, idx: 0, type: 'reasoning', text: '' },
+    }),
+  ];
+  for (let i = 0; i < reasoningText.length; i += 4) {
+    events.push(
+      envelope(events.length + 1, 'part.delta', {
+        message_id: mid,
+        part_id: reasoningId,
+        delta: reasoningText.slice(i, i + 4),
+      }),
+    );
+  }
+  events.push(
+    envelope(events.length + 1, 'part.updated', {
+      message_id: mid,
+      part: { id: textId, message_id: mid, session: SESSION, idx: 0, type: 'text', text: '' },
+    }),
+  );
+  for (let i = 0; i < body.length; i += 16) {
+    events.push(
+      envelope(events.length + 1, 'part.delta', {
+        message_id: mid,
+        part_id: textId,
+        delta: body.slice(i, i + 16),
+      }),
+    );
+  }
+  events.push(
+    envelope(events.length + 1, 'part.updated', {
+      message_id: mid,
+      part: { id: textId, message_id: mid, session: SESSION, idx: 0, type: 'text', text: body },
+    }),
+    envelope(events.length + 2, 'part.updated', {
+      message_id: mid,
+      part: {
+        id: reasoningId,
+        message_id: mid,
+        session: SESSION,
+        idx: 0,
+        type: 'reasoning',
+        text: reasoningText,
+      },
+    }),
+  );
+
+  const { state } = apply(emptyState(), events);
+  const rows = (state.parts[mid] ?? []).map((id) => state.partById[id]);
+  const reasoningRows = rows.filter((row) => row?.type === 'reasoning');
+  const textRows = rows.filter((row) => row?.type === 'text');
+  assert.equal(reasoningRows.length, 1, `one reasoning row, got ${JSON.stringify(rows)}`);
+  assert.equal(textRows.length, 1, `one text row, got ${JSON.stringify(rows)}`);
+  assert.equal(reasoningRows[0].text, reasoningText);
+  assert.equal(textRows[0].text.length, 987, 'the 987-char answer must survive');
+  assert.equal(textRows[0].text, body);
+});
