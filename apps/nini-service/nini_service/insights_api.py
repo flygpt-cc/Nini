@@ -166,17 +166,35 @@ _IMPORTED_SQL = "SELECT id FROM sessions WHERE source IS NOT NULL"
 
 
 # ----------------------------------------------------------------- data source
+def local_runtime(runtime: Any) -> Any | None:
+    """The runtime that owns this daemon's local event log, or ``None``.
+
+    A non-adapter runtime is its own local runtime. In adapter mode the router
+    may still wrap the built-in ``SqliteRuntime`` for a ``transport = "core"``
+    profile (``AgentRouter.core_runtime``); that store lives on this machine, so
+    the boards can read it. A pure external adapter has no local runtime and
+    therefore no local log.
+    """
+    if getattr(runtime, "kind", "") != "adapter":
+        return runtime
+    core = getattr(runtime, "core_runtime", None)
+    return core if core is not None else None
+
+
 def event_db_path(runtime: Any, settings: Any) -> Path | None:
     """The sqlite file holding this daemon's ``events`` table, or ``None``.
 
     Core keeps events in its own store database; the stub keeps them in the
-    service event log. An adapter owns its events remotely — there is no local
-    file that could answer this endpoint honestly.
+    service event log. An adapter router that also serves a ``transport =
+    "core"`` profile keeps the core store locally and is read through it; a pure
+    external adapter owns its events remotely — there is no local file that
+    could answer this endpoint honestly.
     """
-    if getattr(runtime, "kind", "") == "adapter":
+    local = local_runtime(runtime)
+    if local is None:
         return None
-    store = getattr(runtime, "store", None)
-    for candidate in (getattr(store, "path", None), getattr(runtime, "db_path", None)):
+    store = getattr(local, "store", None)
+    for candidate in (getattr(store, "path", None), getattr(local, "db_path", None)):
         if candidate:
             return Path(candidate)
     return Path(settings.local_db_path)
@@ -184,7 +202,7 @@ def event_db_path(runtime: Any, settings: Any) -> Path | None:
 
 def insights_available(runtime: Any) -> bool:
     """Whether ``/api/info`` should advertise the endpoint for this runtime."""
-    return getattr(runtime, "kind", "") != "adapter"
+    return local_runtime(runtime) is not None
 
 
 @asynccontextmanager
@@ -195,12 +213,13 @@ async def _reader(runtime: Any, settings: Any) -> AsyncIterator[aiosqlite.Connec
     WAL database of a live writer is avoidable work. The stub/local log is read
     through a ``mode=ro`` URI so this endpoint can never write to it.
     """
+    local = local_runtime(runtime)
     path = event_db_path(runtime, settings)
-    if path is None:
+    if path is None or local is None:
         yield None
         return
     try:
-        connection = getattr(getattr(runtime, "store", None), "db", None)
+        connection = getattr(getattr(local, "store", None), "db", None)
     except Exception:  # noqa: BLE001 - an unopened store is "no data", not a 500
         connection = None
     if connection is not None:
@@ -1064,5 +1083,6 @@ __all__ = [
     "build_report",
     "event_db_path",
     "insights_available",
+    "local_runtime",
     "router",
 ]

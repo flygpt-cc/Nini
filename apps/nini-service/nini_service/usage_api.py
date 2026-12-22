@@ -35,7 +35,7 @@ from fastapi import APIRouter, Query, Request
 from nini_core.usage_stats import DIMENSIONS, aggregate_usage_stats
 
 from nini_service.errors import ApiError, unprocessable
-from nini_service.insights_api import _reader
+from nini_service.insights_api import _reader, local_runtime
 from nini_service.models import iso, now
 
 router = APIRouter(prefix="/api")
@@ -48,8 +48,12 @@ _DATE_ONLY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
 def usage_stats_available(runtime: object) -> bool:
-    """Whether this runtime keeps the `console_calls` table on this machine."""
-    return getattr(runtime, "kind", "") != "adapter"
+    """Whether this runtime keeps the `console_calls` table on this machine.
+
+    Same rule as `insights.*`: an adapter router with a local `core_runtime`
+    still owns the table; a pure external adapter does not.
+    """
+    return local_runtime(runtime) is not None
 
 
 def _parse_dimensions(raw: str | None) -> list[str]:

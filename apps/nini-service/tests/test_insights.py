@@ -10,16 +10,20 @@ series, the session cards, the empty-week shape, argument validation and the
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sqlite3
 from datetime import timedelta
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
 from nini_service.insights_api import (
     INSIGHTS_CONTEXT,
     _aggregate,
+    _reader,
     _Step,
+    event_db_path,
     insights_available,
 )
 from nini_service.models import iso, now
@@ -518,11 +522,79 @@ def test_core_runtime_reads_its_own_event_log(core_live):
     assert [card["id"] for card in body["sessions"]] == [session["id"]]
 
 
-def test_adapter_mode_does_not_advertise_insights():
+def test_adapter_mode_does_not_advertise_insights(tmp_path):
     class Adapter:
         kind = "adapter"
 
+    settings = SimpleNamespace(local_db_path=tmp_path / "local.db")
     assert insights_available(Adapter()) is False
+    assert event_db_path(Adapter(), settings) is None
+
+
+def test_adapter_router_with_core_runtime_keeps_local_insights(tmp_path):
+    """A multi-agent router serving a `transport = "core"` profile still reads
+    the core store: the data is on this machine, so the boards stay available."""
+
+    class Store:
+        path = tmp_path / "core.db"
+
+    class Core:
+        kind = "core"
+        store = Store()
+
+    class Router:
+        kind = "adapter"
+        core_runtime = Core()
+
+    settings = SimpleNamespace(local_db_path=tmp_path / "local.db")
+    assert insights_available(Router()) is True
+    assert event_db_path(Router(), settings) == tmp_path / "core.db"
+
+
+def test_adapter_router_core_runtime_falls_back_to_local_db_path(tmp_path):
+    class Core:
+        kind = "core"
+
+    class Router:
+        kind = "adapter"
+        core_runtime = Core()
+
+    settings = SimpleNamespace(local_db_path=tmp_path / "local.db")
+    assert event_db_path(Router(), settings) == tmp_path / "local.db"
+
+
+def test_adapter_router_reader_reads_the_core_store(tmp_path):
+    db = tmp_path / "core.db"
+    with sqlite3.connect(db) as conn:
+        conn.execute("CREATE TABLE events (seq INTEGER, ts TEXT, type TEXT, data TEXT)")
+        conn.commit()
+
+    class Store:
+        path = db
+
+    class Core:
+        kind = "core"
+        store = Store()
+
+    class Router:
+        kind = "adapter"
+        core_runtime = Core()
+
+    class Adapter:
+        kind = "adapter"
+
+    settings = SimpleNamespace(local_db_path=tmp_path / "local.db")
+
+    async def read(runtime):
+        async with _reader(runtime, settings) as connection:
+            if connection is None:
+                return None
+            cursor = await connection.execute("SELECT COUNT(*) FROM events")
+            row = await cursor.fetchone()
+            return row[0]
+
+    assert asyncio.run(read(Router())) == 0
+    assert asyncio.run(read(Adapter())) is None
 
 
 # --------------------------------------------------- aggregate edge behaviour
