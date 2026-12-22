@@ -748,7 +748,7 @@ export interface WebStore extends DataState {
   /**
    * Git floating panel (desktop first). Lazy by construction:
    *
-   * * `probeGit(root)` is the only call a closed panel makes — one
+   * * `probeGit(sessionId, root)` is the only call a closed panel makes — one
    *   `rev-parse --show-toplevel` per directory, cached in memory. A directory
    *   that is not a repository **root** answers `isRoot:false` and the UI shows
    *   no window and no chip at all (用户要求：不是 git 项目根目录就不展示浮窗).
@@ -765,15 +765,17 @@ export interface WebStore extends DataState {
   gitLoading: boolean;
   gitError: string | null;
   /**
-   * One probe for one conversation of the **current** connection. The trigger
-   * is the layout (`AppLayout`), not the chip in the composer: the ball exists
-   * whether or not a composer is on screen (insights view, first paint of a
-   * session), so it must not depend on `GitChip`'s mount.
+   * T1365 — one probe for one target of the **current** connection: the open
+   * conversation (`sessionId`), or, when no conversation is open (the
+   * new-session screen `AgentLaunch`), the selected project's directory
+   * (`root`, `?root=` on the wire). Either way the ball exists whether or not a
+   * composer is on screen (insights view, first paint of a session), so it must
+   * not depend on `GitChip`'s mount.
    *
    * Called before the transport exists it keeps the request in memory instead of
    * answering "no git"; `bootstrap` replays it once connected.
    */
-  probeGit(sessionId: string | null): Promise<void>;
+  probeGit(sessionId: string | null, root?: string | null): Promise<void>;
   openGitPanel(): Promise<void>;
   closeGitPanel(): void;
   refreshGit(): Promise<void>;
@@ -1167,9 +1169,15 @@ const LOCAL_SEARCH_LIMIT = 30;
 /** 「联网搜索全部」 page size — the service's own result window. */
 const REMOTE_SEARCH_LIMIT = 25;
 /**
- * `host + session → probe` for the git panel. One cheap `rev-parse` per session
- * per connection: switching back to a conversation never re-runs git discovery,
- * and a session whose directory is not a repository root is not asked again.
+ * `host + target → probe` for the git panel. One cheap `rev-parse` per
+ * session/directory per connection: switching back to a conversation never
+ * re-runs git discovery, and a session whose directory is not a repository root
+ * is not asked again.
+ *
+ * The target is either a conversation (`session:<id>`) or, for a new-session
+ * screen with no active session, a project root (`root:<path>`). The two are
+ * kept apart in the cache so a session id can never answer for a directory (or
+ * the other way around).
  *
  * **Only real answers are stored.** A 404 (older daemon), a `503 rpc_offline` /
  * `504 relay_timeout` (the relay route is not up yet) and a network blip are all
@@ -1186,16 +1194,50 @@ const gitProbeCache = new Map<string, GitProbe>();
  */
 let gitProbeScope = 'none';
 let gitProbeGeneration = 0;
-/** The single key of one probe: the host generation and the conversation. */
-function gitProbeKey(session: string): string {
-  return `${gitProbeScope}\u0001${session}`;
+/** One probe subject: a conversation id or a project root directory. */
+interface GitProbeTarget {
+  kind: 'session' | 'root';
+  value: string;
+}
+/** The single key of one probe: host generation, target kind and target. */
+function gitProbeKey(target: GitProbeTarget): string {
+  return `${gitProbeScope}\u0001${target.kind}:${target.value}`;
 }
 /**
- * The conversation we owe a probe when `probeGit` was called before the
- * transport existed. `bootstrap` flushes it, so a connect that lands after the
- * first render still probes instead of silently forgetting.
+ * What `probeGit(sessionId, root)` was asked for: a conversation id wins;
+ * without one a non-empty directory is the new-session fallback (`?root=`).
  */
-let gitProbeDeferred: string | null = null;
+function gitProbeTargetOf(
+  sessionId: string | null | undefined,
+  root?: string | null,
+): GitProbeTarget | null {
+  const session = (sessionId || '').trim();
+  if (session) return { kind: 'session', value: session };
+  const path = (root || '').trim();
+  if (path) return { kind: 'root', value: path };
+  return null;
+}
+/**
+ * The probe we owe when `probeGit` was called before the transport existed.
+ * `bootstrap` flushes it, so a connect that lands after the first render still
+ * probes instead of silently forgetting.
+ */
+let gitProbeDeferred: GitProbeTarget | null = null;
+/**
+ * The `?session=…` / `?root=…` target for a git request. With an active
+ * session the request stays `session=<id>` (its `cwd` was validated when the
+ * session was created or moved); without one — the new-session screen — the
+ * probed repository root is the fallback (the service restricts `root` to
+ * workspace ∪ registered roots). `null` when neither is available.
+ */
+function gitTargetQuery(state: Pick<WebStore, 'activeSessionId' | 'gitProbe'>): string | null {
+  const sessionId = (state.activeSessionId || '').trim();
+  if (sessionId) return `session=${encodeURIComponent(sessionId)}`;
+  const probe = state.gitProbe;
+  const root = (probe?.root || '').trim();
+  if (!probe?.isRoot || !root) return null;
+  return `root=${encodeURIComponent(root)}`;
+}
 /**
  * Who this connection talks to, as a plain string: `direct:<baseUrl>` or
  * `relay:<relayUrl>`, both without a trailing slash so trivial spelling
@@ -1219,12 +1261,12 @@ async function gitWrite(
 ): Promise<string | null> {
   const state = get();
   const transport = state.transport;
-  const sessionId = state.activeSessionId;
-  if (!transport || !sessionId) return '未连接';
+  const target = gitTargetQuery(state);
+  if (!transport) return '未连接';
+  if (!target) return '当前目录不是 git 仓库根目录';
   set({ gitBusy: true });
   try {
-    const query = new URLSearchParams({ session: sessionId });
-    await transport.transport.request<unknown>('POST', `${path}?${query}`, body);
+    await transport.transport.request<unknown>('POST', `${path}?${target}`, body);
     set({ gitBusy: false, gitDiff: null });
     await get().refreshGit();
     return null;
@@ -3922,12 +3964,19 @@ export const useStore = create<WebStore>()((set, get) => {
       // offline, in enqueue order (same `client_request_id`, so no duplicates).
       void replayLocalPending(transport);
       // A probe asked for while there was no transport is owed now. Only the
-      // conversation this daemon actually opened is worth asking (a deferred id
-      // from the previous machine would just be a 404). The layout also re-asks
-      // on every `transport` change; the probe itself is single-flight + cached,
+      // conversation this daemon actually opened (or, in the new-session state,
+      // the selected project directory) is worth asking — a deferred id from
+      // the previous machine would just be a 404. The layout also re-asks on
+      // every `transport` change; the probe itself is single-flight + cached,
       // so both paths cost one request at most.
-      if (gitProbeDeferred && gitProbeDeferred === get().activeSessionId) {
-        void get().probeGit(gitProbeDeferred);
+      const deferred = gitProbeDeferred;
+      if (deferred?.kind === 'session' && deferred.value === get().activeSessionId) {
+        void get().probeGit(deferred.value);
+      } else if (deferred?.kind === 'root') {
+        // A new-session target is a directory, not an id to compare against the
+        // opened conversation: replay the owed root probe (single-flight +
+        // cached; the layout re-asks for the current directory when it knows one).
+        void get().probeGit(null, deferred.value);
       }
     } catch (error) {
       if (isAbortError(error)) return;
@@ -4544,9 +4593,10 @@ export const useStore = create<WebStore>()((set, get) => {
       set({ reveal: { sessionId, messageId, nonce: nonce + 1 } });
     },
 
-    probeGit: async (sessionId) => {
-      const target = (sessionId || '').trim();
-      // No conversation: nothing belongs on screen, and nothing to remember.
+    probeGit: async (sessionId, root) => {
+      const target = gitProbeTargetOf(sessionId, root);
+      // No conversation and no directory: nothing belongs on screen, and
+      // nothing to remember.
       if (!target) {
         gitProbeDeferred = null;
         set({ gitProbe: null, gitStatus: null, gitPanelOpen: false });
@@ -4571,8 +4621,10 @@ export const useStore = create<WebStore>()((set, get) => {
         return;
       }
       gitProbeDeferred = null;
-      // Keyed by host **and** conversation: a window that switches machines
-      // (relay machine switch, re-pair) must not read the other daemon's answer.
+      // Keyed by host **and** target (session or directory): a window that
+      // switches machines (relay machine switch, re-pair) must not read the
+      // other daemon's answer, and a session id must not share a key with a
+      // root path.
       const key = gitProbeKey(target);
       const cached = gitProbeCache.get(key);
       if (cached) {
@@ -4585,14 +4637,19 @@ export const useStore = create<WebStore>()((set, get) => {
       // Two rapid switches (or a StrictMode double effect) must not double-read.
       let pending = gitProbePending.get(key);
       if (!pending) {
-        // The panel belongs to a **session**: its `cwd` was validated when the
-        // session was created or moved, so a project that is no longer a
-        // registered root still answers (a bare path would be refused).
+        // With a session, its `cwd` was validated when the session was created
+        // or moved, so a project that is no longer a registered root still
+        // answers. Without one (new-session screen), `root` is the fallback
+        // and the service restricts it to workspace ∪ registered roots.
+        const query =
+          target.kind === 'session'
+            ? `session=${encodeURIComponent(target.value)}`
+            : `root=${encodeURIComponent(target.value)}`;
         pending = (async () => {
           try {
             const raw = await transport.transport.request<unknown>(
               'GET',
-              `/api/git/probe?session=${encodeURIComponent(target)}`,
+              `/api/git/probe?${query}`,
             );
             return parseGitProbe(raw, '');
           } catch {
@@ -4621,11 +4678,14 @@ export const useStore = create<WebStore>()((set, get) => {
 
     loadGitDiff: async (path, staged = false, untracked = false) => {
       const transport = get().transport;
-      const sessionId = get().activeSessionId;
-      if (!transport || !sessionId || !path) return;
+      const target = gitTargetQuery(get());
+      if (!transport || !target || !path) return;
       set({ gitBusy: true, gitError: null });
       try {
-        const query = new URLSearchParams({ session: sessionId, path });
+        // Keep the wire shape identical for an active session (`session=…`);
+        // the parameter order of a new-session `root=` target is unchanged too.
+        const query = new URLSearchParams(target);
+        query.set('path', path);
         if (staged) query.set('staged', 'true');
         if (untracked) query.set('untracked', 'true');
         const raw = await transport.transport.request<unknown>('GET', `/api/git/diff?${query}`);
@@ -4683,14 +4743,11 @@ export const useStore = create<WebStore>()((set, get) => {
     refreshGit: async () => {
       const transport = get().transport;
       const probe = get().gitProbe;
-      const sessionId = get().activeSessionId;
-      if (!transport || !probe?.isRoot || !sessionId) return;
+      const target = gitTargetQuery(get());
+      if (!transport || !probe?.isRoot || !target) return;
       set({ gitLoading: true, gitError: null });
       try {
-        const raw = await transport.transport.request<unknown>(
-          'GET',
-          `/api/git/status?session=${encodeURIComponent(sessionId)}`,
-        );
+        const raw = await transport.transport.request<unknown>('GET', `/api/git/status?${target}`);
         if (get().transport !== transport) return;
         const status = parseGitStatus(raw);
         set({
@@ -4709,15 +4766,11 @@ export const useStore = create<WebStore>()((set, get) => {
     gitFetch: async () => {
       const transport = get().transport;
       const probe = get().gitProbe;
-      const sessionId = get().activeSessionId;
-      if (!transport || !probe?.isRoot || !sessionId) return null;
+      const target = gitTargetQuery(get());
+      if (!transport || !probe?.isRoot || !target) return null;
       gitFetchAt.set(probe.root, Date.now());
       try {
-        await transport.transport.request<unknown>(
-          'POST',
-          `/api/git/fetch?session=${encodeURIComponent(sessionId)}`,
-          {},
-        );
+        await transport.transport.request<unknown>('POST', `/api/git/fetch?${target}`, {});
         if (get().transport !== transport) return null;
         await get().refreshGit();
         return null;

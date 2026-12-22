@@ -160,6 +160,17 @@ async function fakeFetch(url) {
     if (probePlan.mode === 'offline') {
       return jsonResponse({ code: 'rpc_offline', message: 'relay 通道未就绪' }, 503);
     }
+    // T1365 — a new-session probe names its directory instead of a session.
+    const queriedRoot = parsed.searchParams.get('root');
+    if (queriedRoot) {
+      return jsonResponse({
+        is_git: true,
+        is_root: true,
+        root: queriedRoot,
+        branch: 'main',
+        sha: 'abc1234',
+      });
+    }
     return jsonResponse({
       is_git: true,
       is_root: probePlan.mode === 'root',
@@ -167,6 +178,35 @@ async function fakeFetch(url) {
       branch: 'main',
       sha: 'abc1234',
     });
+  }
+  if (pathname === '/api/git/status') {
+    return jsonResponse({
+      is_git: true,
+      is_root: true,
+      root: parsed.searchParams.get('root') ?? probePlan.root,
+      branch: 'main',
+      detached: false,
+      sha: 'abc1234',
+      upstream: '',
+      ahead: 0,
+      behind: 0,
+      has_remote: false,
+      changes: [],
+      branches: [],
+      ahead_commits: [],
+      behind_commits: [],
+    });
+  }
+  if (pathname === '/api/git/diff') {
+    return jsonResponse({
+      path: parsed.searchParams.get('path') ?? '',
+      diff: '+added',
+      staged: parsed.searchParams.get('staged') === 'true',
+      untracked: parsed.searchParams.get('untracked') === 'true',
+    });
+  }
+  if (/^\/api\/git\/(stage|unstage|discard|checkout|branch|fetch)$/.test(pathname)) {
+    return jsonResponse({ ok: true, output: '' });
   }
   if (/^\/api\/sessions\/[^/]+\/snapshot$/.test(pathname)) {
     return jsonResponse({
@@ -330,6 +370,99 @@ test('a hidden page does not probe; the foreground picks it up', async () => {
   assert.equal(useStore.getState().gitProbe?.isRoot, true);
 });
 
+test('a new-session probe (no session) uses ?root= and feeds the ball', async () => {
+  reset();
+  await connect(HOST_A);
+  useStore.setState({ activeSessionId: undefined });
+  await useStore.getState().probeGit(null, '/repo/a');
+  assert.equal(probeCalls().length, 1, 'the directory is probed once');
+  assert.equal(probeCalls()[0].search, '?root=%2Frepo%2Fa', 'no session ⇒ ?root=<path>');
+  assert.equal(
+    useStore.getState().gitProbe?.isRoot,
+    true,
+    'the ball is fed in the new-session state',
+  );
+  assert.equal(useStore.getState().gitProbe?.root, '/repo/a');
+});
+
+test('different roots are cached separately, and session/root never share a cache key', async () => {
+  reset();
+  await connect(HOST_A);
+  useStore.setState({ activeSessionId: undefined });
+
+  await useStore.getState().probeGit(null, '/repo/a');
+  await useStore.getState().probeGit(null, '/repo/a');
+  assert.equal(probeCalls().length, 1, 'the same root is cached, not re-asked');
+  assert.equal(useStore.getState().gitProbe?.root, '/repo/a');
+
+  await useStore.getState().probeGit(null, '/repo/b');
+  assert.equal(probeCalls().length, 2, 'a different root is a different subject');
+  assert.equal(probeCalls()[1].search, '?root=%2Frepo%2Fb');
+  assert.equal(useStore.getState().gitProbe?.root, '/repo/b');
+
+  await useStore.getState().probeGit(null, '/repo/a');
+  assert.equal(probeCalls().length, 2, 'coming back to A serves its cached probe');
+  assert.equal(useStore.getState().gitProbe?.root, '/repo/a');
+
+  // Same string as a session id: still a distinct wire request and cache entry.
+  await useStore.getState().probeGit('/repo/a');
+  assert.equal(probeCalls().length, 3, 'a session id is not the root key');
+  assert.equal(probeCalls()[2].search, '?session=%2Frepo%2Fa');
+});
+
+test('a new-session probe before the transport is replayed once it lands', async () => {
+  reset();
+  await useStore.getState().probeGit(null, '/repo/a');
+  assert.equal(probeCalls().length, 0, 'no transport ⇒ no request');
+  assert.equal(useStore.getState().gitProbe, null);
+
+  await connect(HOST_A);
+  assert.equal(probeCalls().length, 1, 'the owed root probe runs when the connection lands');
+  assert.equal(probeCalls()[0].search, '?root=%2Frepo%2Fa');
+  assert.equal(useStore.getState().gitProbe?.isRoot, true);
+});
+
+test('without a session, status / diff / writes fall back to the probed root', async () => {
+  reset();
+  await connect(HOST_A);
+  useStore.setState({ activeSessionId: undefined });
+  await useStore.getState().probeGit(null, '/repo/a');
+  assert.equal(useStore.getState().gitProbe?.isRoot, true);
+
+  await useStore.getState().refreshGit();
+  const statusCall = calls.filter((call) => call.path === '/api/git/status').at(-1);
+  assert.equal(statusCall?.search, '?root=%2Frepo%2Fa');
+  assert.equal(useStore.getState().gitStatus?.root, '/repo/a');
+
+  await useStore.getState().loadGitDiff('src/a.ts');
+  const diffCall = calls.filter((call) => call.path === '/api/git/diff').at(-1);
+  assert.equal(diffCall?.search, '?root=%2Frepo%2Fa&path=src%2Fa.ts');
+  assert.equal(useStore.getState().gitDiff?.diff, '+added');
+
+  const error = await useStore.getState().gitStage(['src/a.ts']);
+  assert.equal(error, null, 'writing works without an active session');
+  const stageCall = calls.filter((call) => call.path === '/api/git/stage').at(-1);
+  assert.equal(stageCall?.search, '?root=%2Frepo%2Fa');
+});
+
+test('with a session the request shape stays ?session=<id>', async () => {
+  reset();
+  await connect(HOST_A);
+  useStore.setState({ activeSessionId: 'ses_a' });
+  await useStore.getState().probeGit('ses_a');
+  assert.equal(probeCalls().length, 1);
+  assert.equal(probeCalls()[0].search, '?session=ses_a');
+
+  await useStore.getState().refreshGit();
+  const statusCall = calls.filter((call) => call.path === '/api/git/status').at(-1);
+  assert.equal(statusCall?.search, '?session=ses_a');
+
+  const error = await useStore.getState().gitStage(['src/a.ts']);
+  assert.equal(error, null);
+  const stageCall = calls.filter((call) => call.path === '/api/git/stage').at(-1);
+  assert.equal(stageCall?.search, '?session=ses_a');
+});
+
 test('the layout owns the trigger; the composer chip does not', () => {
   const read = (rel) => readFileSync(path.resolve(webDir, rel), 'utf8');
   const layout = read('src/components/AppLayout.tsx');
@@ -337,12 +470,22 @@ test('the layout owns the trigger; the composer chip does not', () => {
   const fab = read('src/components/GitFab.tsx');
   const store = read('src/store/useStore.ts');
 
-  assert.match(layout, /void probeGit\(gitSessionId\)/, 'the layout asks for the open session');
   assert.match(
     layout,
-    /\[probeGit, gitSessionId, transport, visible\]/,
-    'and re-asks when the connection, the conversation or the foreground changes',
+    /void probeGit\(gitSessionId, gitSessionId \? null : gitNewSessionRoot\)/,
+    'the layout asks for the open session, or the new-session root when there is none',
   );
+  assert.match(
+    layout,
+    /\[probeGit, gitSessionId, gitNewSessionRoot, transport, visible\]/,
+    'and re-asks when the connection, the conversation, the new-session root or the foreground changes',
+  );
+  assert.match(
+    layout,
+    /const gitNewSessionRoot = selectedProjectPath\.trim\(\) \|\| server\?\.workspace\?\.trim\(\) \|\| null/,
+    'the new-session root prefers the selected project, then the workspace',
+  );
+  assert.match(layout, /selectedProjectPath/, 'the selected project path feeds the fallback');
   assert.match(layout, /<GitFab \/>/, 'the ball is rendered by the same layout');
   assert.doesNotMatch(chip, /probeGit/, 'the chip is no longer the only producer');
   assert.match(fab, /if \(!probe\?\.isRoot\) return null;/, 'still hidden outside a repo root');
