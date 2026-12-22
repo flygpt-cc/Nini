@@ -443,6 +443,25 @@ class AdapterServer(ABC):
         await self._attach_summaries([payload])
         return {"session": payload}
 
+    async def _rpc_sessions_cwd(self, params: dict[str, Any]) -> dict[str, Any]:
+        """Move a session to another project directory (R2): ``{id, cwd}`` → ``{session}``.
+
+        Mirrors ``PATCH /api/sessions/{id} {"cwd": …}``; the agent owns the
+        workspace, so the adapter only validates the non-empty path and
+        translates. An agent without :meth:`update_session` keeps the base
+        ``METHOD_NOT_FOUND`` and never advertises ``sessions.cwd``.
+        """
+        session_id = require_str(params, "id")
+        raw = params.get("cwd")
+        if not isinstance(raw, str):
+            raise AdapterError("cwd must be a string", code=INVALID_PARAMS)
+        cwd = raw.strip()
+        if not cwd:
+            raise AdapterError("cwd must be a non-empty path", code=INVALID_PARAMS)
+        payload = session_to_wire(await self.update_session(session_id, cwd=cwd))
+        await self._attach_summaries([payload])
+        return {"session": payload}
+
     async def _rpc_sessions_model(self, params: dict[str, Any]) -> dict[str, Any]:
         """Switch one session's future turns to ``provider/model`` (contract §35.5).
 
@@ -771,6 +790,8 @@ class AdapterServer(ABC):
             caps.setdefault("sessions.pin", True)
         if _overrides(cls, "rename_session", AdapterServer):
             caps.setdefault("sessions.rename", True)
+        if _overrides(cls, "update_session", AdapterServer):
+            caps.setdefault("sessions.cwd", True)
         if _overrides(cls, "set_session_model", AdapterServer):
             caps.setdefault("sessions.model", True)
         if _overrides(cls, "agents_list", AdapterServer):
@@ -962,6 +983,15 @@ class AdapterServer(ABC):
         """
         raise AdapterError("this adapter cannot rename sessions", code=METHOD_NOT_FOUND)
 
+    async def update_session(self, session_id: str, *, cwd: str) -> WireSession:
+        """Optional hook (R2): move one session to another project directory.
+
+        Returns the session with its new ``cwd``. The default refuses, so an
+        agent that cannot move leaves ``sessions.cwd`` off its handshake and
+        keeps ``METHOD_NOT_FOUND``.
+        """
+        raise AdapterError("this adapter cannot move sessions", code=METHOD_NOT_FOUND)
+
     async def set_session_model(self, session_id: str, ref: str) -> WireSession:
         """Optional hook (contract §35.5): point a session's future turns at ``ref``.
 
@@ -1071,6 +1101,7 @@ _HANDLERS: dict[str, str] = {
     "sessions.pinned": "_rpc_sessions_pinned",
     "sessions.pin": "_rpc_sessions_pin",
     "sessions.rename": "_rpc_sessions_rename",
+    "sessions.cwd": "_rpc_sessions_cwd",
     "sessions.model": "_rpc_sessions_model",
     "sessions.remote": "_rpc_sessions_remote",
     "sessions.adopt": "_rpc_sessions_adopt",

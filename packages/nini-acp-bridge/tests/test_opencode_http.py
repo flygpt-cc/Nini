@@ -247,6 +247,43 @@ def test_capabilities_do_not_claim_a_model_switch() -> None:
     assert not OpenCodeHttpAdapter.capabilities.get("sessions.model")
 
 
+def test_update_session_moves_the_session_directory() -> None:
+    """R2: opencode's `POST /api/session/{id}/move` with `{"directory": …}`."""
+    seen: list[tuple[str, str, Any]] = []
+    moved = {**SESSION, "location": {"directory": "/new/dir"}}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content) if request.content else None
+        seen.append((request.method, request.url.path, body))
+        if request.method == "POST" and request.url.path == "/api/session/ses_1/move":
+            return httpx.Response(200, json={"data": SESSION})
+        if request.method == "GET" and request.url.path == "/api/session/ses_1":
+            return httpx.Response(200, json={"data": moved})
+        return httpx.Response(404, json={})
+
+    adapter = OpenCodeHttpAdapter(Service("http://x", "p"))
+    adapter._client = httpx.AsyncClient(
+        transport=httpx.MockTransport(handler),
+        base_url="http://x",
+        headers={"authorization": "Basic eA=="},
+    )
+
+    async def scenario() -> Any:
+        try:
+            return await adapter.update_session("ses_1", cwd="/new/dir")
+        finally:
+            if adapter._client is not None:
+                await adapter._client.aclose()
+
+    session = asyncio.run(scenario())
+    assert seen == [
+        ("POST", "/api/session/ses_1/move", {"directory": "/new/dir"}),
+        ("GET", "/api/session/ses_1", None),
+    ]
+    assert session.cwd == "/new/dir"
+    assert adapter.capabilities_for_wire().get("sessions.cwd") is True
+
+
 def test_the_cli_accepts_a_default_model() -> None:
     """`--model` must reach the adapter; silently dropping it is a regression."""
     from nini_acp_bridge.opencode_http import build_parser

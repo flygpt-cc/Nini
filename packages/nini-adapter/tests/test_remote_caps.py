@@ -70,15 +70,28 @@ def _preset(capabilities: dict[str, Any]) -> tuple[RemoteRuntime, list[tuple[str
     spec = AgentSpec(command=[sys.executable, "-c", "pass"], id="fake", restart=False)
     runtime = RemoteRuntime(spec, capabilities=capabilities)
     calls: list[tuple[str, dict]] = []
+    moved: dict[str, str] = {}
 
     async def fake_rpc(method: str, params: dict | None = None) -> Any:
         calls.append((method, dict(params or {})))
         session_id = (params or {}).get("id")
         if method == "sessions.rename":
+            row: dict[str, Any] = {
+                "id": session_id,
+                "title": (params or {})["title"],
+                "created_at": "2026-12-07T00:00:00Z",
+                "updated_at": "2026-12-07T00:00:00Z",
+            }
+            if session_id in moved:
+                row["cwd"] = moved[session_id]
+            return {"session": row}
+        if method == "sessions.cwd":
+            moved[str(session_id)] = (params or {})["cwd"]
             return {
                 "session": {
                     "id": session_id,
-                    "title": (params or {})["title"],
+                    "title": "t",
+                    "cwd": moved[str(session_id)],
                     "created_at": "2026-12-07T00:00:00Z",
                     "updated_at": "2026-12-07T00:00:00Z",
                 }
@@ -145,6 +158,36 @@ async def test_router_rename_is_local_and_needs_no_agent_hook() -> None:
         await router.stop()
 
 
+async def test_update_session_forwards_sessions_cwd_and_returns_new_cwd() -> None:
+    """R2: `update_session(cwd=…)` → `sessions.cwd {id, cwd}` → the moved row."""
+    runtime, calls = _preset({"sessions.cwd": True})
+    assert callable(getattr(runtime, "update_session", None))
+
+    moved = await runtime.update_session("ses_p1", cwd="/w/new")
+
+    assert calls == [("sessions.cwd", {"id": "ses_p1", "cwd": "/w/new"})]
+    assert moved.id == "ses_p1"
+    assert moved.cwd == "/w/new"
+
+
+async def test_update_session_keeps_title_only_and_combined_paths_working() -> None:
+    """A title-only call still goes through `sessions.rename`; both move then rename."""
+    runtime, calls = _preset({"sessions.rename": True, "sessions.cwd": True})
+
+    renamed = await runtime._update_session("ses_p1", title="renamed")
+    assert calls == [("sessions.rename", {"id": "ses_p1", "title": "renamed"})]
+    assert renamed.title == "renamed"
+
+    calls.clear()
+    both = await runtime.update_session("ses_p1", cwd="/w/new", title="renamed")
+    assert [method for method, _params in calls] == ["sessions.cwd", "sessions.rename"]
+    assert calls[0][1] == {"id": "ses_p1", "cwd": "/w/new"}
+    assert both.title == "renamed" and both.cwd == "/w/new"
+
+    with pytest.raises(ValueError):
+        await runtime._update_session("ses_p1")
+
+
 async def test_set_session_model_forwards_sessions_model() -> None:
     """§35.5: `sessions.model {id, model}` → the returned effective session."""
     runtime, calls = _preset({"sessions.model": True})
@@ -171,42 +214,64 @@ async def test_every_capability_map_entry_has_a_public_method() -> None:
         assert hasattr(RemoteRuntime, public), f"{public} has no public method"
         assert callable(getattr(RemoteRuntime, impl, None)), f"{impl} is not a method"
         assert impl == f"_{public}", f"{public} does not delegate to {impl}"
-    # The three writers are guarded descriptors, not unconditional methods.
-    for public in ("pin_session", "rename_session", "set_session_model"):
+    # The writers are guarded descriptors, not unconditional methods.
+    for public in ("pin_session", "rename_session", "update_session", "set_session_model"):
         assert isinstance(getattr(RemoteRuntime, public), _CapabilityHook)
 
 
 @pytest.mark.parametrize(
-    ("public", "private", "code", "args"),
+    ("public", "private", "code", "args", "kwargs"),
     [
-        ("pin_session", "_pin_session", "pin_unsupported", ("ses_x",)),
-        ("rename_session", "_rename_session", "rename_unsupported", ("ses_x", "t")),
-        ("set_session_model", "_set_session_model", "model_switch_unsupported", ("ses_x", "a/b")),
+        ("pin_session", "_pin_session", "pin_unsupported", ("ses_x",), {}),
+        ("rename_session", "_rename_session", "rename_unsupported", ("ses_x", "t"), {}),
+        (
+            "update_session",
+            "_update_session",
+            "cwd_unsupported",
+            ("ses_x",),
+            {"cwd": "/w/new"},
+        ),
+        (
+            "set_session_model",
+            "_set_session_model",
+            "model_switch_unsupported",
+            ("ses_x", "a/b"),
+            {},
+        ),
     ],
 )
 async def test_unsupported_capabilities_are_typed_501_not_500(
-    public: str, private: str, code: str, args: tuple
+    public: str, private: str, code: str, args: tuple, kwargs: dict
 ) -> None:
     """Every optional writer: hidden from `getattr`, and a typed 501 if forced."""
     runtime, _calls = _preset({})
     assert getattr(runtime, public, None) is None
 
     with pytest.raises(Exception) as failure:
-        await getattr(runtime, private)(*args)
+        await getattr(runtime, private)(*args, **kwargs)
     assert str(getattr(failure.value, "code", "")) == code
     assert getattr(failure.value, "http_status", None) == 501
 
 
 async def test_opencode_style_handshake_keeps_the_writers_honest() -> None:
     """A handshake that declares the bits exposes the writers; one that does not hides them."""
-    declared, _ = _preset({"sessions.pin": True, "sessions.rename": True, "sessions.model": True})
+    declared, _ = _preset(
+        {
+            "sessions.pin": True,
+            "sessions.rename": True,
+            "sessions.cwd": True,
+            "sessions.model": True,
+        }
+    )
     assert callable(declared.pin_session)
     assert callable(declared.rename_session)
+    assert callable(declared.update_session)
     assert callable(declared.set_session_model)
 
     silent, _ = _preset({})
     assert getattr(silent, "pin_session", None) is None
     assert getattr(silent, "rename_session", None) is None
+    assert getattr(silent, "update_session", None) is None
     assert getattr(silent, "set_session_model", None) is None
     # `list_pinned_sessions` is always bound: every agent answers the `pinned`
     # block inside `sessions.list`, so an empty block is honest.

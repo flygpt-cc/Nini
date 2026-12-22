@@ -68,6 +68,9 @@ CAPABILITIES: dict[str, Any] = {
     "sessions.create": True,
     "sessions.delete": True,
     "sessions.rename": True,
+    # R2: opencode's `POST /api/session/{id}/move` moves the session directory;
+    # `capabilities_for_wire` also derives the bit from the overridden hook.
+    "sessions.cwd": True,
     "permissions": True,
     # T1361: opencode 2.4.5's `question` tool is implemented via forms; this
     # adapter maps `form.created` → `question.requested` and answers through
@@ -655,6 +658,10 @@ class OpenCodeHttpAdapter(AdapterServer):
 
     async def rename_session(self, session_id: str, title: str) -> Session:
         await self._request("PATCH", f"/api/session/{session_id}", {"title": title})
+        return await self.get_session(session_id)
+
+    async def update_session(self, session_id: str, *, cwd: str) -> Session:
+        await self._request("POST", f"/api/session/{session_id}/move", {"directory": cwd})
         return await self.get_session(session_id)
 
     async def list_messages(
