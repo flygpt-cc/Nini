@@ -3676,16 +3676,24 @@ class Agent:
             return state["text_part_id"]
         part_id = new_id("part")
         state["text_part_id"] = part_id
-        await self._upsert_part(
-            {
-                "id": part_id,
-                "message_id": message_id,
-                "session": session_id,
-                "idx": 0,
-                "type": "text",
-                "text": "",
-                "created_at": iso_now(),
-            }
+        part = {
+            "id": part_id,
+            "message_id": message_id,
+            "session": session_id,
+            "idx": 0,
+            "type": "text",
+            "text": "",
+            "created_at": iso_now(),
+        }
+        await self._upsert_part(part)
+        # T1370: announce the part with its real type before the first delta.
+        # A client that only sees `part.delta` for an unknown id has to guess
+        # `text`; for a reasoning part that guess used to be overwritten by the
+        # trailing snapshot, losing the streamed text until a reload.
+        await self.bus.publish(
+            "part.updated",
+            session_id,
+            {"message_id": message_id, "part": build_part(part).model_dump(mode="json")},
         )
         return part_id
 
@@ -3716,16 +3724,22 @@ class Agent:
             return state["reasoning_part_id"]
         part_id = new_id("part")
         state["reasoning_part_id"] = part_id
-        await self._upsert_part(
-            {
-                "id": part_id,
-                "message_id": message_id,
-                "session": session_id,
-                "idx": 0,
-                "type": "reasoning",
-                "text": "",
-                "created_at": iso_now(),
-            }
+        part = {
+            "id": part_id,
+            "message_id": message_id,
+            "session": session_id,
+            "idx": 0,
+            "type": "reasoning",
+            "text": "",
+            "created_at": iso_now(),
+        }
+        await self._upsert_part(part)
+        # T1370: announce the part with its real type before the first delta so
+        # clients never infer `text` for a reasoning part id.
+        await self.bus.publish(
+            "part.updated",
+            session_id,
+            {"message_id": message_id, "part": build_part(part).model_dump(mode="json")},
         )
         return part_id
 

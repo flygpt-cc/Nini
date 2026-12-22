@@ -150,6 +150,64 @@ async def test_reasoning_part_is_streamed_and_persisted(tmp_path):
     await runtime.stop()
 
 
+async def test_t1370_new_parts_announce_type_before_first_delta(tmp_path):
+    """T1370: reasoning + text in one turn must not let a client guess a part type.
+
+    A ``part.delta`` for an unknown id used to be the first frame the client saw,
+    so the web store opened every new part as ``text`` and guessed by identity;
+    the trailing ``part.updated(reasoning)`` then overwrote the row and lost the
+    answer until a reload. Every new part now publishes ``part.updated`` (with
+    the right type) before its first ``part.delta``.
+    """
+    runtime, _ = await make_runtime(
+        tmp_path,
+        [reasoning_turn("thinking...", answer="done", chunk_size=4)],
+        auto_allow=AUTO_ALL,
+    )
+    try:
+        session = await runtime.create_session("demo")
+        await runtime.prompt(session.id, "think about it")
+        await wait_idle(runtime, session.id)
+
+        events = await runtime.replay(0)
+        messages = await runtime.list_messages(session.id)
+        assistant_message = messages[1]
+        parts = assistant_message.parts or []
+        assert [(part.type, part.text) for part in parts] == [
+            ("reasoning", "thinking..."),
+            ("text", "done"),
+        ]
+
+        for part in parts:
+            first_delta = next(
+                (
+                    index
+                    for index, item in enumerate(events)
+                    if event_type(item) == "part.delta"
+                    and event_data(item).get("part_id") == part.id
+                ),
+                None,
+            )
+            assert first_delta is not None, f"{part.type} part has a delta"
+            first_updated = next(
+                (
+                    index
+                    for index, item in enumerate(events)
+                    if event_type(item) == "part.updated"
+                    and (event_data(item).get("part") or {}).get("id") == part.id
+                ),
+                None,
+            )
+            assert first_updated is not None, f"{part.type} part announces itself via part.updated"
+            assert first_updated < first_delta, (
+                f"part.updated must precede the first part.delta for {part.type} ({part.id})"
+            )
+            announced = event_data(events[first_updated])["part"]
+            assert announced["type"] == part.type
+    finally:
+        await runtime.stop()
+
+
 async def test_event_sequence_continues_after_runtime_restart(tmp_path):
     db_path = tmp_path / "restart.db"
     workspace = tmp_path / "ws"
