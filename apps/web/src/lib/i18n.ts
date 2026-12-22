@@ -2074,6 +2074,10 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '把会话移动到其他项目',
     en: 'Move the session to another project',
   },
+  'context.project.chooseNew': {
+    zh: '选择新会话使用的项目',
+    en: 'Choose the project for the new session',
+  },
   'context.project.moveTitle': {
     zh: '移动会话',
     en: 'Move session',

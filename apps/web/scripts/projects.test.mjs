@@ -258,6 +258,7 @@ const { useStore } = await import(
 );
 const sdk = await import(pathToFileURL(sdkOut).href);
 const {
+  canSelectProject,
   isProjectGone,
   parseProjects,
   parseSessionsPage,
@@ -365,6 +366,42 @@ test('with projects.list: 全部项目 + one entry per project (name + count)', 
   assert.match(model.options[1].label, /^nini.*2/);
   assert.match(model.options[2].label, /^web.*1/);
   assert.equal(model.selected, '', 'the first paint is 全部项目');
+});
+
+/* -------------------------------------------------------------------------- */
+/* 2b. T1362 — the new-session project dropdown reads the same model          */
+/* -------------------------------------------------------------------------- */
+
+test('T1362: new-session project selector shares the scope model and the projects.select gate', async () => {
+  reset({ stored: { 'nini.web.project': 'prj_web' } });
+  await connect();
+  await flush();
+  const state = useStore.getState();
+  assert.equal(state.selectedProject, 'prj_web');
+  const model = projectSwitcherModel({
+    capabilities: state.server?.capabilities,
+    projects: state.projects,
+    selected: state.selectedProject,
+  });
+  assert.equal(model.selected, 'prj_web');
+  assert.equal(model.options.find((option) => option.value === model.selected)?.name, 'web');
+  assert.deepEqual(
+    model.options.map((option) => option.value),
+    ['', 'prj_nini', 'prj_web'],
+  );
+
+  // Listing projects is not selecting one: the selector gate needs the bit
+  // (or an effective snapshot that grants it).
+  assert.equal(canSelectProject(['files', 'projects.list']), false);
+  assert.equal(canSelectProject(['files', 'projects.list', 'projects.select']), true);
+  assert.equal(
+    canSelectProject(['files', 'projects.list'], {
+      capabilities: ['projects.list', 'projects.select'],
+      source: 'host',
+    }),
+    true,
+    'effective grants select on a host',
+  );
 });
 
 /* -------------------------------------------------------------------------- */

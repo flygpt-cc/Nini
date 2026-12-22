@@ -217,6 +217,8 @@ function seed({
   connectionMode,
   selection = 'nini',
   agents = CATALOGUE,
+  projects = [PROJECT_ALPHA],
+  selectedProject = null,
 } = {}) {
   useStore.setState({
     server: {
@@ -233,7 +235,8 @@ function seed({
     connectionMode: connectionMode ?? null,
     agents,
     agentSelection: selection,
-    projects: [PROJECT_ALPHA],
+    projects,
+    selectedProject,
     activeSessionId: session ? session.id : null,
     sessions: session ? { [session.id]: session } : {},
     status: 'connected',
@@ -691,7 +694,11 @@ test('12. T1300/T1302: 只有 agents.select 才渲染 agent 过滤器；默认�
   assert.equal(sessionAgentFilterLib.canUseAgentFilter(EFF_GUEST_DEFAULT), false);
   assert.equal(sessionAgentFilterLib.canUseAgentFilter(EFF_AGENTS_USE), false);
   assert.equal(sessionAgentFilterLib.canUseAgentFilter(EFF_AGENTS_SELECT), true);
-  assert.equal(sessionAgentFilterLib.canUseAgentFilter(undefined), true, 'legacy 无 effective 不变');
+  assert.equal(
+    sessionAgentFilterLib.canUseAgentFilter(undefined),
+    true,
+    'legacy 无 effective 不变',
+  );
   assert.equal(sessionAgentFilterLib.canUseAgentFilter(null), true);
   assert.equal(sessionAgentFilterLib.canUseAgentFilter({}), true, 'malformed ⇒ 当 absent');
 });
@@ -710,10 +717,7 @@ test('13. T1300: 无 sessions.create 时侧栏/空态/启动行都没有新建�
   assert.match(list, /\{canCreate && \(\s*<button[\s\S]{0,500}data-testid="session-new"/);
   assert.match(list, /\{creating && canCreate && \(/);
   assert.match(list, /\{canCreate && <AgentSelect id="session-empty-agent" \/>\}/);
-  assert.match(
-    list,
-    /\{canCreate && \(\s*<button[\s\S]{0,300}\{t\('action\.newSession'\)\}/,
-  );
+  assert.match(list, /\{canCreate && \(\s*<button[\s\S]{0,300}\{t\('action\.newSession'\)\}/);
   assert.equal(
     (list.match(/data-testid="session-new"/g) ?? []).length,
     1,
@@ -729,4 +733,86 @@ test('13. T1300: 无 sessions.create 时侧栏/空态/启动行都没有新建�
   });
   const denied = render(createElement(AgentLaunch));
   assert.equal(denied, '', 'sessions.create deny → AgentLaunch 不渲染');
+});
+
+/* -------------------------------------------------------------------------- */
+/* 14. T1362 — 桌面端新建会话可以选择项目                                      */
+/* -------------------------------------------------------------------------- */
+
+test('14. T1362: AgentLaunch 渲染项目选择器；无 projects.select / effective deny 隐藏', () => {
+  setLang('zh');
+  seed();
+  const launch = render(createElement(AgentLaunch));
+  assert.match(launch, /data-testid="new-session-project-trigger"/);
+  assert.match(launch, /全部项目/, '默认显示全部项目');
+  assert.match(launch, /agent-launch/);
+
+  seed({ selectedProject: 'prj_alpha' });
+  const picked = render(createElement(AgentLaunch));
+  assert.match(picked, /data-testid="new-session-project-trigger"/);
+  assert.match(picked, /ProjectAlpha/, '触发器显示当前选中的项目名');
+
+  // Guest: may list projects but not select one → the selector is not rendered.
+  seed({
+    capabilities: ['files', 'info.read', 'sessions.list', 'sessions.create', 'projects.list'],
+  });
+  const guest = render(createElement(AgentLaunch));
+  assert.doesNotMatch(guest, /new-session-project-trigger/);
+  assert.doesNotMatch(guest, /全部项目/);
+
+  // Effective policy denies projects.select although capabilities carried it.
+  seed({
+    capabilities: CAPS_FULL,
+    effective: { capabilities: ['sessions.list', 'sessions.create'], source: 'default' },
+  });
+  assert.doesNotMatch(render(createElement(AgentLaunch)), /new-session-project-trigger/);
+
+  // Legacy daemon without projects.list → still hidden.
+  seed({ capabilities: ['files', 'sessions.list', 'sessions.create'] });
+  assert.doesNotMatch(render(createElement(AgentLaunch)), /new-session-project-trigger/);
+});
+
+test('15. T1362: 新会话 ContextBar 显示项目 chip（全部项目 / 当前项目），规则与有会话时一致', () => {
+  setLang('zh');
+  seed();
+  const bar = render(createElement(ContextBar));
+  assert.match(bar, /data-testid="context-project"/);
+  assert.match(bar, /全部项目/, '未选项目时显示全部项目');
+
+  seed({ selectedProject: 'prj_alpha' });
+  const picked = render(createElement(ContextBar));
+  assert.match(picked, /data-testid="context-project"/);
+  assert.match(picked, /ProjectAlpha/, '显示当前项目名');
+
+  // No projects.select → the chip is gone (same gate as the session chip).
+  seed({ capabilities: ['files', 'info.read', 'sessions.list', 'projects.list'] });
+  assert.doesNotMatch(render(createElement(ContextBar)), /context-project/);
+
+  // No projects capability at all → hidden.
+  seed({ capabilities: ['files', 'sessions.list'] });
+  assert.doesNotMatch(render(createElement(ContextBar)), /context-project/);
+
+  // Echo has no project — an echo session still renders no project chip.
+  seed({ session: sessionRow({ engine: 'echo', agent: null, model: null }) });
+  assert.doesNotMatch(render(createElement(ContextBar)), /context-project/);
+});
+
+test('16. T1362: 侧栏新建行 .session-create 渲染项目选择器（在标题输入前）', () => {
+  const list = readFileSync(path.join(SRC, 'components/SessionList.tsx'), 'utf8');
+  assert.match(list, /from '\.\/ProjectSelect'/);
+  const createAt = list.indexOf('className="session-create"');
+  const selectAt = list.indexOf('<ProjectSelect', createAt);
+  const inputAt = list.indexOf('<input', createAt);
+  assert.ok(
+    createAt > 0 && selectAt > createAt && selectAt < inputAt,
+    '.session-create 内、标题输入之前渲染 ProjectSelect',
+  );
+  assert.match(
+    list,
+    /<ProjectSelect id="session-create-project" testId="session-create-project-trigger" \/>/,
+  );
+  // The reusable component owns the menu/dialog; SessionList stays import-free
+  // of ProjectSwitcher / ProjectAddDialog (session-filters.test.mjs pins this).
+  assert.equal(/from '\.\/ProjectSwitcher'/.test(list), false);
+  assert.equal(/ProjectAddDialog/.test(list), false);
 });
