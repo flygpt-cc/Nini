@@ -2043,6 +2043,15 @@ Request = {
 `answers` 是逐题数组：`answers[i]` = 第 i 题被选中的 label 列表；空数组 = 这题没答。
 用户手打的自由文本由客户端原样 append 到该题数组（可以不含任何 label，只有一段文本）。
 
+**T1361 `Request.author`（可选，仅归因）**：`question.requested` 的 `request` 可带一个
+可选的 `author`（与 `Message.author` / `PermissionRequest.author` 同形：
+`{"kind": "host"|"guest"|"unknown", "id"?, "label"?}`），由 **adapter** 上报时回显发起
+该回合的 `prompt.author`（同一回合来源；`capability: prompt.author`）。它只用于 daemon
+判定「谁能答」（§40.4.1），**不上线给客户端**：`GET /api/questions` 返回的卡片会剥掉这个
+字段，客户端可见字段与形状不变（仍是上面的 `Request`）。adapter 不知道作者时必须省略
+这个键（不得伪造 `{"kind": "unknown"}`）；没有 `author` 的卡按 §40.4.1 host-only /
+fail-closed 处理（只有主机能答）。缺省时事件线格式与 pre-T1361 逐字节一致。
+
 **空 `answers` ≠ 未回答的同一个事实**：`[]` 只说明「没有选中任何 label」，它**不能**
 区分下面两种完全不同的处境，而它们必须可区分：
 
@@ -2137,6 +2146,12 @@ Request = {
   审批行）**同一个来源**（引擎的 `turn_author`：开回合的那条消息的作者，或接管该
   回合的访客）。这条身份**不上线**——`GET /api/questions` 与 `question.requested`
   仍然只有 §40.1 的字段，客户端不需要、也拿不到别人的配对 id。
+  *T1361 adapter 拓扑*：远端 adapter 上报 `question.requested` 时，在
+  `QuestionRequest.author` 上回显它从 `prompt.author` 拿到的身份（可选字段，同形，
+  §40.2）；service 在 `GET /api/questions` 与 `question.requested` 事件广播边界都会
+  剥掉 `author`（总线里的副本保留给归因判定），所以客户端可见形状不变。
+  adapter 不知道作者时省略该键；没有 `author` 的卡在 daemon 侧按 host-only /
+  fail-closed 处理（只有主机能答，访客答不了）。
 - 访客回答归属判定：是他自己那次回合问的 → 允许；**机器主人可以回答任何一张**；
   其余（主人问的、别的访客问的、发起者不详的旧行或没有台账的 adapter）→
   `403 {"code": "question_not_yours", "request_id": "<qst_…>"}`，且**卡片保持

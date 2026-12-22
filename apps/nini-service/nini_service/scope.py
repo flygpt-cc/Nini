@@ -579,6 +579,22 @@ class SessionScope:
             return None
         shaped = dict(event)
         type_ = str(shaped.get("type") or "")
+        if type_ == "question.requested":
+            # T1361: `QuestionRequest.author` is an attribution-only carrier the
+            # adapter echoes for the T1124 answer gate. It is never client data:
+            # the durable bus copy keeps it for `questions.author`, while every
+            # connection (host and guest alike) gets a copy with it removed —
+            # matching `_question_payload` on `GET /api/questions`.
+            data = shaped.get("data")
+            if isinstance(data, Mapping) and isinstance(data.get("request"), Mapping):
+                request = data["request"]
+                if "author" in request:
+                    data = dict(data)
+                    request = dict(request)
+                    request.pop("author", None)
+                    data["request"] = request
+                    shaped["data"] = data
+            return shaped
         if type_ != "permission.requested" and type_ != "permission.resolved":
             return shaped
         data = shaped.get("data")

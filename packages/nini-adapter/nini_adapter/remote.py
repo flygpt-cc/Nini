@@ -327,6 +327,13 @@ OPTIONAL_CAPABILITIES: dict[str, tuple[str, str]] = {
     # tell "cannot do it" apart from "not asked yet".
     "remote_sessions": ("sessions.remote", "_remote_sessions"),
     "adopt_session": ("sessions.adopt", "_adopt_session"),
+    # T1361: decision cards over an adapter (contract §40). Only an adapter that
+    # declared the `questions` capability bit exposes these hooks; a stock
+    # adapter keeps them absent so `/api/info` never advertises a card UI that
+    # can only answer 501.
+    "list_questions": ("questions", "_list_questions"),
+    "question_row": ("questions", "_question_row"),
+    "resolve_question": ("questions", "_resolve_question"),
 }
 
 
@@ -392,6 +399,9 @@ class RemoteRuntime:
     agents = _CapabilityHook("agents.multi", "_agents")
     remote_sessions = _CapabilityHook("sessions.remote", "_remote_sessions")
     adopt_session = _CapabilityHook("sessions.adopt", "_adopt_session")
+    list_questions = _CapabilityHook("questions", "_list_questions")
+    question_row = _CapabilityHook("questions", "_question_row")
+    resolve_question = _CapabilityHook("questions", "_resolve_question")
 
     def __init__(
         self,
@@ -511,6 +521,15 @@ class RemoteRuntime:
         #: tool name a refusal can quote. A row here without an author is the
         #: pre-T1109 adapter: the daemon refuses a guest's signature on it.
         self._asks: dict[str, dict[str, Any]] = {}
+        #: T1361: the daemon's only view of the **agent's** pending decision
+        #: cards (contract §40). ``request_id → {id, session, tool_call_id,
+        #: author}``, learned from the ``question.requested`` events the agent
+        #: pushes and dropped by ``question.resolved``. ``author`` is kept *as
+        #: announced* — absent stays ``None``, never invented as ``unknown``.
+        #: ``question_row`` derives ``attributed`` from it exactly like the
+        #: approval ledger (T1109/T1124): an adapter that cannot name the
+        #: initiator leaves the card host-only.
+        self._question_cards: dict[str, dict[str, Any]] = {}
         self._last_adapter_seq = 0
         # Wire-side view: the service bus owns the real numbering; this ring is
         # only what `replay()` can answer from (contract §9 completeness).
@@ -852,6 +871,14 @@ class RemoteRuntime:
                 key = request.get("id") if isinstance(request, Mapping) else None
             if isinstance(key, str):
                 self._asks.pop(key, None)
+        elif type_ == "question.requested":
+            request = data.get("request")
+            if isinstance(request, Mapping):
+                self._remember_question(request, session)
+        elif type_ == "question.resolved":
+            key = data.get("request_id")
+            if isinstance(key, str):
+                self._question_cards.pop(key, None)
 
     def _remember_ask(self, request: Mapping[str, Any], session: str | None) -> None:
         """Index one announced ask (T1109); a stale twin is replaced, not merged.
@@ -875,6 +902,29 @@ class RemoteRuntime:
         }
         while len(self._asks) > ASK_INDEX_CAPACITY:
             self._asks.pop(next(iter(self._asks)))
+
+    def _remember_question(self, request: Mapping[str, Any], session: str | None) -> None:
+        """Index one announced decision card (T1361); ``author`` as announced.
+
+        An absent author stays ``None`` rather than becoming ``{"kind":
+        "unknown"}``: the daemon must tell "the agent named nobody" from "the
+        agent said unknown" and fail closed on both.
+        """
+        request_id = request.get("id")
+        if not isinstance(request_id, str) or not request_id:
+            return
+        author = request.get("author")
+        row_session = request.get("session")
+        tool_call_id = request.get("tool_call_id")
+        self._question_cards.pop(request_id, None)
+        self._question_cards[request_id] = {
+            "id": request_id,
+            "session": row_session if isinstance(row_session, str) else session,
+            "tool_call_id": tool_call_id if isinstance(tool_call_id, str) else None,
+            "author": dict(author) if isinstance(author, Mapping) else None,
+        }
+        while len(self._question_cards) > ASK_INDEX_CAPACITY:
+            self._question_cards.pop(next(iter(self._question_cards)))
 
     async def replay(self, since: int, limit: int = 5000) -> list[dict[str, Any]]:
         since = max(int(since or 0), 0)
@@ -1612,6 +1662,81 @@ class RemoteRuntime:
             # `unknown` is not an attribution: it says the agent could not tell.
             "attributed": bool(kind) and kind != "unknown",
         }
+
+    async def _list_questions(self, session_id: str | None = None) -> list[dict[str, Any]]:
+        """T1361: pending decision cards from the agent's ``questions.list`` RPC."""
+        self._require("questions")
+        params: dict[str, Any] = {}
+        if session_id is not None:
+            params["session"] = session_id
+        payload = await self._rpc("questions.list", params)
+        raw = payload.get("items") if isinstance(payload, Mapping) else payload
+        if not isinstance(raw, (list, tuple)):
+            return []
+        rows: list[dict[str, Any]] = []
+        for item in raw:
+            if not isinstance(item, Mapping):
+                continue
+            row = dict(item)
+            card = self._question_cards.get(str(row.get("id") or ""))
+            if card is not None:
+                # Internal enrichment only (the service strips `author` from the
+                # list response): an adapter that listed a form without an author
+                # still gets the one it announced on `question.requested`.
+                if row.get("author") is None and card.get("author") is not None:
+                    row["author"] = dict(card["author"])
+                if row.get("tool_call_id") is None and card.get("tool_call_id"):
+                    row["tool_call_id"] = card["tool_call_id"]
+            rows.append(row)
+        return rows
+
+    async def _question_row(self, request_id: str) -> dict[str, Any] | None:
+        """T1361/T1124: the announced card's attribution, answered from events.
+
+        Like :meth:`permission_row` this is not a ledger read (the card lives in
+        the agent's process): it is the ``question.requested`` announcement
+        replayed with ``attributed`` — the agent positively named the initiator.
+        An absent author, or ``{"kind": "unknown"}``, is **not** an attribution;
+        the service then treats the card as host-only (fail-closed).
+        """
+        self._require("questions")
+        row = self._question_cards.get(request_id)
+        if row is None:
+            return None
+        author = row.get("author")
+        kind = author.get("kind") if isinstance(author, Mapping) else None
+        return {
+            "id": row["id"],
+            "session": row.get("session"),
+            "tool_call_id": row.get("tool_call_id"),
+            "author": dict(author) if isinstance(author, Mapping) else None,
+            "attributed": bool(kind) and kind != "unknown",
+        }
+
+    async def _resolve_question(
+        self,
+        request_id: str,
+        answers: Any,
+        by: str = "cli",
+        *,
+        reason: str | None = None,
+    ) -> dict[str, Any] | None:
+        """T1361: deliver one §40 answer through ``questions.resolve``.
+
+        An unknown card comes back as the adapter's ``session_not_found`` error,
+        which :meth:`_rpc` translates to ``KeyError`` — the sentinel the service
+        maps to ``404 unknown_question``.
+        """
+        self._require("questions")
+        params: dict[str, Any] = {
+            "request_id": request_id,
+            "answers": answers,
+            "by": by,
+        }
+        if reason is not None:
+            params["reason"] = reason
+        payload = await self._rpc("questions.resolve", params)
+        return dict(payload) if isinstance(payload, Mapping) else None
 
     # ------------------------------------------------------------------ extras
     @property

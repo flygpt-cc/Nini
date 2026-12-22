@@ -87,6 +87,8 @@ OPTIONAL_METHODS: tuple[str, ...] = (
     "sessions.remote",
     "sessions.adopt",
     "agents.list",
+    "questions.list",
+    "questions.resolve",
 )
 """Additive extensions dispatched from ``server._HANDLERS``, never ``METHODS``.
 
@@ -102,6 +104,11 @@ under the same-named capability bits only when the adapter overrides
 :meth:`~nini_adapter.server.AdapterServer.remote_sessions` / ``adopt_session``:
 an agent that keeps its own session store can be browsed and imported, one that
 cannot keeps answering ``-32601`` and never advertises the bit.
+
+``questions.list`` / ``questions.resolve`` (T1361, contract §40) are declared
+under the ``questions`` capability bit only when the adapter overrides **both**
+:meth:`~nini_adapter.server.AdapterServer.list_questions` and
+:meth:`~nini_adapter.server.AdapterServer.resolve_question`.
 """
 
 

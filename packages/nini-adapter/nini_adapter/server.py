@@ -711,6 +711,50 @@ class AdapterServer(ABC):
         payload.setdefault("ok", True)
         return payload
 
+    async def _rpc_questions_list(self, params: dict[str, Any]) -> dict[str, Any]:
+        """``questions.list {session?}`` → ``{items: [Request…]}`` (T1361 §40).
+
+        Pending decision cards the agent holds, optionally narrowed to one
+        session. An adapter that cannot list cards never advertises ``questions``
+        and keeps answering ``-32601``.
+        """
+        session_id = optional_str(params, "session")
+        rows = await self.list_questions(session_id)
+        return {"items": [dict(row) for row in (rows or []) if isinstance(row, Mapping)]}
+
+    async def _rpc_questions_resolve(self, params: dict[str, Any]) -> dict[str, Any]:
+        """``questions.resolve`` — validate the §40 wire shape, then call the hook.
+
+        ``answers`` is strict: a list of lists of strings (anything else is
+        ``-32602``). ``by`` defaults to ``cli`` and is restricted to the three
+        connected-client values (``system`` is the engine's, never a caller's).
+        An unknown card id is the adapter's ``LookupError``/``KeyError`` sentinel
+        and dispatch maps it to ``-32010 session_not_found`` so the host turns
+        it into ``KeyError`` → ``404 unknown_question``.
+        """
+        request_id = require_str(params, "request_id")
+        answers = params.get("answers")
+        if not isinstance(answers, list) or not all(
+            isinstance(group, list) and all(isinstance(entry, str) for entry in group)
+            for group in answers
+        ):
+            raise AdapterError("answers must be an array of arrays of strings", code=INVALID_PARAMS)
+        by = params.get("by")
+        if by is None:
+            by = "cli"
+        if by not in {"cli", "web", "mobile"}:
+            raise AdapterError("by must be cli|web|mobile", code=INVALID_PARAMS)
+        reason = params.get("reason")
+        if reason is not None and not isinstance(reason, str):
+            raise AdapterError("reason must be a string", code=INVALID_PARAMS)
+        stored = (
+            await self.resolve_question(request_id, answers, by)
+            if reason is None
+            else await self.resolve_question(request_id, answers, by, reason=reason)
+        )
+        payload = dict(stored) if isinstance(stored, Mapping) else {}
+        return payload
+
     # ------------------------------------------------------------ §32/§33 glue
     def capabilities_for_wire(self) -> dict[str, Any]:
         """Handshake capabilities, with the optional features this agent implements.
@@ -735,6 +779,10 @@ class AdapterServer(ABC):
             caps.setdefault("sessions.remote", True)
         if _overrides(cls, "adopt_session", AdapterServer):
             caps.setdefault("sessions.adopt", True)
+        if _overrides(cls, "list_questions", AdapterServer) and _overrides(
+            cls, "resolve_question", AdapterServer
+        ):
+            caps.setdefault("questions", True)
         # T847: "this adapter can persist who spoke", answered from the hook's own
         # signature — the same rule `_rpc_prompt` uses before forwarding `author`.
         # T1026: commitment
@@ -973,6 +1021,33 @@ class AdapterServer(ABC):
         """
         return None
 
+    async def list_questions(self, session_id: str | None = None) -> Sequence[Mapping[str, Any]]:
+        """Optional hook (T1361, contract §40): pending decision cards.
+
+        Returns §40 ``Request`` rows, optionally narrowed to one session. The
+        default refuses, so an adapter that does not override **both** this and
+        :meth:`resolve_question` never advertises ``questions`` and keeps
+        answering ``-32601``.
+        """
+        raise AdapterError("this adapter cannot list decision cards", code=METHOD_NOT_FOUND)
+
+    async def resolve_question(
+        self,
+        request_id: str,
+        answers: Any,
+        by: str = "cli",
+        *,
+        reason: str | None = None,
+    ) -> Mapping[str, Any] | None:
+        """Optional hook (T1361, contract §40): deliver one decision-card answer.
+
+        ``answers`` is already validated (list of lists of strings). An unknown
+        card id must surface as ``KeyError``/``LookupError`` (the adapter
+        not-found sentinel); other failures propagate. The default refuses, so
+        the capability stays off unless both question hooks are overridden.
+        """
+        raise AdapterError("this adapter cannot resolve decision cards", code=METHOD_NOT_FOUND)
+
     async def snapshot(self, session_id: str, *, limit: int | None = None) -> Mapping[str, Any]:
         """Cold-start payload; compose from the other hooks unless overridden."""
         session = await self.get_session(session_id)
@@ -1005,6 +1080,8 @@ _HANDLERS: dict[str, str] = {
     "abort": "_rpc_abort",
     "permissions.resolve": "_rpc_permissions_resolve",
     "agents.list": "_rpc_agents_list",
+    "questions.list": "_rpc_questions_list",
+    "questions.resolve": "_rpc_questions_resolve",
 }
 assert set(METHODS) <= set(_HANDLERS), "every contract method needs a handler"
 
