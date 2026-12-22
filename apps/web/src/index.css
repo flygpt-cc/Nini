@@ -3890,13 +3890,23 @@ textarea {
   margin: 0 0 6px;
 }
 
-/* 常量高度的一行：`▸ 推理`（步号只作 data-* 数据）。固定 22px + nowrap + 省略号，
- * 推理内容多长都不改变这一行的高度（列表不会因此重排）。 */
-.reasoning-mark {
+/* 标记行 + 「详细」按钮同一行，行高仍是 22px（收起态块高不变）。 */
+.reasoning-head {
   display: flex;
   align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+/* 常量高度的一行：`▸ 推理 N`。固定 22px + nowrap + 省略号，推理内容多长都
+ * 不改变这一行的高度（列表不会因此重排）。 */
+.reasoning-mark {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
   gap: 6px;
-  width: 100%;
+  width: auto;
+  min-width: 0;
   height: 22px;
   padding: 0 2px;
   border: 0;
@@ -3914,6 +3924,27 @@ textarea {
 .reasoning-mark:hover,
 .reasoning-mark:focus-visible {
   color: var(--text);
+}
+
+/* 「详细」：打开当前回合全部推理的浮层（不触发标记的展开/收起）。 */
+.reasoning-detail-open {
+  flex: none;
+  height: 22px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 5px;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  line-height: 22px;
+  cursor: pointer;
+}
+
+.reasoning-detail-open:hover,
+.reasoning-detail-open:focus-visible {
+  color: var(--text);
+  background: var(--bg-raised-2);
 }
 
 .reasoning-mark-caret {
@@ -3953,10 +3984,23 @@ textarea {
   height: var(--reasoning-body-h);
 }
 
-/* 固定高度的正文：完整文本都渲染在这里，长度只变成内部滚动条。 */
+/* 固定高度的正文：完整文本都渲染在这里，长度只变成内部滚动条。
+ * 防抖要点：
+ *   - box-sizing + scrollbar-gutter: stable：滚动条出现/消失不改变内容宽度；
+ *   - overscroll-behavior: contain：滚到边界不把整页带动；
+ *   - overflow-anchor: none：流式贴底由 rAF 自己维护，不让浏览器锚定修正；
+ *   - scroll-behavior 保持 auto：流式自动跟随是逐帧写 scrollTop，若开 smooth
+ *     会变成动画追逐（每 token 重启动画）= 闪烁/卡顿；
+ *   - 不再用 mask-image 渐隐：遮罩层在每次文字增长时重绘，且会切掉滚动条底部。 */
 .reasoning-body {
+  box-sizing: border-box;
   height: var(--reasoning-body-h);
   overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  overflow-anchor: none;
+  scroll-behavior: auto;
   padding: 6px 10px;
   background: var(--bg-raised-2);
   border-left: 2px solid var(--line-strong);
@@ -3966,9 +4010,117 @@ textarea {
   line-height: 1.6;
   white-space: pre-wrap;
   word-break: break-word;
-  /* 底部渐隐：最后一行不会硬切在边线上。 */
-  mask-image: linear-gradient(to bottom, #000 calc(100% - 16px), transparent);
-  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 16px), transparent);
+}
+
+/* 本回合推理详情浮层（点击标记旁的「详细」打开）。 */
+.reasoning-detail-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: var(--scrim);
+  box-sizing: border-box;
+}
+
+.reasoning-detail-dialog {
+  display: flex;
+  flex-direction: column;
+  width: min(680px, 100%);
+  max-height: min(72vh, 640px);
+  box-sizing: border-box;
+  overflow: hidden;
+  background: var(--bg-raised);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: var(--shadow-dialog);
+}
+
+.reasoning-detail-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--border);
+}
+
+.reasoning-detail-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.reasoning-detail-close {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  background: none;
+  color: var(--text);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.reasoning-detail-close:hover,
+.reasoning-detail-close:focus-visible {
+  border-color: var(--text);
+}
+
+.reasoning-detail-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  box-sizing: border-box;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  padding: 12px 14px;
+}
+
+.reasoning-detail-item + .reasoning-detail-item {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.reasoning-detail-step {
+  margin-bottom: 4px;
+  color: var(--text-muted);
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+.reasoning-detail-text {
+  color: var(--text);
+  font-size: 13.5px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.reasoning-detail-empty {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+@media (max-width: 767px) {
+  .reasoning-detail-overlay {
+    padding: 12px;
+  }
+
+  .reasoning-detail-dialog {
+    max-height: min(80vh, 640px);
+  }
 }
 
 /* 降低动态效果：高度过渡与箭头旋转都关掉，内容照常更新。 */

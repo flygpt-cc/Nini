@@ -155,9 +155,12 @@ test('推理块跟在消息里，展开是固定高度 + 内部滚动（不是�
   assert.match(rule('.reasoning-body'), /height:\s*var\(--reasoning-body-h\)/);
   assert.match(rule('.reasoning-body'), /overflow-y:\s*auto/);
   assert.match(css, /--reasoning-body-h:\s*9\.6em/);
-  // 上一版的浮层（absolute + max-height）已彻底消失。
-  assert.doesNotMatch(css, /\.reasoning-detail/);
+  // 上一版的绝对定位内联浮层已彻底消失；2026-12-22 的「详细」是固定定位的
+  // 模态框（容量由 max-height 约束，不绑 `--reasoning-body-h`）。
   assert.doesNotMatch(css, /position:\s*absolute[^}]*--reasoning-body-h/);
+  assert.match(rule('.reasoning-detail-overlay'), /position:\s*fixed/);
+  assert.doesNotMatch(rule('.reasoning-detail-dialog'), /--reasoning-body-h/);
+  assert.doesNotMatch(css, /\.reasoning-pane/);
 
   assert.match(reasoningBlock, /className="reasoning-block"/);
   assert.match(reasoningBlock, /className="reasoning-block-body"/);

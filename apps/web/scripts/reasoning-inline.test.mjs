@@ -183,7 +183,7 @@ test('4. 展开体渲染完整文本并内部滚动（选择内部滚动，不�
 
 /* ---------------------------------------------- 5. auto-stick while streaming */
 
-test('5. 流式自动贴底：仅展开且已贴底时写 scrollTop = scrollHeight', () => {
+test('5. 流式自动贴底：仅展开且已贴底时用 rAF 合并写 scrollTop（同一帧只滚一次）', () => {
   assert.equal(
     reasoning.shouldPinToTail({ open: false, scrollTop: 0, clientHeight: 120, scrollHeight: 0 }),
     false,
@@ -199,10 +199,17 @@ test('5. 流式自动贴底：仅展开且已贴底时写 scrollTop = scrollHeig
     true,
   );
 
-  // 组件：布局 effect 先判「展开 && 贴底」，才写贴底。
+  // 组件：rAF 合并（同一帧多次 delta 只滚一次），不再用 useLayoutEffect 同步直写。
+  assert.match(component, /requestAnimationFrame\(/);
+  assert.match(component, /cancelAnimationFrame\(/);
+  assert.match(component, /if \(!open \|\| !stickRef\.current\) return;/);
+  assert.match(component, /if \(!body \|\| !stickRef\.current\) return;/);
+  assert.doesNotMatch(component, /useLayoutEffect/);
+  // 只有目标位置真的变了才写 scrollTop，避免无意义重排。
+  assert.match(component, /const next = body\.scrollHeight - body\.clientHeight;/);
   assert.match(
     component,
-    /if \(!body \|\| !open \|\| !stickRef\.current\) return;\s*\n\s*body\.scrollTop = body\.scrollHeight;/,
+    /if \(next > 0 && body\.scrollTop !== next\) \{\s*\n\s*body\.scrollTop = next;/,
   );
   // 贴底判断由滚动事件维护（用户手动上翻后自动停跟随）。
   assert.match(component, /stickRef\.current = atTail\(event\.currentTarget\)/);
@@ -212,7 +219,7 @@ test('5. 流式自动贴底：仅展开且已贴底时写 scrollTop = scrollHeig
 
 /* ------------------------------------------------ 6. click toggles a11y state */
 
-test('6. 点击标记切换收起 / 展开（aria-expanded 跟随）', () => {
+test('6. 点击标记切换收起 / 展开，显示步号并提供「详细」入口', () => {
   assert.match(component, /aria-expanded=\{open\}/);
   assert.match(component, /aria-controls=\{bodyId\}/);
   assert.match(component, /onClick=\{toggle\}/);
@@ -222,10 +229,23 @@ test('6. 点击标记切换收起 / 展开（aria-expanded 跟随）', () => {
     /title=\{open \? t\('chat\.reasoning\.collapse'\) : t\('chat\.reasoning\.expand'\)\}/,
   );
   assert.match(component, /data-open=\{open \? '1' : '0'\}/);
-  // 2026-12-07 第四版：标记只剩「推理」，步号不再进文案（也不再进 i18n）。
-  assert.doesNotMatch(i18n, /'chat\.reasoning\.step'/);
-  assert.match(component, /const label = t\('chat\.reasoning'\);/);
-  assert.doesNotMatch(component, /t\('chat\.reasoning\.step'/);
+  // 2026-12-22：用户要求「标明序号」，标记显示 `推理 N`（中英文 i18n 成对）。
+  assert.match(i18n, /'chat\.reasoning\.step':\s*\{[\s\S]*?zh:\s*'推理 \{step\}'/);
+  assert.match(i18n, /'chat\.reasoning\.step':\s*\{[\s\S]*?en:\s*'Reasoning \{step\}'/);
+  assert.match(component, /t\('chat\.reasoning\.step', \{ step \}\)/);
+  // 「详细」按钮在标记旁，点击打开本回合全部推理浮层，不触发 toggle。
+  assert.match(component, /data-testid="reasoning-detail-open"/);
+  assert.match(component, /data-testid="reasoning-detail-close"/);
+  assert.match(component, /className="reasoning-detail-overlay"/);
+  assert.match(component, /role="dialog"/);
+  assert.match(component, /aria-modal="true"/);
+  assert.match(component, /onClick=\{\(event\) => event\.stopPropagation\(\)\}/);
+  assert.match(component, /event\.key === 'Escape'/);
+  assert.match(component, /event\.stopPropagation\(\);\s*\n\s*setDetailOpen\(true\)/);
+  assert.match(component, /t\('chat\.reasoning\.detailAction'\)/);
+  assert.match(component, /t\('chat\.reasoning\.detailTitle'\)/);
+  assert.match(component, /t\('chat\.reasoning\.detailClose'\)/);
+  assert.match(component, /t\('chat\.reasoning\.detailEmpty'\)/);
 });
 
 /* ------------------------------ 7. reverse assertion: no pane in ChatView */
@@ -242,6 +262,56 @@ test('7. ChatView 不再渲染 ReasoningPane / Provider（防回退）', () => {
   assert.match(chatView, /<MessageRow/);
   assert.match(chatView, /steps=\{reasoningSteps\}/);
   assert.match(chatView, /<ToolRunRow block=\{block\} steps=\{reasoningSteps\} \/>/);
+});
+
+/* ------------------------- 7b. structure key keeps the step Map identity */
+
+test('7b. reasoningStructureKey 只由结构决定（文本变化同 key，结构变化不同 key）', () => {
+  const at = (text) => [
+    { id: 'u1', role: 'user', parts: [{ id: 't1', type: 'text', text }] },
+    { id: 'a1', role: 'assistant', parts: [{ id: 'r1', type: 'reasoning', text }] },
+    {
+      id: 'a2',
+      role: 'assistant',
+      parts: [
+        { id: 'r2', type: 'reasoning', text },
+        { id: 'tool1', type: 'tool' },
+      ],
+    },
+  ];
+  const base = reasoning.reasoningStructureKey(at('alpha'));
+  assert.equal(base, reasoning.reasoningStructureKey(at('beta with more text')));
+  assert.notEqual(
+    base,
+    reasoning.reasoningStructureKey([...at('alpha'), { id: 'u2', role: 'user', parts: [] }]),
+  );
+  assert.notEqual(
+    base,
+    reasoning.reasoningStructureKey([
+      ...at('alpha').slice(0, 2),
+      { id: 'a2', role: 'assistant', parts: [{ id: 'r2', type: 'reasoning' }] },
+    ]),
+  );
+  const steered = at('alpha');
+  steered[0] = { ...steered[0], steer: true };
+  assert.notEqual(base, reasoning.reasoningStructureKey(steered));
+  const reroled = at('alpha');
+  reroled[1] = { ...reroled[1], role: 'system' };
+  assert.notEqual(base, reasoning.reasoningStructureKey(reroled));
+});
+
+test('7c. ChatView 用 useRef + 结构 key 复用 reasoningSteps（不按 text/message 引用重建）', () => {
+  assert.match(chatView, /reasoningStructureKey\(reasoningSources\)/);
+  const stepsMemo = /const reasoningSteps = useMemo\(\(\) => \{[\s\S]*?\}, \[[^\]]*\]\);/.exec(
+    chatView,
+  );
+  assert.ok(stepsMemo, '缺 reasoningSteps useMemo');
+  assert.match(stepsMemo[0], /cached\.structure === reasoningStructure/);
+  assert.match(stepsMemo[0], /stepMapOf\(reasoningSources\)/);
+  assert.match(stepsMemo[0], /\[reasoningStructure, reasoningSources\]/);
+  assert.doesNotMatch(stepsMemo[0], /messageById|partsById/);
+  assert.match(chatView, /reasoningStepsRef = useRef<\{/);
+  assert.match(chatView, /reasoningStepsRef\.current = next/);
 });
 
 /* ---------------------------------- 8. 150ms height transition, reduced-motion */

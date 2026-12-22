@@ -1,16 +1,19 @@
 /**
- * 推理块（2026-12-07 第三版）—— 回到消息里，可收起 / 展开。
+ * 推理块（回到消息里，可收起 / 展开）+ 本回合推理详情。
  *
  * 用户原话：
  *   「消息下方，点击可收起 可展开。推理区内容还是挂在消息下连成一体，只是内容
  *     是自适应，高度是固定」
+ *   「每一次的推理展示不断闪烁，可以给固定的高度，内容在里面流畅滚动展示，点击
+ *     详细包含所有推理（标明序号）」
  *
  * 推理属于**那条消息**（跟在正文后），不是独立的浮层或输入框上方的面板：
  *
- *   - 收起态：一行常量高度的标记 `▸ 推理`（22px，与文本无关；步号只作数据）；
+ *   - 收起态：一行常量高度的标记 `▸ 推理 N`（22px，与文本无关）；
  *   - 展开态：标记下方一块**高度固定** `--reasoning-body-h`（6 行 ≈ 9.6em）
  *     的正文，`overflow-y: auto`，流式时贴底滚动；
- *   - 两态高度都只由 `open` 决定，绝不由推理 token 数 / 行数决定。
+ *   - 两态高度都只由 `open` 决定，绝不由推理 token 数 / 行数决定；
+ *   - 「详细」浮层按顺序列出**当前回合**的全部推理并标明序号。
  *
  * 这里只放纯函数与常量（无 React / DOM），`scripts/reasoning-inline.test.mjs`
  * 与 `scripts/reasoning-pane.test.mjs` 编译后直接断言；组件只负责订阅 store。
@@ -97,6 +100,8 @@ export interface ReasoningSource {
   role: string;
   /** ADR-0007: a steer row belongs to the running turn and opens no new one. */
   steer?: boolean;
+  /** Message status: the detail dialog marks the streaming step as live. */
+  status?: string;
   parts: readonly ReasoningPartLike[];
 }
 
@@ -121,3 +126,80 @@ export function stepMapOf(messages: readonly ReasoningSource[]): ReadonlyMap<str
   }
   return steps;
 }
+
+/**
+ * Structural digest for the reasoning step map: message id / role / steer and
+ * each part's id / type, **never** part text. Two snapshots with the same
+ * structure but different streamed text produce the same key, so `ChatView`
+ * can keep the exact same Map identity across token deltas (no re-render fan-out).
+ */
+export function reasoningStructureKey(sources: readonly ReasoningSource[]): string {
+  return JSON.stringify(
+    sources.map((message) => [
+      message.id,
+      message.role,
+      message.steer ? 1 : 0,
+      message.parts.map((part) => [part.id, part.type]),
+    ]),
+  );
+}
+
+/** One row of the turn detail dialog: 1-based step, full text, live flag. */
+export interface ReasoningStepItem {
+  step: number;
+  partId: string;
+  messageId: string;
+  text: string;
+  streaming: boolean;
+}
+
+/**
+ * Every reasoning step of the turn that owns `partId`, in order, numbered 1..N.
+ *
+ * The turn starts at the last non-steer `user` message at or before `partId`'s
+ * message (steer rows belong to the running turn and never reset it), exactly
+ * like {@link stepMapOf}; it ends at the next non-steer `user` message. Text is
+ * returned in full — the dialog never truncates. An unknown `partId` returns an
+ * empty list instead of guessing a turn.
+ */
+export function turnReasoningItems(
+  sources: readonly ReasoningSource[],
+  partId: string,
+): ReasoningStepItem[] {
+  let target = -1;
+  for (let index = 0; index < sources.length && target < 0; index += 1) {
+    if (sources[index]!.parts.some((part) => part.id === partId)) target = index;
+  }
+  if (target < 0) return [];
+
+  let start = 0;
+  for (let index = target; index >= 0; index -= 1) {
+    const message = sources[index]!;
+    if (message.role === 'user' && !message.steer) {
+      start = index;
+      break;
+    }
+  }
+
+  const items: ReasoningStepItem[] = [];
+  let step = 0;
+  for (let index = start; index < sources.length; index += 1) {
+    const message = sources[index]!;
+    if (index > start && message.role === 'user' && !message.steer) break;
+    for (const part of message.parts) {
+      if (part.type !== 'reasoning') continue;
+      step += 1;
+      items.push({
+        step,
+        partId: part.id,
+        messageId: message.id,
+        text: part.text ?? '',
+        streaming: message.status === 'streaming',
+      });
+    }
+  }
+  return items;
+}
+
+/** Alias kept descriptive for callers that read the detail list directly. */
+export const reasoningStepItems = turnReasoningItems;
