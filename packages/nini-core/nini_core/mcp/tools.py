@@ -126,6 +126,29 @@ def validate_arguments(schema: dict[str, Any], args: dict[str, Any]) -> None:
                 )
 
 
+def _content_images(raw: dict[str, Any]) -> list[dict[str, str]]:
+    """MCP ``image`` blocks as ``{"mime", "data"}`` pairs the model can see.
+
+    A server that answers with an image (``nini-computer-use``'s screenshot) is
+    otherwise reduced to ``[image: image/png]`` and the model never gets a
+    pixel. Blocks without base64 (e.g. a URL-only image) are skipped here and
+    keep their placeholder text in :func:`_content_text`.
+    """
+    images: list[dict[str, str]] = []
+    content = raw.get("content")
+    if not isinstance(content, list):
+        return images
+    for item in content:
+        if not isinstance(item, dict) or item.get("type") != "image":
+            continue
+        data = item.get("data")
+        if not isinstance(data, str) or not data.strip():
+            continue
+        mime = str(item.get("mimeType") or "image/png").strip().lower()
+        images.append({"mime": mime, "data": "".join(data.split())})
+    return images
+
+
 def _content_text(raw: dict[str, Any]) -> str:
     chunks: list[str] = []
     content = raw.get("content")
@@ -173,12 +196,16 @@ def tool_result_from_call(
     meta: dict[str, Any] = {"server": server, "tool": tool}
     if structured is not None:
         meta["structured"] = structured
+    images = [] if failed else _content_images(raw)
+    if images:
+        meta["images"] = len(images)
     return ToolResult(
         ok=not failed,
         output=output,
         error=(output or f"tool '{tool}' reported an error") if failed else None,
         code="mcp_tool_error" if failed else None,
         meta=meta,
+        images=images,
     )
 
 
