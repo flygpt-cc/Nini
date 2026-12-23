@@ -186,48 +186,56 @@ test('build-web-runtime.sh is executable, syntax-valid and exports the Web prese
   );
 });
 
-test('T1354 action game fills tall viewports edge-to-edge (metrics + safe-area + shared transform)', () => {
+test('T1377 action game is landscape 1280x720 true side-scroller (metrics + safe-area + shared transform)', () => {
   const game = read('src/nge/action_game.gd');
   for (const marker of [
     'func _view_metrics_for(vp: Vector2) -> Dictionary:',
     'func _refresh_view(vp: Vector2 = Vector2.ZERO) -> void:',
     'func _ensure_safe_top(vp: Vector2) -> void:',
     'static func _safe_top_for(safe_css: float, css_w: float, vp: Vector2, scale_factor: float) -> float:',
-    'func _bottom_shift() -> float:',
+    'func _width_shift() -> float:',
     'func _restart_rect() -> Rect2:',
     'func _cam_min_for_view() -> float:',
-    'var natural_h := vp.y / scale_factor',
-    'if natural_h > _logical.y:',
-    '"view_h": natural_h',
+    'func _cam_x() -> float:',
+    'var natural_w := vp.x / scale_factor',
+    'if natural_w > _logical.x:',
+    '"view_w": natural_w',
     '"offset": Vector2.ZERO',
-    '_view_h = float(metrics["view_h"])',
+    '_view_w = float(metrics["view_w"])',
     'draw_set_transform(_view_offset, 0.0, Vector2(_view_scale, _view_scale))',
     'return (pos - _view_offset) / _view_scale',
-    'return _view_h - (wy - cam)',
+    'return wy - cam',
     'env(safe-area-inset-top,0px)',
+    'env(safe-area-inset-left,0px)',
+    'env(safe-area-inset-right,0px)',
     '_safe_top = _safe_top_for(_safe_top_css, _safe_css_w, vp, _view_scale)',
-    'JSON.stringify({top:v,w:w})',
-    'var anchor_offset := (1.0 - _scroll_anchor) * _view_h',
-    'p.x <= 360.0 and p.y >= 880.0 + _bottom_shift()',
+    '_safe_left = _safe_top_for(_safe_left_css, _safe_css_w, vp, _view_scale)',
+    '_safe_right = _safe_top_for(_safe_right_css, _safe_css_w, vp, _view_scale)',
+    'JSON.stringify({top:v,left:l,right:r,w:w})',
+    'var desired := player_pos.x - _scroll_anchor * _view_w',
+    'return clampf(player_pos.x / maxf(1.0, _stage_length), 0.0, 1.0)',
+    'p.x <= _logical.x * 0.36 and p.y >= _logical.y * 0.45',
   ]) {
-    assert.ok(game.includes(marker), `action_game.gd missing T1354 marker ${marker}`);
+    assert.ok(game.includes(marker), `action_game.gd missing T1377 marker ${marker}`);
   }
-  // The viewport-fill metrics must not use the old fixed 9:16 letterbox scale
-  // in _draw / _to_logical, and background/tall-view code must use _view_h.
+  // The viewport-fill metrics must not use the old fixed portrait letterbox scale
   assert.equal(
     /scale_factor := minf\(vp\.x \/ _logical\.x, vp\.y \/ _logical\.y\)\n\tvar offset := \(vp - _logical \* scale_factor\) \* 0\.5\n\tdraw_set_transform/.test(
       game,
     ),
     false,
-    '_draw() must use _view_metrics_for(), not the fixed 9:16 letterbox transform',
+    '_draw() must use _view_metrics_for(), not the fixed letterbox transform',
+  );
+  // World model: horizontal x scroll (no vertical forward-scroll trigger).
+  assert.ok(!game.includes('triggerY'), 'old vertical triggerY must be gone from action_game.gd');
+  assert.ok(!game.includes('_cam_y()'), 'old vertical camera must be gone from action_game.gd');
+  assert.ok(
+    game.includes('draw_rect(Rect2(0, top, view_w, 164)'),
+    'HUD band starts at _safe_top and spans the logical view width',
   );
   assert.ok(
-    game.includes('draw_rect(Rect2(0, top, _logical.x, 164)'),
-    'HUD band starts at _safe_top',
-  );
-  assert.ok(
-    game.includes('Rect2(0, 0, _logical.x, _view_h)'),
-    'overlays cover the full dynamic view height',
+    game.includes('Rect2(0, 0, view_w, _view_h)'),
+    'overlays cover the full logical view',
   );
 });
 

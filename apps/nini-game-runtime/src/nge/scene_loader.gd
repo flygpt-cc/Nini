@@ -235,7 +235,7 @@ static func load_scene(root: Node3D, scene: Dictionary, platform: String, allow_
 		"gameplay": gameplay,
 	}
 
-## Add the portrait action-game layer (`NgeActionGame` Control on a CanvasLayer)
+## Add the landscape side-scroller action-game layer (`NgeActionGame` Control on a CanvasLayer)
 ## for a scene that declares a `gameplay` block. Later `host.launch` reloads
 ## free this layer together with the previous world.
 static func _build_gameplay(root: Node3D, gameplay: Dictionary, rules: Dictionary, pack_dir: String) -> NgeActionGame:

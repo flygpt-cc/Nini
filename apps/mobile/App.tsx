@@ -13,6 +13,7 @@ import {
 } from 'react-native';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
+import * as ScreenOrientation from 'expo-screen-orientation';
 
 import { describeConfig } from './src/api/config';
 import {
@@ -142,6 +143,14 @@ type Screen = {
 function Shell() {
   const { colors, resolved } = useTheme();
   const styles = useThemedStyles(makeStyles);
+  // T1377: app.json allows all orientations so a NGE game can rotate to
+  // landscape; the normal shell re-locks portrait up as soon as it mounts
+  // (VisualGameScreen locks landscape on mount and restores portrait on exit).
+  useEffect(() => {
+    void ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.PORTRAIT_UP).catch(
+      () => undefined,
+    );
+  }, []);
   // Subscribe the whole tree to language changes: `t()` is a plain function, so
   // a `setLang()` from the `⋯` sheet only re-paints what re-renders. The two
   // virtualised lists also take this as `extraData`, otherwise recycled cells

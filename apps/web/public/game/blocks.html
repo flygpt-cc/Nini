@@ -210,6 +210,31 @@
       .toast.show {
         opacity: 1;
       }
+      /* T1377: 所有 NGE 游戏都是横版；手机竖持时在底部给出清楚的旋转横屏提示
+         （pointer-events:none，不挡住游戏 iframe，桌面横屏不显示）。 */
+      .rotate-hint {
+        position: fixed;
+        left: 50%;
+        bottom: calc(env(safe-area-inset-bottom, 0px) + 18px);
+        transform: translateX(-50%);
+        z-index: 13;
+        margin: 0;
+        padding: 10px 16px;
+        border-radius: 999px;
+        border: 1px solid rgba(255, 255, 255, 0.28);
+        background: rgba(10, 12, 20, 0.86);
+        color: #fff;
+        font-size: 13px;
+        font-weight: 600;
+        white-space: nowrap;
+        pointer-events: none;
+        display: none;
+      }
+      @media (orientation: portrait) and (max-width: 900px) {
+        .rotate-hint {
+          display: block;
+        }
+      }
       .noscript {
         position: fixed;
         inset: 0;
@@ -232,6 +257,7 @@
     </style>
   </head>
   <body>
+    <p class="rotate-hint" role="status">请横屏游玩 · Rotate to landscape</p>
     <iframe
       id="game"
       src="/games/nge/web/index.html?pack=com.nini.demo.blocks&mode=play"

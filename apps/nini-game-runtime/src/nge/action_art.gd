@@ -28,9 +28,9 @@ extends RefCounted
 ##   * trapezoid road: `project_x` scales world x around the lane centre by a
 ##     sub-linear power of the depth scale.
 
-const VIEW_W := 720.0
-const HORIZON_FRAC := 0.30
-const ANCHOR_FRAC := 0.62
+const VIEW_W := 1280.0
+const HORIZON_FRAC := 0.34
+const ANCHOR_FRAC := 0.5
 const PERSP_P := 1.32
 const FAR_SCALE_MIN := 0.58
 const NEAR_SCALE_MAX := 1.30
@@ -143,7 +143,11 @@ static func alpha(col: Color, a: float) -> Color:
 static func with_a(col: Color, a: float) -> Color:
 	return Color(col.r, col.g, col.b, clampf(a, 0.0, 1.0))
 
-# ---------------------------------------------------------------- perspective math (T1356, unchanged)
+# ---------------------------------------------------------------- horizontal side-scroller projection (T1377)
+## World model: world `x` runs left -> right along the stage (forward), world `y`
+## is the lane depth (0 = far/top edge of the road, laneHeight = near/bottom).
+## The camera scrolls on `x` (`cam` = camera world x); the lane depth is mapped
+## to screen y with a slight power curve so far actors are a bit smaller.
 
 static func horizon_y(view_h: float) -> float:
 	return view_h * HORIZON_FRAC
@@ -151,42 +155,53 @@ static func horizon_y(view_h: float) -> float:
 static func anchor_y(view_h: float) -> float:
 	return view_h * ANCHOR_FRAC
 
-static func _raw_slope(t: float) -> float:
-	return PERSP_P * pow(maxf(t, 0.0001), PERSP_P - 1.0)
+## Screen y of the far edge of the road (lane y = 0).
+static func lane_top_y(view_h: float) -> float:
+	return horizon_y(view_h) + view_h * 0.05
 
+## Map a lane depth (world y) to screen y.
+static func lane_screen_y(wy: float, lane_h: float, view_h: float) -> float:
+	var top := lane_top_y(view_h)
+	if lane_h <= 0.0001:
+		return top
+	var t := clampf(wy / lane_h, 0.0, 1.0)
+	return top + (view_h - top) * pow(t, 1.06)
+
+## Depth scale for actors/props at a lane depth (far smaller, near larger).
+static func depth_scale_at_lane(wy: float, lane_h: float) -> float:
+	if lane_h <= 0.0001:
+		return 1.0
+	var t := clampf(wy / lane_h, 0.0, 1.0)
+	return lerpf(FAR_SCALE_MIN, NEAR_SCALE_MAX, t)
+
+## Horizontal projection: screen position + depth scale for a world point.
+static func project(wx: float, wy: float, cam: float, view_h: float, lane_h: float = 720.0) -> Vector3:
+	return Vector3(
+		wx - cam,
+		lane_screen_y(wy, lane_h, view_h),
+		depth_scale_at_lane(wy, lane_h)
+	)
+
+## Legacy helpers kept (now lane-depth based) for background scenery callers.
 static func depth_scale_at(linear_y: float, view_h: float) -> float:
-	var horizon := horizon_y(view_h)
-	if linear_y <= horizon:
+	var top := lane_top_y(view_h)
+	if linear_y <= top:
 		return FAR_SCALE_MIN
-	var span := maxf(1.0, view_h - horizon)
-	var t := clampf((linear_y - horizon) / span, 0.0, 2.2)
-	var anchor_t := clampf((anchor_y(view_h) - horizon) / span, 0.001, 2.2)
-	var raw := _raw_slope(t) / _raw_slope(anchor_t)
-	return clampf(raw, FAR_SCALE_MIN, NEAR_SCALE_MAX)
+	var span := maxf(1.0, view_h - top)
+	var t := clampf((linear_y - top) / span, 0.0, 1.0)
+	return lerpf(FAR_SCALE_MIN, NEAR_SCALE_MAX, t)
 
 static func perspective_y(linear_y: float, view_h: float) -> float:
-	var horizon := horizon_y(view_h)
-	if linear_y <= horizon:
-		return horizon - (horizon - linear_y) * 0.82
-	var span := maxf(1.0, view_h - horizon)
-	var t := clampf((linear_y - horizon) / span, 0.0, 2.2)
-	return horizon + span * pow(t, PERSP_P)
+	var top := lane_top_y(view_h)
+	if linear_y <= top:
+		return linear_y
+	var span := maxf(1.0, view_h - top)
+	var t := clampf((linear_y - top) / span, 0.0, 1.4)
+	return top + span * pow(t, 1.06)
 
 static func project_x(wx: float, linear_y: float, view_h: float) -> float:
-	var s := depth_scale_at(linear_y, view_h)
-	var hs := pow(s, 0.85)
-	return VIEW_W * 0.5 + (wx - VIEW_W * 0.5) * hs
-
-static func linear_y_of(wy: float, cam: float, view_h: float) -> float:
-	return view_h - (wy - cam)
-
-static func project(wx: float, wy: float, cam: float, view_h: float) -> Vector3:
-	var ly := linear_y_of(wy, cam, view_h)
-	return Vector3(
-		project_x(wx, ly, view_h),
-		perspective_y(ly, view_h),
-		depth_scale_at(ly, view_h)
-	)
+	var _s := depth_scale_at(linear_y, view_h)
+	return wx
 
 # ---------------------------------------------------------------- pixel helpers (T1360)
 
@@ -818,19 +833,20 @@ static func _draw_pixel_cloud(ci: CanvasItem, cld: Dictionary, cx: float, cy: fl
 
 static func draw_sky(ci: CanvasItem, env: Dictionary, cam: float) -> void:
 	var vh: float = float(env["vh"])
+	var vw: float = float(env.get("vw", VIEW_W))
 	var pal: Dictionary = env["pal"]
 	var clock: float = float(env["clock"])
 	var horizon := horizon_y(vh)
-	var k := vh / 1280.0
+	var k := vh / 720.0
 	var g := PIX * k
 	var top: Color = pal["skyTop"]
 	var mid: Color = pal["skyMid"]
 	var low: Color = pal["skyBottom"]
 	var glow: Color = pal["skyGlow"]
 	# deep indigo -> ultramarine -> purple night with a fiery orange horizon band
-	var bands := 16
+	var bands := 14
 	var sky_h := horizon + 44.0 * k
-	var band_h := (sky_h + 60.0) / float(bands)
+	var band_h := (sky_h + 40.0) / float(bands)
 	for i in bands:
 		var t := float(i) / float(bands - 1)
 		var col: Color
@@ -840,9 +856,8 @@ static func draw_sky(ci: CanvasItem, env: Dictionary, cam: float) -> void:
 			col = mid.lerp(low, (t - 0.45) / 0.37)
 		else:
 			col = low.lerp(glow, (t - 0.82) / 0.18)
-		var y0 := pix_floor(-60.0 + float(i) * band_h, g)
-		px_rect(ci, -80.0, y0, VIEW_W + 160.0, band_h + g, col, g)
-	# ordered dither strip at every band boundary (16-bit banding)
+		var y0 := pix_floor(-40.0 + float(i) * band_h, g)
+		px_rect(ci, -80.0, y0, vw + 160.0, band_h + g, col, g)
 	for i in range(1, bands):
 		if i % 4 != 0:
 			continue
@@ -854,13 +869,13 @@ static func draw_sky(ci: CanvasItem, env: Dictionary, cam: float) -> void:
 			c2 = mid.lerp(low, (t2 - 0.45) / 0.37)
 		else:
 			c2 = low.lerp(glow, (t2 - 0.82) / 0.18)
-		var dy := pix_floor(-60.0 + float(i) * band_h - g * 2.0, g)
-		dither_band(ci, Rect2(-80.0, dy, VIEW_W + 160.0, g * 4.0), with_a(c2, 0.55), g, i)
-	# chunky pixel stars
+		var dy := pix_floor(-40.0 + float(i) * band_h - g * 2.0, g)
+		dither_band(ci, Rect2(-80.0, dy, vw + 160.0, g * 4.0), with_a(c2, 0.55), g, i)
+	# chunky pixel stars (fixed in the sky; the sky does not scroll with x)
 	var stars: Array = env.get("stars", [])
 	for s_item in stars:
-		var sx := pix_floor(float(s_item["x"]), g * 2.0)
-		var sy := pix_floor(float(s_item["yf"]) * vh - cam * 0.012 * (1.0 + float(s_item["r"]) * 0.4), g * 2.0)
+		var sx := pix_floor(float(s_item["x"]) * vw / VIEW_W, g * 2.0)
+		var sy := pix_floor(float(s_item["yf"]) * vh, g * 2.0)
 		if sy < 2.0 or sy > horizon - 8.0 * k:
 			continue
 		var tw := 0.42 + 0.58 * (0.5 + 0.5 * sin(clock * float(s_item["sp"]) + float(s_item["ph"])))
@@ -868,95 +883,92 @@ static func draw_sky(ci: CanvasItem, env: Dictionary, cam: float) -> void:
 		var sz := g * (2.0 if float(s_item["r"]) > 1.4 else 1.0)
 		ci.draw_rect(Rect2(sx, sy, sz, sz), with_a(base_col, tw))
 		if bool(s_item["big"]):
-			var c := Vector2(sx + sz * 0.5, sy + sz * 0.5)
-			sparkle(ci, c, g * 3.0, with_a(base_col, tw * 0.9), 0.0)
+			sparkle(ci, Vector2(sx + sz * 0.5, sy + sz * 0.5), g * 3.0, with_a(base_col, tw * 0.9), 0.0)
 	# huge pixel full moon with stepped halo, shade & craters
-	var moon_c := Vector2(pix_snap(540.0, g * 2.0), pix_snap(horizon * 0.52 - cam * 0.02, g * 2.0))
-	var mr := 64.0 * k
+	var moon_c := Vector2(pix_snap(vw * 0.78, g * 2.0), pix_snap(horizon * 0.48, g * 2.0))
+	var mr := 54.0 * k
 	for halo in 3:
 		var hr := mr + float(halo + 1) * 14.0 * k
 		px_blob(ci, moon_c.x, moon_c.y, hr, hr, with_a(pal["moon"], 0.06 + 0.03 * float(2 - halo)), g * 2.0)
 	px_blob(ci, moon_c.x, moon_c.y, mr + g * 1.5, mr + g * 1.5, with_a(pal["outline"], 0.85), g)
 	px_blob(ci, moon_c.x, moon_c.y, mr, mr, pal["moon"], g)
-	# crescent shadow blocks (lower-right) + block craters
 	px_blob(ci, moon_c.x + mr * 0.28, moon_c.y + mr * 0.30, mr * 0.82, mr * 0.82, Color("#E8C878"), g)
 	px_blob(ci, moon_c.x + mr * 0.42, moon_c.y + mr * 0.44, mr * 0.66, mr * 0.66, pal["moon"], g)
 	for crater in [[-0.36, -0.30, 0.15], [0.20, -0.42, 0.10], [-0.18, 0.24, 0.12], [0.44, 0.06, 0.09], [-0.52, 0.02, 0.07]]:
-		var ccx := moon_c.x + float(crater[0]) * mr
-		var ccy := moon_c.y + float(crater[1]) * mr
-		px_blob(ci, ccx, ccy, float(crater[2]) * mr, float(crater[2]) * mr, Color("#E4C070"), g)
+		px_blob(ci, moon_c.x + float(crater[0]) * mr, moon_c.y + float(crater[1]) * mr, float(crater[2]) * mr, float(crater[2]) * mr, Color("#E4C070"), g)
 	sparkle(ci, moon_c + Vector2(mr * 0.7, -mr * 0.7), g * 5.0, with_a(Color(1, 1, 0.92), 0.95), 0.0)
-	# tiny pixel bats crossing the moon (2-frame wing flap)
+	# tiny pixel bats crossing the moon
 	for i in 4:
-		var bx := fposmod(float(i) * 173.0 + clock * (12.0 + float(i) * 4.0) - cam * 0.04, VIEW_W + 100.0) - 50.0
-		var by := horizon * (0.30 + 0.07 * float(i % 3)) + sin(clock * 2.2 + float(i)) * 6.0 * k - cam * 0.01
+		var bx := fposmod(float(i) * 173.0 + clock * (12.0 + float(i) * 4.0) - cam * 0.04, vw + 100.0) - 50.0
+		var by := horizon * (0.30 + 0.07 * float(i % 3)) + sin(clock * 2.2 + float(i)) * 6.0 * k
 		var flap := g * (2.0 if sin(clock * 9.0 + float(i)) > 0.0 else 1.0)
 		var bcol := Color("#0A0A2A")
 		px_rect(ci, bx, by, g * 2.0, g, bcol, g)
 		px_rect(ci, bx - g * 1.5, by - flap, g * 1.5, g, bcol, g)
 		px_rect(ci, bx + g * 2.0, by - flap, g * 1.5, g, bcol, g)
-	# drifting pixel clouds
+	# drifting pixel clouds (horizontal parallax)
 	var clouds: Array = env.get("clouds", [])
 	for cld in clouds:
-		var cx := fposmod(float(cld["x"]) + clock * float(cld["sp"]) * k - cam * float(cld["par"]), VIEW_W + 420.0) - 210.0
-		var cy := float(cld["yf"]) * vh - cam * 0.02
+		var cx := fposmod(float(cld["x"]) - clock * float(cld["sp"]) * k - cam * float(cld["par"]) * 4.0, vw + 420.0) - 210.0
+		var cy := float(cld["yf"]) * vh
 		_draw_pixel_cloud(ci, cld, cx, cy, k, g, pal, clock)
-	# stepped pixel mountain ranges (3 parallax layers)
+	# stepped pixel mountain ranges (3 parallax layers, tiled horizontally)
 	var mountains: Array = env.get("mountains", [])
 	var m_cols := [pal["mountainFar"], pal["mountainMid"], pal["mountainNear"]]
 	var m_hi := [Color("#4A50B8"), Color("#3A3E9A"), Color("#2A2C78")]
 	for li in mountains.size():
 		var layer: Dictionary = mountains[li]
 		var pts: PackedVector2Array = layer["pts"]
-		var sway := sin(cam * float(layer["par"]) + float(layer["phase"])) * float(layer["sway"])
+		var sg := g * 2.0
+		var bottom := pix_floor(horizon + 40.0 * k, sg)
 		var lift := float(layer["lift"])
 		var base_y := horizon + 14.0 * k - lift + sin(clock * 0.25 + float(layer["phase"])) * 2.0
-		var qpts: Array = []
-		var sg := g * 2.0
-		for p in pts:
-			var qx := pix_floor(p.x + sway, sg)
-			var qy := pix_floor(base_y + p.y, sg)
-			if qpts.is_empty() or qpts[qpts.size() - 1] != Vector2(qx, qy):
-				qpts.append(Vector2(qx, qy))
-		# stepped silhouette polygon (horizontal run + vertical drop per segment)
-		var poly_pts := PackedVector2Array()
-		var bottom := pix_floor(horizon + 60.0 * k, sg)
-		poly_pts.append(Vector2(-80.0, bottom))
-		if qpts.size() > 0:
-			poly_pts.append(Vector2(qpts[0].x, qpts[0].y))
-			for j in range(1, qpts.size()):
-				var a: Vector2 = qpts[j - 1]
-				var b: Vector2 = qpts[j]
-				poly_pts.append(Vector2(b.x, a.y))
-				poly_pts.append(b)
-			poly_pts.append(Vector2(qpts[qpts.size() - 1].x, bottom))
-		poly_pts.append(Vector2(VIEW_W + 80.0, bottom))
+		var shift := fposmod(cam * (0.04 + 0.03 * float(li)) + float(layer["sway"]) * sin(clock * 0.1 + float(layer["phase"])), VIEW_W)
 		var mc: Color = m_cols[mini(li, 2)]
-		_safe_poly(ci, poly_pts, mc, "mtn")
-		# darker facets on alternate steps + bright stepped ridge blocks
-		for j in range(1, qpts.size()):
-			var a2: Vector2 = qpts[j - 1]
-			var b2: Vector2 = qpts[j]
-			var top_y := minf(a2.y, b2.y)
-			var run := absf(b2.x - a2.x)
-			if j % 2 == 0 and run > 0.0:
-				px_rect(ci, minf(a2.x, b2.x), top_y, run, sg * 3.0, with_a(mc.darkened(0.25), 0.75), sg)
-			if run > 0.0:
-				px_rect(ci, minf(a2.x, b2.x), top_y, run, g, with_a(m_hi[mini(li, 2)], 0.85), sg)
-			if li == 0 and top_y < horizon - 26.0 * k:
-				px_rect(ci, minf(a2.x, b2.x) + run * 0.3, top_y, run * 0.42, g * 2.0, Color("#DCE4FF", 0.85), sg)
+		for copy in 2:
+			var ox := -shift + float(copy) * VIEW_W
+			var qpts: Array = []
+			for p in pts:
+				var qx := pix_floor(p.x + ox, sg)
+				var qy := pix_floor(base_y + p.y, sg)
+				if qpts.is_empty() or qpts[qpts.size() - 1] != Vector2(qx, qy):
+					qpts.append(Vector2(qx, qy))
+			var poly_pts := PackedVector2Array()
+			poly_pts.append(Vector2(qpts[0].x, bottom) if qpts.size() > 0 else Vector2(0.0, bottom))
+			if qpts.size() > 0:
+				poly_pts.append(Vector2(qpts[0].x, qpts[0].y))
+				for j in range(1, qpts.size()):
+					var a: Vector2 = qpts[j - 1]
+					var b: Vector2 = qpts[j]
+					poly_pts.append(Vector2(b.x, a.y))
+					poly_pts.append(b)
+				poly_pts.append(Vector2(qpts[qpts.size() - 1].x, bottom))
+			var right_x: float = 0.0
+			if qpts.size() > 0:
+				var rp = qpts[qpts.size() - 1]
+				right_x = float(rp.x)
+			poly_pts.append(Vector2(right_x, bottom))
+			_safe_poly(ci, poly_pts, mc, "mtn")
+			for j in range(1, qpts.size()):
+				var a2: Vector2 = qpts[j - 1]
+				var b2: Vector2 = qpts[j]
+				var top_y := minf(a2.y, b2.y)
+				var run := absf(b2.x - a2.x)
+				if j % 2 == 0 and run > 0.0:
+					px_rect(ci, minf(a2.x, b2.x), top_y, run, sg * 3.0, with_a(mc.darkened(0.25), 0.75), sg)
+				if run > 0.0:
+					px_rect(ci, minf(a2.x, b2.x), top_y, run, g, with_a(m_hi[mini(li, 2)], 0.85), sg)
 	# horizon fire glow bars (burning Changban)
 	for i in 5:
 		var gy := pix_floor(horizon - 10.0 * k + float(i) * 9.0 * k, g)
-		px_rect(ci, 40.0 + sin(clock * 0.3 + float(i)) * 24.0, gy, 640.0, g * 2.0, with_a(glow, 0.07 + 0.03 * float(i)), g)
-	px_rect(ci, 0.0, pix_floor(horizon - 2.0 * k, g), VIEW_W, g * 2.0, with_a(glow, 0.20), g)
-	# drifting pixel embers / paper talismans (no sakura)
+		px_rect(ci, 40.0 + sin(clock * 0.3 + float(i)) * 24.0, gy, vw - 80.0, g * 2.0, with_a(glow, 0.07 + 0.03 * float(i)), g)
+	px_rect(ci, 0.0, pix_floor(horizon - 2.0 * k, g), vw, g * 2.0, with_a(glow, 0.20), g)
+	# drifting pixel embers / paper talismans
 	for i in 18:
-		var ex := fposmod(hash01(i, 21) * (VIEW_W + 160.0) + clock * (18.0 + 26.0 * hash01(i, 22)) - cam * 0.12, VIEW_W + 160.0) - 80.0
+		var ex := fposmod(hash01(i, 21) * (vw + 160.0) + clock * (18.0 + 26.0 * hash01(i, 22)) - cam * 0.12, vw + 160.0) - 80.0
 		var ey := fposmod(hash01(i, 23) * (horizon + 240.0) + clock * (30.0 + 34.0 * hash01(i, 24)), horizon + 240.0) - 40.0
 		var sz2 := g * (1.0 + floorf(hash01(i, 25) * 2.0))
 		if i % 5 == 0:
-			# paper talisman (paper charm) block
 			px_rect(ci, ex, ey, sz2 * 1.5, sz2 * 2.0, with_a(Color("#F4E4B8"), 0.85), g)
 			px_rect(ci, ex + g * 0.25, ey + g * 0.25, sz2 * 0.5, sz2 * 0.5, Color("#C8202C", 0.9), g)
 		else:
@@ -1147,10 +1159,11 @@ static func palette_win(pal: Dictionary) -> Color:
 
 static func draw_mid_scenery(ci: CanvasItem, env: Dictionary, cam: float) -> void:
 	var vh: float = float(env["vh"])
+	var vw: float = float(env.get("vw", VIEW_W))
 	var pal: Dictionary = env["pal"]
 	var clock: float = float(env["clock"])
 	var horizon := horizon_y(vh)
-	var k := vh / 1280.0
+	var k := vh / 720.0
 	var g := PIX * k
 	var decor: Dictionary = env.get("decor", {})
 	var far_list: Array = decor.get("village_far", [])
@@ -1158,19 +1171,19 @@ static func draw_mid_scenery(ci: CanvasItem, env: Dictionary, cam: float) -> voi
 	for item in far_list:
 		_draw_village_item(ci, env, item, horizon + 26.0 * k, 0.72 * k, cam * 0.16, clock, pal, true)
 	# fire glow bands over the far village
-	px_rect(ci, 40.0 + sin(clock * 0.3) * 30.0, pix_floor(horizon - 6.0 * k, g), 640.0, g * 12.0, with_a(pal["ember"], 0.10), g)
-	px_rect(ci, 100.0 - sin(clock * 0.2) * 24.0, pix_floor(horizon + 2.0 * k, g), 520.0, g * 8.0, with_a(pal["fire"], 0.08), g)
+	px_rect(ci, 40.0 + sin(clock * 0.3) * 30.0, pix_floor(horizon - 6.0 * k, g), vw - 80.0, g * 12.0, with_a(pal["ember"], 0.10), g)
+	px_rect(ci, 100.0 - sin(clock * 0.2) * 24.0, pix_floor(horizon + 2.0 * k, g), vw - 200.0, g * 8.0, with_a(pal["fire"], 0.08), g)
 	# horizon wall band (battlements silhouette)
-	px_rect(ci, -60.0, pix_floor(horizon + 8.0 * k, g), VIEW_W + 120.0, g * 8.0, with_a(Color("#1A1E60"), 0.85), g)
-	for i in 18:
+	px_rect(ci, -60.0, pix_floor(horizon + 8.0 * k, g), vw + 120.0, g * 8.0, with_a(Color("#1A1E60"), 0.85), g)
+	for i in 30:
 		px_rect(ci, -40.0 + float(i) * 44.0 * k, pix_floor(horizon + 4.0 * k, g), g * 6.0, g * 4.0, with_a(Color("#1A1E60"), 0.85), g)
 	for item in near_list:
 		_draw_village_item(ci, env, item, horizon + 58.0 * k, 1.0 * k, cam * 0.36, clock, pal, false)
-	px_rect(ci, -60.0, pix_floor(horizon + 42.0 * k, g), VIEW_W + 120.0, g * 4.0, with_a(Color("#12143E"), 0.7), g)
+	px_rect(ci, -60.0, pix_floor(horizon + 42.0 * k, g), vw + 120.0, g * 4.0, with_a(Color("#12143E"), 0.7), g)
 	# rising pixel embers over the burning citadel
 	for i in 12:
 		var t := fposmod(clock * (0.12 + 0.02 * float(i)) + float(i) * 0.317, 1.0)
-		var ex := pix_floor(fposmod(float(i) * 173.0 - cam * 0.42 + sin(clock * 0.9 + float(i)) * 28.0, VIEW_W), g)
+		var ex := pix_floor(fposmod(float(i) * 173.0 - cam * 0.42 + sin(clock * 0.9 + float(i)) * 28.0, vw), g)
 		var ey := pix_floor(horizon + 62.0 * k - t * 128.0 * k, g)
 		var ec: Color = Color("#FFE066") if i % 2 == 0 else Color("#FF8A2E")
 		px_rect(ci, ex, ey, g, g, with_a(ec, 0.95 * (1.0 - t)), g)
@@ -1186,67 +1199,63 @@ static func _road_color(pal: Dictionary, t: float) -> Color:
 
 static func draw_ground(ci: CanvasItem, env: Dictionary, cam: float) -> void:
 	var vh: float = float(env["vh"])
+	var vw: float = float(env.get("vw", VIEW_W))
 	var pal: Dictionary = env["pal"]
 	var clock: float = float(env["clock"])
 	var horizon := horizon_y(vh)
-	var lane := float(env.get("lane", VIEW_W))
+	var lane := float(env.get("lane", 720.0))
 	var margin := float(env.get("margin", 48.0))
 	var decor: Dictionary = env.get("decor", {})
 	var outline: Color = pal["outline"]
-	var g := PIX * (vh / 1280.0)
-	# side terrain: dark jade-green army field bands with dithered steps
+	var g := PIX * (vh / 720.0)
+	var ltop := lane_screen_y(margin, lane, vh)
+	var lbot := lane_screen_y(lane - margin, lane, vh)
+	# side terrain: dark jade-green army field bands above the road (far edge)
 	var grass_far: Color = pal["grassFar"]
 	var grass_near: Color = pal["grass"]
-	for i in 8:
-		var t0 := float(i) / 8.0
-		var t1 := float(i + 1) / 8.0
-		var y0 := horizon + (vh - horizon) * t0
-		var y1 := horizon + (vh - horizon) * t1
-		px_rect(ci, -60.0, y0, VIEW_W + 120.0, y1 - y0 + g, grass_far.lerp(grass_near, t0), g)
-		if i < 7:
-			# thin blended seam block (replaces a dense checker: ~700 fewer rects)
-			px_rect(ci, -60.0, y1 - g, VIEW_W + 120.0, g * 2.0, with_a(grass_far.lerp(grass_near, t1), 0.5), g)
-	# pixel grass tufts along the shoulders
-	for i in 26:
-		var tx := hash01(i, 41) * VIEW_W
-		var tyy := horizon + (0.15 + 0.75 * hash01(i, 42)) * (vh - horizon)
+	for i in 6:
+		var t0 := float(i) / 6.0
+		var t1 := float(i + 1) / 6.0
+		var y0 := horizon + (ltop - horizon) * t0
+		var y1 := horizon + (ltop - horizon) * t1
+		px_rect(ci, -60.0, y0, vw + 120.0, y1 - y0 + g, grass_far.lerp(grass_near, t0), g)
+		if i < 5:
+			px_rect(ci, -60.0, y1 - g, vw + 120.0, g * 2.0, with_a(grass_far.lerp(grass_near, t1), 0.5), g)
+	# pixel grass tufts along the far shoulder
+	for i in 40:
+		var tx := fposmod(hash01(i, 41) * VIEW_W - cam * 0.9, vw)
+		var tyy := horizon + (0.25 + 0.7 * hash01(i, 42)) * maxf(1.0, ltop - horizon)
 		var tsz := g * (1.0 + floorf(hash01(i, 43) * 2.0))
 		px_rect(ci, tx, tyy, tsz, g, with_a(Color("#3AA05A"), 0.7), g)
 		px_rect(ci, tx + tsz, tyy - g, tsz, g, with_a(Color("#2A8050"), 0.7), g)
-	# road strips (far -> near)
-	var steps := 16
-	var prev_ly := horizon
-	for i in range(1, steps + 1):
-		var t := float(i) / float(steps)
-		var ly := horizon + (vh * 1.25 - horizon) * t
-		var y0r := perspective_y(prev_ly, vh)
-		var y1r := perspective_y(ly, vh)
-		var lx0 := project_x(margin, prev_ly, vh)
-		var rx0 := project_x(lane - margin, prev_ly, vh)
-		var lx1 := project_x(margin, ly, vh)
-		var rx1 := project_x(lane - margin, ly, vh)
-		var col := _road_color(pal, (prev_ly - horizon) / maxf(1.0, vh - horizon))
-		_safe_poly(ci, PackedVector2Array([Vector2(lx0, y0r), Vector2(rx0, y0r), Vector2(rx1, y1r), Vector2(lx1, y1r)]), col, "road")
-		prev_ly = ly
-	# stone-slab checker in world space (hard 16-bit tiles + highlight lip)
+	# road strips (far lane edge -> near lane edge): 14 horizontal bands
+	var steps := 14
+	for i in steps:
+		var t0r := float(i) / float(steps)
+		var t1r := float(i + 1) / float(steps)
+		var y0r := lerpf(ltop, lbot, t0r)
+		var y1r := lerpf(ltop, lbot, t1r)
+		var col := _road_color(pal, t0r)
+		px_rect(ci, -60.0, y0r, vw + 120.0, y1r - y0r + g * 0.5, col, g)
+		if i > 0:
+			px_rect(ci, -60.0, y0r, vw + 120.0, g, with_a(outline, 0.30), g)
+	# stone-slab checker scrolling on world x (columns = lane bands)
 	var seam_step := 120.0
-	var first_wy := floorf((cam - 200.0) / seam_step) * seam_step
-	for row in 16:
-		var wy_r := first_wy + float(row) * seam_step
-		var ly_r := linear_y_of(wy_r, cam, vh)
-		var ly_r2 := linear_y_of(wy_r + seam_step, cam, vh)
-		if ly_r2 < horizon + 2.0 or ly_r > vh + 120.0:
+	var first_wx := floorf((cam - 200.0) / seam_step) * seam_step
+	var lane_cols := 4
+	for c in 14:
+		var wx_r := first_wx + float(c) * seam_step
+		var sx_r := wx_r - cam
+		if sx_r > vw + 40.0 or sx_r + seam_step < -40.0:
 			continue
-		var la2 := maxf(ly_r2, horizon)
-		var lb2 := minf(ly_r, vh + 130.0)
-		if lb2 <= la2:
-			continue
-		var row_i := int(floorf(wy_r / seam_step))
-		for col_i in 4:
-			var xa := margin + (lane - margin * 2.0) * float(col_i) / 4.0
-			var xb := margin + (lane - margin * 2.0) * float(col_i + 1) / 4.0
+		var row_i := int(floorf(wx_r / seam_step))
+		for col_i in lane_cols:
+			var ya := margin + (lane - margin * 2.0) * float(col_i) / float(lane_cols)
+			var yb := margin + (lane - margin * 2.0) * float(col_i + 1) / float(lane_cols)
+			var sy_a := lane_screen_y(ya, lane, vh)
+			var sy_b := lane_screen_y(yb, lane, vh)
 			var tone := hash01(row_i * 13 + col_i, 7)
-			var base := _road_color(pal, (la2 - horizon) / maxf(1.0, vh - horizon))
+			var base := _road_color(pal, float(col_i) / float(lane_cols))
 			var tint: Color
 			if tone < 0.30:
 				tint = base.lerp(pal["stone"], 0.42)
@@ -1256,145 +1265,122 @@ static func draw_ground(ci: CanvasItem, env: Dictionary, cam: float) -> void:
 				tint = base.lerp(pal["groundHi"], 0.26)
 			else:
 				tint = base.lerp(Color("#C8783A"), 0.14)
-			var p00 := Vector2(project_x(xa + 3.0, la2, vh), perspective_y(la2, vh))
-			var p10 := Vector2(project_x(xb - 3.0, la2, vh), perspective_y(la2, vh))
-			var p11 := Vector2(project_x(xb - 3.0, lb2, vh), perspective_y(lb2, vh))
-			var p01 := Vector2(project_x(xa + 3.0, lb2, vh), perspective_y(lb2, vh))
-			_safe_poly(ci, PackedVector2Array([p00, p10, p11, p01]), tint, "tile")
-			# top highlight lip + bottom shadow lip (pixel bevel)
-			var p00i := Vector2(project_x(xa + 9.0, la2 + 8.0, vh), perspective_y(la2 + 8.0, vh))
-			var p10i := Vector2(project_x(xb - 9.0, la2 + 8.0, vh), perspective_y(la2 + 8.0, vh))
-			_safe_poly(ci, PackedVector2Array([p00, p10, p10i, p00i]), with_a(Color("#B8C4FF"), 0.24), "lip")
-			var p_hi0 := Vector2(project_x(xa + 10.0, la2 + 60.0, vh), perspective_y(la2 + 60.0, vh))
-			var p_hi1 := Vector2(project_x(xb - 10.0, la2 + 60.0, vh), perspective_y(la2 + 60.0, vh))
-			if p_hi0.y < lb2:
-				_safe_poly(ci, PackedVector2Array([p_hi0, p_hi1, p11, p01]), with_a(outline, 0.18), "tile_sh")
-	# road shoulder: dark outline + alternating pixel kerb stones
-	var left_edge := PackedVector2Array()
-	var right_edge := PackedVector2Array()
-	for i in range(0, 25):
-		var ly2 := horizon + (vh * 1.25 - horizon) * float(i) / 24.0
-		left_edge.append(Vector2(project_x(margin, ly2, vh), perspective_y(ly2, vh)))
-		right_edge.append(Vector2(project_x(lane - margin, ly2, vh), perspective_y(ly2, vh)))
-	for edge in [left_edge, right_edge]:
-		ci.draw_polyline(edge, outline, 10.0, false)
-	for i in range(0, left_edge.size() - 2, 2):
-		var a: Vector2 = left_edge[i]
-		var b: Vector2 = left_edge[i + 2]
-		var seg_len := maxf(1.0, b.y - a.y)
-		var py := (a.y + b.y) * 0.5
-		var px := (a.x + b.x) * 0.5
-		var k_col: Color = pal["stone"] if (i / 2) % 2 == 0 else pal["stoneDark"]
-		var kw := maxf(2.0, g * 0.5)
-		px_rect(ci, px - g * 1.5, py - seg_len * 0.3, g * 3.0, maxf(g, seg_len * 0.6), k_col, kw)
-		px_rect(ci, px - g * 1.5, py - seg_len * 0.3, g, maxf(g, seg_len * 0.6), with_a(Color("#B8C4FF"), 0.5), kw)
-		var rx := VIEW_W - px
-		px_rect(ci, rx - g * 1.5, py - seg_len * 0.3, g * 3.0, maxf(g, seg_len * 0.6), k_col, kw)
-	# transverse slab seams (dark groove + light lip) in world space
+			ci.draw_rect(Rect2(sx_r + 3.0, sy_a + 2.0, seam_step - 6.0, maxf(2.0, sy_b - sy_a - 4.0)), tint)
+			px_rect(ci, sx_r + 3.0, sy_a + 2.0, seam_step - 6.0, g, with_a(Color("#B8C4FF"), 0.22), g)
+			px_rect(ci, sx_r + 3.0, sy_b - g * 2.0, seam_step - 6.0, g, with_a(outline, 0.22), g)
+	# road shoulders: dark outlines + alternating pixel kerb stones
+	var left_edge := Vector2(-60.0, ltop)
+	var right_edge := Vector2(-60.0, lbot)
+	ci.draw_line(left_edge, Vector2(vw + 60.0, ltop), outline, 8.0, false)
+	ci.draw_line(right_edge, Vector2(vw + 60.0, lbot), outline, 8.0, false)
+	var kerb_step := 64.0
+	var kerb0 := floorf((cam - 80.0) / kerb_step) * kerb_step
+	for i in 24:
+		var kx := kerb0 + float(i) * kerb_step - cam
+		if kx < -40.0 or kx > vw + 40.0:
+			continue
+		var ki := int(floorf((kerb0 + float(i) * kerb_step) / kerb_step))
+		var k_col: Color = pal["stone"] if ki % 2 == 0 else pal["stoneDark"]
+		px_rect(ci, kx + 4.0, ltop - g * 2.0, kerb_step - 8.0, g * 3.0, k_col, g)
+		px_rect(ci, kx + 4.0, ltop - g * 2.0, kerb_step - 8.0, g, with_a(Color("#B8C4FF"), 0.5), g)
+		px_rect(ci, kx + 4.0, lbot - g * 0.5, kerb_step - 8.0, g * 3.0, k_col, g)
+		px_rect(ci, kx + 4.0, lbot + g * 2.0, kerb_step - 8.0, g, with_a(Color("#B8C4FF"), 0.4), g)
+	# transverse slab seams (vertical world-x lines across the lane)
 	for i in 16:
-		var wy_s := first_wy + float(i) * seam_step
-		var ly_s := linear_y_of(wy_s, cam, vh)
-		if ly_s < horizon + 4.0 or ly_s > vh + 120.0:
+		var wx_s := first_wx + float(i) * seam_step
+		var sx_s := wx_s - cam
+		if sx_s < -20.0 or sx_s > vw + 20.0:
 			continue
-		var sy_s := perspective_y(ly_s, vh)
-		var lx := project_x(margin, ly_s, vh)
-		var rx := project_x(lane - margin, ly_s, vh)
-		var near_t := clampf((ly_s - horizon) / maxf(1.0, vh - horizon), 0.0, 1.4)
-		ci.draw_line(Vector2(lx, sy_s), Vector2(rx, sy_s), with_a(outline, 0.62 + 0.18 * near_t), 2.6 + near_t * 1.8, false)
-		ci.draw_line(Vector2(lx, sy_s + 3.2), Vector2(rx, sy_s + 3.2), with_a(Color("#A8B4F0"), 0.38 + 0.2 * near_t), 1.2 + near_t * 0.5, false)
-	# longitudinal joints converging to the vanishing point
-	var col_fracs := [0.16, 0.33, 0.5, 0.67, 0.84]
+		ci.draw_line(Vector2(sx_s, ltop + 4.0), Vector2(sx_s, lbot - 4.0), with_a(outline, 0.62), 2.6, false)
+		ci.draw_line(Vector2(sx_s + 3.2, ltop + 4.0), Vector2(sx_s + 3.2, lbot - 4.0), with_a(Color("#A8B4F0"), 0.38), 1.2, false)
+	# longitudinal joints along the lane
+	var col_fracs := [0.0, 0.25, 0.5, 0.75, 1.0]
 	for frac in col_fracs:
-		var wx := margin + (lane - margin * 2.0) * float(frac)
-		var seam := PackedVector2Array()
-		var seam_hi := PackedVector2Array()
-		for i in range(0, 13):
-			var ly3 := horizon + (vh * 1.25 - horizon) * float(i) / 12.0
-			var p := Vector2(project_x(wx, ly3, vh), perspective_y(ly3, vh))
-			seam.append(p)
-			seam_hi.append(p + Vector2(2.0, 0.0))
-		ci.draw_polyline(seam, with_a(outline, 0.5), 3.2, false)
-		ci.draw_polyline(seam_hi, with_a(Color("#9AA8F0"), 0.42), 1.3, false)
-	# warm torch light pools / pixel glints
+		var wy_l := margin + (lane - margin * 2.0) * float(frac)
+		var sy_l := lane_screen_y(wy_l, lane, vh)
+		ci.draw_line(Vector2(-40.0, sy_l), Vector2(vw + 40.0, sy_l), with_a(outline, 0.5), 3.2, false)
+		ci.draw_line(Vector2(-40.0, sy_l + 2.0), Vector2(vw + 40.0, sy_l + 2.0), with_a(Color("#9AA8F0"), 0.42), 1.3, false)
+	# warm torch light pools / ruts (world x, lane y)
 	for rut in decor.get("ruts", []):
-		var wy_ru := float(rut["wy"])
-		var pts_r := PackedVector2Array()
-		for j in range(0, 7):
-			var wy2 := wy_ru + float(j) / 6.0 * float(rut["len"])
-			var ly_r2 := linear_y_of(wy2, cam, vh)
-			if ly_r2 < horizon + 6.0 or ly_r2 > vh + 60.0:
-				continue
-			var bend := sin(float(j) * 0.9) * float(rut["bend"])
-			pts_r.append(Vector2(project_x(float(rut["x"]) + bend, ly_r2, vh), perspective_y(ly_r2, vh)))
-		if pts_r.size() >= 2:
-			ci.draw_polyline(pts_r, with_a(Color("#FF8A2E"), 0.12), 8.0, false)
-	# cracks as dark stepped strokes
-	for crack in decor.get("cracks", []):
-		var wy_k := float(crack["wy"])
-		var ly_k := linear_y_of(wy_k, cam, vh)
-		if ly_k < horizon + 18.0 or ly_k > vh + 20.0:
+		var wx_ru := float(rut["wy"])
+		var lane_ru := float(rut["x"])
+		var sx_ru := wx_ru - cam
+		var len_r := float(rut["len"])
+		if sx_ru + len_r < 0.0 or sx_ru > vw:
 			continue
-		var sc_k := depth_scale_at(ly_k, vh)
-		var sy_k := perspective_y(ly_k, vh)
-		var sx_k := project_x(float(crack["x"]), ly_k, vh)
+		var sy_r := lane_screen_y(lane_ru, lane, vh)
+		ci.draw_line(Vector2(sx_ru, sy_r), Vector2(sx_ru + len_r, sy_r), with_a(Color("#FF8A2E"), 0.12), 8.0, false)
+	# cracks as dark stepped strokes in the lane (world x, lane y)
+	for crack in decor.get("cracks", []):
+		var wx_k := float(crack["wy"])
+		var lane_k := float(crack["x"])
+		var sx_k := wx_k - cam
+		if sx_k < -120.0 or sx_k > vw + 120.0:
+			continue
+		var sy_k := lane_screen_y(lane_k, lane, vh)
+		var sc_k := depth_scale_at_lane(lane_k, lane)
 		var hw_k := float(crack["len"]) * 0.5 * sc_k
+		var bend := float(crack["bend"])
 		var pts_c := PackedVector2Array([
 			Vector2(sx_k - hw_k, sy_k + 1.5 * sc_k),
-			Vector2(sx_k - hw_k * 0.3, sy_k - 2.5 * sc_k + float(crack["bend"]) * 0.2 * sc_k),
-			Vector2(sx_k + hw_k * 0.25, sy_k + 1.0 * sc_k + float(crack["bend"]) * 0.25 * sc_k),
+			Vector2(sx_k - hw_k * 0.3, sy_k - 2.5 * sc_k + bend * 0.2 * sc_k),
+			Vector2(sx_k + hw_k * 0.25, sy_k + 1.0 * sc_k + bend * 0.25 * sc_k),
 			Vector2(sx_k + hw_k, sy_k - 1.5 * sc_k),
 		])
 		ci.draw_polyline(pts_c, with_a(outline, float(crack["a"]) * 0.85), maxf(2.0, float(crack["w"]) * sc_k), false)
-	var _clock := clock
-	# light pools under torches (stepped pixel blobs)
+	# light pools (splashes: x = lane y, y = world x)
 	var splashes: Array = env.get("splashes", [])
 	for si in splashes.size():
 		var splash: Dictionary = splashes[si]
-		var ly_p := linear_y_of(float(splash["y"]), cam, vh)
-		if ly_p < horizon + 10.0 or ly_p > vh + 40.0:
+		var sx_p := float(splash["y"]) - cam
+		if sx_p < -140.0 or sx_p > vw + 140.0:
 			continue
-		var sc_p := depth_scale_at(ly_p, vh)
-		var sy_p := perspective_y(ly_p, vh)
-		var sx_p := project_x(float(splash["x"]), ly_p, vh)
+		var sy_p := lane_screen_y(float(splash["x"]), lane, vh)
+		var sc_p := depth_scale_at_lane(float(splash["x"]), lane)
 		var pcol: Color = pal["ember"] if si % 3 == 0 else Color("#FFC832")
 		px_blob(ci, sx_p, sy_p, float(splash["rx"]) * 0.5 * sc_p, float(splash["ry"]) * 0.5 * sc_p, with_a(pcol, float(splash["dark"]) * 0.30), maxf(2.0, g * 0.5))
 	# drifting pixel dust / ember motes
 	var dust: Array = decor.get("dust", [])
 	for d in dust:
-		var dy := horizon + 30.0 + (float(d["yf"]) * 0.72) * (vh - horizon)
-		var dx := fposmod(float(d["x"]) + clock * float(d["sp"]) - cam * 0.6 * (0.4 + float(d["yf"])), VIEW_W + 300.0) - 150.0
+		var dy := lerpf(ltop, lbot, float(d["yf"]))
+		var dx := fposmod(float(d["x"]) + clock * float(d["sp"]) - cam * 0.6 * (0.4 + float(d["yf"])), vw + 300.0) - 150.0
 		var dk := g * (1.0 + floorf(float(d["yf"]) * 2.0))
 		px_rect(ci, dx, dy, dk, dk, with_a(Color("#FFB45A"), float(d["a"]) * 1.6), g)
-	# roadside props (far -> near)
-	var props: Array = decor.get("roadside", [])
+	# roadside props (sorted far lane edge -> near)
+	var props: Array = decor.get("roadside", []).duplicate()
+	props.sort_custom(func(a, b): return float(a.get("x", 0.0)) < float(b.get("x", 0.0)))
 	for item in props:
-		var ly_d := linear_y_of(float(item["wy"]), cam, vh)
-		if ly_d < horizon + 16.0 or ly_d > vh + 90.0:
+		var sx_d := float(item["wy"]) - cam
+		if sx_d < -160.0 or sx_d > vw + 160.0:
 			continue
-		_draw_roadside(ci, env, item, ly_d, clock, cam)
+		if str(item["kind"]) == "torch":
+			_draw_torch(ci, env, item, cam, clock)
+		else:
+			_draw_roadside(ci, env, item, cam, clock)
 	for item in props:
 		if str(item["kind"]) != "torch":
 			continue
-		var ly_t := linear_y_of(float(item["wy"]), cam, vh)
-		if ly_t < horizon + 20.0 or ly_t > vh + 70.0:
+		var sx_t := float(item["wy"]) - cam
+		if sx_t < -160.0 or sx_t > vw + 160.0:
 			continue
-		_draw_torch(ci, env, item, ly_t, clock)
+		_draw_torch(ci, env, item, cam, clock)
+	var _clock := clock
 
-static func _draw_torch(ci: CanvasItem, env: Dictionary, item: Dictionary, ly: float, clock: float) -> void:
+static func _draw_torch(ci: CanvasItem, env: Dictionary, item: Dictionary, cam: float, clock: float) -> void:
 	var vh: float = float(env["vh"])
 	var pal: Dictionary = env["pal"]
-	var sx := pix_floor(project_x(float(item["x"]), ly, vh), PIX)
-	var sy := pix_floor(perspective_y(ly, vh), PIX)
-	var sc := depth_scale_at(ly, vh) * float(item.get("s", 1.0))
+	var lane := float(env.get("lane", 720.0))
+	var lane_y := float(item["x"])
+	var sx := pix_floor(float(item["wy"]) - cam, PIX)
+	var sy := pix_floor(lane_screen_y(lane_y, lane, vh), PIX)
+	var sc := depth_scale_at_lane(lane_y, lane) * float(item.get("s", 1.0))
 	var ph := float(item["ph"])
 	var g := maxf(2.0, PIX * sc * 0.75)
 	var outline: Color = pal["outline"]
 	var flick := 0.72 + 0.28 * sin(clock * 9.0 + ph)
-	# stepped warm light pool
 	px_blob(ci, sx, sy, 90.0 * sc, 26.0 * sc, with_a(pal["ember"], 0.14 * flick), g * 2.0)
 	px_blob(ci, sx, sy, 54.0 * sc, 16.0 * sc, with_a(Color("#FFC832"), 0.20 * flick), g * 2.0)
 	px_blob(ci, sx, sy, 26.0 * sc, 8.0 * sc, with_a(pal["lantern"], 0.30 * flick), g * 2.0)
-	# stone/wood brazier post: dark outline + wood columns + iron bands
 	var post_h := 58.0 * sc
 	px_rect(ci, sx - g * 3.0, sy - post_h - g, g * 6.0, post_h + g, outline, g)
 	px_rect(ci, sx - g * 2.0, sy - post_h, g * 4.0, post_h, pal["wood"], g)
@@ -1403,7 +1389,6 @@ static func _draw_torch(ci: CanvasItem, env: Dictionary, item: Dictionary, ly: f
 	px_rect(ci, sx - g * 3.0, sy - post_h * 0.62, g * 6.0, g, pal["gold"], g)
 	px_rect(ci, sx - g * 2.0, sy - g * 3.0, g * 4.0, g * 3.0, outline, g)
 	px_rect(ci, sx - g, sy - g * 0.5, g * 2.0, g * 1.5, pal["stone"], g)
-	# iron fire bowl + pixel flame
 	var bowl_y := sy - post_h - g * 3.0
 	px_rect(ci, sx - g * 6.0 - g, bowl_y - g * 3.0 - g, g * 12.0 + g * 2.0, g * 5.0 + g, outline, g)
 	px_rect(ci, sx - g * 6.0, bowl_y - g * 2.0, g * 12.0, g * 4.0, Color("#3A2A5A"), g)
@@ -1411,24 +1396,24 @@ static func _draw_torch(ci: CanvasItem, env: Dictionary, item: Dictionary, ly: f
 	px_rect(ci, sx - g * 7.0, bowl_y - g * 5.0, g * 14.0, g * 2.0, outline, g)
 	px_rect(ci, sx - g * 6.0, bowl_y - g * 4.0, g * 12.0, g, pal["gold"], g)
 	draw_pixel_fire(ci, Vector2(sx, bowl_y - g * 1.0), 34.0 * sc, clock, ph, g)
-	# glow blocks + tassel
 	px_rect(ci, sx - g * 10.0, bowl_y - g * 8.0, g * 20.0, g, with_a(pal["lantern"], 0.22 * flick), g)
 	px_rect(ci, sx - g * 7.0, sy - post_h - g * 1.0, g * 2.0, g * 3.0, pal["cape"], g)
 
-static func _draw_roadside(ci: CanvasItem, env: Dictionary, item: Dictionary, ly: float, clock: float, cam: float) -> void:
+static func _draw_roadside(ci: CanvasItem, env: Dictionary, item: Dictionary, cam: float, clock: float) -> void:
 	var vh: float = float(env["vh"])
 	var pal: Dictionary = env["pal"]
 	var kind := str(item["kind"])
 	if kind == "torch":
 		return
-	var g := maxf(2.0, PIX * depth_scale_at(ly, vh) * float(item.get("s", 1.0)) * 0.75)
-	var sx := pix_floor(project_x(float(item["x"]), ly, vh), g)
-	var sy := pix_floor(perspective_y(ly, vh), g)
-	var sc := depth_scale_at(ly, vh) * float(item.get("s", 1.0))
+	var lane := float(env.get("lane", 720.0))
+	var lane_y := float(item["x"])
+	var sc := depth_scale_at_lane(lane_y, lane) * float(item.get("s", 1.0))
+	var g := maxf(2.0, PIX * sc * 0.75)
+	var sx := pix_floor(float(item["wy"]) - cam, g)
+	var sy := pix_floor(lane_screen_y(lane_y, lane, vh), g)
 	var ph := float(item["ph"])
 	var outline: Color = pal["outline"]
 	var gold: Color = pal["gold"]
-	# blocky ground shadow
 	px_blob(ci, sx, sy, 24.0 * sc, 7.0 * sc, with_a(pal["shadow"], 0.45), g)
 	match kind:
 		"banner":
@@ -1438,7 +1423,6 @@ static func _draw_roadside(ci: CanvasItem, env: Dictionary, item: Dictionary, ly
 			px_rect(ci, sx - g * 1.5, sy - pole_h, g, pole_h, pal["woodHi"], g)
 			px_rect(ci, sx - g * 4.0, sy - pole_h - g * 4.0, g * 8.0, g * 4.0, outline, g)
 			px_rect(ci, sx - g * 3.0, sy - pole_h - g * 3.0, g * 6.0, g * 2.0, gold, g)
-			# flag cloth with blocky blocks + notch, red / navy by side
 			var wave := sin(clock * 2.8 + ph) * g * 0.6
 			var fw := pix_floor(46.0 * sc, g)
 			var fh := pix_floor(46.0 * sc, g)
@@ -1457,7 +1441,6 @@ static func _draw_roadside(ci: CanvasItem, env: Dictionary, item: Dictionary, ly
 			if not flag_ch.is_empty():
 				draw_glyph(ci, env, flag_ch, Vector2(fx0 + fw * 0.5 + wave, fy0 + fh * 0.80), int(maxf(14.0, fh * 0.72)), Color("#FFE45C"), outline, 1, maxf(1.5, g * 0.8))
 		"barricade":
-			# 拒马: crossed timber stakes with white tips + red crossbar
 			for k in 3:
 				var ox := (float(k) - 1.0) * 15.0 * sc
 				px_line(ci, Vector2(sx + ox - 16.0 * sc, sy), Vector2(sx + ox + 16.0 * sc, sy - 36.0 * sc), outline, 4.0, g)
@@ -1468,7 +1451,6 @@ static func _draw_roadside(ci: CanvasItem, env: Dictionary, item: Dictionary, ly
 			px_rect(ci, sx - 30.0 * sc, sy - 20.0 * sc, 60.0 * sc, g * 3.0, outline, g)
 			px_rect(ci, sx - 28.0 * sc, sy - 18.0 * sc, 56.0 * sc, g, Color("#C8202C"), g)
 		"tree":
-			# pixel pine with ember glow
 			var trunk := Color("#6A3A24")
 			px_rect(ci, sx - g * 4.0, sy - g * 12.0, g * 8.0, g * 12.0, outline, g)
 			px_rect(ci, sx - g * 2.5, sy - g * 11.0, g * 5.0, g * 11.0, trunk, g)
@@ -1490,87 +1472,70 @@ static func _draw_roadside(ci: CanvasItem, env: Dictionary, item: Dictionary, ly
 			px_blob(ci, sx + 6.0 * sc, sy - g * 1.0, 11.0 * sc, 4.0 * sc, pal["stoneDark"], g)
 		_:
 			pass
-	var _cam := cam
 
 static func draw_bridge(ci: CanvasItem, env: Dictionary, cam: float, bridge_start: float, lane: float, margin: float) -> Vector2:
 	var vh: float = float(env["vh"])
+	var vw: float = float(env.get("vw", VIEW_W))
 	var pal: Dictionary = env["pal"]
 	var clock: float = float(env["clock"])
-	var horizon := horizon_y(vh)
-	var g := PIX * (vh / 1280.0)
-	var top_wy := bridge_start - 100.0
-	var bottom_wy := bridge_start + 900.0
-	var low_ly := linear_y_of(bottom_wy, cam, vh)
-	var high_ly := linear_y_of(top_wy, cam, vh)
-	if high_ly < horizon + 4.0 and low_ly < horizon + 4.0:
+	var g := PIX * (vh / 720.0)
+	var x0 := bridge_start - 100.0
+	var x1 := bridge_start + 900.0
+	var sx0 := x0 - cam
+	var sx1 := x1 - cam
+	if sx1 < -80.0 or sx0 > vw + 80.0:
 		return Vector2(-1.0, -1.0)
-	if low_ly > vh + 160.0 and high_ly > vh + 160.0:
-		return Vector2(-1.0, -1.0)
-	var half := (lane - margin * 2.0) * 0.5 + 14.0
-	var cx := VIEW_W * 0.5
-	var plank_h := 56.0
-	var first_plank := floorf((cam - 40.0) / plank_h) * plank_h
-	var drawn_any := false
+	var y_top := lane_screen_y(margin, lane, vh)
+	var y_bot := lane_screen_y(lane - margin, lane, vh)
 	var outline: Color = pal["outline"]
-	# wooden deck planks: alternating timber strips, dark seams, highlight lip, gold studs
-	for i in 26:
-		var wy0 := first_plank + float(i) * plank_h
-		var wy1 := wy0 + plank_h
-		if wy1 < top_wy or wy0 > bottom_wy:
+	var plank_w := 56.0
+	var first_plank := floorf((cam - 80.0) / plank_w) * plank_w
+	var drawn_any := false
+	# wooden deck planks along world x (vertical strips across the lane)
+	for i in 24:
+		var wx0 := first_plank + float(i) * plank_w
+		var wx1 := wx0 + plank_w
+		if wx1 < x0 or wx0 > x1:
 			continue
-		var c0 := clampf(wy0, top_wy, bottom_wy)
-		var c1 := clampf(wy1, top_wy, bottom_wy)
-		var ly_a := linear_y_of(c1, cam, vh)
-		var ly_b := linear_y_of(c0, cam, vh)
-		if ly_b < horizon + 2.0 or ly_a > vh + 140.0:
+		var c0 := clampf(wx0, x0, x1)
+		var c1 := clampf(wx1, x0, x1)
+		var px0 := c0 - cam + 3.0
+		var px1 := c1 - cam - 3.0
+		if px1 <= px0:
 			continue
-		var la := maxf(ly_a, horizon + 1.0)
-		var lb := minf(ly_b, vh + 150.0)
-		if lb <= la:
-			continue
-		var ya := pix_floor(perspective_y(la, vh), g)
-		var yb := pix_floor(perspective_y(lb, vh), g)
-		var scl := depth_scale_at((la + lb) * 0.5, vh)
-		var lxa := pix_floor(cx - half * pow(scl, 0.85), g)
-		var rxa := pix_floor(cx + half * pow(scl, 0.85), g)
-		var plank_i := int(floorf(wy0 / plank_h))
+		var plank_i := int(floorf(wx0 / plank_w))
 		var alt := hash01(plank_i, 3)
 		var base: Color = pal["wood"].lerp(pal["woodDark"], 0.15 + alt * 0.35)
-		ci.draw_rect(Rect2(lxa, ya, rxa - lxa, maxf(g, yb - ya)), base)
-		# bright top lip + dark bottom seam
-		px_rect(ci, lxa, ya, rxa - lxa, g, with_a(pal["woodHi"], 0.9), g)
-		var seam_h := maxf(g, (yb - ya) * 0.16)
-		ci.draw_rect(Rect2(lxa, yb - seam_h, rxa - lxa, seam_h), outline)
-		# grain blocks
-		var grain_y := pix_floor(ya + (yb - ya) * 0.5, g)
-		px_rect(ci, lxa + g * 5.0, grain_y, (rxa - lxa) * 0.24, g, with_a(pal["woodDark"], 0.55), g)
-		px_rect(ci, lxa + (rxa - lxa) * 0.58, grain_y, (rxa - lxa) * 0.18, g, with_a(pal["woodDeep"], 0.55) if pal.has("woodDeep") else with_a(pal["woodDark"], 0.55), g)
-		# gold studs at both ends
-		var sr := maxf(g, 3.2 * scl)
-		px_rect(ci, lxa + g * 2.0, grain_y - sr * 0.5, sr, sr, pal["gold"], g)
-		px_rect(ci, rxa - g * 2.0 - sr, grain_y - sr * 0.5, sr, sr, pal["gold"], g)
+		ci.draw_rect(Rect2(px0, y_top, px1 - px0, y_bot - y_top), base)
+		px_rect(ci, px0, y_top, px1 - px0, g, with_a(pal["woodHi"], 0.9), g)
+		px_rect(ci, px1 - g, y_top, g, y_bot - y_top, outline, g)
+		var grain_y := pix_floor(y_top + (y_bot - y_top) * 0.5, g)
+		px_rect(ci, px0 + g * 5.0, grain_y, (px1 - px0) * 0.24, g, with_a(pal["woodDark"], 0.55), g)
+		px_rect(ci, px0 + (px1 - px0) * 0.58, grain_y, (px1 - px0) * 0.18, g, with_a(pal["woodDeep"], 0.55) if pal.has("woodDeep") else with_a(pal["woodDark"], 0.55), g)
+		var sr := maxf(g, 3.2)
+		px_rect(ci, px0 + g * 2.0, grain_y - sr * 0.5, sr, sr, pal["gold"], g)
+		px_rect(ci, px1 - g * 2.0 - sr, grain_y - sr * 0.5, sr, sr, pal["gold"], g)
 		drawn_any = true
-	# side beams + red railings + gold-capped posts + pixel lanterns
+	# red railings + gold-capped posts + pixel lanterns along both lane edges
 	var post_step := 118.0
 	var first_post := floorf((cam - 120.0) / post_step) * post_step
 	for side_i in 2:
-		var side := -1.0 if side_i == 0 else 1.0
+		var edge_y := y_top if side_i == 0 else y_bot
+		var post_scale := depth_scale_at_lane(margin if side_i == 0 else lane - margin, lane)
 		var prev_top := Vector2.ZERO
 		var have_prev := false
 		for i in 18:
-			var wy_p := first_post + float(i) * post_step
-			if wy_p < top_wy or wy_p > bottom_wy:
+			var wx_p := first_post + float(i) * post_step
+			if wx_p < x0 or wx_p > x1:
 				have_prev = false
 				continue
-			var ly_p := linear_y_of(wy_p, cam, vh)
-			if ly_p < horizon + 6.0 or ly_p > vh + 130.0:
+			var px := pix_floor(wx_p - cam, g)
+			if px < -80.0 or px > vw + 80.0:
 				have_prev = false
 				continue
-			var sy_p := pix_floor(perspective_y(ly_p, vh), g)
-			var sc := depth_scale_at(ly_p, vh)
-			var px := pix_floor(project_x(cx + side * half, ly_p, vh), g)
-			var post_h := pix_floor(62.0 * sc, g)
-			var post_w := maxf(g * 3.0, pix_floor(12.0 * sc, g))
+			var sy_p := pix_floor(edge_y, g)
+			var post_h := pix_floor(62.0 * post_scale, g)
+			var post_w := maxf(g * 3.0, pix_floor(12.0 * post_scale, g))
 			px_rect(ci, px - post_w * 0.5 - g, sy_p - post_h - g, post_w + g * 2.0, post_h + g, outline, g)
 			px_rect(ci, px - post_w * 0.5, sy_p - post_h, post_w, post_h, pal["bridgeRed"], g)
 			px_rect(ci, px - post_w * 0.5, sy_p - post_h, post_w * 0.34, post_h, pal["bridgeRed"].lightened(0.32), g)
@@ -1579,63 +1544,52 @@ static func draw_bridge(ci: CanvasItem, env: Dictionary, cam: float, bridge_star
 			px_rect(ci, px - cap * 0.5 - g, sy_p - post_h - cap - g, cap + g * 2.0, cap + g, outline, g)
 			px_rect(ci, px - cap * 0.5, sy_p - post_h - cap, cap, cap, pal["gold"], g)
 			px_rect(ci, px - cap * 0.5, sy_p - post_h - cap, cap * 0.5, cap * 0.5, Color("#FFF4B0"), g)
-			var top_pt := Vector2(px, pix_floor(sy_p - post_h + 8.0 * sc, g))
+			var top_pt := Vector2(px, pix_floor(sy_p - post_h + 8.0 * post_scale, g))
 			if have_prev:
 				px_line(ci, prev_top, top_pt, outline, 4.0, g)
 				px_line(ci, prev_top, top_pt, pal["bridgeRed"], 2.5, g)
 				px_line(ci, prev_top + Vector2(0.0, -g), top_pt + Vector2(0.0, -g), pal["bridgeRed"].lightened(0.32), 1.0, g)
-				# lower rope rail (gold/rope blocks)
-				px_line(ci, prev_top + Vector2(0.0, 18.0 * sc), top_pt + Vector2(0.0, 18.0 * sc), outline, 2.4, g)
-				px_line(ci, prev_top + Vector2(0.0, 18.0 * sc), top_pt + Vector2(0.0, 18.0 * sc), pal["gold"].darkened(0.2), 1.2, g)
+				px_line(ci, prev_top + Vector2(0.0, 18.0 * post_scale), top_pt + Vector2(0.0, 18.0 * post_scale), outline, 2.4, g)
+				px_line(ci, prev_top + Vector2(0.0, 18.0 * post_scale), top_pt + Vector2(0.0, 18.0 * post_scale), pal["gold"].darkened(0.2), 1.2, g)
 			prev_top = top_pt
 			have_prev = true
 			if i % 3 == 0:
-				var lc := Vector2(px, pix_floor(sy_p - post_h - 26.0 * sc, g))
-				var flick := 0.7 + 0.3 * sin(clock * 9.0 + wy_p * 0.05 + side)
-				px_blob(ci, lc.x, lc.y, 30.0 * sc, 30.0 * sc, with_a(pal["ember"], 0.16 * flick), g * 2.0)
+				var lc := Vector2(px, pix_floor(sy_p - post_h - 26.0 * post_scale, g))
+				var flick := 0.7 + 0.3 * sin(clock * 9.0 + wx_p * 0.05 + float(side_i))
+				px_blob(ci, lc.x, lc.y, 30.0 * post_scale, 30.0 * post_scale, with_a(pal["ember"], 0.16 * flick), g * 2.0)
 				px_rect(ci, lc.x - g * 5.0 - g, lc.y - g * 6.0 - g, g * 10.0 + g * 2.0, g * 12.0 + g * 2.0, outline, g)
 				px_rect(ci, lc.x - g * 5.0, lc.y - g * 6.0, g * 10.0, g * 12.0, Color("#C8202C"), g)
 				px_rect(ci, lc.x - g * 4.0, lc.y - g * 5.0, g * 8.0, g * 10.0, Color("#FFC832"), g)
 				px_rect(ci, lc.x - g * 2.0, lc.y - g * 3.0, g * 4.0, g * 6.0, Color("#FFF8D0"), g)
-				px_rect(ci, lc.x - g * 6.0, lc.y - g * 7.0, g * 12.0, g * 2.0, outline, g)
-				px_rect(ci, lc.x - g * 5.0, lc.y - g * 6.5, g * 10.0, g, pal["gold"], g)
-				px_rect(ci, lc.x - g, lc.y + g * 6.0, g * 2.0, g * 5.0, Color("#C8202C"), g)
-		# continuous side beam (stepped red rail)
-		var beam := PackedVector2Array()
-		for i in range(0, 17):
-			var ly_b2 := horizon + 6.0 + (vh * 1.1 - horizon) * float(i) / 16.0
-			if ly_b2 < linear_y_of(bottom_wy, cam, vh) or ly_b2 > linear_y_of(top_wy, cam, vh):
-				continue
-			beam.append(Vector2(pix_floor(project_x(cx + side * half, ly_b2, vh), g), pix_floor(perspective_y(ly_b2, vh) + 7.0, g)))
-		for i in range(1, beam.size()):
-			px_line(ci, beam[i - 1], beam[i], outline, 3.6, g)
-		for i in range(1, beam.size()):
-			px_line(ci, beam[i - 1], beam[i], pal["bridgeRed"], 2.0, g)
+		# continuous side rail beam along x
+		var beam_y := edge_y + 7.0 if side_i == 0 else edge_y + 7.0
+		px_line(ci, Vector2(maxf(sx0, -40.0), beam_y), Vector2(minf(sx1, vw + 40.0), beam_y), outline, 3.6, g)
+		px_line(ci, Vector2(maxf(sx0, -40.0), beam_y), Vector2(minf(sx1, vw + 40.0), beam_y), pal["bridgeRed"], 2.0, g)
 	# warm lantern glow bars over the deck
-	var mid_ly := clampf((linear_y_of(top_wy + 240.0, cam, vh) + linear_y_of(top_wy + 600.0, cam, vh)) * 0.5, horizon + 10.0, vh)
-	var mid_y := perspective_y(mid_ly, vh)
+	var mid_y := (y_top + y_bot) * 0.5
 	for i in 3:
 		px_rect(ci, 180.0 + float(i) * 90.0 + sin(clock * 0.4 + float(i) * 1.3) * 60.0, pix_floor(mid_y - float(i) * 12.0, g), g * 20.0, g * 2.0, with_a(pal["ember"], 0.10), g)
 	if not drawn_any:
 		return Vector2(-1.0, -1.0)
-	var lp := project(cx, top_wy + 760.0, cam, vh)
+	var lp := project(bridge_start + 760.0, lane * 0.5, cam, vh, lane)
 	return Vector2(lp.x, lp.y)
 
 # ---------------------------------------------------------------- foreground + atmosphere + CRT
 
 static func draw_foreground(ci: CanvasItem, env: Dictionary, cam: float) -> void:
 	var vh: float = float(env["vh"])
+	var vw: float = float(env.get("vw", VIEW_W))
 	var pal: Dictionary = env["pal"]
 	var clock: float = float(env["clock"])
 	var reeds: Array = env.get("decor", {}).get("reeds", [])
-	var g := PIX * (vh / 1280.0) * 1.2
+	var g := PIX * (vh / 720.0) * 1.2
 	var dark: Color = Color("#0A1A2A")
 	var mid: Color = Color("#12402E")
 	var hi: Color = Color("#1E7A44")
-	# pixel reeds / cattails along the bottom corners (block stacks, sway by 1 block)
+	# pixel reeds / cattails along the bottom corners (scrolling with the camera)
 	for reed in reeds:
-		var rx := pix_floor(fposmod(float(reed["x"]) + sin(clock * 0.8 + float(reed["ph"])) * 4.0, VIEW_W + 80.0) - 40.0, g)
-		var h := pix_floor(float(reed["h"]) * (vh / 1280.0) * 1.2, g)
+		var rx := pix_floor(fposmod(float(reed["x"]) * vw / 720.0 - cam * float(reed.get("par", 1.0)) * 0.6 + sin(clock * 0.8 + float(reed["ph"])) * 4.0, vw + 80.0) - 40.0, g)
+		var h := pix_floor(float(reed["h"]) * (vh / 720.0) * 1.2, g)
 		var base_y := vh + g * 2.0
 		var sway := pix_floor(sin(clock * 1.9 + float(reed["ph"])) * 12.0, g)
 		var lean := pix_floor(float(reed["lean"]), g)
@@ -1647,13 +1601,12 @@ static func draw_foreground(ci: CanvasItem, env: Dictionary, cam: float) -> void
 			var col: Color = dark if t < 0.4 else (mid if t < 0.75 else hi)
 			var bw := g * (3.0 if t < 0.5 else 2.0)
 			px_rect(ci, bx, by, bw, h / float(cols) + g, col, g)
-		# cattail head block on every 3rd reed
 		if int(fposmod(float(reed["ph"]) * 10.0, 3.0)) == 0:
 			px_rect(ci, rx + lean + sway - g, base_y - h - g * 4.0, g * 3.0, g * 5.0, Color("#5A2A1C"), g)
 			px_rect(ci, rx + lean + sway, base_y - h - g * 4.0, g, g * 5.0, Color("#8A4A2C"), g)
 	# drifting pixel embers + paper talismans along the bottom strip
 	for i in 12:
-		var px := pix_floor(fposmod(hash01(i, 71) * (VIEW_W + 200.0) + clock * (26.0 + 20.0 * hash01(i, 72)), VIEW_W + 200.0) - 100.0, g)
+		var px := pix_floor(fposmod(hash01(i, 71) * (vw + 200.0) + clock * (26.0 + 20.0 * hash01(i, 72)) - cam * 1.1, vw + 200.0) - 100.0, g)
 		var py := pix_floor(vh - 30.0 - hash01(i, 73) * 110.0 + sin(clock * 1.7 + float(i)) * 12.0, g)
 		if i % 4 == 0:
 			px_rect(ci, px, py, g * 2.0, g * 3.0, with_a(Color("#F4E4B8"), 0.8), g)
@@ -1662,39 +1615,41 @@ static func draw_foreground(ci: CanvasItem, env: Dictionary, cam: float) -> void
 			var pcol: Color = Color("#FFC832") if i % 2 == 0 else Color("#FF6A1E")
 			px_rect(ci, px, py, g * 2.0, g * 2.0, with_a(pcol, 0.85), g)
 	var _cam := cam
+	var _pal := pal
 
 static func draw_atmosphere(ci: CanvasItem, env: Dictionary, fx: Dictionary) -> void:
 	var vh: float = float(env["vh"])
+	var vw: float = float(env.get("vw", VIEW_W))
 	var pal: Dictionary = env["pal"]
 	var clock: float = float(env["clock"])
 	var hit := float(fx.get("hit_flash", 0.0))
 	var hp_ratio := float(fx.get("hp_ratio", 1.0))
 	var boss := bool(fx.get("boss_active", false))
 	var phase := int(fx.get("boss_phase", 0))
-	var g := PIX * (vh / 1280.0) * 2.0
+	var g := PIX * (vh / 720.0) * 2.0
 	# stepped corner vignette (arcade cabinet bezel shadow)
 	for i in 5:
 		var a := 0.05 + 0.025 * float(5 - i)
 		var w := g * float(i + 1)
-		px_rect(ci, 0.0, 0.0, VIEW_W, w, Color(0.02, 0.02, 0.08, a), g)
-		px_rect(ci, 0.0, vh - w, VIEW_W, w, Color(0.02, 0.02, 0.08, a), g)
+		px_rect(ci, 0.0, 0.0, vw, w, Color(0.02, 0.02, 0.08, a), g)
+		px_rect(ci, 0.0, vh - w, vw, w, Color(0.02, 0.02, 0.08, a), g)
 		px_rect(ci, 0.0, 0.0, w, vh, Color(0.02, 0.02, 0.08, a), g)
-		px_rect(ci, VIEW_W - w, 0.0, w, vh, Color(0.02, 0.02, 0.08, a), g)
+		px_rect(ci, vw - w, 0.0, w, vh, Color(0.02, 0.02, 0.08, a), g)
 	# low-health red pixel edge bars pulsing
 	if hp_ratio < 0.32 and hp_ratio > 0.0:
 		var pulse := 0.5 + 0.5 * sin(clock * 6.0)
 		var a2 := (0.32 - hp_ratio) / 0.32 * (0.20 + 0.14 * pulse)
 		var bw := g * 4.0
-		px_rect(ci, 0.0, 0.0, VIEW_W, bw, Color(1.0, 0.16, 0.20, a2), g)
-		px_rect(ci, 0.0, vh - bw, VIEW_W, bw, Color(1.0, 0.16, 0.20, a2), g)
+		px_rect(ci, 0.0, 0.0, vw, bw, Color(1.0, 0.16, 0.20, a2), g)
+		px_rect(ci, 0.0, vh - bw, vw, bw, Color(1.0, 0.16, 0.20, a2), g)
 		px_rect(ci, 0.0, 0.0, bw, vh, Color(1.0, 0.16, 0.20, a2), g)
-		px_rect(ci, VIEW_W - bw, 0.0, bw, vh, Color(1.0, 0.16, 0.20, a2), g)
+		px_rect(ci, vw - bw, 0.0, bw, vh, Color(1.0, 0.16, 0.20, a2), g)
 	# hit flash: white edge bars
 	if hit > 0.0:
 		var ha := clampf(hit / 0.18, 0.0, 1.0) * 0.32
 		var bw2 := g * 5.0
-		px_rect(ci, -60.0, -40.0, VIEW_W + 120.0, bw2, Color(1.0, 0.96, 0.86, ha), g)
-		px_rect(ci, -60.0, vh - bw2 + 40.0, VIEW_W + 120.0, bw2, Color(1.0, 0.96, 0.86, ha), g)
+		px_rect(ci, -60.0, -40.0, vw + 120.0, bw2, Color(1.0, 0.96, 0.86, ha), g)
+		px_rect(ci, -60.0, vh - bw2 + 40.0, vw + 120.0, bw2, Color(1.0, 0.96, 0.86, ha), g)
 	# boss tension: purple edge bars pulsing with phase
 	if boss:
 		var bp := 0.5 + 0.5 * sin(clock * (2.4 + float(phase) * 0.9))
@@ -1703,9 +1658,9 @@ static func draw_atmosphere(ci: CanvasItem, env: Dictionary, fx: Dictionary) -> 
 		var bw3 := g * 3.0
 		for i in 4:
 			px_rect(ci, float(i) * bw3, 0.0, bw3, vh, with_a(bcol.lightened(0.16), ba * (1.0 - float(i) * 0.2)), bw3)
-			px_rect(ci, VIEW_W - float(i + 1) * bw3, 0.0, bw3, vh, with_a(bcol.lightened(0.16), ba * (1.0 - float(i) * 0.2)), bw3)
-		px_rect(ci, 0.0, 0.0, VIEW_W, bw3 * 2.0, with_a(bcol.lightened(0.2), ba * 0.8), bw3)
-		px_rect(ci, 0.0, vh - bw3 * 2.0, VIEW_W, bw3 * 2.0, with_a(bcol.lightened(0.2), ba * 0.8), bw3)
+			px_rect(ci, vw - float(i + 1) * bw3, 0.0, bw3, vh, with_a(bcol.lightened(0.16), ba * (1.0 - float(i) * 0.2)), bw3)
+		px_rect(ci, 0.0, 0.0, vw, bw3 * 2.0, with_a(bcol.lightened(0.2), ba * 0.8), bw3)
+		px_rect(ci, 0.0, vh - bw3 * 2.0, vw, bw3 * 2.0, with_a(bcol.lightened(0.2), ba * 0.8), bw3)
 
 ## Light CRT arcade screen overlay (drawn last over the whole logical canvas):
 ## one dark scanline every `CRT_SPACING` logical units, faint top glare and
@@ -1764,7 +1719,7 @@ static func step_particles(list: Array, delta: float, gravity: float = 240.0, dr
 			continue
 		p["x"] = float(p.get("x", 0.0)) + float(p.get("vx", 0.0)) * delta
 		p["y"] = float(p.get("y", 0.0)) + float(p.get("vy", 0.0)) * delta
-		p["vy"] = float(p.get("vy", 0.0)) - gravity * float(p.get("grav", 1.0)) * delta
+		p["vy"] = float(p.get("vy", 0.0)) + gravity * float(p.get("grav", 1.0)) * delta
 		p["vx"] = float(p.get("vx", 0.0)) * exp(-drag * delta)
 		kept.append(p)
 	list.clear()
@@ -1793,15 +1748,17 @@ static func pixel_arc(ci: CanvasItem, c: Vector2, r: float, a0: float, a1: float
 
 static func draw_particles(ci: CanvasItem, env: Dictionary, list: Array, cam: float) -> void:
 	var vh: float = float(env["vh"])
+	var vw: float = float(env.get("vw", VIEW_W))
+	var lane: float = float(env.get("lane", 720.0))
 	var pal: Dictionary = env["pal"]
 	var outline: Color = pal["outline"]
-	var base_g := PIX * (vh / 1280.0)
+	var base_g := PIX * (vh / 720.0)
 	for p in list:
-		var ly := linear_y_of(float(p["y"]), cam, vh)
-		if ly < -40.0 or ly > vh + 200.0:
+		var p3 := project(float(p["x"]), float(p["y"]), cam, vh, lane)
+		var pos := Vector2(p3.x, p3.y)
+		if pos.x < -140.0 or pos.x > vw + 140.0 or pos.y < -80.0 or pos.y > vh + 200.0:
 			continue
-		var sc := depth_scale_at(clampf(ly, horizon_y(vh), vh * 1.1), vh)
-		var pos := Vector2(project_x(float(p["x"]), ly, vh), perspective_y(ly, vh))
+		var sc: float = float(p3.z)
 		var t := clampf(float(p["t"]) / maxf(0.01, float(p.get("life", 0.6))), 0.0, 1.0)
 		var col: Color = p.get("color", Color(1, 0.8, 0.4))
 		var kind := str(p.get("kind", "spark"))

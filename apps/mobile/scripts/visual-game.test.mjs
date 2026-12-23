@@ -321,6 +321,39 @@ test('T1352 App 全屏接线：onFullscreenChange 上报 + 黑底 + 去 insets.t
   assert.match(app, /hidden=\{entertainmentFullscreen\}/);
 });
 
+test('T1377 进入任意 NGE 游戏自动横屏、退出恢复竖屏、主界面仍锁竖屏', () => {
+  // dependency declared + version matches Expo bundledNativeModules
+  assert.equal(pkg.dependencies?.['expo-screen-orientation'], '~58.0.4');
+  const appJson = JSON.parse(read('app.json'));
+  // app.json must allow runtime orientation changes (not fixed portrait) and
+  // the expo-screen-orientation plugin starts the app in PORTRAIT_UP.
+  assert.equal(appJson.expo.orientation, 'default');
+  const plugins = appJson.expo.plugins ?? [];
+  const orientationPlugin = plugins.find(
+    (item) => Array.isArray(item) && item[0] === 'expo-screen-orientation',
+  );
+  assert.ok(orientationPlugin, 'app.json must register the expo-screen-orientation plugin');
+  assert.equal(orientationPlugin[1]?.initialOrientation, 'PORTRAIT_UP');
+
+  // VisualGameScreen locks landscape on mount and restores PORTRAIT_UP on exit.
+  assert.match(screen, /import \* as ScreenOrientation from 'expo-screen-orientation';/);
+  assert.match(
+    screen,
+    /ScreenOrientation\.lockAsync\(ScreenOrientation\.OrientationLock\.LANDSCAPE\)/,
+  );
+  assert.match(
+    screen,
+    /return \(\) => \{\s*\n\s*void ScreenOrientation\.lockAsync\(ScreenOrientation\.OrientationLock\.PORTRAIT_UP\)/,
+  );
+  // The normal app shell locks portrait up on mount (app.json now allows all).
+  const app = readFileSync(path.join(appRoot, 'App.tsx'), 'utf8');
+  assert.match(app, /import \* as ScreenOrientation from 'expo-screen-orientation';/);
+  assert.match(
+    app,
+    /useEffect\(\(\) => \{\s*\n\s*void ScreenOrientation\.lockAsync\(ScreenOrientation\.OrientationLock\.PORTRAIT_UP\)/,
+  );
+});
+
 test('package.json 声明 react-native-webview，版本跟 Expo SDK 一致', () => {
   const version = pkg.dependencies?.['react-native-webview'];
   assert.equal(version, '14.0.1', 'apps/mobile 必须声明 react-native-webview@14.0.1');

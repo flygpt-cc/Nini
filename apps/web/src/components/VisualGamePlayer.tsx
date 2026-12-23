@@ -31,7 +31,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
-import { visualOrientation, type VisualGameCard } from '../../../mobile/src/entertainment/visual';
+import type { VisualGameCard } from '../../../mobile/src/entertainment/visual';
 import { t } from '../lib/i18n';
 import {
   buildNgeShareUrl,
@@ -327,7 +327,6 @@ export function VisualGamePlayer({
     })();
   }, [card.title, shareUrl, showShareNote]);
 
-  const orientation = visualOrientation(card);
   const statusKey = ngePlayerStatusKey(state);
   const statusText = t(statusKey, { reason: state.errorDetail ?? 'unknown' });
   const isError = state.phase === 'error';
@@ -337,11 +336,11 @@ export function VisualGamePlayer({
 
   return (
     <div
-      className={orientation === 'portrait' ? 'nge-player nge-player--portrait' : 'nge-player'}
+      className="nge-player"
       data-testid="nge-player"
       data-phase={state.phase}
       data-pack={card.packId}
-      data-orientation={orientation}
+      data-orientation="landscape"
       role="dialog"
       aria-modal="true"
       aria-label={frameTitle}
@@ -411,6 +410,10 @@ export function VisualGamePlayer({
           ) : null}
         </div>
       ) : null}
+      {/* T1377: every NGE game is landscape — portrait phones see a clear hint. */}
+      <p className="nge-player-rotate-hint" role="status">
+        {t('entertainment.visual.rotateHint')}
+      </p>
       <div className="nge-player-body" onPointerDown={hideBar}>
         {frameUrl ? (
           <iframe
@@ -418,7 +421,7 @@ export function VisualGamePlayer({
             ref={iframeRef}
             className="nge-player-frame"
             data-testid="nge-player-frame"
-            data-orientation={orientation}
+            data-orientation="landscape"
             title={frameTitle}
             src={frameUrl}
             sandbox="allow-scripts allow-same-origin"

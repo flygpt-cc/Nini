@@ -6835,6 +6835,11 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '显示控制栏',
     en: 'Show controls',
   },
+  // T1377 — landscape games show a rotate hint while the phone is upright.
+  'entertainment.visual.rotateHint': {
+    zh: '请横屏游玩 · Rotate to landscape',
+    en: 'Rotate to landscape to play',
+  },
   'entertainment.visual.shareCopied': {
     zh: '已复制分享链接',
     en: 'Share link copied',

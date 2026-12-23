@@ -9,13 +9,13 @@
     <meta name="color-scheme" content="dark" />
     <meta name="theme-color" content="#000000" />
     <title>常山赵子龙·单骑救主</title>
-    <meta name="description" content="长坂坡竖版动作闯关 · Hard Techno 音效" />
+    <meta name="description" content="长坂坡横版动作闯关 · Hard Techno 音效" />
     <link rel="canonical" href="https://nini.flygpt.cc/game/zhaoyun.html" />
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="Nini" />
     <meta property="og:locale" content="zh_CN" />
     <meta property="og:title" content="常山赵子龙·单骑救主" />
-    <meta property="og:description" content="长坂坡竖版动作闯关 · Hard Techno 音效" />
+    <meta property="og:description" content="长坂坡横版动作闯关 · Hard Techno 音效" />
     <meta property="og:url" content="https://nini.flygpt.cc/game/zhaoyun.html" />
     <meta
       property="og:image"
@@ -26,7 +26,7 @@
     <meta property="og:image:type" content="image/png" />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:title" content="常山赵子龙·单骑救主" />
-    <meta name="twitter:description" content="长坂坡竖版动作闯关 · Hard Techno 音效" />
+    <meta name="twitter:description" content="长坂坡横版动作闯关 · Hard Techno 音效" />
     <meta
       name="twitter:image"
       content="https://nini.flygpt.cc/brand/og-image-1200x630.png"
@@ -210,6 +210,31 @@
       .toast.show {
         opacity: 1;
       }
+      /* T1377: 所有 NGE 游戏都是横版；手机竖持时在底部给出清楚的旋转横屏提示
+         （pointer-events:none，不挡住游戏 iframe，桌面横屏不显示）。 */
+      .rotate-hint {
+        position: fixed;
+        left: 50%;
+        bottom: calc(env(safe-area-inset-bottom, 0px) + 18px);
+        transform: translateX(-50%);
+        z-index: 13;
+        margin: 0;
+        padding: 10px 16px;
+        border-radius: 999px;
+        border: 1px solid rgba(255, 255, 255, 0.28);
+        background: rgba(10, 12, 20, 0.86);
+        color: #fff;
+        font-size: 13px;
+        font-weight: 600;
+        white-space: nowrap;
+        pointer-events: none;
+        display: none;
+      }
+      @media (orientation: portrait) and (max-width: 900px) {
+        .rotate-hint {
+          display: block;
+        }
+      }
       .noscript {
         position: fixed;
         inset: 0;
@@ -232,6 +257,7 @@
     </style>
   </head>
   <body>
+    <p class="rotate-hint" role="status">请横屏游玩 · Rotate to landscape</p>
     <iframe
       id="game"
       src="/games/nge/web/index.html?pack=com.nini.game.zhaoyun-rescue&mode=play"

@@ -716,7 +716,11 @@ test('T1352/T1355 auto-hide bar + visible reveal handle + overscroll lock (playe
   assert.equal(/\brgba?\(/.test(block), false, 'T1352 CSS must consume tokens');
 });
 
-test('T1343/T1354 portrait card: full-viewport player markup + CSS (old landscape CSS untouched)', () => {
+test('T1377 all visual cards render landscape (zhaoyun included, no portrait modifier)', () => {
+  assert.equal(visual.visualOrientation(ZHAOYUN), 'landscape');
+  for (const card of visual.visualCards()) {
+    assert.equal(visual.visualOrientation(card), 'landscape', `${card.packId} must be landscape`);
+  }
   const html = renderToStaticMarkup(
     createElement(VisualGamePlayer, {
       card: ZHAOYUN,
@@ -724,43 +728,50 @@ test('T1343/T1354 portrait card: full-viewport player markup + CSS (old landscap
       onClose() {},
     }),
   );
-  assert.match(html, /class="nge-player nge-player--portrait"/);
-  assert.match(html, /data-orientation="portrait"/);
+  assert.match(html, /class="nge-player"/);
+  assert.equal(html.includes('nge-player--portrait'), false);
+  assert.match(html, /data-orientation="landscape"/);
+  assert.equal(html.includes('data-orientation="portrait"'), false);
   assert.match(html, /data-pack="com\.nini\.game\.zhaoyun-rescue"/);
   assert.match(html, /title="视觉游戏：常山赵子龙·单骑救主"/);
   assert.match(
     html,
     /src="\/games\/nge\/web\/index\.html\?pack=com\.nini\.game\.zhaoyun-rescue&amp;mode=play&amp;bridge=web&amp;origin=http%3A%2F%2Flocalhost"/,
   );
+  // iframe itself is landscape
+  const frameTag = /<iframe[^>]*data-testid="nge-player-frame"[^>]*>/.exec(html);
+  assert.ok(frameTag, 'iframe tag rendered');
+  assert.match(frameTag[0], /data-orientation="landscape"/);
+  // T1377: portrait phones get a rotate-to-landscape hint (non-blocking).
+  assert.match(html, /class="nge-player-rotate-hint"/);
+  assert.match(html, /请横屏游玩 · Rotate to landscape/);
+  const src = readFileSync(path.join(webRoot, 'src/components/VisualGamePlayer.tsx'), 'utf8');
+  assert.equal(src.includes('nge-player--portrait'), false, 'player must not emit portrait class');
+  assert.equal(src.includes('visualOrientation'), false, 'player no longer branches on orientation');
+  // CSS: legacy portrait rules are unused; rotate hint is shown only on upright phones.
   const css = readFileSync(path.join(webRoot, 'src/index.css'), 'utf8');
-  // T1354: portrait cards fill the player body edge-to-edge — no container
-  // query, no 9:16 box, no aspect-ratio lock, no min(100cqw, ...) letterbox.
+  assert.match(css, /\.nge-player-rotate-hint \{[^}]*pointer-events: none;/);
   assert.match(
     css,
-    /\.nge-player--portrait \.nge-player-body \{[^}]*align-items: stretch;[^}]*justify-content: flex-start;/,
-  );
-  assert.match(
-    css,
-    /\.nge-player--portrait \.nge-player-frame \{[^}]*width: 100%;[^}]*height: 100%;/,
+    /@media \(orientation: portrait\) and \(max-width: 900px\) \{\s*\n\s*\.nge-player-rotate-hint \{\s*\n\s*display: block;/,
   );
   const portraitBlock = css.slice(css.indexOf('.nge-player--portrait .nge-player-body'));
   assert.equal(
     /container-type|aspect-ratio|min\(100cqw|min\(100cqh/.test(portraitBlock),
     false,
-    'portrait CSS must not cap the iframe to a 9:16 letterbox stage',
+    'legacy portrait CSS must not cap the iframe to a 9:16 letterbox stage',
   );
   assert.equal(
     /width: min\(/.test(portraitBlock),
     false,
-    'portrait frame width must be 100%, not min(100cqw, ...)',
+    'legacy portrait frame width must be 100%, not min(100cqw, ...)',
   );
-  // portrait rules only use design tokens (no raw colour literals)
   assert.equal(
     /#[0-9a-fA-F]{3,8}\b/.test(portraitBlock),
     false,
-    'portrait CSS must not hard-code colours',
+    'legacy portrait CSS must not hard-code colours',
   );
-  assert.equal(/rgb\(/.test(portraitBlock), false, 'portrait CSS must not hard-code rgb colours');
+  assert.equal(/rgb\(/.test(portraitBlock), false, 'legacy portrait CSS must not hard-code rgb colours');
 });
 
 test('EntertainmentPane opens VisualGamePlayer on visual card pick (no placeholder notice)', () => {

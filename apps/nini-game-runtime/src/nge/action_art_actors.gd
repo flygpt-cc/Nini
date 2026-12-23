@@ -143,7 +143,7 @@ static func draw_hero(ci: CanvasItem, env: Dictionary, pos: Vector2, s: float, s
 	var has_sword := bool(st.get("has_sword", false))
 	var dodge := clampf(float(st.get("dodge", 0.0)), 0.0, 1.0)
 	var dir := _rot(Vector2(st.get("dir", Vector2(0, 1))))
-	var sdir := Vector2(dir.x, -dir.y)
+	var sdir := dir
 	if sdir.length() < 0.01:
 		sdir = Vector2(0.0, -1.0)
 	sdir = sdir.normalized()
@@ -336,8 +336,7 @@ static func draw_hero(ci: CanvasItem, env: Dictionary, pos: Vector2, s: float, s
 		_pl(ci, shaft_tip - sdir * 4.0 + perp * 4.0, shaft_tip + sdir * 24.0 - perp * 4.0, NgeActionArt.with_a(sword_col, 0.95 * a), 1.0)
 	# dodge: pixel speed blocks behind
 	if dodge > 0.0:
-		var ddir := -Vector2(st.get("dodge_dir", Vector2(0, 1)))
-		ddir = Vector2(ddir.x, -ddir.y)
+		var ddir := -Vector2(st.get("dodge_dir", Vector2(1, 0)))
 		if ddir.length() > 0.01:
 			ddir = ddir.normalized()
 			var dperp := Vector2(-ddir.y, ddir.x)
@@ -398,7 +397,7 @@ static func _draw_hero_leg(ci: CanvasItem, x: float, hip_y: float, dx: float, li
 
 static func draw_afterimage(ci: CanvasItem, env: Dictionary, pos: Vector2, s: float, col: Color, a: float, dir: Vector2) -> void:
 	NgeActionArt.local_xform(ci, env, pos, s)
-	var d := Vector2(dir.x, -dir.y).normalized() if dir.length() > 0.01 else Vector2(0.0, -1.0)
+	var d := dir.normalized() if dir.length() > 0.01 else Vector2(1.0, 0.0)
 	# block ghost silhouette: cape, legs, torso, head, spear, speed blocks
 	_p(ci, -54.0, -86.0, 30.0, 56.0, NgeActionArt.with_a(col, a * 0.45), P)
 	_p(ci, -14.0, -44.0, 12.0, 42.0, NgeActionArt.with_a(col, a * 0.6), P)
@@ -659,7 +658,7 @@ static func _draw_cavalry(ci: CanvasItem, env: Dictionary, col: Color, anim: flo
 			_p(ci, -60.0 - float(k) * 14.0, -52.0 - float(k) * 10.0, 26.0, 3.0, Color("#FFE066", 0.8 - float(k) * 0.18), P)
 	elif state == "telegraph":
 		_ring(ci, Vector2(0.0, -30.0), 38.0, NgeActionArt.with_a(pal["hp"], 0.9), 2.5)
-		var cd := Vector2(charge_dir.x, -charge_dir.y)
+		var cd := charge_dir
 		if cd.length() > 0.01:
 			cd = cd.normalized()
 			var pd := Vector2(-cd.y, cd.x)
