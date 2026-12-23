@@ -35,9 +35,11 @@ from nini_core import Done, EchoProvider, SqliteRuntime, TextDelta, Usage, text_
 from nini_core.agent import COMPACTION_HEADER
 from nini_core.autocompact import (
     COMPACT_MAX_UNITS_PER_CALL,
+    COMPACT_SUMMARY_MAX_CHARS,
     SKIP_FAILED,
     SKIP_TOO_SMALL,
     SUMMARY_SYSTEM,
+    fit_summary,
     merge_summary,
     resolve_autocompact,
     resolve_autocontext,
@@ -286,28 +288,33 @@ async def test_incremental_steps_continue_from_the_new_floor(tmp_path):
     runtime, _ = await make_runtime(tmp_path, provider)
     try:
         session = await runtime.create_session("incremental")
-        await seed(runtime, session.id, 40, body="history")
+        # 80 units of ~700 chars = ~57k chars: more than one 24k step, less than
+        # two. The step budget is characters (2026-12-23), not a unit count.
+        await seed(runtime, session.id, 80, body="history " + "h" * 700)
         provider.queue(text_turn(structured("GOAL", ["done 1"], [], [], "", "continue")))
         provider.queue(text_turn(structured("GOAL", ["done 2"], [], [], "", "continue")))
 
         first = await runtime.agent.auto_compact_once(session.id)
         assert first["status"] == "compacted"
-        assert first["dropped_units"] == COMPACT_MAX_UNITS_PER_CALL
-        assert first["floor"] == "msg_hist_0012"
-        assert first["kept_units"] == 28
+        assert 0 < first["dropped_units"] < 74, "one step is a bounded char budget"
+        assert first["kept_units"] == 80 - first["dropped_units"]
+        first_index = int(first["floor"].split("_")[-1])
+        assert first_index == first["dropped_units"]
 
         second = await runtime.agent.auto_compact_once(session.id)
         assert second["status"] == "compacted"
-        assert second["dropped_units"] == COMPACT_MAX_UNITS_PER_CALL
-        assert second["floor"] == "msg_hist_0024"
-        assert second["kept_units"] == 16
+        assert second["dropped_units"] > 0
+        assert second["floor"] != first["floor"], "the floor moved past the first segment"
+        assert (
+            int(second["floor"].split("_")[-1])
+            == first_index + second["dropped_units"]
+        )
 
         # The second segment starts where the first stopped; the covered prefix
         # is never rendered into the summarisation request again.
         second_prompt = str(provider.calls[1][1]["content"])
-        assert "history 12" in second_prompt
-        assert "history 0 " not in second_prompt
-        assert "history 11 " not in second_prompt
+        assert second_prompt.count("history ") == second["dropped_units"]
+        assert f"h {first_index - 1}\n" not in second_prompt, "the covered prefix is gone"
     finally:
         await runtime.stop()
 
@@ -318,7 +325,8 @@ async def test_section_merge_keeps_ledger_facts_verbatim_and_caps_completed(tmp_
     runtime, _ = await make_runtime(tmp_path, provider)
     try:
         session = await runtime.create_session("merge")
-        await seed(runtime, session.id, 40, body="history")
+        # ~57k chars so a 24k-char step still leaves a second segment to fold.
+        await seed(runtime, session.id, 80, body="history " + "h" * 700)
         ledger = empty_workstate()
         add_note(ledger, "facts", "src/app.py:12 has 3 branches", at="t1")
         add_note(ledger, "facts", "budget = 200000 chars", at="t2")
@@ -614,3 +622,65 @@ async def test_transcript_degrades_by_tier_before_dropping():
 
     # Tier 1: a transcript that already fits is untouched.
     assert drop_to_limit([("tool_result", "short")], 100) == (["short"], 0)
+
+
+# ------------------------------------------- summary ceiling (2026-12-23)
+async def test_fit_summary_leaves_a_short_note_unchanged():
+    note = structured("GOAL", ["done 1"], ["FACT"], ["DEAD"], "OPEN", "NEXT")
+    assert fit_summary(note) == note
+
+
+async def test_fit_summary_drops_the_oldest_items_under_the_ceiling():
+    completed = [f"done item {index} " + "x" * 200 for index in range(30)]
+    files = [f"- packages/file_{index}.py — edited" for index in range(60)]
+    note = structured("GOAL", completed, ["FACT-KEEP"], ["DEAD-KEEP"], "OPEN-KEEP", "NEXT-KEEP")
+    note += "\n## 相关文件\n" + "\n".join(files)
+    assert len(note) > COMPACT_SUMMARY_MAX_CHARS
+
+    clipped = fit_summary(note)
+    assert len(clipped) <= COMPACT_SUMMARY_MAX_CHARS
+    assert "done item 29" in clipped, "the newest completed item survives"
+    assert "done item 0 " not in clipped, "the oldest completed item goes first"
+    # The narrative sections and the ledger-derived facts are the last to go.
+    assert "FACT-KEEP" in clipped
+    assert "DEAD-KEEP" in clipped
+    assert "OPEN-KEEP" in clipped and "NEXT-KEEP" in clipped
+
+
+async def test_fit_summary_clips_a_freeform_note_from_the_end():
+    assert fit_summary("F" * 50, max_chars=10) == "F" * 10
+
+
+async def test_a_compaction_step_shrinks_the_request_and_caps_the_note(tmp_path):
+    """The regression (2026-12-23): 125/138 real auto-compactions ended with
+    ``after_chars > before_chars`` — the note only grew. A step must shrink the
+    request and the note must stay under the ceiling."""
+    provider = EchoProvider([])
+    runtime, _ = await make_runtime(tmp_path, provider)
+    try:
+        session = await runtime.create_session("ceiling")
+        await seed(runtime, session.id, 80, body="history " + "h" * 700)
+        for index in range(3):
+            provider.queue(
+                text_turn(
+                    structured(
+                        f"GOAL-{index}",
+                        [f"done A{index}", f"done B{index}"],
+                        [f"fact {index}"],
+                        [f"dead {index}"],
+                        "open",
+                        "next",
+                    )
+                )
+            )
+        first = await runtime.agent.auto_compact_once(session.id)
+        assert first["status"] == "compacted"
+        assert first["after_chars"] < first["before_chars"], "the step must shrink the request"
+        assert first["summary_chars"] <= COMPACT_SUMMARY_MAX_CHARS
+
+        second = await runtime.agent.auto_compact_once(session.id)
+        assert second["status"] == "compacted"
+        assert second["summary_chars"] <= COMPACT_SUMMARY_MAX_CHARS
+        assert second["after_chars"] < second["before_chars"]
+    finally:
+        await runtime.stop()

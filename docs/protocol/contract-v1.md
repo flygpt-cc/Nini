@@ -2505,8 +2505,11 @@ GET /api/files/raw?path=assets/cover.png&mt=<media token>
 ### 42.3 增量（有界步进）
 
 - 只压「上一版 floor 之后、已经滑出 keep 窗口（默认 `COMPACT_KEEP_DEFAULT=6`）」的那段。
-- 单次后台调用最多 `COMPACT_MAX_UNITS_PER_CALL = 12` 个 unit。新的 floor 指向本次没有折叠的
-  第一个 unit；下一次 turn 边界从这里继续。
+- 单次后台调用折叠的 transcript 不超过 `COMPACT_MAX_DROPPED_CHARS = 24000` 字符
+  （`unit_chars` 口径），另有 `COMPACT_MAX_UNITS_PER_CALL = 200` 个 unit 的安全上限。
+  新的 floor 指向本次没有折叠的第一个 unit；下一次 turn 边界从这里继续。
+  （2026-12-23 之前只有 `COMPACT_MAX_UNITS_PER_CALL = 12` 个 unit 的上限：12 条短消息
+  约 4k 字符，比合并后的摘要还小，压缩反而把数组变大。）
 - 因此一个巨大 backlog 会在多个回合边界上分步压完，**禁止**一次把整段历史塞进一个请求。
 - 压缩输入本身仍受 60k 字符上限（§42.4），但该上限只裁 transcript 行，不裁 §42.5 的账本段。
 
@@ -2544,6 +2547,12 @@ GET /api/files/raw?path=assets/cover.png&mt=<media token>
 模型新写的、账本里没有的 fact 行被丢弃）；`已完成` 只保留最近 20 条；`目标` / `未决` /
 `下一步` 取新摘要、空则回退旧摘要。**不许整篇重写**。模型若返回没有固定标题的自由文本
 （老模型/旧摘要），按 T808 之前的行为整篇替换。
+
+合并后的摘要再经 `fit_summary` 裁到 `COMPACT_SUMMARY_MAX_CHARS = 8000` 字符（2026-12-23）：
+超限时按「`已完成` → `相关文件` → `关键事实` → `死路`」逐条丢**最旧**条目，四张列表都空了
+才轮到 `目标` / `需求` / `决策` / `未决` / `下一步`（对半缩短）。在此之前并集没有上限：
+138 次真实自动压缩里 125 次 `after_chars > before_chars`，最大摘要 87,075 字符，且它每轮
+都躺在 system prompt 里。
 
 ### 42.6 事件
 

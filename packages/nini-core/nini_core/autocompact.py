@@ -14,9 +14,13 @@ This module holds the pure parts of the automatic layer:
   inheritance only; when set *alone* it remains the legacy alias that turns both
   off, T879), and ``NINI_COMPACT_TRIGGER_RATIO`` (default ``0.5`` of
   ``budget.chars``);
-* the **bounded step** — at most :data:`COMPACT_MAX_UNITS_PER_CALL` request
-  units are folded into one summary per background call, so a huge backlog is
-  compacted over several turn boundaries instead of one giant request;
+* the **bounded step** — at most :data:`COMPACT_MAX_DROPPED_CHARS` characters
+  (and at most :data:`COMPACT_MAX_UNITS_PER_CALL` request units) are folded
+  into one summary per background call, so a huge backlog is compacted over
+  several turn boundaries instead of one giant request;
+* the **summary ceiling** — :func:`fit_summary` clips the merged note to
+  :data:`COMPACT_SUMMARY_MAX_CHARS`, oldest items first, so the note cannot
+  outgrow the segment it replaces;
 * the **structured summary template** — fixed sections, model-written; the
   facts / dead-end sections are taken *verbatim* from the working-state ledger
   (:mod:`nini_core.workstate`) and merged by section, never rewritten as a
@@ -51,8 +55,22 @@ DEFAULT_AUTOCONTEXT = True
 DEFAULT_COMPACT_TRIGGER_RATIO = 0.5
 #: One background call folds at most this many request units. The next turn
 #: boundary continues from the new floor — a bounded step, never "the whole
-#: history in one request".
-COMPACT_MAX_UNITS_PER_CALL = 12
+#: history in one request". It is a *safety cap* on the unit count only: the
+#: real budget is :data:`COMPACT_MAX_DROPPED_CHARS` (2026-12-23), because 12
+#: units of short messages were ~4k chars while the merged note could be
+#: larger than the segment — the step then grew the request instead of
+#: shrinking it.
+COMPACT_MAX_UNITS_PER_CALL = 200
+#: Characters of transcript one background step may fold. The summary is
+#: clipped to :data:`COMPACT_SUMMARY_MAX_CHARS`, so a step whose dropped
+#: segment is larger than that is guaranteed to shrink the next request.
+COMPACT_MAX_DROPPED_CHARS = 24_000
+#: Hard ceiling on the compaction note itself. The summarisation prompt asks
+#: for ≤1200 tokens, but nothing enforced it: the section-wise union in
+#: :func:`merge_summary` grew one real session's note to 87,075 chars (every
+#: request then carried it in the system prompt). :func:`fit_summary` clips
+#: the merged note to this ceiling, oldest items first.
+COMPACT_SUMMARY_MAX_CHARS = 8_000
 #: Coalescing window between "turn ended" and "start the summary call".
 #: Back-to-back turns (a drained prompt queue) should not each buy a summary
 #: call, and the turn-finished / queue-drain bookkeeping gets to settle first.
@@ -370,6 +388,49 @@ def merge_summary(
     return _render_sections(merged)
 
 
+def fit_summary(summary: str, max_chars: int = COMPACT_SUMMARY_MAX_CHARS) -> str:
+    """Clip a structured summary to ``max_chars``, dropping the oldest items first.
+
+    :func:`merge_summary` is a union (facts / dead ends / files only grow), so
+    without a ceiling the note outgrew the segment it replaced: one real
+    session reached 87,075 chars after 45 background compactions and every
+    request carried it in the system prompt. This makes the ceiling explicit.
+
+    Deterministic, no model call. Order: ``已完成`` oldest item first, then
+    ``相关文件``, ``关键事实``, ``死路``; the narrative sections (``目标`` /
+    ``需求`` / ``决策`` / ``未决`` / ``下一步``) are shortened only once every
+    list is empty. A freeform note (no headings) is clipped from the end. The
+    input comes back unchanged when it already fits.
+    """
+    text = str(summary or "")
+    if max_chars <= 0 or len(text) <= max_chars:
+        return text
+    sections = parse_summary(text)
+    if sections is None:
+        return text[:max_chars]
+    bodies: dict[str, list[str]] = {
+        name: _content_lines(sections.get(name)) for name in SUMMARY_SECTIONS
+    }
+    droppable = ("已完成", "相关文件", "关键事实", "死路")
+    narrative = ("目标", "需求", "决策", "未决", "下一步")
+    while len(_render_sections(bodies)) > max_chars:
+        for name in droppable:
+            if bodies[name]:
+                bodies[name].pop(0)
+                break
+        else:
+            remaining = [name for name in narrative if bodies[name]]
+            if not remaining:
+                break
+            longest = max(remaining, key=lambda name: len("\n".join(bodies[name])))
+            body = "\n".join(bodies[longest])
+            if len(body) <= 1:
+                break
+            bodies[longest] = [body[: max(len(body) // 2, 1)]]
+    rendered = _render_sections(bodies)
+    return rendered if len(rendered) <= max_chars else rendered[:max_chars]
+
+
 def render_protected_sections(facts: Iterable[str], dead_ends: Iterable[str]) -> str:
     """The never-trimmed part of a summarisation prompt.
 
@@ -397,7 +458,9 @@ def summary_sections_of(text: str | None) -> dict[str, Any] | None:
 
 __all__ = [
     "AUTO_COMPACT_DEBOUNCE_SECONDS",
+    "COMPACT_MAX_DROPPED_CHARS",
     "COMPACT_MAX_UNITS_PER_CALL",
+    "COMPACT_SUMMARY_MAX_CHARS",
     "COMPACTION_PROMPT_VERSION",
     "COMPLETED_KEEP",
     "DEFAULT_AUTOCONTEXT",
@@ -412,6 +475,7 @@ __all__ = [
     "SKIP_TOO_SMALL",
     "SUMMARY_SECTIONS",
     "SUMMARY_SYSTEM",
+    "fit_summary",
     "merge_summary",
     "parse_summary",
     "render_protected_sections",
