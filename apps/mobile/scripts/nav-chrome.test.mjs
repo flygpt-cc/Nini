@@ -186,6 +186,20 @@ test('接线：顶栏与底栏由同一个 chrome 变量门控', () => {
   );
   assert.equal((app.match(/\{chrome \?/g) ?? []).length, 2, '恰好两处：顶栏 + 底栏');
 
+  // T1377：横屏全屏视觉游戏（entertainmentFullscreen）即使宽度超过 split
+  // 阈值（iPhone 横屏 852pt > 700）也必须隐藏侧栏，游戏铺满整个横屏；退出后
+  // entertainmentFullscreen 回 false，layout.showSidebar 恢复，侧栏随之回来。
+  assert.match(
+    app,
+    /const showSidebar = layout\.showSidebar && connected && !entertainmentFullscreen;/,
+    '全屏横屏游戏必须隐藏 split 侧栏（showSidebar 要带 !entertainmentFullscreen）',
+  );
+  assert.match(
+    app,
+    /\{showSidebar \? \(\s*\n\s*<SessionsSidebar/,
+    'SessionsSidebar 仍由 showSidebar 门控（全屏时为 null）',
+  );
+
   // 反证：老的 `connected` 直接门控不能再留在渲染里（否则详情页仍有一条栏）。
   assert.doesNotMatch(app, /connected \? \(\s*<ConnectionBar/, 'ConnectionBar 不能还挂在 connected 上');
   assert.doesNotMatch(app, /connected \? <BottomTabs/, 'BottomTabs 不能还挂在 connected 上');
