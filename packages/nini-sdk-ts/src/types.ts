@@ -718,6 +718,8 @@ export interface QuestionRequest {
   tool_call_id?: string | null;
   created_at?: Timestamp;
   expires_at?: Timestamp | null;
+  /** T1361 / contract §40.2: who opened the turn that produced the card. */
+  author?: MessageAuthor | null;
   [key: string]: unknown;
 }
 
