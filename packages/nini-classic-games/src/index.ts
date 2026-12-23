@@ -13,3 +13,14 @@ export * from './kernel/hash.ts';
 export * from './kernel/ticker.ts';
 export * from './ports/index.ts';
 export * from './storage/index.ts';
+export * from './kernel/rng.ts';
+export * from './catalog.ts';
+export * from './achievements.ts';
+export * from './wordbank/index.ts';
+export * from './games/index.ts';
+
+import { buildCatalog } from './catalog.ts';
+import { GAMES } from './games/index.ts';
+
+/** The live catalog — validated at module load; add games to GAMES, not here. */
+export const CATALOG = buildCatalog(GAMES);
