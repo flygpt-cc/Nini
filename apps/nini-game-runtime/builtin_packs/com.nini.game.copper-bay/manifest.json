@@ -1,0 +1,105 @@
+{
+  "dsl": "nge.pack/1",
+  "id": "com.nini.game.copper-bay",
+  "version": "1.0.0",
+  "title": "Copper Bay · 铜湾坦克战",
+  "entry": "scenes/main.json",
+  "engineVersion": "1.0.0",
+  "createdAt": "2026-12-23T00:00:00.000Z",
+  "files": [
+    {
+      "path": "scenes/main.json",
+      "size": 13932,
+      "sha256": "743d9115cb8fe8847a05c3b233fc2b1099fe4d47b90617ad33c9eb148e79ffbf",
+      "kind": "scene",
+      "platform": "all"
+    },
+    {
+      "path": "config/package.json",
+      "size": 177,
+      "sha256": "1e225480718ce6bdced1ee3f441ad4f58990d6cc4b76a15e1bd64a709610b87d",
+      "kind": "config",
+      "platform": "all"
+    },
+    {
+      "path": "ui/hud.json",
+      "size": 3950,
+      "sha256": "fb772c47bf351154c10fb9b00e41c10332dc8d9602aee093d427193eb1ec0021",
+      "kind": "ui",
+      "platform": "all"
+    },
+    {
+      "path": "data/credits.json",
+      "size": 830,
+      "sha256": "858e793d241c6ff17939222de5eec61343ef0755958cf754bbec4343c375da3e",
+      "kind": "data",
+      "platform": "all"
+    }
+  ],
+  "platforms": {
+    "pico": {
+      "quality": "low",
+      "shadow": false,
+      "maxTextureDimension": 512,
+      "maxPostFx": 0,
+      "targetRefreshRate": 120,
+      "files": [
+        "scenes/main.json",
+        "config/package.json",
+        "ui/hud.json",
+        "data/credits.json"
+      ]
+    },
+    "desktop": {
+      "quality": "medium",
+      "shadow": true,
+      "maxTextureDimension": 512,
+      "maxPostFx": 2,
+      "targetRefreshRate": 120,
+      "files": [
+        "scenes/main.json",
+        "config/package.json",
+        "ui/hud.json",
+        "data/credits.json"
+      ]
+    },
+    "web": {
+      "quality": "medium",
+      "shadow": false,
+      "maxTextureDimension": 512,
+      "maxPostFx": 0,
+      "targetRefreshRate": 90,
+      "files": [
+        "scenes/main.json",
+        "config/package.json",
+        "ui/hud.json",
+        "data/credits.json"
+      ]
+    }
+  },
+  "configSchema": {
+    "difficulty": {
+      "type": "enum",
+      "enum": [
+        "easy",
+        "normal",
+        "hard"
+      ],
+      "default": "normal"
+    },
+    "music": {
+      "type": "bool",
+      "default": true
+    },
+    "sfx": {
+      "type": "bool",
+      "default": true
+    }
+  },
+  "configDefaults": {
+    "difficulty": "normal",
+    "music": true,
+    "sfx": true
+  },
+  "behaviorCount": 0
+}

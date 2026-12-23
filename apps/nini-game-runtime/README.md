@@ -22,23 +22,28 @@ src/nge/pack_fs.gd          .ngepack manifest + file hash verification, entry se
 src/nge/scene_loader.gd     nge.scene/1 JSON -> Godot nodes (primitives, lights, camera; `gameplay` -> action layer)
 src/nge/behaviors.gd        Whitelisted behavior interpreter (spin/bob/orbit/pulse/...)
 src/nge/action_game.gd      Data-driven portrait action game (长坂坡·单骑救主): story/waves/boss/HUD/procedural art
+src/nge/tank_game.gd        Data-driven landscape 3D tank 5v5 game (Copper Bay): match/AI/HUD draw/input/3D sync
+src/nge/tank_art.gd         Procedural 3D battlefield + tank models + shell/mine/explosion pools (no assets)
+src/nge/tank_audio.gd       Tank pack procedural SFX/BGM synthesizer (Web via NgeAudioWebBridge, `tank_*`)
 src/nge/audio_synth.gd      Procedural hard-techno BGM + SFX synthesizer (AudioStreamWAV, no audio assets)
 src/nge/audio_web_bridge.gd Web-only browser WebAudio playback of that PCM (window.__ngeAudio; native path untouched)
 src/nge/config_store.gd     schema default < pack default < remote < local (+ last-good)
 src/nge/save_store.gd       nge.save/1 + nge.replay/1 canonical hash chain
 src/nge/perf_governor.gd    Refresh rate choice, budget verdicts, degrade ladder
 src/nge/room_client.gd      nini-game-room WebSocket client (create/join/relay/reconnect)
-builtin_packs/              Three built-in packs: com.nini.demo.blocks / com.nini.demo.vr-screen /
-                            com.nini.game.zhaoyun-rescue (portrait action + OFL Noto Sans SC subset)
+builtin_packs/              Four built-in packs: com.nini.demo.blocks / com.nini.demo.vr-screen /
+                            com.nini.game.zhaoyun-rescue (portrait action + OFL Noto Sans SC subset) /
+                            com.nini.game.copper-bay (landscape 3D 5v5 tank)
 scripts/build-pico-apk.sh   Godot --export-release + adb install with explicit prereq checks
 scripts/build-web-runtime.sh Godot Web export -> build/web (index.html/js/wasm/pck) with query/host bridge
 scripts/fetch-openxr-vendors.sh  fetch pinned godot_openxr_vendors addon into addons/ (gitignored)
 scripts/smoke_test.gd       Headless runtime smoke (packs/config/scene/behaviors/save/perf/bridge)
 scripts/action_game_test.gd Headless deterministic gameplay test for zhaoyun-rescue (94 checks)
+scripts/tank_game_test.gd   Headless deterministic gameplay/visual test for copper-bay (201 checks)
 scripts/render_audio.gd     Render BGM + SFX WAVs into build/audio/ for analysis
 scripts/audio-analysis.mjs  Measures peak/RMS/clipping/BPM≈158/loop seam/SFX (no deps)
 scripts/render-audio-headless.mjs  Godot render + audio analysis in one command
-scripts/smoke-headless.mjs  Runs import + smoke_test.gd + action_game_test.gd + HostBridge stdio round-trips
+scripts/smoke-headless.mjs  Runs import + smoke_test.gd + action_game_test.gd + tank_game_test.gd + HostBridge stdio round-trips
 scripts/*.test.mjs          Static project + perf budget checks (Node, no Godot required)
 ```
 
@@ -81,7 +86,7 @@ On Web the CLI `--pack` is replaced by URL query parameters (read through
 
 | query | meaning |
 | ----- | ------- |
-| `pack` | pack id (`com.nini.demo.blocks`, `com.nini.demo.vr-screen`, `com.nini.game.zhaoyun-rescue`) or a `res://` / directory path |
+| `pack` | pack id (`com.nini.demo.blocks`, `com.nini.demo.vr-screen`, `com.nini.game.zhaoyun-rescue`, `com.nini.game.copper-bay`) or a `res://` / directory path |
 | `mode` | `play` (default), `room`, `spectate` |
 | `room` | 6-digit room code for room mode |
 | `bridge` | `web` (informational; Web always attaches the postMessage bridge) |
@@ -170,6 +175,53 @@ loaded by assigning the bytes to `FontFile.data` — HUD (`ui/hud.json`), config
   `restarted`, `paused`, `resumed`, `muted`, `unmuted`, `audio_unlocked`.
   `host.pause/resume/stop` pause the simulation+audio / resume / exit cleanly.
 
+### Copper Bay · 铜湾坦克战 (landscape 3D tank pack, T1373)
+
+`com.nini.game.copper-bay` is a data-only pack (`nge.pack/1`): its scene JSON
+carries a `gameplay` block (`kind: "action_tank"`, `orientation: "landscape"`,
+`logicalSize: [1280, 720]`) that `NgeTankGame` (`src/nge/tank_game.gd`)
+interprets. The scene loader (`scene_loader.gd`) recognises `action_tank`, hides
+and detaches the generic `NgeWorld` layer (environment/camera/sun) and mounts
+`NgeTankGame` (`Node3D`) instead; `action_game.gd` stays untouched for
+zhaoyun. The pack ships **no code** and no third-party assets: every number,
+map block, colour, HUD label (`ui/hud.json`), AI tuning and audio synthesis
+parameter lives in the pack JSON, the 3D scene is built from Godot primitive
+meshes (`NgeTankArt`: castle keeps, houses, walls, trees, grass, hills, sky,
+sun + shadows) and the audio is synthesized (`NgeTankAudio`, 8 SFX + ambient
+BGM; on Web the same PCM goes through `NgeAudioWebBridge` as `tank_*`).
+
+* **Garage**: COPPER BAY / 5v5 · Team Deathmatch; chassis Kestrel·Swift
+  (155 hp, top 11) vs Bison·Heavy (200 hp, top 8, 1.15x hull) and main gun
+  Atlas·Impact (70 dmg, 1.08 s cycle) vs Pulse·Rapid (45 dmg, 0.59 s cycle,
+  0.65x barrel width / 0.8x length); DEPLOY starts the match. Switching
+  re-equips the hero tank model (proportions from `chassis`/`guns`).
+* **Match**: 10 units (blue 0–4 `You/Echo/Finch/Jet/Vega`, red 5–9
+  `Ash/Rook/Drift/Sable/Hex`), first to 30 kills or 180 s, 6-round magazine
+  with a 3.3 s reload, 1.6 s spawn shield, 4 s respawn, mines (15 s cooldown,
+  1 s arming, 2.6 m red-team trigger, 125 dmg, 45 s lifetime), bots think every
+  0.24 s and scale with `difficulty` (`easy/normal/hard`: damage/cycle/speed/
+  spread).
+* **Controls**: WASD/方向键 drive and steer; mouse/touch drag aims (turret
+  follows `aim`); Space / click / holding FIRE fires; Q lays a mine; P pauses;
+  R restarts on the result page. Touch: left stick, FIRE and MINE buttons,
+  pause button, drag-to-aim; 1280x720 logical canvas — wider viewports expand
+  the view width edge-to-edge, narrower ones letterbox uniformly.
+* **3D**: chase camera behind the aim (FOV 57, distance 11.6, height 5.2,
+  wall-clamped), with recoil, track scroll, name tags + hp bars for visible
+  red tanks within 60 m, shell/mine/explosion pools. PICO (`platform=pico`)
+  builds the low-quality model (no shadows, fewer props/tufts); desktop
+  enables the sun shadow when the host allows it (`nge_shadow_allowed`).
+* **HostBridge**: `game.event started` → periodic `game.state` (`phase`
+  `garage|playing|paused|result`, `result` `victory|defeat|draw`,
+  `score/scoreByTeam`, `time/timeLimit/scoreLimit`, `units[10]`,
+  `blueAlive/redAlive`, `player [x,y,z]`, `hp/maxHp`, `ammo/ammoMax/reload`,
+  `shield`, `kills/deaths/shots`, `mineCooldown`, `feed/notice`,
+  `chassis/gun`, `config {difficulty,music,sfx}`, `audioUnlocked/bgmPlaying`…)
+  → events `equip`, `match_started`, `fire`, `impact`, `hit`, `kill`,
+  `detonate`, `mine`, `respawn`, `end`, `paused`, `resumed`, `restarted`,
+  `garage`, `audio_unlocked`. `host.pause/resume/stop` pause the simulation
+  + audio / resume / exit cleanly.
+
 ### Deploy the Web runtime
 
 ```bash
@@ -192,21 +244,28 @@ on failure. The web console build/serve side lives in `apps/web/README.md`
 godot --headless --path apps/nini-game-runtime --import
 godot --headless --path apps/nini-game-runtime -s res://scripts/smoke_test.gd
 godot --headless --path apps/nini-game-runtime -s res://scripts/action_game_test.gd
+godot --headless --path apps/nini-game-runtime -s res://scripts/tank_game_test.gd
 node apps/nini-game-runtime/scripts/smoke-headless.mjs
 node apps/nini-game-runtime/scripts/render-audio-headless.mjs   # -> build/audio/*.wav + analysis
 ```
 
-`smoke_test.gd` verifies all three built-in packs (manifest + file sha256 +
+`smoke_test.gd` verifies all four built-in packs (manifest + file sha256 +
 packHash, config merge + last-known-good, scene load + budget, behavior ticks +
 collect, save/replay hash chains, perf governor degrade ladder, HostBridge
-validation) and the action pack's gameplay layer/font.
+validation) and the action/tank gameplay layers.
 `action_game_test.gd` drives `NgeActionGame` deterministically (movement,
 attack/kill, hurt/invuln, dodge i-frames, 糜夫人/阿斗, 夏侯恩/青釭剑, boss phases +
 张飞, victory/defeat, in-place restart, pause/mute, config variants, audio stats).
-`smoke-headless.mjs` runs import, both GDScripts and `--bridge stdio` round-trips
-for `com.nini.demo.blocks` and `com.nini.game.zhaoyun-rescue` (`host.hello` →
-`runtime.hello`, `host.ping` → `runtime.pong`, `game.state`, `host.pause`/
-`host.resume`, `host.stop` → `game.exit` + clean exit).
+`tank_game_test.gd` drives `NgeTankGame` deterministically (garage loadout +
+aliases, movement, wall/tank collision, fire/reload, shield/hit/kill, death +
+respawn, mines, bots, pause/resume, victory/defeat/draw/timeout, restart,
+return to garage, config, audio synthesis, touch/keyboard, view metrics, state
+events and the procedural 3D scene/camera/tags/pools).
+`smoke-headless.mjs` runs import, all three GDScripts and `--bridge stdio`
+round-trips for `com.nini.demo.blocks`, `com.nini.game.zhaoyun-rescue` and
+`com.nini.game.copper-bay` (`host.hello` → `runtime.hello`, `host.ping` →
+`runtime.pong`, `game.state`, `host.pause`/`host.resume`, `host.stop` →
+`game.exit` + clean exit).
 `render-audio-headless.mjs` renders the BGM + SFX WAVs into `build/audio/` and
 runs `audio-analysis.mjs` (peak ≤ 0.95 / unclipped / RMS / BPM ≈ 158 / loop seam
 / 14 SFX).

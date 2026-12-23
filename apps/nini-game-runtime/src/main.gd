@@ -21,7 +21,7 @@ const USER_DATA_DIR := "user://nge"
 var bridge: NgeBridge
 var room: NgeRoomClient
 var world_root: Node3D
-var action_game: NgeActionGame = null
+var action_game = null
 
 var platform := "desktop"
 var pack_dir := ""
@@ -517,7 +517,11 @@ func _state_snapshot() -> Dictionary:
 		for key in game_state.keys():
 			state[key] = game_state[key]
 		state["score"] = action_game.score
-		state["player"] = [action_game.player_pos.x, action_game.player_pos.y, 0.0]
+		if action_game is NgeTankGame:
+			# 3D tank pack supplies its own [x, y, z] player position.
+			state["player"] = game_state.get("player", [0.0, 0.0, 0.0])
+		else:
+			state["player"] = [action_game.player_pos.x, action_game.player_pos.y, 0.0]
 	return state
 
 func _emit_perf_sample() -> void:

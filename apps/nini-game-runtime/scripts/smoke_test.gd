@@ -28,6 +28,7 @@ func _run() -> void:
 	_test_canonical_and_hash()
 	_test_packs()
 	_test_action_pack()
+	_test_tank_pack()
 	_test_config_merge()
 	_test_scenes_and_behaviors()
 	_test_save_and_replay()
@@ -71,6 +72,7 @@ func _test_packs() -> void:
 		"com.nini.demo.blocks": "0be84f431cc582d83df7d09ba0cddadfc4f3614fd4066730da46f8d05bc50cec",
 		"com.nini.demo.vr-screen": "08639cb8619e6ed8c7715072f0adfc7df54fb57727c9caa9264359a25616df8b",
 		"com.nini.game.zhaoyun-rescue": "32c388267df3b213bd8dfac342b3776ec907e3c58f239955c6fa2e8af8894bcf",
+		"com.nini.game.copper-bay": "e61ff7bfe5da6bbf67030462ef3a0c575c36d66e61f6d0047317d9f4450d18b2",
 	}
 	for pack_id in expected.keys():
 		var dir := _load_pack_dir(str(pack_id))
@@ -127,6 +129,40 @@ func _test_action_pack() -> void:
 		game.apply_config({"difficulty": "normal", "music": false, "sfx": false, "bpm": 158})
 		game.step(1.0 / 60.0, {"move": Vector2(0, 1)})
 		_check("action pack step advances player", game.player_pos.y > 140.0, str(game.player_pos))
+	root.queue_free()
+
+## T1373: Copper Bay 5v5 tank pack — data-only manifest, scene budget, credits
+## and the 3D tank gameplay layer (`NgeTankGame`) attached by the scene loader.
+func _test_tank_pack() -> void:
+	var pack_id := "com.nini.game.copper-bay"
+	var dir := _load_pack_dir(pack_id)
+	var manifest: Dictionary = NgePackFs.read_json(dir.path_join("manifest.json"))
+	var pack_config := NgeConfigStore.read_pack_config(dir, pack_id, "1.0.0")
+	_check("tank pack config/package.json valid", (pack_config["issues"] as Array).is_empty(), str(pack_config["issues"]))
+	var scene: Dictionary = NgePackFs.read_json(dir.path_join(NgePackFs.resolve_entry(manifest, "desktop")))
+	_check("tank pack scene budget ok", NgePerfGovernor.check_scene_budget(scene).is_empty(), str(NgePerfGovernor.check_scene_budget(scene)))
+	var credits: Dictionary = NgePackFs.read_json(dir.path_join("data/credits.json"))
+	_check("tank pack credits reference Avery/Copper Bay", str(credits.get("reference", "")).contains("Avery") and str(credits.get("assets", "")).contains("无第三方"))
+	var hud: Dictionary = NgePackFs.read_json(dir.path_join("ui/hud.json"))
+	_check("tank pack hud declares garage + HUD binds", str(hud.get("dsl", "")) == "nge.ui/1" and (hud.get("elements", []) as Array).size() >= 20, str((hud.get("elements", []) as Array).size()))
+	var root := Node3D.new()
+	get_root().add_child(root)
+	var loaded := NgeSceneLoader.load_scene(root, scene, "desktop", false, dir)
+	_check("tank pack scene loads", bool(loaded["ok"]), str(loaded["issues"]))
+	var game: Variant = loaded.get("gameplay", null)
+	_check("tank pack builds NgeTankGame gameplay node", game != null and game is NgeTankGame)
+	if game is NgeTankGame:
+		var tank: NgeTankGame = game
+		_check("tank pack landscape logical canvas 1280x720", int(tank._logical.x) == 1280 and int(tank._logical.y) == 720, str(tank._logical))
+		var generic := root.get_node_or_null("NgeWorld")
+		_check("tank pack retires the generic NgeWorld layer", generic != null and generic is Node3D and not (generic as Node3D).visible)
+		_check("tank pack garage phase before deploy", str(tank.state_snapshot()["phase"]) == "garage" and int(tank.state_snapshot()["unitCount"]) == 0)
+		tank.apply_config({"difficulty": "normal", "music": false, "sfx": false})
+		tank.step(1.0 / 60.0, {"deploy": true})
+		_check("tank pack deploy starts a 10-unit match", str(tank.state_snapshot()["phase"]) == "playing" and tank.units.size() == 10, str(tank.units.size()))
+		var z0 := float(tank.units[0]["z"])
+		tank.step(0.5, {"gas": 1.0})
+		_check("tank pack step drives the player", float(tank.units[0]["z"]) < z0 - 1.0, "%.2f -> %.2f" % [z0, float(tank.units[0]["z"])])
 	root.queue_free()
 
 func _test_config_merge() -> void:

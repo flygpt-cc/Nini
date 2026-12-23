@@ -96,6 +96,23 @@ test('every runtime module exists as a global class with the functions the host 
     NgeSceneLoader: ['load_scene', 'mesh_for'],
     NgeActionGame: ['setup', 'step', 'state_snapshot', 'unlock_audio', 'apply_config', 'apply_hud'],
     NgeAudioSynth: ['render_bgm_wav', 'render_sfx_wav', 'analyze_stream', 'stats'],
+    NgeTankGame: [
+      'setup',
+      'step',
+      'state_snapshot',
+      'unlock_audio',
+      'apply_config',
+      'apply_hud',
+      'drain_events',
+      'set_host_paused',
+      'select_chassis',
+      'select_gun',
+      'start_match',
+      'return_to_garage',
+      'toggle_pause',
+    ],
+    NgeTankAudio: ['setup', 'apply_config', 'unlock', 'set_paused', 'play_sfx', 'stats', 'bgm_stream', 'sfx_stream', 'synth_wav', 'synth_bgm'],
+    NgeTankArt: ['build_world', 'build_tank', 'equip_tank', 'make_shell_mesh', 'make_mine_marker', 'make_puff_pool'],
     NgeRoomClient: [
       'create_room',
       'join_room',
@@ -472,6 +489,117 @@ test('T1344 NgeAudioSynth plays synthesized PCM through browser WebAudio on Web,
   ]) {
     assert.ok(synthText.includes(`func ${fn}(`), `NgeAudioSynth.${fn} missing`);
   }
+});
+
+test('T1373 Copper Bay 5v5 tank pack: data-only, landscape gameplay, procedural 3D interpreter', () => {
+  const packDir = path.join(packsDirForTest(), 'com.nini.game.copper-bay');
+  const manifest = JSON.parse(readFileSync(path.join(packDir, 'manifest.json'), 'utf8'));
+  assert.equal(manifest.id, 'com.nini.game.copper-bay');
+  assert.equal(manifest.title, 'Copper Bay · 铜湾坦克战');
+  assert.equal(manifest.entry, 'scenes/main.json');
+  assert.equal(manifest.version, '1.0.0');
+  // data only: no script/shader/wasm kinds, no executable extensions
+  const kinds = manifest.files.map((file) => file.kind);
+  assert.deepEqual([...new Set(kinds)].sort(), ['config', 'data', 'scene', 'ui']);
+  for (const file of manifest.files) {
+    assert.equal(
+      /\.(gd|gdshader|glsl|shader|wasm|so|dylib|js|mjs|ts|py|sh|pck|zip)$/i.test(file.path),
+      false,
+      `${file.path} is executable`,
+    );
+  }
+  assert.ok(manifest.platforms.pico && manifest.platforms.desktop && manifest.platforms.web);
+  // config schema: difficulty / music / sfx
+  for (const key of ['difficulty', 'music', 'sfx']) {
+    assert.ok(manifest.configSchema[key], `configSchema missing ${key}`);
+  }
+  assert.deepEqual(manifest.configSchema.difficulty.enum, ['easy', 'normal', 'hard']);
+  const packConfig = JSON.parse(readFileSync(path.join(packDir, 'config', 'package.json'), 'utf8'));
+  assert.equal(packConfig.values.difficulty, 'normal');
+  // landscape gameplay block: 1280x720 canvas, 5v5 team deathmatch numbers
+  const scene = JSON.parse(readFileSync(path.join(packDir, 'scenes', 'main.json'), 'utf8'));
+  const gameplay = scene.gameplay;
+  assert.equal(gameplay.kind, 'action_tank');
+  assert.equal(gameplay.orientation, 'landscape');
+  assert.deepEqual(gameplay.logicalSize, [1280, 720]);
+  assert.equal(gameplay.title, 'COPPER BAY');
+  assert.match(gameplay.subtitle, /5v5/);
+  assert.equal(gameplay.chassis.kestrel.maxHp, 155);
+  assert.equal(gameplay.chassis.kestrel.top, 11);
+  assert.equal(gameplay.chassis.bison.maxHp, 200);
+  assert.equal(gameplay.chassis.bison.top, 8);
+  assert.equal(gameplay.chassis.bison.widthScale, 1.15);
+  assert.equal(gameplay.guns.atlas.damage, 70);
+  assert.equal(gameplay.guns.atlas.cycle, 1.08);
+  assert.equal(gameplay.guns.pulse.damage, 45);
+  assert.equal(gameplay.guns.pulse.cycle, 0.59);
+  assert.equal(gameplay.match.scoreLimit, 30);
+  assert.equal(gameplay.match.timeLimit, 180);
+  assert.equal(gameplay.match.ammo, 6);
+  assert.equal(gameplay.match.reloadTime, 3.3);
+  assert.equal(gameplay.match.shieldTime, 1.6);
+  assert.equal(gameplay.match.respawnTime, 4.0);
+  assert.equal(gameplay.match.mine.cooldown, 15);
+  assert.equal(gameplay.match.mine.armDelay, 1.0);
+  assert.equal(gameplay.match.mine.lifetime, 45);
+  assert.equal(gameplay.match.mine.damage, 125);
+  assert.equal(gameplay.match.mine.triggerRadius, 2.6);
+  assert.equal(gameplay.units.names.length, 10);
+  assert.equal(gameplay.units.teamSize, 5);
+  assert.ok(gameplay.map.blocks.length >= 20, 'map layout blocks');
+  assert.ok(gameplay.map.visual && gameplay.map.visual.keepPositions.length === 4, 'castle keeps');
+  assert.equal(gameplay.theme.blueTrim, '#63d7ff');
+  assert.equal(manifest.configDefaults.difficulty, packConfig.values.difficulty);
+  assert.equal(manifest.configDefaults.music, packConfig.values.music);
+  assert.equal(manifest.configDefaults.sfx, packConfig.values.sfx);
+  // HUD declares garage + in-match + pause + result binds
+  const hud = JSON.parse(readFileSync(path.join(packDir, 'ui', 'hud.json'), 'utf8'));
+  const binds = new Set(hud.elements.map((item) => item.bind));
+  for (const bind of [
+    'eyebrow', 'title', 'subtitle', 'chassisLabel', 'chassisLight', 'chassisHeavy',
+    'gunLabel', 'gunPower', 'gunRapid', 'hint', 'deploy', 'fire', 'mine', 'pause',
+    'scoreLabel', 'paused', 'resume', 'returnGarage', 'victory', 'defeat', 'draw',
+    'blue', 'red', 'playAgain',
+  ]) {
+    assert.ok(binds.has(bind), `hud missing bind ${bind}`);
+  }
+  // credits explain the Avery reference + no third-party assets
+  const credits = JSON.parse(readFileSync(path.join(packDir, 'data', 'credits.json'), 'utf8'));
+  assert.match(credits.reference, /Avery/);
+  assert.match(credits.assets, /无第三方/);
+  // interpreter exists and carries the procedural 3D/audio/HUD implementation
+  const tankGame = readSrc('src/nge/tank_game.gd');
+  for (const marker of [
+    'class_name NgeTankGame',
+    'func _view_metrics_for(',
+    'func _draw_garage(',
+    'func _draw_playing(',
+    'func _draw_paused(',
+    'func _draw_result(',
+    'NgeTankArt.build_world(',
+    'NgeTankArt.build_tank(',
+    'Camera3D.new()',
+    'DirectionalLight3D.new()',
+    'WorldEnvironment.new()',
+    'nge_shadow_allowed',
+    'draw_set_transform(',
+    'CanvasLayer.new()',
+  ]) {
+    assert.ok(tankGame.includes(marker), `tank_game.gd missing ${marker}`);
+  }
+  // scene loader recognises action_tank, main.gd dispatches by type
+  const loader = readSrc('src/nge/scene_loader.gd');
+  assert.ok(loader.includes('action_tank'));
+  assert.ok(loader.includes('_build_tank_gameplay'));
+  assert.ok(loader.includes('NgeTankGame.new()'));
+  const mainGd = readSrc('src/main.gd');
+  assert.ok(mainGd.includes('action_game is NgeTankGame'));
+  // action_game.gd must stay free of tank special-cases
+  const actionGame = readSrc('src/nge/action_game.gd');
+  assert.equal(/copper|tank/i.test(actionGame), false, 'action_game.gd must not contain tank special cases');
+  // audio synth stays untouched by the tank pack (14 zhaoyun SFX preserved)
+  const audioSynth = readSrc('src/nge/audio_synth.gd');
+  assert.equal(/tank|copper/i.test(audioSynth), false, 'audio_synth.gd must not contain tank special cases');
 });
 
 function packsDirForTest() {

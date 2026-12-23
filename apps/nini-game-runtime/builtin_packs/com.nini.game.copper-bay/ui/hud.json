@@ -1,0 +1,202 @@
+{
+  "dsl": "nge.ui/1",
+  "name": "copper-bay-hud",
+  "elements": [
+    {
+      "id": "title",
+      "kind": "label",
+      "text": "COPPER BAY",
+      "bind": "title",
+      "anchor": "top-left"
+    },
+    {
+      "id": "subtitle",
+      "kind": "label",
+      "text": "5v5 · Team Deathmatch",
+      "bind": "subtitle",
+      "anchor": "top-left"
+    },
+    {
+      "id": "eyebrow",
+      "kind": "label",
+      "text": "COPPER BAY / ARMORED DIVISION",
+      "bind": "eyebrow",
+      "anchor": "top-left"
+    },
+    {
+      "id": "chassisLabel",
+      "kind": "label",
+      "text": "01 CHASSIS",
+      "bind": "chassisLabel",
+      "anchor": "right"
+    },
+    {
+      "id": "chassisLight",
+      "kind": "button",
+      "text": "Kestrel · Swift",
+      "bind": "chassisLight",
+      "anchor": "right"
+    },
+    {
+      "id": "chassisHeavy",
+      "kind": "button",
+      "text": "Bison · Heavy",
+      "bind": "chassisHeavy",
+      "anchor": "right"
+    },
+    {
+      "id": "gunLabel",
+      "kind": "label",
+      "text": "02 MAIN GUN",
+      "bind": "gunLabel",
+      "anchor": "right"
+    },
+    {
+      "id": "gunPower",
+      "kind": "button",
+      "text": "Atlas · Impact",
+      "bind": "gunPower",
+      "anchor": "right"
+    },
+    {
+      "id": "gunRapid",
+      "kind": "button",
+      "text": "Pulse · Rapid",
+      "bind": "gunRapid",
+      "anchor": "right"
+    },
+    {
+      "id": "hint",
+      "kind": "label",
+      "text": "Left stick to drive · Swipe to aim · Hold to fire",
+      "bind": "hint",
+      "anchor": "right"
+    },
+    {
+      "id": "deploy",
+      "kind": "button",
+      "text": "DEPLOY ›",
+      "bind": "deploy",
+      "anchor": "right"
+    },
+    {
+      "id": "scoreLabel",
+      "kind": "label",
+      "text": "FIRST TO 30",
+      "bind": "scoreLabel",
+      "anchor": "top"
+    },
+    {
+      "id": "fire",
+      "kind": "button",
+      "text": "FIRE",
+      "bind": "fire",
+      "anchor": "bottom-right"
+    },
+    {
+      "id": "mine",
+      "kind": "button",
+      "text": "MINE",
+      "bind": "mine",
+      "anchor": "bottom-right"
+    },
+    {
+      "id": "pause",
+      "kind": "button",
+      "text": "Ⅱ",
+      "bind": "pause",
+      "anchor": "top-right"
+    },
+    {
+      "id": "resume",
+      "kind": "button",
+      "text": "RESUME",
+      "bind": "resume",
+      "anchor": "center"
+    },
+    {
+      "id": "playAgain",
+      "kind": "button",
+      "text": "PLAY AGAIN",
+      "bind": "playAgain",
+      "anchor": "center"
+    },
+    {
+      "id": "returnGarage",
+      "kind": "button",
+      "text": "Return to Garage",
+      "bind": "returnGarage",
+      "anchor": "center"
+    },
+    {
+      "id": "victory",
+      "kind": "banner",
+      "text": "VICTORY",
+      "bind": "victory",
+      "anchor": "center"
+    },
+    {
+      "id": "defeat",
+      "kind": "banner",
+      "text": "DEFEAT",
+      "bind": "defeat",
+      "anchor": "center"
+    },
+    {
+      "id": "draw",
+      "kind": "banner",
+      "text": "DRAW",
+      "bind": "draw",
+      "anchor": "center"
+    },
+    {
+      "id": "paused",
+      "kind": "banner",
+      "text": "PAUSED",
+      "bind": "paused",
+      "anchor": "center"
+    },
+    {
+      "id": "hit",
+      "kind": "banner",
+      "text": "HIT",
+      "bind": "hit",
+      "anchor": "center"
+    },
+    {
+      "id": "destroyed",
+      "kind": "banner",
+      "text": "DESTROYED",
+      "bind": "destroyed",
+      "anchor": "center"
+    },
+    {
+      "id": "respawn",
+      "kind": "banner",
+      "text": "RESPAWN",
+      "bind": "respawn",
+      "anchor": "center"
+    },
+    {
+      "id": "blue",
+      "kind": "label",
+      "text": "BLUE",
+      "bind": "blue",
+      "anchor": "top"
+    },
+    {
+      "id": "red",
+      "kind": "label",
+      "text": "RED",
+      "bind": "red",
+      "anchor": "top"
+    },
+    {
+      "id": "kd",
+      "kind": "label",
+      "text": "K / D",
+      "bind": "kd",
+      "anchor": "bottom"
+    }
+  ]
+}

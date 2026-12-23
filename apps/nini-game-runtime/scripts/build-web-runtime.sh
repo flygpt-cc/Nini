@@ -15,7 +15,7 @@
 # Output (default: build/web, gitignored):
 #   index.html  index.js  index.wasm  index.pck  (+ icon / audio worklets)
 # The pck is built with export_filter="all_resources", so the built-in packs
-# (com.nini.demo.blocks, com.nini.demo.vr-screen, com.nini.game.zhaoyun-rescue)
+# (com.nini.demo.blocks, com.nini.demo.vr-screen, com.nini.game.zhaoyun-rescue, com.nini.game.copper-bay)
 # ship inside it, plus the raw OFL Chinese font bytes via include_filter
 # (builtin_packs/**/*.bin — the game reads the raw bytes with FileAccess and
 # assigns them to FontFile.data; the `.bin` extension keeps Godot from importing
@@ -212,7 +212,7 @@ echo "index.html: viewport-fit=cover + fullscreen canvas CSS injected"
 
 # The built-in packs are data resources under res://builtin_packs and the pck
 # stores their paths in plain text; fail loudly if they were excluded.
-for pack in com.nini.demo.blocks com.nini.demo.vr-screen com.nini.game.zhaoyun-rescue; do
+for pack in com.nini.demo.blocks com.nini.demo.vr-screen com.nini.game.zhaoyun-rescue com.nini.game.copper-bay; do
   if ! grep -aq "builtin_packs/${pack}/manifest.json" "${OUT_DIR}/index.pck"; then
     echo "error: index.pck does not contain builtin_packs/${pack} (export_filter?)." >&2
     exit 1
@@ -222,7 +222,7 @@ if ! grep -aq "builtin_packs/com.nini.game.zhaoyun-rescue/fonts/NotoSansSC-Zhaoy
   echo "error: index.pck does not contain the zhaoyun OFL font (include_filter builtin_packs/**/*.bin?)." >&2
   exit 1
 fi
-echo "pck: built-in packs present (com.nini.demo.blocks, com.nini.demo.vr-screen, com.nini.game.zhaoyun-rescue) + zhaoyun OFL font"
+echo "pck: built-in packs present (com.nini.demo.blocks, com.nini.demo.vr-screen, com.nini.game.zhaoyun-rescue, com.nini.game.copper-bay) + zhaoyun OFL font"
 
 echo "Web export ready in ${OUT_DIR}:"
 ls -lh "${OUT_DIR}" | sed 's/^/  /'
@@ -231,5 +231,6 @@ echo "Next steps:"
 echo "  local check:  python3 -m http.server 8080 --directory ${OUT_DIR}"
 echo "                open http://127.0.0.1:8080/index.html?pack=com.nini.demo.blocks"
 echo "                open http://127.0.0.1:8080/index.html?pack=com.nini.game.zhaoyun-rescue (portrait, fullscreen)"
+echo "                open http://127.0.0.1:8080/index.html?pack=com.nini.game.copper-bay (landscape, 3D 5v5 tank)"
 echo "  embed in web console: serve ${OUT_DIR} at /games/nge/web/ (or set VITE_NGE_WEB_BASE)"
 echo "  deploy:       scripts/deploy-nge-web.sh --src ${OUT_DIR}"

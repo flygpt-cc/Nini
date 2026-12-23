@@ -186,6 +186,11 @@ test('buildNgeShareUrl (T1353): static OG share page for known games, runtime fa
     'https://nini.flygpt.cc/game/blocks.html',
   );
   assert.equal(player.NGE_SHARE_PAGE_PATHS['com.nini.game.zhaoyun-rescue'], 'zhaoyun.html');
+  assert.equal(player.NGE_SHARE_PAGE_PATHS['com.nini.game.copper-bay'], 'tank.html');
+  assert.equal(
+    player.buildNgeShareUrl('/games/nge/web/index.html', { packId: 'com.nini.game.copper-bay' }),
+    'https://nini.flygpt.cc/game/tank.html',
+  );
 
   // Unknown pack → T1351 runtime standalone URL (absolute base stays absolute)
   assert.equal(

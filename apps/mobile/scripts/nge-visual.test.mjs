@@ -85,7 +85,7 @@ test('the eight text packs stay kind "text" and the visual cards are kind "visua
   for (const card of textCards) assert.equal(card.kind, 'text');
 
   const cards = visual.visualCards();
-  assert.equal(cards.length, 3);
+  assert.equal(cards.length, 4);
   for (const card of cards) {
     assert.equal(card.kind, 'visual');
     assert.equal(card.gameFormat, 'nge.pack/1');
@@ -96,10 +96,16 @@ test('the eight text packs stay kind "text" and the visual cards are kind "visua
     assert.ok(card.title.length > 0 && card.oneLiner.length > 0);
   }
   // T1343: the three cards — two landscape demos (orientation omitted =
-  // landscape) and the portrait 《常山赵子龙·单骑救主》 action game.
+  // landscape), the portrait 《常山赵子龙·单骑救主》 action game and (T1373)
+  // the landscape Copper Bay 5v5 tank pack.
   assert.deepEqual(
     cards.map((card) => card.packId),
-    ['com.nini.demo.blocks', 'com.nini.demo.vr-screen', 'com.nini.game.zhaoyun-rescue'],
+    [
+      'com.nini.demo.blocks',
+      'com.nini.demo.vr-screen',
+      'com.nini.game.zhaoyun-rescue',
+      'com.nini.game.copper-bay',
+    ],
   );
   assert.equal(visual.visualOrientation(cards[0]), 'landscape');
   assert.equal(cards[0].orientation, undefined);
@@ -107,6 +113,18 @@ test('the eight text packs stay kind "text" and the visual cards are kind "visua
   assert.equal(cards[2].orientation, 'portrait');
   assert.equal(visual.visualOrientation(cards[2]), 'portrait');
   assert.equal(cards[2].title, '常山赵子龙·单骑救主');
+  assert.equal(cards[3].orientation, 'landscape');
+  assert.equal(visual.visualOrientation(cards[3]), 'landscape');
+  assert.equal(cards[3].title, 'Copper Bay · 铜湾坦克战');
+  assert.equal(cards[3].oneLiner, '5v5 团队死斗 · 3D 坦克大战');
+  assert.equal(
+    visual.visualCard('com.nini.game.copper-bay').id,
+    'nge:com.nini.game.copper-bay',
+  );
+  const tank = visual.visualCard('com.nini.game.copper-bay');
+  for (const platform of ['pico', 'desktop', 'web', 'ios', 'android']) {
+    assert.ok(tank.platforms.includes(platform), `copper-bay must list ${platform}`);
+  }
   assert.equal(
     visual.visualCard('com.nini.game.zhaoyun-rescue').id,
     'nge:com.nini.game.zhaoyun-rescue',
@@ -242,6 +260,7 @@ test('visualShareUrl (T1353) points at the static OG share pages, runtime fallba
     {
       'com.nini.demo.blocks': 'blocks.html',
       'com.nini.game.zhaoyun-rescue': 'zhaoyun.html',
+      'com.nini.game.copper-bay': 'tank.html',
     },
   );
 

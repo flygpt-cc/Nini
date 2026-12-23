@@ -1,0 +1,10 @@
+{
+  "dsl": "nge.pack-config/1",
+  "packId": "com.nini.game.copper-bay",
+  "version": "1.0.0",
+  "values": {
+    "difficulty": "normal",
+    "music": true,
+    "sfx": true
+  }
+}

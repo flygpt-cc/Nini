@@ -1,0 +1,12 @@
+{
+  "dsl": "nge.data/1",
+  "packId": "com.nini.game.copper-bay",
+  "title": "Copper Bay · 铜湾坦克战",
+  "design": "原创数据包实现：参考 Avery 仓库 Resources/Game/Copper Bay 的游戏玩法（车库选装、5v5 团队死斗、地雷、AI 队友与敌人）用 NGE v3 数据驱动 Godot 运行时重新实现，不含原 Three.js 代码或素材。",
+  "assets": "无第三方贴图 / 模型 / 字体 / 音频素材：3D 场景与坦克由 Godot 基础 mesh + StandardMaterial3D 程序化生成，音效由 NGE 运行时程序化合成。",
+  "reference": "Avery/Resources/Game (index.html, combat.js, arena.js) — 仅作玩法参考，未复制代码",
+  "audio": {
+    "style": "procedural retro armor SFX (no audio assets)",
+    "synthesis": "NGE runtime procedural GDScript synthesizer (NgeTankAudio)"
+  }
+}

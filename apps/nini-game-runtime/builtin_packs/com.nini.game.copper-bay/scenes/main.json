@@ -1,0 +1,699 @@
+{
+  "dsl": "nge.scene/1",
+  "name": "copper-bay",
+  "dimension": "3d",
+  "background": "#6598cb",
+  "camera": {
+    "position": [
+      0,
+      3.9,
+      21.35
+    ],
+    "target": [
+      -3.4,
+      1.8,
+      29
+    ],
+    "fov": 57
+  },
+  "ambient": {
+    "color": "#e1efff",
+    "energy": 1.15
+  },
+  "light": {
+    "rotation_deg": [
+      -42,
+      -35,
+      0
+    ],
+    "energy": 2.4,
+    "color": "#ffe6ba",
+    "shadow": true
+  },
+  "entities": [
+    {
+      "id": "stage_marker",
+      "position": [
+        0,
+        0,
+        0
+      ],
+      "tags": [
+        "stage",
+        "placeholder"
+      ]
+    }
+  ],
+  "rules": {
+    "seed": 1373,
+    "bounds": 0,
+    "win_score": 0,
+    "time_limit_s": 0,
+    "collect_score": 0
+  },
+  "gameplay": {
+    "kind": "action_tank",
+    "version": 1,
+    "orientation": "landscape",
+    "logicalSize": [
+      1280,
+      720
+    ],
+    "title": "COPPER BAY",
+    "subtitle": "5v5 · Team Deathmatch",
+    "eyebrow": "COPPER BAY / ARMORED DIVISION",
+    "theme": {
+      "skyTop": "#6598cb",
+      "skyMid": "#dce7ed",
+      "skyBottom": "#b8d5de",
+      "fog": "#d3dce2",
+      "ambientSky": "#e1efff",
+      "ambientGround": "#c3a484",
+      "sun": "#ffe6ba",
+      "grass": "#859358",
+      "road": "#a08a68",
+      "stone": "#877967",
+      "stoneLight": "#cfb995",
+      "cap": "#b8a78d",
+      "plaster": "#efdbaf",
+      "timber": "#513627",
+      "roof": "#ba6242",
+      "roofEdge": "#593526",
+      "door": "#34271f",
+      "window": "#283335",
+      "windowPane": "#324345",
+      "wood": "#795136",
+      "keep": "#d4be9e",
+      "keepBand": "#b69c79",
+      "keepFlag": "#a43d2b",
+      "hills": "#647861",
+      "blueHull": "#747f59",
+      "redHull": "#997259",
+      "blueTrim": "#63d7ff",
+      "redTrim": "#ff8863",
+      "steel": "#293847",
+      "rubber": "#182029",
+      "armor": "#a4ad7c",
+      "white": "#ffffff",
+      "amber": "#ffb22e",
+      "headlight": "#ffeeb8",
+      "taillight": "#ff5637",
+      "redArmorTint": "#ffc7ac",
+      "trackLug": "#687686",
+      "wheel": "#88939e",
+      "tagBlue": "#85ebff",
+      "tagRed": "#ff987f",
+      "hudBg": "#10191e",
+      "hudBlue": "#81daff",
+      "hudRed": "#ff9168",
+      "hudText": "#ffffff",
+      "hudMuted": "#bcd0dd",
+      "hp": "#89ffcb",
+      "cross": "#ffffff",
+      "crossLock": "#ff6640",
+      "panel": "#142838",
+      "panelEdge": "#587181",
+      "button": "#213746",
+      "buttonActive": "#164660",
+      "buttonText": "#ffffff",
+      "buttonActiveText": "#89eaff",
+      "primary": "#ffb53f",
+      "primaryText": "#151f28",
+      "menuBg": "#04111c",
+      "menuOverlay": "#071828",
+      "hurt": "#ff0000",
+      "feed": "#ffffff",
+      "yellow": "#ffd167"
+    },
+    "camera": {
+      "fov": 57,
+      "near": 0.08,
+      "far": 200,
+      "distance": 11.6,
+      "height": 5.2,
+      "lookHeight": 1.35,
+      "forwardMax": 7,
+      "forwardRatio": 0.42,
+      "wallClearRadius": 0.35,
+      "wallStep": 0.25,
+      "garageAspectThreshold": 1,
+      "garageWidePos": [
+        0,
+        3.9,
+        21.35
+      ],
+      "garageWideLook": [
+        -3.4,
+        1.8,
+        29
+      ],
+      "garageNarrowPos": [
+        0,
+        6,
+        16.4
+      ],
+      "garageNarrowLook": [
+        0,
+        -0.8,
+        29
+      ],
+      "garageHeroPos": [
+        0.2,
+        0,
+        29
+      ],
+      "garageBodyYaw": 0.84,
+      "garageTurretYaw": 0.61,
+      "garageSway": 0.24,
+      "garageTurretSway": 0.18,
+      "garageSwaySpeed": 0.65,
+      "shakeDecay": 1,
+      "shakeAmp": 0.22,
+      "tagMaxDistance": 60,
+      "gunRecoil": 0.25
+    },
+    "match": {
+      "scoreLimit": 30,
+      "timeLimit": 180,
+      "ammo": 6,
+      "reloadTime": 3.3,
+      "shieldTime": 1.6,
+      "respawnTime": 4,
+      "flashTime": 0.26,
+      "shellSpeed": 62,
+      "shellRadius": 1.65,
+      "shellHeight": 1.85,
+      "shellBoundsX": 45,
+      "shellBoundsZ": 48,
+      "shellPool": 32,
+      "hitNoticeTime": 0.45,
+      "killNoticeTime": 2,
+      "move": {
+        "turnRate": 2,
+        "accel": 6,
+        "solidRadius": 1.62,
+        "unitRadius": 3.2,
+        "blockedStopRatio": 0.15,
+        "travelLugWrap": 0.22
+      },
+      "spawn": {
+        "lanesX": [
+          0,
+          -23,
+          23,
+          -5,
+          5
+        ],
+        "laneFarX": 10,
+        "zFar": 31,
+        "zNear": 35,
+        "freeRadius": 1.9,
+        "unitFreeRadius": 3.8,
+        "fallbackRows": [
+          41,
+          31,
+          26
+        ],
+        "fallbackLanes": [
+          0,
+          -5,
+          5,
+          -12,
+          12,
+          -22,
+          22,
+          -30,
+          30
+        ]
+      },
+      "mine": {
+        "cooldown": 15,
+        "armDelay": 1,
+        "lifetime": 45,
+        "triggerRadius": 2.6,
+        "damage": 125,
+        "maxVisible": 3,
+        "radius": 0.41,
+        "height": 0.15
+      },
+      "aimSensitivity": 0.008,
+      "substepsPerSecond": 90
+    },
+    "units": {
+      "names": [
+        "You",
+        "Echo",
+        "Finch",
+        "Jet",
+        "Vega",
+        "Ash",
+        "Rook",
+        "Drift",
+        "Sable",
+        "Hex"
+      ],
+      "teamSize": 5,
+      "bot": {
+        "maxHp": 120,
+        "damage": 42,
+        "cycle": 2.1,
+        "top": 7,
+        "thinkInterval": 0.24,
+        "detectRange": 48,
+        "aimRate": 2.6,
+        "fireArc": 0.055,
+        "fireSpread": 0.11,
+        "keepDistance": 13,
+        "waypointMinDistance": 4,
+        "waypointMargin": 3,
+        "waypointCostJitter": 14,
+        "steerGain": 2,
+        "blockedSpeed": 0.2,
+        "clearStep": 1.3,
+        "clearRadius": 1.6,
+        "goalRadius": 1.7,
+        "waypointsX": [
+          -23,
+          0,
+          23
+        ],
+        "waypointsZ": [
+          -31,
+          -6,
+          6,
+          31
+        ],
+        "sfxHearRange": 26
+      }
+    },
+    "chassis": {
+      "kestrel": {
+        "id": "kestrel",
+        "name": "Kestrel · Swift",
+        "maxHp": 155,
+        "top": 11,
+        "widthScale": 1,
+        "lengthScale": 1
+      },
+      "bison": {
+        "id": "bison",
+        "name": "Bison · Heavy",
+        "maxHp": 200,
+        "top": 8,
+        "widthScale": 1.15,
+        "lengthScale": 1
+      }
+    },
+    "guns": {
+      "atlas": {
+        "id": "atlas",
+        "name": "Atlas · Impact",
+        "damage": 70,
+        "cycle": 1.08,
+        "barrelWidth": 1,
+        "barrelLength": 1,
+        "muzzle": 3.71
+      },
+      "pulse": {
+        "id": "pulse",
+        "name": "Pulse · Rapid",
+        "damage": 45,
+        "cycle": 0.59,
+        "barrelWidth": 0.65,
+        "barrelLength": 0.8,
+        "muzzle": 2.97
+      }
+    },
+    "defaults": {
+      "chassis": "kestrel",
+      "gun": "atlas"
+    },
+    "difficulty": {
+      "easy": {
+        "botDamageScale": 0.75,
+        "botCycleScale": 1.25,
+        "botSpeedScale": 0.9,
+        "botSpreadScale": 1.4
+      },
+      "normal": {
+        "botDamageScale": 1,
+        "botCycleScale": 1,
+        "botSpeedScale": 1,
+        "botSpreadScale": 1
+      },
+      "hard": {
+        "botDamageScale": 1.25,
+        "botCycleScale": 0.85,
+        "botSpeedScale": 1.1,
+        "botSpreadScale": 0.7
+      }
+    },
+    "map": {
+      "seed": 5381,
+      "fieldSize": 128,
+      "blocks": [
+        {
+          "x": -12,
+          "z": -16,
+          "w": 11,
+          "d": 14,
+          "h": 7
+        },
+        {
+          "x": -30,
+          "z": -27,
+          "w": 9,
+          "d": 10,
+          "h": 5
+        },
+        {
+          "x": -32,
+          "z": -8,
+          "w": 8,
+          "d": 5,
+          "h": 3
+        },
+        {
+          "x": -19,
+          "z": -36,
+          "w": 8,
+          "d": 3,
+          "h": 2.6
+        },
+        {
+          "x": -12,
+          "z": 18,
+          "w": 11,
+          "d": 14,
+          "h": 2.4
+        },
+        {
+          "x": -30,
+          "z": 27,
+          "w": 9,
+          "d": 10,
+          "h": 5
+        },
+        {
+          "x": -32,
+          "z": 8,
+          "w": 8,
+          "d": 5,
+          "h": 3
+        },
+        {
+          "x": -19,
+          "z": 36,
+          "w": 8,
+          "d": 3,
+          "h": 2.6
+        },
+        {
+          "x": -9,
+          "z": 0,
+          "w": 6,
+          "d": 6,
+          "h": 3.4
+        },
+        {
+          "x": -41,
+          "z": 0,
+          "w": 3,
+          "d": 88,
+          "h": 3
+        },
+        {
+          "x": 0,
+          "z": -45,
+          "w": 84,
+          "d": 2,
+          "h": 3
+        },
+        {
+          "x": 12,
+          "z": -18,
+          "w": 11,
+          "d": 14,
+          "h": 2.4
+        },
+        {
+          "x": 30,
+          "z": -27,
+          "w": 9,
+          "d": 10,
+          "h": 5
+        },
+        {
+          "x": 32,
+          "z": -8,
+          "w": 8,
+          "d": 5,
+          "h": 3
+        },
+        {
+          "x": 19,
+          "z": -36,
+          "w": 8,
+          "d": 3,
+          "h": 2.6
+        },
+        {
+          "x": 12,
+          "z": 16,
+          "w": 11,
+          "d": 14,
+          "h": 7
+        },
+        {
+          "x": 30,
+          "z": 27,
+          "w": 9,
+          "d": 10,
+          "h": 5
+        },
+        {
+          "x": 32,
+          "z": 8,
+          "w": 8,
+          "d": 5,
+          "h": 3
+        },
+        {
+          "x": 19,
+          "z": 36,
+          "w": 8,
+          "d": 3,
+          "h": 2.6
+        },
+        {
+          "x": 9,
+          "z": 0,
+          "w": 6,
+          "d": 6,
+          "h": 3.4
+        },
+        {
+          "x": 41,
+          "z": 0,
+          "w": 3,
+          "d": 88,
+          "h": 3
+        },
+        {
+          "x": 0,
+          "z": 45,
+          "w": 84,
+          "d": 2,
+          "h": 3
+        }
+      ],
+      "visual": {
+        "fogDensity": 0.008,
+        "ambientEnergy": 1.15,
+        "sunEnergy": 2.4,
+        "sunRotationDeg": [
+          -42,
+          -35,
+          0
+        ],
+        "roadWidth": 5,
+        "roadLanesX": [
+          -22,
+          0,
+          22
+        ],
+        "roadLanesZ": [
+          -30,
+          0,
+          30
+        ],
+        "roadLength": 120,
+        "treeCount": 72,
+        "grassTufts": 420,
+        "grassLowTufts": 120,
+        "hills": 26,
+        "hillRadius": 75,
+        "hillHeight": 9,
+        "hillWidth": 16,
+        "outerWallZ": 51,
+        "outerWallXStep": 4,
+        "outerWallCount": 21,
+        "outerWallHeight": 8,
+        "outerWallDepth": 3,
+        "wallMerlons": 11,
+        "keepPositions": [
+          [
+            -14,
+            -49
+          ],
+          [
+            14,
+            -49
+          ],
+          [
+            -14,
+            49
+          ],
+          [
+            14,
+            49
+          ]
+        ],
+        "keepRadius": 4.6,
+        "keepHeight": 15,
+        "keepFlagHeight": 5,
+        "houseRoofPitch": 0.52,
+        "houseChimneyHeight": 4,
+        "treeInnerHeight": 9,
+        "treeMinHeight": 6,
+        "treeHeightJitter": 10,
+        "treeRadius": 44,
+        "treeJitter": 7,
+        "treeSpacing": 4,
+        "treeRowSpacing": 5,
+        "treeRowCount": 7,
+        "treeRowZ": 50,
+        "puffPool": 48,
+        "lowQualityTreeStep": 2
+      }
+    },
+    "audio": {
+      "masterVolume": 0.85,
+      "sfxVolume": 0.9,
+      "musicVolume": 0.32,
+      "bgm": {
+        "f0": 52,
+        "f1": 78,
+        "duration": 1.5,
+        "gain": 0.22,
+        "wobble": 0.35
+      },
+      "sounds": {
+        "fire": {
+          "f0": 185,
+          "f1": 48,
+          "duration": 0.28,
+          "decay": 12,
+          "gain": 0.95,
+          "noise": 0.6,
+          "wave": "saw"
+        },
+        "impact": {
+          "f0": 420,
+          "f1": 140,
+          "duration": 0.14,
+          "decay": 26,
+          "gain": 0.55,
+          "noise": 0.8,
+          "wave": "sine"
+        },
+        "hit": {
+          "f0": 720,
+          "f1": 220,
+          "duration": 0.16,
+          "decay": 16,
+          "gain": 0.7,
+          "noise": 0.15,
+          "wave": "square"
+        },
+        "kill": {
+          "f0": 92,
+          "f1": 28,
+          "duration": 0.6,
+          "decay": 5.5,
+          "gain": 1,
+          "noise": 0.75,
+          "wave": "saw"
+        },
+        "detonate": {
+          "f0": 70,
+          "f1": 22,
+          "duration": 0.75,
+          "decay": 4.5,
+          "gain": 1,
+          "noise": 0.85,
+          "wave": "saw"
+        },
+        "ui": {
+          "f0": 540,
+          "f1": 820,
+          "duration": 0.09,
+          "decay": 28,
+          "gain": 0.45,
+          "noise": 0,
+          "wave": "triangle"
+        },
+        "victory": {
+          "f0": 392,
+          "f1": 784,
+          "duration": 0.7,
+          "decay": 3.2,
+          "gain": 0.8,
+          "noise": 0.05,
+          "wave": "triangle"
+        },
+        "defeat": {
+          "f0": 330,
+          "f1": 110,
+          "duration": 0.75,
+          "decay": 3,
+          "gain": 0.8,
+          "noise": 0.05,
+          "wave": "saw"
+        }
+      },
+      "sfxMap": {
+        "fire": "fire",
+        "impact": "impact",
+        "hit": "hit",
+        "kill": "kill",
+        "detonate": "detonate",
+        "ui": "ui",
+        "victory": "victory",
+        "defeat": "defeat"
+      }
+    },
+    "uiBinds": {
+      "title": "COPPER BAY",
+      "subtitle": "5v5 · Team Deathmatch",
+      "scoreLabel": "FIRST TO 30",
+      "fire": "FIRE",
+      "mine": "MINE",
+      "pause": "II",
+      "resume": "RESUME",
+      "deploy": "DEPLOY >",
+      "playAgain": "PLAY AGAIN",
+      "returnGarage": "Return to Garage",
+      "victory": "VICTORY",
+      "defeat": "DEFEAT",
+      "draw": "DRAW",
+      "paused": "PAUSED",
+      "hit": "HIT",
+      "destroyed": "DESTROYED",
+      "respawn": "RESPAWN",
+      "blue": "BLUE",
+      "red": "RED",
+      "kd": "K / D"
+    }
+  }
+}
