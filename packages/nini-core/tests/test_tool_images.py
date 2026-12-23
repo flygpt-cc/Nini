@@ -49,11 +49,7 @@ def image_parts(message: dict) -> list[dict]:
     content = message.get("content")
     if not isinstance(content, list):
         return []
-    return [
-        part
-        for part in content
-        if isinstance(part, dict) and part.get("type") == "image_url"
-    ]
+    return [part for part in content if isinstance(part, dict) and part.get("type") == "image_url"]
 
 
 def test_mcp_image_block_becomes_tool_result_images() -> None:

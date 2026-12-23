@@ -50,9 +50,7 @@ PROTECTED_BUNDLE_IDS = frozenset(
 
 # Tools that must not land on a protected app. Keyboard tools check the
 # frontmost app; coordinate tools check the window under the point they hit.
-FRONT_GUARDED_TOOLS = frozenset(
-    {"type_text", "key", "click", "double_click", "drag", "scroll"}
-)
+FRONT_GUARDED_TOOLS = frozenset({"type_text", "key", "click", "double_click", "drag", "scroll"})
 
 # ...except these shortcuts, which are how an agent *leaves* a protected window.
 # Refusing them would trap the agent inside the very window we do not want it to
