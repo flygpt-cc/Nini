@@ -316,3 +316,13 @@ test('fuzz: 2000 random actions keep every invariant (pure, legal, consistent)',
 });
 
 const isFullBoard = (cells) => cells.every((c) => c !== '');
+
+test('hit → action: a board/cell hit maps to place, everything else is null', async () => {
+  const { tttHitToAction } = await import('../../src/index.ts');
+  assert.deepEqual(tttHitToAction({ kind: 'board', x: 2, y: 1 }), { kind: 'place', index: 5 });
+  assert.deepEqual(tttHitToAction({ kind: 'cell', index: 7 }), { kind: 'place', index: 7 });
+  assert.equal(tttHitToAction({ kind: 'board', x: 3, y: 0 }), null, 'x is outside the 3x3 grid');
+  assert.equal(tttHitToAction({ kind: 'board', x: 0, y: 3 }), null);
+  assert.equal(tttHitToAction({ kind: 'hud', index: 1 }), null);
+  assert.equal(tttHitToAction({ kind: 'cell', index: 9 }), null);
+});
