@@ -11,6 +11,7 @@ import {
   MAX_MOVE_BUDGET_MS,
   chooseMove,
   greedyMove,
+  mctsSearch,
   minimaxSearch,
   randomMove,
 } from '../src/ai/index.ts';
@@ -161,4 +162,38 @@ test('hard vs easy: hard never loses to a random opponent', () => {
     xTurn = !xTurn;
   }
   assert.notEqual(winner(b), 'o', 'hard (x) must never lose to random (o)');
+});
+
+test('mctsSearch: deterministic per seed, takes the immediate win', () => {
+  const win = board([0, 3, 1, 4]); // x x . / o o .
+  const a = mctsSearch(ttt, win, { iterations: 200, rolloutPlies: 20, seed: 1, timeBudgetMs: 5000 });
+  const b = mctsSearch(ttt, win, { iterations: 200, rolloutPlies: 20, seed: 1, timeBudgetMs: 5000 });
+  assert.equal(a.move, 2, 'immediate win');
+  assert.equal(b.move, a.move, 'same seed -> same move');
+  assert.ok(a.nodes > 0);
+  assert.equal(a.aborted, false);
+  assert.ok(a.score >= 90, `winning score, got ${a.score}`);
+});
+
+test('mctsSearch blocks an immediate threat and honours a fake-clock budget', () => {
+  // x0 o2 x4 o8: o threatens 2-5-8 and x has no win of its own -> x must block 5.
+  const threat = (() => {
+    let b = empty();
+    for (const m of [0, 2, 4, 8]) b = ttt.apply(b, m);
+    return b;
+  })();
+  const r = mctsSearch(ttt, threat, { iterations: 800, rolloutPlies: 30, seed: 3, timeBudgetMs: 5000 });
+  assert.equal(r.move, 5, 'blocks the 2-5-8 threat');
+
+  let ticks = 0;
+  const fakeNow = () => {
+    ticks += 7;
+    return ticks;
+  };
+  const budgeted = mctsSearch(ttt, empty(), { iterations: 100000, timeBudgetMs: 10, now: fakeNow, seed: 5 });
+  assert.equal(budgeted.aborted, true);
+  assert.ok(ttt.moves(empty()).includes(budgeted.move), 'still returns a legal move');
+
+  const finished = board([0, 3, 1, 4, 2]);
+  assert.equal(mctsSearch(ttt, finished, { iterations: 10 }).move, null);
 });
