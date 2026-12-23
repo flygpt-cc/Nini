@@ -34,7 +34,6 @@ from core_helpers import wait_until
 from nini_core import Done, EchoProvider, SqliteRuntime, TextDelta, Usage, text_turn
 from nini_core.agent import COMPACTION_HEADER
 from nini_core.autocompact import (
-    COMPACT_MAX_UNITS_PER_CALL,
     COMPACT_SUMMARY_MAX_CHARS,
     SKIP_FAILED,
     SKIP_TOO_SMALL,
@@ -305,10 +304,7 @@ async def test_incremental_steps_continue_from_the_new_floor(tmp_path):
         assert second["status"] == "compacted"
         assert second["dropped_units"] > 0
         assert second["floor"] != first["floor"], "the floor moved past the first segment"
-        assert (
-            int(second["floor"].split("_")[-1])
-            == first_index + second["dropped_units"]
-        )
+        assert int(second["floor"].split("_")[-1]) == first_index + second["dropped_units"]
 
         # The second segment starts where the first stopped; the covered prefix
         # is never rendered into the summarisation request again.
