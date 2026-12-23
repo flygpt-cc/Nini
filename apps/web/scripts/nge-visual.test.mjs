@@ -11,7 +11,7 @@
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -84,8 +84,21 @@ test('catalog exposes text + visual kinds without changing the 8 text packs', ()
   assert.equal(cards.length, 8);
   assert.ok(cards.every((card) => card.kind === 'text'));
   const visualCards = visual.visualCards();
-  assert.equal(visualCards.length, 3);
+  assert.equal(visualCards.length, 4);
   assert.ok(visualCards.every((card) => card.kind === 'visual'));
+  // T1373: the Copper Bay 5v5 tank card is landscape and mirrors visual.ts.
+  const tank = visualCards.find((card) => card.packId === 'com.nini.game.copper-bay');
+  assert.ok(tank, 'com.nini.game.copper-bay visual card must exist');
+  assert.equal(visual.visualOrientation(tank), 'landscape');
+  const visualSource = readFileSync(
+    path.join(repoRoot, 'apps/mobile/src/entertainment/visual.ts'),
+    'utf8',
+  );
+  const cardHash = /packId: 'com\.nini\.game\.copper-bay',[\s\S]*?packHash: '([0-9a-f]{64})'/.exec(
+    visualSource,
+  );
+  assert.ok(cardHash, 'visual.ts copper-bay card packHash not found');
+  assert.equal(tank.packHash, cardHash[1]);
 });
 
 test('webVisualHost is absent in node and present with window.parent.postMessage', () => {
