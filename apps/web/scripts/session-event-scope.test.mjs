@@ -291,11 +291,10 @@ test('⑤ T1371: an agent-less session.updated keeps the known agent, pin block,
   assert.equal(updated?.agent, 'agent_a', 'a missing agent must not wipe the known binding');
   assert.deepEqual(next.pinnedIds, ['ses_pin'], 'the pinned row must stay in the pin block');
   assert.equal(updated?.status, 'running', 'the running state must survive the scope fold');
-  assert.equal(`dot-${updated?.status}`, 'dot-running', 'the list row dot is lit as running');
   assert.equal(
     turnIsRunning({ status: updated?.status }),
     true,
-    'the header stop button state is on',
+    'the running badge / composer stop state is on',
   );
 });
 
@@ -331,7 +330,6 @@ test('⑤b T1371: an unpinned running row stays in sessionOrder and keeps its ag
     `the running row must stay in the timeline, got ${JSON.stringify(next.sessionOrder)}`,
   );
   assert.equal(next.sessions.ses_plain?.status, 'running');
-  assert.equal(`dot-${next.sessions.ses_plain?.status}`, 'dot-running');
   assert.equal(turnIsRunning({ status: next.sessions.ses_plain?.status }), true);
 });
 
@@ -353,7 +351,7 @@ test('⑥ T1371: an event whose envelope names the agent is admitted under the a
   let state = apply(baseState(), [createdEnvelope], SCOPE_A);
   assert.equal(state.sessions.ses_new?.agent, 'agent_a');
   assert.deepEqual(state.sessionOrder, ['ses_new']);
-  assert.equal(`dot-${state.sessions.ses_new?.status}`, 'dot-running');
+  assert.equal(state.sessions.ses_new?.status, 'running');
 
   const updatedEnvelope = {
     ...envelope('session.updated', {

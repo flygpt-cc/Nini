@@ -153,9 +153,11 @@ test('mutually exclusive: streaming wins, running is the fallback', () => {
   assert.equal(turnPhase([], 'error'), 'idle');
   assert.equal(turnPhase([], null), 'idle');
 
-  // One phase ⇒ one mark: the header renders exactly one TurnStatus.
+  // T1382: the header no longer renders TurnStatus at all (the floating pill
+  // is the only live-turn mark); the phase functions above stay as logic.
   const chat = source(CHAT);
-  assert.equal((chat.match(/<TurnStatus /g) ?? []).length, 1);
+  assert.equal((chat.match(/<TurnStatus /g) ?? []).length, 0);
+  assert.doesNotMatch(chat, /<TurnStatus\b/);
 });
 
 /* --------------------------------------- 5. reduce motion keeps colour + word */
@@ -211,23 +213,36 @@ test('subagent and background tail rows keep the plain breathing dot', () => {
   }
   // Default variant is the dot, so older call sites cannot drift.
   assert.match(source(MARK), /variant = 'dot'/);
-  // The Stop slot keeps the breathing dot (design §4 → brand).
-  assert.match(source(CHAT), /styles\.stopLabel[\s\S]{0,400}<RunningMark \/>/);
+  // T1382: the header Stop slot is gone; the bottom-left RunningPill carries
+  // the live-turn mark instead (`running` comes from turnIsRunning).
+  const chat = source(CHAT);
+  assert.doesNotMatch(chat, /styles\.stopLabel|<RunningMark|import \{ RunningMark \}/);
+  const pill = source('src/components/RunningPill.tsx');
+  assert.match(pill, /import \{ RunningMark, useReduceMotion \} from '\.\/RunningMark';/);
+  assert.match(pill, /running \? \([\s\S]{0,160}<RunningMark \/>/);
 });
 
 /* -------------------------------------- 8. header status area, not composer */
 
-test('the state lives in the header, never in the composer context bar', () => {
+test('T1382: no header turn slogan; idle keeps the session label, running hides it', () => {
   const chat = source(CHAT);
-  // The one rule feeds the one header slot.
+  // The one phase rule is kept (it decides whether the idle label shows).
   assert.match(chat, /const liveTurn = useMemo\(\(\) => turnPhase\(messages, session\?\.status\)/);
   assert.match(chat, /liveTurn === 'idle' \? \(/);
-  assert.match(chat, /<TurnStatus phase=\{liveTurn\} \/>/);
+  assert.match(chat, /\{liveTurn === 'idle' \? \(\s*\n\s*<Text style=\{styles\.subtitle\}/);
+  // No TurnStatus (模型输出中 / 回合进行中) and no header Stop in the header.
+  assert.doesNotMatch(chat, /<TurnStatus|TurnStatus phase=|回合进行中|模型输出中/);
+  assert.doesNotMatch(chat, /running && !readOnly \? \(/);
   // The idle branch still shows the existing session label.
   assert.match(chat, /sessionStatusLabel\(session\.status\)/);
 
   const contextBar = source(CONTEXT_BAR);
   assert.doesNotMatch(contextBar, /TurnStatus|turn-status|模型输出中|回合进行中/);
+
+  // T1382: the session list row loses its status dot (and the whole status
+  // pill, which painted 「运行中」 in the list for running sessions).
+  const row = source('src/components/SessionRow.tsx');
+  assert.doesNotMatch(row, /statusDot|statusPill|sessionStatusLabel/);
 });
 
 /* ------------------------------------------ 9. the look the user asked for */

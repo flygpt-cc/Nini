@@ -21,7 +21,10 @@ import { useStore } from '../store/useStore';
 const EMPTY_IDS: string[] = [];
 
 /** A token stream anywhere in the open session means the model is talking. */
-function sessionHasStreamingMessage(sessionId: string, state: ReturnType<typeof useStore.getState>) {
+export function sessionHasStreamingMessage(
+  sessionId: string,
+  state: ReturnType<typeof useStore.getState>,
+) {
   const ids = state.messages[sessionId] ?? EMPTY_IDS;
   for (const messageId of ids) {
     if (state.messageById[messageId]?.status === 'streaming') return true;
@@ -37,7 +40,10 @@ function sessionHasStreamingMessage(sessionId: string, state: ReturnType<typeof 
  * 自己的状态来自它的事件，仍然准确。所以工具在 `running` / `pending`（等待审批）
  * 时把头部也按运行态画，不靠会话行碰运气。
  */
-function sessionHasActiveTool(sessionId: string, state: ReturnType<typeof useStore.getState>) {
+export function sessionHasActiveTool(
+  sessionId: string,
+  state: ReturnType<typeof useStore.getState>,
+) {
   const ids = state.messages[sessionId] ?? EMPTY_IDS;
   for (const messageId of ids) {
     for (const partId of state.parts[messageId] ?? EMPTY_IDS) {

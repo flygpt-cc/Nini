@@ -10,8 +10,9 @@
  * computed style** 真的在呼吸，而且 reduced-motion 下只停动画、不退色：
  *
  *   A. mock 的 `ses_demo_fanout`（status=running，带一个还在跑的子代理）打开后，
- *      Stop 按钮 `[data-state="running"]` 的 `●` 计算样式是 `run-breathe 1.2s`
- *      infinite，颜色 = `var(--accent)`（indigo）；
+ *      左下角悬浮标 `[data-testid="running-badge"][data-running="1"]` 的运行分段
+ *      `●` 计算样式是 `run-breathe 1.2s` infinite，颜色 = `var(--accent)`；
+ *      同时头部无 `.turn-status` / 无停止按钮，列表行无 `.dot`；
  *   A3. run 摘要行的 `.tool-run-active[data-state="running"]`（`⚙ 1 次工具调用 ·
  *      1 进行中`）同样带呼吸点，文字 = `var(--accent-text)` + 600；
  *   B. `⇉ 子代理` tail 行 `[data-state="subagent_running"][data-running="1"]`
@@ -54,7 +55,7 @@ const RUNNING_SESSION = 'ses_demo_fanout';
 const ERROR_SESSION = 'ses_demo_auth';
 
 /** T1181: assertions this script prints on a clean pass; summary() fails on drift. */
-const EXPECTED_CHECKS = 10;
+const EXPECTED_CHECKS = 11;
 const runner = createRunner().expect(EXPECTED_CHECKS);
 
 /** Resolved token colours, so the assertions never hard-code a hex. */
@@ -150,23 +151,37 @@ try {
   const opened = await openSession(page, RUNNING_SESSION);
   runner.check('打开运行中的会话', opened === true);
 
+  const nav = await page.evaluate(`(() => {
+    const row = document.querySelector('[data-session-id="${RUNNING_SESSION}"]');
+    return {
+      headTurnStatus: document.querySelector('.chat-head .turn-status') !== null,
+      headStop: document.querySelector('.chat-head [data-chat-stop="1"]') !== null,
+      rowDots: row ? row.querySelectorAll('.dot').length : -1,
+    };
+  })()`);
+  runner.check(
+    'A0. 运行中列表行无圆点、头部无回合标语 / 无停止按钮（T1382）',
+    nav.headTurnStatus === false && nav.headStop === false && nav.rowDots === 0,
+    JSON.stringify(nav),
+  );
+
   const tokens = await page.evaluate(TOKEN_PROBE);
 
-  // A. the running turn: Stop button is the running state and its ● breathes.
-  const stop = await page.evaluate(READ_MARK('.chat-stop-turn[data-state="running"]'));
+  // A. the live turn: the floating badge's running segment breathes.
+  const badge = await page.evaluate(READ_MARK('[data-testid="running-badge"][data-running="1"]'));
   runner.check(
-    'A. Stop 按钮带 data-state=running + 呼吸点',
-    stop !== null &&
-      stop.hasDot === true &&
-      stop.animationName === 'run-breathe' &&
-      stop.animationDuration === '1.2s' &&
-      stop.animationIterationCount === 'infinite',
-    stop ? `dot=${stop.hasDot} ${stop.animationName} ${stop.animationDuration}` : 'missing button',
+    'A. 悬浮标 data-running=1 + 运行分段呼吸点',
+    badge !== null &&
+      badge.hasDot === true &&
+      badge.animationName === 'run-breathe' &&
+      badge.animationDuration === '1.2s' &&
+      badge.animationIterationCount === 'infinite',
+    badge ? `dot=${badge.hasDot} ${badge.animationName} ${badge.animationDuration}` : 'missing badge',
   );
   runner.check(
     'A2. 呼吸点用 --accent（indigo），不是 done 的灰',
-    stop !== null && stop.dotColor === tokens.accent && tokens.accent !== tokens.muted,
-    stop ? `${stop.dotColor} vs accent ${tokens.accent} / muted ${tokens.muted}` : 'missing',
+    badge !== null && badge.dotColor === tokens.accent && tokens.accent !== tokens.muted,
+    badge ? `${badge.dotColor} vs accent ${tokens.accent} / muted ${tokens.muted}` : 'missing',
   );
   await screenshot(page, 'running-motion-dark.png');
 
@@ -216,21 +231,21 @@ try {
     features: [{ name: 'prefers-reduced-motion', value: 'reduce' }],
   });
   await sleep(300);
-  const reducedStop = await page.evaluate(READ_MARK('.chat-stop-turn[data-state="running"]'));
+  const reducedBadge = await page.evaluate(READ_MARK('[data-testid="running-badge"]'));
   const reducedTail = await page.evaluate(
     READ_MARK('[data-state="subagent_running"][data-running="1"]'),
   );
   runner.check(
     'C. reduce → animation:none，颜色/字重不退',
-    reducedStop !== null &&
-      reducedStop.animationName === 'none' &&
-      reducedStop.dotColor === tokens.accent &&
+    reducedBadge !== null &&
+      reducedBadge.animationName === 'none' &&
+      reducedBadge.dotColor === tokens.accent &&
       reducedTail !== null &&
       reducedTail.animationName === 'none' &&
       reducedTail.color === tokens.accentText &&
       reducedTail.fontWeight === '600',
-    reducedStop
-      ? `${reducedStop.animationName} ${reducedStop.dotColor} / ${reducedTail?.animationName} ${reducedTail?.color}`
+    reducedBadge
+      ? `${reducedBadge.animationName} ${reducedBadge.dotColor} / ${reducedTail?.animationName} ${reducedTail?.color}`
       : 'missing',
   );
   await page.send('Emulation.setEmulatedMedia', {
@@ -262,18 +277,18 @@ try {
   );
   await openSession(page, RUNNING_SESSION);
   await page.waitFor(
-    `document.querySelector('.chat-stop-turn[data-state="running"]') !== null`,
+    `document.querySelector('[data-testid="running-badge"][data-running="1"]') !== null`,
     10000,
   );
   await screenshot(page, 'running-motion-light.png');
   const lightTokens = await page.evaluate(TOKEN_PROBE);
-  const lightStop = await page.evaluate(READ_MARK('.chat-stop-turn[data-state="running"]'));
+  const lightBadge = await page.evaluate(READ_MARK('[data-testid="running-badge"][data-running="1"]'));
   runner.check(
     'E. 浅色主题同样呼吸，颜色跟 token 走',
-    lightStop !== null &&
-      lightStop.animationName === 'run-breathe' &&
-      lightStop.dotColor === lightTokens.accent,
-    lightStop ? `${lightStop.animationName} ${lightStop.dotColor}` : 'missing',
+    lightBadge !== null &&
+      lightBadge.animationName === 'run-breathe' &&
+      lightBadge.dotColor === lightTokens.accent,
+    lightBadge ? `${lightBadge.animationName} ${lightBadge.dotColor}` : 'missing',
   );
 
   const failedChecks = runner.summary('E2E running motion');

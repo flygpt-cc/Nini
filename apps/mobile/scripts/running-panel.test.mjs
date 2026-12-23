@@ -170,8 +170,12 @@ test('1. 计数：两段之和；都为 0 时图标不渲染', async () => {
   assert.equal(sessionJobsPath('a b/c'), jobsPath('a b/c'));
 
   const pill = await source(PILL);
-  assert.match(pill, /const visible = subagents \+ jobs > 0;/);
+  assert.match(pill, /const visible = running \|\| subagents \+ jobs > 0;/);
   assert.match(pill, /if \(!mounted\) return null;/);
+  // T1382: a live main turn alone keeps the pill visible; the same rule holds
+  // for every engine (no `session.agent` / engine branch in the pill).
+  assert.match(pill, /running: boolean;/);
+  assert.doesNotMatch(pill, /session\??\.agent\b|agent\s*===\s*['"]/);
   // 150 ms fade both ways, from the shared constant.
   assert.equal(RUNNING_PILL_FADE_MS, 150);
   assert.match(pill, /duration: RUNNING_PILL_FADE_MS/);
@@ -182,7 +186,8 @@ test('1. 计数：两段之和；都为 0 时图标不渲染', async () => {
   const chat = await source(CHAT);
   assert.match(chat, /const compactTools = runningCounts\.total > 0;/);
   assert.match(chat, /\{compactTools \? null : \(\s*<Text style=\{styles\.toolText\}/);
-  assert.match(chat, /<RunningPill[\s\S]{0,200}subagents=\{runningCounts\.subagents\}/);
+  assert.match(chat, /<RunningPill[\s\S]{0,200}running=\{running\}/);
+  assert.match(chat, /<RunningPill[\s\S]{0,240}subagents=\{runningCounts\.subagents\}/);
 });
 
 /* ------------------------------------------------- 2. only unfinished rows */
@@ -564,13 +569,18 @@ test('8. 空态：当前没有未结束的任务', async () => {
   assert.equal(t('running.empty'), '当前没有未结束的任务');
   const panel = await source(PANEL);
   assert.match(panel, /testID="running-empty"/);
-  assert.match(panel, /\{loaded && empty \? \(/);
+  assert.match(panel, /\{loaded && empty && !turnRunning \? \(/);
   // ADR-0006 + T1376: a hidden section (no subagents / no jobs) does not
   // count toward the empty state.
   assert.match(
     panel,
     /const empty =\n {4}\(canSubagents \? data\.subagents\.length === 0 : true\) &&\n {4}\(canJobs \? data\.jobs\.length === 0 : true\);/,
   );
+  // T1382: only-turn-running panel explains the live turn instead of showing
+  // "nothing is running" (and is not blank when both counts are zero).
+  assert.match(panel, /turnRunning\?: boolean;/);
+  assert.match(panel, /\{turnRunning \? \(\s*\n\s*<Text style=\{styles\.statusText\} testID="running-turn-active">/);
+  assert.match(panel, /\{loaded && empty && !turnRunning \? \(/);
 
   try {
     setLang('en');
@@ -580,8 +590,43 @@ test('8. 空态：当前没有未结束的任务', async () => {
       t('running.pill.aria', { subagents: 2, jobs: 1 }),
       'Unfinished: 2 subagents, 1 background jobs',
     );
+    assert.equal(t('running.pill.ariaTurn'), 'Turn running — open the list');
+    assert.equal(
+      t('running.pill.ariaRunning', { subagents: 2, jobs: 1 }),
+      'Turn running, 2 subagents, 1 background jobs — open the list',
+    );
+    assert.equal(t('running.turn.active'), 'The current turn is running');
   } finally {
     setLang('zh');
   }
   assert.equal(t('running.panel.subagents', { count: 3 }), '子代理 (3)');
+  assert.equal(t('running.pill.ariaTurn'), '回合进行中，打开列表');
+  assert.equal(t('running.turn.active'), '当前回合正在运行');
+});
+
+/* ------------------------- 9. T1382: live turn alone shows the pill (both engines) */
+
+test('9. T1382: running=true with counts=0 shows the pill; no agent/engine branch', async () => {
+  const pill = await source(PILL);
+  const chat = await source(CHAT);
+  // Visibility condition is turn-running OR any unfinished child/job.
+  assert.match(pill, /const visible = running \|\| subagents \+ jobs > 0;/);
+  // Running segment: shared breathing mark, separate from the counts; no `⇉ 0`/`▣ 0`.
+  assert.match(pill, /\{running \? \(\s*\n\s*<Text style=\{styles\.segment\} testID="running-pill-turn">/);
+  assert.match(pill, /<RunningMark \/>/);
+  assert.match(pill, /data-testid="running-pill"|testID="running-pill"/);
+  assert.match(pill, /\{subagents > 0 \? \(/);
+  assert.match(pill, /\{jobs > 0 \? \(/);
+  // aria distinguishes turn-running from counts, independently of the engine.
+  assert.match(pill, /running\s*\n\s*\?[\s\S]{0,220}t\('running\.pill\.ariaRunning'/);
+  assert.match(pill, /t\('running\.pill\.ariaTurn'\)/);
+  // ChatScreen feeds the single `running` boolean (turnIsRunning) to the pill,
+  // and the same value to the panel — nini and opencode use the same component.
+  assert.match(chat, /const running = turnIsRunning\(\{ pendingTurn, sending, status: session\?\.status \}\);/);
+  assert.match(chat, /<RunningPill[\s\S]{0,120}running=\{running\}/);
+  assert.match(chat, /<RunningPanel[\s\S]{0,500}turnRunning=\{running\}/);
+  // No engine-specific pill/visibility branch in ChatScreen around RunningPill.
+  const pillAt = chat.indexOf('<RunningPill');
+  const pillBlock = chat.slice(Math.max(0, pillAt - 300), pillAt + 400);
+  assert.doesNotMatch(pillBlock, /session\.agent|session\?\.agent|opencode|nini/);
 });

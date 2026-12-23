@@ -47,6 +47,7 @@ import { useStore } from '../store/useStore';
 import type { NiniClient } from '../lib/api';
 import { Markdown } from './Markdown';
 import { statusDotClass } from '../lib/sessions';
+import { sessionHasActiveTool, sessionHasStreamingMessage } from './TurnStatus';
 import '../styles/running-tasks.css';
 
 /* --------------------------------------------------------------- 控制器接线 */
@@ -133,7 +134,7 @@ function trapTab(event: KeyboardEvent<HTMLElement>): void {
 
 /* ------------------------------------------------------------------ 入口 */
 
-export function RunningTasks() {
+export function RunningTasks({ turnRunning = false }: { turnRunning?: boolean }) {
   const session = useStore((state) =>
     state.activeSessionId ? state.sessions[state.activeSessionId] : undefined,
   );
@@ -150,6 +151,16 @@ export function RunningTasks() {
   const copy = runningPanelCopy();
 
   const sessionId = session?.id ?? '';
+  // T1382: a live turn (streaming text / unsettled tool) keeps the badge lit
+  // even when `/children` and `/shell/jobs` are empty — same for nini and
+  // opencode (this fallback is engine-agnostic, like the caller's turnRunning).
+  const streaming = useStore((state) =>
+    sessionId ? sessionHasStreamingMessage(sessionId, state) : false,
+  );
+  const activeTool = useStore((state) =>
+    sessionId ? sessionHasActiveTool(sessionId, state) : false,
+  );
+  const turnLive = turnRunning || streaming || activeTool;
   const { state, controller } = useRunningPanel(
     sessionId,
     transport,
@@ -164,7 +175,7 @@ export function RunningTasks() {
     subagents: sessionCaps.subagents ? state.counts.subagents : 0,
     jobs: sessionCaps.jobs ? state.counts.jobs : 0,
   };
-  const presence = usePresence(hasRunning(counts));
+  const presence = usePresence(hasRunning(counts, turnLive));
 
   // Switching sessions closes every surface of the previous one.
   useEffect(() => {
@@ -206,18 +217,27 @@ export function RunningTasks() {
           data-testid="running-badge"
           data-subagents={counts.subagents}
           data-jobs={counts.jobs}
-          aria-label={copy.badgeAria(counts)}
+          data-running={turnLive ? '1' : '0'}
+          aria-label={copy.badgeAria(counts, turnLive)}
           aria-haspopup="dialog"
           aria-expanded={open}
-          title={copy.badgeAria(counts)}
+          title={copy.badgeAria(counts, turnLive)}
           onClick={() => setOpen(true)}
         >
-          {badgeSegments(counts).map((segment) => (
-            <span key={segment.glyph} className="running-badge-seg">
-              <span className="running-badge-glyph" aria-hidden="true">
+          {badgeSegments(counts, turnLive).map((segment) => (
+            <span
+              key={segment.glyph}
+              className={clsx('running-badge-seg', segment.running && 'is-running')}
+            >
+              <span
+                className={clsx('running-badge-glyph', segment.running && 'run-dot')}
+                aria-hidden="true"
+              >
                 {segment.glyph}
               </span>
-              <span className="running-badge-count">{segment.count}</span>
+              {segment.count > 0 && (
+                <span className="running-badge-count">{segment.count}</span>
+              )}
             </span>
           ))}
         </button>
@@ -229,6 +249,7 @@ export function RunningTasks() {
           copy={copy}
           showSubagents={sessionCaps.subagents}
           showJobs={sessionCaps.jobs}
+          turnRunning={turnLive}
           onClose={() => setOpen(false)}
           onRetry={() => void controller?.refresh()}
           onOpenChild={openTranscript}
@@ -265,6 +286,7 @@ function RunningPanel({
   copy,
   showSubagents,
   showJobs,
+  turnRunning,
   onClose,
   onRetry,
   onOpenChild,
@@ -277,6 +299,8 @@ function RunningPanel({
   showSubagents: boolean;
   /** T1376: the agent has no background jobs → no jobs section. */
   showJobs: boolean;
+  /** T1382: the main turn is running even if both counts are zero. */
+  turnRunning: boolean;
   onClose: () => void;
   onRetry: () => void;
   onOpenChild: (child: SubagentChild) => void;
@@ -291,7 +315,7 @@ function RunningPanel({
   const total =
     (showSubagents ? state.runningChildren.length : 0) +
     (showJobs ? state.runningJobs.length : 0);
-  const showEmpty = !state.loading && total === 0;
+  const showEmpty = !state.loading && total === 0 && !turnRunning;
 
   return (
     <>
@@ -340,6 +364,11 @@ function RunningPanel({
                 {copy.retry}
               </button>
             </div>
+          )}
+          {turnRunning && (
+            <p className="running-panel-note" data-testid="running-turn-active">
+              {copy.turnRunning}
+            </p>
           )}
           {showEmpty && (
             <p className="running-panel-empty" data-testid="running-empty">

@@ -1,27 +1,26 @@
 #!/usr/bin/env node
 /**
- * 真实浏览器：头部回合状态跟随「回合」，不跟随最后一条 session 行（2026-12-08）。
+ * 真实浏览器：T1382 后回合运行态只出现在左下角悬浮标（`RunningTasks`），
+ * 会话列表行无圆点、头部无回合标 / 无头部 Stop 按钮，Composer stop 仍可用。
  *
  *   node apps/web/scripts/e2e-head-turn-status.mjs
  *   E2E_SKIP_BUILD=1 node apps/web/scripts/e2e-head-turn-status.mjs
  *   SHOT_PREFIX=before-head-turn-status node apps/web/scripts/e2e-head-turn-status.mjs
  *
- * 用户报告：「会话头部在回合运行时显示「空闲」」。
- *
  * 场景（`?mock=1`，`ses_demo_single` 的 status 一直是 idle）：
  *
- *   A. 空闲 —— 头部「空闲」，没有停止按钮；
+ *   A. 空闲 —— 头部没有 `.turn-status` / 头部停止按钮，列表行无 `.dot`，
+ *      没有悬浮标（counts=0 且 turn 未运行）；
  *   B. 回合窗口 —— 直接把 store 的 `pendingTurn[session] = true`（等价于「已提交、
  *      服务的 `turn.started` 还没到」），`session.status` 仍是 idle 时：
- *      头部必须是「回合进行中」+ 旋转环，且停止按钮可见；
- *   C. 回合结束 —— 撤掉 `pendingTurn`，头部回到「空闲」，停止按钮消失。
+ *      悬浮标出现（`data-running="1"` + 运行分段 `.run-dot`），Composer stop 可用；
+ *      头部仍然没有回合标语 / 停止按钮；
+ *   C. 回合结束 —— 撤掉 `pendingTurn`，悬浮标消失、Composer stop 回到发送，
+ *      列表行依旧无圆点。
  *
  * 用 vite dev server（`import.meta.env.DEV` 才挂 `window.__nini.store`），所以直接
  * 摆 store 状态而不是伪造 DOM。截图都是 Page.captureScreenshot 的真实像素：
  *   screenshots/<SHOT_PREFIX>-pending.png / -idle.png
- *
- * 同一个脚本可以跑到**修复前**的 commit 上：B 会读到「空闲」，进程 exit 1 —— 这
- * 就是缺陷复现；跑在修复后则三条全 PASS。
  */
 
 import { spawn } from 'node:child_process';
@@ -50,13 +49,21 @@ const PREFIX = process.env.SHOT_PREFIX || 'head-turn-status';
 const SESSION = 'ses_demo_single';
 
 const READ_HEAD = `(() => {
-  const host = document.querySelector('.chat-head .turn-status');
-  if (!host) return null;
+  const row = document.querySelector('[data-session-id="${SESSION}"]');
+  const badge = document.querySelector('[data-testid="running-badge"]');
   return {
-    state: host.getAttribute('data-turn-status'),
-    indicator: host.getAttribute('data-indicator'),
-    text: host.querySelector('.turn-status-text')?.textContent?.trim() ?? '',
-    stop: document.querySelector('.chat-head [data-chat-stop="1"]') !== null,
+    headTurnStatus: document.querySelector('.chat-head .turn-status') !== null,
+    headStop:
+      document.querySelector('.chat-head [data-chat-stop="1"]') !== null ||
+      document.querySelector('.chat-stop-turn') !== null,
+    rowDots: row ? row.querySelectorAll('.dot').length : -1,
+    badge: badge
+      ? {
+          running: badge.getAttribute('data-running'),
+          turnSegment: badge.querySelector('.running-badge-seg.is-running .run-dot') !== null,
+        }
+      : null,
+    composerStop: document.querySelector('[data-composer-stop]') !== null,
     sessionStatus: window.__nini?.store.getState().sessions['${SESSION}']?.status ?? null,
     pendingTurn: window.__nini?.store.getState().pendingTurn?.['${SESSION}'] === true,
   };
@@ -79,7 +86,7 @@ async function captureHead(page, name) {
     const head = document.querySelector('.chat-head');
     if (!head) return null;
     const r = head.getBoundingClientRect();
-    // 整个头部：标题 + 回合状态 + 右侧停止按钮都在同一张图里。
+    // 整个头部 + 左下角悬浮标可见区域。
     return { x: r.left - 6, y: r.top - 6, width: r.width + 12, height: r.height + 12 };
   })()`);
   const { data } = await page.send('Page.captureScreenshot', {
@@ -161,11 +168,15 @@ try {
   await page.evaluate(`window.__nini.store.setState({ activeSessionId: '${SESSION}' }); true`);
   await sleep(200);
 
-  /* ------------------------------ A. 空闲：空闲 + 没有停止按钮 */
+  /* ------------------------------ A. 空闲：无圆点 / 无回合标 / 无浮标 */
   const idle = await page.evaluate(READ_HEAD);
   runner.check(
-    'A. 空闲会话：头部「空闲」且没有停止按钮',
-    idle?.text === '空闲' && idle?.state === 'idle' && idle?.stop === false,
+    'A. 空闲会话：头部无回合标 / 无停止按钮，列表行无圆点，无悬浮标',
+    idle?.headTurnStatus === false &&
+      idle?.headStop === false &&
+      idle?.rowDots === 0 &&
+      idle?.badge === null &&
+      idle?.composerStop === false,
     JSON.stringify(idle),
   );
   const idleShot = await captureHead(page, `${PREFIX}-idle.png`);
@@ -173,22 +184,25 @@ try {
   /* -------------- B. 回合窗口：status 仍 idle，但 pendingTurn=true */
   await page.evaluate(setPending(true));
   const runningSeen = await page.waitFor(
-    `document.querySelector('.chat-head .turn-status[data-turn-status="running"]') !== null`,
+    `document.querySelector('[data-testid="running-badge"][data-running="1"]') !== null`,
     3000,
   );
+  await sleep(200);
   const pending = await page.evaluate(READ_HEAD);
   runner.check(
-    'B. 已提交、turn.started 未到（status 仍 idle）：头部「回合进行中」+ 旋转环，不是「空闲」',
+    'B. 已提交、turn.started 未到（status 仍 idle）：悬浮标亮起 + 运行分段，头部无回合标语',
     runningSeen === true &&
-      pending?.text === '回合进行中' &&
-      pending?.state === 'running' &&
-      pending?.indicator === 'ring' &&
-      pending?.sessionStatus === 'idle',
+      pending?.pendingTurn === true &&
+      pending?.sessionStatus === 'idle' &&
+      pending?.headTurnStatus === false &&
+      pending?.headStop === false &&
+      pending?.badge?.running === '1' &&
+      pending?.badge?.turnSegment === true,
     JSON.stringify(pending),
   );
   runner.check(
-    'B2. 同一时刻停止按钮可见（按钮与文案同一个 turnRunning）',
-    pending?.pendingTurn === true && pending?.stop === true,
+    'B2. 同一时刻 Composer 的 stop 方形按钮可用',
+    pending?.composerStop === true,
     JSON.stringify(pending),
   );
   const pendingShot = await captureHead(page, `${PREFIX}-pending.png`);
@@ -196,13 +210,19 @@ try {
   /* ------------------------- C. 回合结束：撤回 pendingTurn → 空闲 */
   await page.evaluate(setPending(false));
   const backToIdle = await page.waitFor(
-    `document.querySelector('.chat-head .turn-status[data-turn-status="idle"]') !== null`,
+    `document.querySelector('[data-testid="running-badge"]') === null`,
     3000,
   );
+  await sleep(200);
   const ended = await page.evaluate(READ_HEAD);
   runner.check(
-    'C. 回合结束后：头部回到「空闲」，停止按钮消失',
-    backToIdle === true && ended?.text === '空闲' && ended?.stop === false,
+    'C. 回合结束后：悬浮标消失、Composer 回到发送，列表行仍无圆点',
+    backToIdle === true &&
+      ended?.badge === null &&
+      ended?.composerStop === false &&
+      ended?.headTurnStatus === false &&
+      ended?.headStop === false &&
+      ended?.rowDots === 0,
     JSON.stringify(ended),
   );
 

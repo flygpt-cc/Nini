@@ -11,9 +11,9 @@ import {
   type SubagentChild,
   type SubagentSummary,
 } from '../sessions/subagents';
-import { formatRelative, sessionStatusLabel } from '../store/selectors';
+import { formatRelative } from '../store/selectors';
 import { sessionRowMeta } from '../sessions/engine';
-import { radius, spacing, useTheme, useThemedStyles, type Palette } from '../theme';
+import { radius, spacing, useThemedStyles, type Palette } from '../theme';
 
 export interface SessionRowProps {
   session: Session;
@@ -52,12 +52,6 @@ export interface SessionRowProps {
   projectVisible?: boolean;
 }
 
-function statusColor(status: Session['status'], colors: Palette): string {
-  if (status === 'running') return colors.warn;
-  if (status === 'error') return colors.error;
-  return colors.faint;
-}
-
 /**
  * One session row. Shared by the phone list and the iPad sidebar so the two
  * layouts cannot drift. iPadOS pointer hover (`onHoverIn`) only exists with a
@@ -82,9 +76,7 @@ export function SessionRow({
   projectVisible = true,
 }: SessionRowProps) {
   const [hovered, setHovered] = useState(false);
-  const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
-  const color = statusColor(session.status, colors);
   const title = session.title || session.id;
   const actionable = typeof onRequestActions === 'function';
   const isPinned = pinned ?? Boolean(session.pinned_at);
@@ -156,10 +148,6 @@ export function SessionRow({
             {replica.label}
           </Text>
         ) : null}
-        <View style={styles.statusPill}>
-          <View style={[styles.statusDot, { backgroundColor: color }]} />
-          <Text style={[styles.statusText, { color }]}>{sessionStatusLabel(session.status)}</Text>
-        </View>
       </View>
       <View style={styles.footer}>
         <Text style={styles.meta} numberOfLines={1}>
@@ -397,20 +385,6 @@ const makeStyles = (colors: Palette) =>
     fontSize: 10,
     fontWeight: '700',
     color: colors.faint,
-  },
-  statusPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-  },
-  statusDot: {
-    width: 6,
-    height: 6,
-    borderRadius: radius.pill,
-  },
-  statusText: {
-    fontSize: 11,
-    fontWeight: '600',
   },
   footer: {
     flexDirection: 'row',

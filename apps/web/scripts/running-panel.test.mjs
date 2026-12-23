@@ -38,6 +38,7 @@ const build = await compileForNode(
 );
 const {
   RunningPanelController,
+  RUN_GLYPH,
   abortSubagent,
   badgeSegments,
   badgeText,
@@ -176,8 +177,21 @@ test('2 running subagents + 1 running job render `⇉ 2` `▣ 1`; all zero rende
 
   const zero = countRunning([child('done', 'done')], [job('exited', 'exited')]);
   assert.deepEqual(zero, { subagents: 0, jobs: 0 });
-  assert.equal(hasRunning(zero), false, 'both halves zero → nothing to render');
+  assert.equal(hasRunning(zero), false, 'both halves zero + idle turn → nothing to render');
   assert.deepEqual(badgeSegments(zero), [], 'no `⇉ 0` / `▣ 0` placeholder');
+
+  // T1382: a live main turn is itself "running" — nini and opencode alike.
+  assert.equal(hasRunning(zero, true), true, 'turn running keeps the badge visible');
+  assert.deepEqual(badgeSegments(zero, true), [
+    { glyph: RUN_GLYPH, count: 0, running: true },
+  ]);
+  assert.equal(badgeText(badgeSegments(zero, true)[0]), RUN_GLYPH);
+  // With counts too: the running segment comes first and the counts still show.
+  assert.deepEqual(badgeSegments({ subagents: 2, jobs: 1 }, true), [
+    { glyph: RUN_GLYPH, count: 0, running: true },
+    { glyph: '⇉', count: 2 },
+    { glyph: '▣', count: 1 },
+  ]);
 
   // The wire paths the two halves read (capability gated by the caller).
   const transport = recordingTransport();
@@ -187,9 +201,11 @@ test('2 running subagents + 1 running job render `⇉ 2` `▣ 1`; all zero rende
   assert.equal(transport.calls[1].path, '/api/shell/jobs?session=ses_a');
   assert.equal(transport.calls[0].options?.cache, false, 'a live count is never a cached read');
 
-  // The component gates the whole button on `hasRunning`.
-  assert.match(componentSource, /usePresence\(hasRunning\(counts\)\)/);
+  // The component gates the whole button on `hasRunning(counts, turnLive)`.
+  assert.match(componentSource, /usePresence\(hasRunning\(counts, turnLive\)\)/);
+  assert.match(componentSource, /const turnLive = turnRunning \|\| streaming \|\| activeTool;/);
   assert.match(componentSource, /data-testid="running-badge"/);
+  assert.match(componentSource, /data-running=\{turnLive \? '1' : '0'\}/);
 });
 
 /* ------------------------------------------------- 2. unfinished items only */
@@ -508,7 +524,7 @@ test('T1376: the running entry is a bottom-left floating pill (not in the head)'
   // composer dock — never inside `.chat-head-actions`.
   const head = chat.slice(chat.indexOf('<div className="chat-head-actions">'), chat.indexOf('</header>'));
   assert.doesNotMatch(head, /<RunningTasks\s*\/>/);
-  assert.match(chat, /<\/ComposerDock>\s*\{?[\s\S]{0,200}<RunningTasks\s*\/>/);
+  assert.match(chat, /<\/ComposerDock>\s*\{?[\s\S]{0,200}<RunningTasks\s+turnRunning=\{turnRunning\}\s*\/>/);
 
   const css = readFileSync(path.join(webDir, 'src/styles/running-tasks.css'), 'utf8');
   assert.match(css, /\.chat > \.running-badge \{[\s\S]*?position: absolute/);
@@ -579,12 +595,21 @@ test('the empty state says nothing is running (zh + en)', async () => {
   assert.deepEqual(emptyRunningPanelState().counts, { subagents: 0, jobs: 0 });
 
   assert.match(componentSource, /data-testid="running-empty"/);
+  assert.match(componentSource, /data-testid="running-turn-active"/);
+  assert.match(componentSource, /const showEmpty = !state.loading && total === 0 && !turnRunning;/);
+  assert.match(componentSource, /\{showEmpty && \(/);
 
   try {
     setLang('en');
     assert.equal(runningPanelCopy().empty, 'Nothing is running right now');
+    assert.equal(runningPanelCopy().turnRunning, 'The current turn is running');
     assert.equal(runningPanelCopy().sectionSubagents(2), 'Subagents (2)');
     assert.match(runningPanelCopy().badgeAria({ subagents: 2, jobs: 1 }), /2 subagents/);
+    assert.match(runningPanelCopy().badgeAria({ subagents: 0, jobs: 0 }, true), /Turn running/);
+    assert.match(
+      runningPanelCopy().badgeAria({ subagents: 2, jobs: 1 }, true),
+      /Turn running, 2 subagents, 1 background job/,
+    );
   } finally {
     setLang('zh');
   }
@@ -593,4 +618,15 @@ test('the empty state says nothing is running (zh + en)', async () => {
   assert.match(aria, /2 个子代理/);
   assert.match(aria, /1 个后台任务/);
   assert.match(aria, /打开列表/);
+  assert.equal(runningPanelCopy().turnRunning, '当前回合正在运行');
+  assert.match(runningPanelCopy().badgeAria({ subagents: 0, jobs: 0 }, true), /回合进行中/);
+
+  // T1382: both engines share one badge rule — no `session.agent` branch in
+  // RunningTasks, and ChatView feeds the same `turnRunning` computed from
+  // turnIsRunning (pending / sending / running), not the session's engine.
+  const chatView = await readFile(path.join(webDir, 'src/components/ChatView.tsx'), 'utf8');
+  assert.match(chatView, /const turnRunning = turnIsRunning\(\{ pendingTurn, sending, status: session\.status \}\);/);
+  assert.match(chatView, /<RunningTasks turnRunning=\{turnRunning\} \/>/);
+  assert.doesNotMatch(componentSource, /session\.agent/);
+  assert.doesNotMatch(componentSource, /agent === 'opencode'|agent === 'nini'/);
 });

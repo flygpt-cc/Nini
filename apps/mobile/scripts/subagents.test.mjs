@@ -191,9 +191,11 @@ test('the child view is read-only: no send / stop / start action', async () => {
   assert.doesNotMatch(sheet, /sendPrompt|abortSession|stopSession|prompt\(/);
 
   const chat = await readFile(path.join(srcDir, 'screens', 'ChatScreen.tsx'), 'utf8');
-  // Composer band is not rendered at all when `readOnly`, and Stop is gated.
+  // Composer band is not rendered at all when `readOnly`; T1382 removed the
+  // header Stop button too, so a read-only child view has no stop action.
   assert.match(chat, /\{readOnly \? null : \(\s*<View[\s\S]*?onLayout=\{onBottomLayout\}/);
-  assert.match(chat, /running && !readOnly/);
+  assert.doesNotMatch(chat, /running && !readOnly/);
+  assert.doesNotMatch(chat, /styles\.stop|stopText|stopLabel/);
   assert.match(chat, /if \(readOnly\) return;/);
 });
 
