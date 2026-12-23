@@ -355,3 +355,26 @@ test('ClassicGameScreen / GameCenterScreen exist and use the WebView + classic g
   assert.match(center, /ClassicGameScreen/);
   assert.match(center, /testID="gamecenter-screen"/);
 });
+
+test('EntertainmentScreen wires the 经典 100 entry → GameCenterScreen (no DetailBack)', () => {
+  const read = (relative) => readFileSync(path.join(appRoot, relative), 'utf8');
+  const home = read('src/screens/EntertainmentScreen.tsx');
+  assert.match(home, /import \{ GameCenterScreen \} from '\.\/GameCenterScreen';/);
+  assert.match(home, /testID="entertainment-classic"/, 'the home has a 经典 100 entry card');
+  assert.match(home, /setFlow\(\{ name: 'classic' \}\)/);
+  assert.match(home, /const leaveClassic = useCallback\(\(\) => setFlow\(\{ name: 'home' \}\), \[\]\);/);
+
+  const start = home.indexOf("if (flow.name === 'classic')");
+  assert.ok(start >= 0, 'must have a classic branch');
+  const branch = home.slice(start, home.indexOf("if (flow.name === ", start + 10) > 0
+    ? home.indexOf("if (flow.name === ", start + 10)
+    : undefined);
+  assert.match(branch, /return <GameCenterScreen onClose=\{leaveClassic\} \/>;/);
+  assert.doesNotMatch(branch, /<DetailBack|<SwipeBack/, 'classic branch must not wrap DetailBack');
+
+  // The game centre owns its back button (top of the header), and the game
+  // screen swallows Android back while a game is running.
+  const center = read('src/screens/GameCenterScreen.tsx');
+  assert.match(center, /testID="gamecenter-close"/);
+  assert.match(read('src/screens/ClassicGameScreen.tsx'), /testID="classic-game-screen"/);
+});

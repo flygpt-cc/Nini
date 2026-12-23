@@ -110,6 +110,22 @@ export function GameCenterScreen({ store = null, today, onClose }: GameCenterScr
 
   const progress0: Progress | null = progress;
 
+  // Top-left back (to the entertainment home): the game centre owns the exit,
+  // same as `ClassicGameScreen` — no DetailBack/SwipeBack around it, so an
+  // edge swipe cannot drop a running game.
+  const back = onClose ? (
+    <Pressable
+      testID="gamecenter-close"
+      style={({ pressed }) => [styles.backLink, pressed ? styles.pressed : null]}
+      onPress={onClose}
+      hitSlop={8}
+      accessibilityRole="button"
+      accessibilityLabel={t('classic.detail.back')}
+    >
+      <Text style={styles.secondaryText}>{t('classic.detail.back')}</Text>
+    </Pressable>
+  ) : null;
+
   if (playing) {
     return (
       <ClassicGameScreen
@@ -125,8 +141,14 @@ export function GameCenterScreen({ store = null, today, onClose }: GameCenterScr
 
   if (!hydrated || !progress0) {
     return (
-      <View testID="gamecenter-screen" style={[styles.root, styles.centered]}>
-        <Text style={styles.muted}>{t('classic.player.loading')}</Text>
+      <View
+        testID="gamecenter-screen"
+        style={[styles.root, { paddingTop: insets.top + spacing.md, paddingHorizontal: spacing.md }]}
+      >
+        {back}
+        <View style={styles.centered}>
+          <Text style={styles.muted}>{t('classic.player.loading')}</Text>
+        </View>
       </View>
     );
   }
@@ -174,6 +196,7 @@ export function GameCenterScreen({ store = null, today, onClose }: GameCenterScr
       contentContainerStyle={[styles.content, { paddingTop: insets.top + spacing.md }]}
     >
       <View style={styles.header}>
+        {back}
         <Text style={styles.title}>{t('classic.home.title')}</Text>
         <Text style={styles.subtitle}>{t('classic.home.subtitle')}</Text>
         <Text testID="classic-ring" style={styles.ring}>
@@ -277,17 +300,6 @@ export function GameCenterScreen({ store = null, today, onClose }: GameCenterScr
         )}
       </View>
 
-      {onClose ? (
-        <Pressable
-          testID="gamecenter-close"
-          style={({ pressed }) => [styles.secondary, pressed ? styles.pressed : null]}
-          onPress={onClose}
-          accessibilityRole="button"
-          accessibilityLabel={t('classic.detail.back')}
-        >
-          <Text style={styles.secondaryText}>{t('classic.detail.back')}</Text>
-        </Pressable>
-      ) : null}
     </ScrollView>
   );
 }
@@ -300,6 +312,7 @@ const makeStyles = (palette: Palette) =>
     content: { paddingHorizontal: spacing.md, paddingBottom: spacing.xl, gap: spacing.md },
     centered: { alignItems: 'center', justifyContent: 'center' },
     header: { gap: spacing.xs },
+    backLink: { minHeight: 44, justifyContent: 'center', alignSelf: 'flex-start' },
     title: { fontSize: 22, fontWeight: '700', color: palette.text },
     subtitle: { fontSize: 12, color: palette.muted },
     ring: { fontSize: 15, fontWeight: '600', color: palette.text, marginTop: spacing.xs },
