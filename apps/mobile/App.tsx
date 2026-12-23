@@ -777,7 +777,10 @@ function Shell() {
   }
 
   const connected = screen.name !== 'connect';
-  const showSidebar = layout.showSidebar && connected;
+  // T1377: a landscape NGE game goes fullscreen even on 700pt+ split layouts
+  // (iPhone landscape hits layout.showSidebar); hide the sidebar so the game
+  // fills the whole landscape width and restore it when the game closes.
+  const showSidebar = layout.showSidebar && connected && !entertainmentFullscreen;
   // 顶栏 + 底栏是一件事（用户口径：详情页「都没有」），所以只算**一个**变量：
   // 三个列表页（会话列表 / 娱乐首页 / 创作首页）才有 app chrome，任何详情页
   // 整屏归它自己（iPad / 宽屏的详情页也一样；侧栏可以留，但两条栏收起）。
