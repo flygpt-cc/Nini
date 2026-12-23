@@ -27,7 +27,7 @@ import logging
 import math
 import sqlite3
 import time
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -651,6 +651,237 @@ def _model_body(raw: str | None) -> dict[str, str] | None:
     return {"providerID": provider, "id": name}
 
 
+def _tokens_total(tokens: Any) -> int:
+    """opencode ``tokens`` dict → one integer (all buckets, cache included)."""
+    if not isinstance(tokens, Mapping):
+        return 0
+    cache = tokens.get("cache") if isinstance(tokens.get("cache"), Mapping) else {}
+    return sum(
+        _token_count(value)
+        for value in (
+            tokens.get("input"),
+            tokens.get("output"),
+            tokens.get("reasoning"),
+            cache.get("read"),
+            cache.get("write"),
+        )
+    )
+
+
+def _session_is_running(raw: Mapping[str, Any]) -> bool:
+    """Fallback running test from opencode's ``time.busy`` / ``time.idle`` pair."""
+    time_block = raw.get("time") if isinstance(raw.get("time"), Mapping) else {}
+    busy = _number(time_block.get("busy"))
+    if busy is None:
+        return False
+    idle = _number(time_block.get("idle"))
+    return idle is None or busy > idle
+
+
+def _subagent_info_from_session(raw: Mapping[str, Any], *, running: bool) -> dict[str, Any]:
+    """One opencode child session → contract §33 ``SubagentInfo`` row (T1376)."""
+    session_id = raw.get("id")
+    time_block = raw.get("time") if isinstance(raw.get("time"), Mapping) else {}
+    agent = raw.get("agent") if isinstance(raw.get("agent"), str) else ""
+    title = raw.get("title") if isinstance(raw.get("title"), str) else ""
+    label = agent.strip() or title.strip() or "subagent"
+    outcome = raw.get("outcome") if isinstance(raw.get("outcome"), str) else ""
+    if not outcome and isinstance(raw.get("idle_outcome"), str):
+        outcome = str(raw.get("idle_outcome"))
+    created = _number(time_block.get("created"))
+    updated = _number(time_block.get("updated"))
+    idle = _number(time_block.get("idle"))
+    if running:
+        status = "running"
+    elif outcome.strip().lower() in {"failed", "error", "errored", "cancelled", "aborted"}:
+        status = "error"
+    else:
+        status = "idle"
+    finished = idle if idle is not None else (updated if updated is not None else created)
+    return {
+        "id": str(session_id),
+        "label": label[:120],
+        "status": status,
+        "started_at": _iso_z(_ms(created)) if created is not None else None,
+        "finished_at": None if running or finished is None else _iso_z(_ms(finished)),
+        "tool_calls": 0,
+        "tokens": _tokens_total(raw.get("tokens")),
+        "cost": _number(raw.get("cost")),
+    }
+
+
+def _subagent_summary_of(children: list[dict[str, Any]]) -> dict[str, Any]:
+    running = sum(1 for child in children if child.get("status") == "running")
+    return {
+        "total": len(children),
+        "running": running,
+        "descendants": len(children),
+        "children": children,
+    }
+
+
+def subagent_summaries_from_db(
+    parent_ids: list[str] | tuple[str, ...], *, path: Path | None = None
+) -> dict[str, dict[str, Any]]:
+    """T1376: §33 subagent aggregates from opencode's sqlite mirror (fallback).
+
+    Read-only over ``session_v2`` (``parent_id`` is the child link). Used when
+    the opencode HTTP service is unreachable (``service.json`` absent / down),
+    so the running panel still sees children. Running is the ``time_busy >
+    coalesce(time_idle, 0)`` pair opencode itself writes; a missing table or DB
+    degrades to ``{}`` (a read model must never raise).
+    """
+    ids = [str(value) for value in parent_ids if isinstance(value, str) and value]
+    if not ids:
+        return {}
+    connection = _readonly_db(path or db_path())
+    if connection is None:
+        return {}
+    buckets: dict[str, list[dict[str, Any]]] = {parent: [] for parent in ids}
+    try:
+        placeholders = ",".join("?" for _ in ids)
+        rows = connection.execute(
+            "select id, parent_id, agent, title, time_created, time_updated,"
+            " time_busy, time_idle, cost, tokens_input, tokens_output,"
+            " tokens_reasoning, tokens_cache_read, tokens_cache_write, idle_outcome"
+            f" from session_v2 where parent_id in ({placeholders})"
+            " order by time_created desc",
+            ids,
+        ).fetchall()
+    except sqlite3.Error:
+        log.debug("opencode subagent sqlite read failed", exc_info=True)
+        return {}
+    finally:
+        connection.close()
+    for row in rows:
+        (
+            session_id,
+            parent_id,
+            agent,
+            title,
+            created,
+            updated,
+            busy,
+            idle,
+            cost,
+            tokens_input,
+            tokens_output,
+            tokens_reasoning,
+            cache_read,
+            cache_write,
+            idle_outcome,
+        ) = row
+        raw: dict[str, Any] = {
+            "id": session_id,
+            "parentID": parent_id,
+            "agent": agent,
+            "title": title,
+            "time": {
+                "created": created,
+                "updated": updated,
+                "busy": busy,
+                "idle": idle,
+            },
+            "cost": cost,
+            "tokens": {
+                "input": tokens_input,
+                "output": tokens_output,
+                "reasoning": tokens_reasoning,
+                "cache": {"read": cache_read, "write": cache_write},
+            },
+            "idle_outcome": idle_outcome,
+        }
+        bucket = buckets.get(str(parent_id))
+        if bucket is None:
+            continue
+        bucket.append(_subagent_info_from_session(raw, running=_session_is_running(raw)))
+    found: dict[str, dict[str, Any]] = {}
+    for parent, children in buckets.items():
+        if children:
+            found[parent] = _subagent_summary_of(children)
+    return found
+
+
+_OPENCODE_JOB_STATUS = {
+    "running": "running",
+    "completed": "exited",
+    "error": "failed",
+    "cancelled": "killed",
+}
+
+
+def _job_row(
+    *,
+    job_id: str,
+    session: str | None,
+    command: str | None,
+    kind: str | None,
+    status: Any,
+    started: Any,
+) -> dict[str, Any]:
+    """One opencode job → the daemon ``/api/shell/jobs`` row shape (T1376)."""
+    raw_status = status.strip().lower() if isinstance(status, str) else ""
+    mapped = _OPENCODE_JOB_STATUS.get(raw_status, raw_status or "unknown")
+    started_number = _number(started)
+    return {
+        "job_id": job_id,
+        # Mobile's parseJobs requires `id`; web accepts either spelling.
+        "id": job_id,
+        "session": session,
+        "command": command or job_id,
+        **({"kind": kind} if isinstance(kind, str) and kind else {}),
+        "status": mapped,
+        "started_at": _iso_z(_ms(started_number)) if started_number is not None else None,
+        "exit_code": None,
+    }
+
+
+def list_jobs_from_db(session_id: str, *, path: Path | None = None) -> list[dict[str, Any]]:
+    """T1376: opencode background jobs for one session (sqlite fallback).
+
+    Reads the same ``job`` table opencode's ``GET /api/experimental/job`` serves,
+    including nested subagent sessions via a recursive ``session_v2`` walk. The
+    ``kind='subagent'`` rows are skipped: a subagent is listed by
+    ``subagent_summaries``, never as a background job (counting it twice would
+    show one run as ``⇉ 1 ▣ 1``). A missing table or DB degrades to ``[]``.
+    """
+    if not isinstance(session_id, str) or not session_id:
+        return []
+    connection = _readonly_db(path or db_path())
+    if connection is None:
+        return []
+    try:
+        rows = connection.execute(
+            "with recursive tree(id) as ("
+            " select ? union all"
+            " select s.id from session_v2 s join tree t on s.parent_id = t.id"
+            ") select id, session_id, kind, title, status, time_created"
+            " from job where session_id in (select id from tree)"
+            " and kind != 'subagent' order by time_created desc",
+            (session_id,),
+        ).fetchall()
+    except sqlite3.Error:
+        log.debug("opencode job sqlite read failed", exc_info=True)
+        return []
+    finally:
+        connection.close()
+    jobs: list[dict[str, Any]] = []
+    for job_id, owner, kind, title, status, created in rows:
+        if not isinstance(job_id, str) or not job_id:
+            continue
+        jobs.append(
+            _job_row(
+                job_id=job_id,
+                session=str(owner) if isinstance(owner, str) and owner else None,
+                command=str(title) if isinstance(title, str) and title.strip() else None,
+                kind=str(kind) if isinstance(kind, str) else None,
+                status=status,
+                started=created,
+            )
+        )
+    return jobs
+
+
 def session_of(raw: Any) -> Session | None:
     """One opencode `SessionInfo` → a Nini `Session`."""
     if not isinstance(raw, Mapping):
@@ -897,6 +1128,30 @@ class OpenCodeHttpAdapter(AdapterServer):
             return None
 
     # ------------------------------------------------------- AdapterServer hooks
+    async def _fetch_all_sessions(self) -> list[Mapping[str, Any]]:
+        """Every opencode session (root + child), following ``cursor.next``.
+
+        opencode pages at 200 and its list includes subagent sessions; one
+        paginated read feeds both :meth:`list_sessions` and the T1376 subagent
+        aggregates instead of one HTTP query per parent session.
+        """
+        items: list[Mapping[str, Any]] = []
+        cursor: str | None = None
+        for _ in range(100):
+            query = "/api/session?limit=200"
+            if cursor:
+                query += f"&cursor={quote(cursor, safe='')}"
+            raw = await self._request("GET", query)
+            page = raw.get("data") if isinstance(raw, Mapping) else raw
+            items.extend(item for item in (page or []) if isinstance(item, Mapping))
+            next_cursor = (
+                ((raw.get("cursor") or {}).get("next")) if isinstance(raw, Mapping) else None
+            )
+            if not isinstance(next_cursor, str) or not next_cursor or next_cursor == cursor:
+                break
+            cursor = next_cursor
+        return items
+
     async def list_sessions(
         self,
         limit: int = 50,
@@ -907,21 +1162,7 @@ class OpenCodeHttpAdapter(AdapterServer):
         # The multi-agent union has no cross-agent cursor, so one call must hand
         # over the whole list. opencode pages at 200; follow `cursor.next` to the
         # end (returning only the first page looked like "missing sessions").
-        items: list[Any] = []
-        cursor: str | None = None
-        for _ in range(100):
-            query = "/api/session?limit=200"
-            if cursor:
-                query += f"&cursor={quote(cursor, safe='')}"
-            raw = await self._request("GET", query)
-            page = raw.get("data") if isinstance(raw, Mapping) else raw
-            items.extend(page or [])
-            next_cursor = (
-                ((raw.get("cursor") or {}).get("next")) if isinstance(raw, Mapping) else None
-            )
-            if not isinstance(next_cursor, str) or not next_cursor or next_cursor == cursor:
-                break
-            cursor = next_cursor
+        items = await self._fetch_all_sessions()
         sessions = [s for s in (session_of(item) for item in items) if s is not None]
         if parent_id:
             sessions = [s for s in sessions if s.parent_id == parent_id]
@@ -1037,6 +1278,121 @@ class OpenCodeHttpAdapter(AdapterServer):
         return console_log_page_from_db(
             session_id, limit=limit, before=before, path=self.opencode_db
         )
+
+    async def _active_session_ids(self) -> set[str] | None:
+        """opencode's live ``/api/session/active`` map, or ``None`` on failure."""
+        try:
+            raw = await self._request("GET", "/api/session/active")
+        except Exception:  # noqa: BLE001 - a probe falls back to time.busy/idle
+            return None
+        data = raw.get("data") if isinstance(raw, Mapping) else raw
+        if not isinstance(data, Mapping):
+            return None
+        return {str(key) for key in data if isinstance(key, str)}
+
+    async def subagent_summaries(self, parent_ids: Sequence[str]) -> dict[str, dict[str, Any]]:
+        """T1376: contract §33 aggregates from opencode's child sessions.
+
+        Reads ``GET /api/session?parentID=<parent>`` (following the cursor) and
+        uses ``GET /api/session/active`` for the live running flag, so a child
+        whose run crashed (busy set, idle null) is not reported as running
+        forever. When the HTTP service is unreachable the read falls back to the
+        sqlite mirror (``session_v2.parent_id``) — strictly read-only.
+        """
+        ids = [str(value) for value in parent_ids if isinstance(value, str) and value]
+        if not ids:
+            return {}
+        wanted = set(ids)
+        try:
+            active = await self._active_session_ids()
+            items = await self._fetch_all_sessions()
+            grouped: dict[str, list[Mapping[str, Any]]] = {}
+            for item in items:
+                parent = item.get("parentID")
+                if isinstance(parent, str) and parent in wanted:
+                    grouped.setdefault(parent, []).append(item)
+            found: dict[str, dict[str, Any]] = {}
+            for parent_id in ids:
+                children: list[dict[str, Any]] = []
+                for item in grouped.get(parent_id, []):
+                    child_id = item.get("id")
+                    if not isinstance(child_id, str) or not child_id:
+                        continue
+                    running = (
+                        child_id in active if active is not None else _session_is_running(item)
+                    )
+                    children.append(_subagent_info_from_session(item, running=running))
+                if children:
+                    children.sort(key=lambda child: child.get("started_at") or "", reverse=True)
+                    found[parent_id] = _subagent_summary_of(children)
+            return found
+        except Exception as exc:  # noqa: BLE001 - read model falls back to sqlite
+            log.debug("opencode subagent HTTP read failed: %s", exc)
+            return subagent_summaries_from_db(ids, path=self.opencode_db)
+
+    async def list_session_jobs(self, session_id: str) -> list[dict[str, Any]]:
+        """T1376: opencode background jobs owned by ``session_id`` (read-only).
+
+        ``GET /api/experimental/job?sessionID=…&descendants=true`` returns both
+        subagent runs (``kind="subagent"``) and real background jobs; the former
+        are excluded here because they belong to ``subagent_summaries``. If the
+        HTTP service is unreachable the same read falls back to the sqlite
+        ``job`` table (``kind != 'subagent'``).
+        """
+        if not isinstance(session_id, str) or not session_id:
+            return []
+        try:
+            raw = await self._request(
+                "GET",
+                f"/api/experimental/job?sessionID={quote(session_id, safe='')}&descendants=true",
+            )
+            data = raw.get("data") if isinstance(raw, Mapping) else raw
+            if not isinstance(data, list):
+                data = []
+            jobs: list[dict[str, Any]] = []
+            for job in data:
+                if not isinstance(job, Mapping):
+                    continue
+                if job.get("kind") == "subagent":
+                    continue
+                job_id = job.get("id")
+                if not isinstance(job_id, str) or not job_id:
+                    continue
+                time_block = job.get("time") if isinstance(job.get("time"), Mapping) else {}
+                title = job.get("command")
+                if not isinstance(title, str) or not title.strip():
+                    title = job.get("title") if isinstance(job.get("title"), str) else None
+                if (not isinstance(title, str) or not title.strip()) and isinstance(
+                    job.get("description"), str
+                ):
+                    title = str(job.get("description"))
+                session = job.get("sessionID")
+                jobs.append(
+                    _job_row(
+                        job_id=job_id,
+                        session=str(session) if isinstance(session, str) and session else None,
+                        command=title.strip() if isinstance(title, str) and title.strip() else None,
+                        kind=str(job.get("kind")) if isinstance(job.get("kind"), str) else None,
+                        status=job.get("status"),
+                        started=time_block.get("started"),
+                    )
+                )
+            jobs.sort(key=lambda row: row.get("started_at") or "", reverse=True)
+            return jobs
+        except Exception as exc:  # noqa: BLE001 - read model falls back to sqlite
+            log.debug("opencode job HTTP read failed: %s", exc)
+            return list_jobs_from_db(session_id, path=self.opencode_db)
+
+    async def cancel_session_job(self, job_id: str) -> dict[str, Any]:
+        """T1376: cancel one opencode background job (real HTTP cancel call).
+
+        ``POST /api/experimental/job/{id}/cancel`` — opencode interrupts the work
+        the job started; cancelling an already-finished job is a documented no-op
+        (204). A failed request raises, so the daemon returns an error instead of
+        reporting a fake success.
+        """
+        await self._request("POST", f"/api/experimental/job/{quote(job_id, safe='')}/cancel")
+        return {"ok": True, "job_id": job_id, "status": "cancelled"}
 
     async def prompt(
         self,

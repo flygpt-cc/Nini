@@ -20,6 +20,7 @@
  *   - `shell.background`   → `GET /api/shell/jobs?session=<id>`
  */
 
+import { hasSessionAgentCap } from './agentCaps';
 import { parseMessagePage, parseSnapshot } from './parse';
 import { formatSpan, parseChildrenResponse, type SubagentChild } from './sessions';
 import { parseShellJobs } from './shellJobs';
@@ -28,7 +29,43 @@ import { getLang } from './i18n';
 import type { Message } from './types';
 
 export const SUBAGENTS_CAPABILITY = 'sessions.subagents';
+/** Daemon shell jobs (`GET /api/shell/jobs`), the historical half. */
 export const SHELL_JOBS_CAPABILITY = 'shell.background';
+/** Per-agent background jobs (T1376 — opencode's `job` table). */
+export const SESSION_JOBS_CAPABILITY = 'sessions.jobs';
+
+export interface RunningCaps {
+  subagents: boolean;
+  jobs: boolean;
+}
+
+/**
+ * T1376 — which halves of the running panel this session may show.
+ *
+ * `/api/info.capabilities` is the daemon union, so every half is gated twice:
+ *
+ *   - subagents: global `sessions.subagents` **and** the session's agent map
+ *     declares `sessions.subagents` (ADR-0006, same rule as before);
+ *   - jobs: the daemon's own shell jobs (`shell.background`) are available to
+ *     every session; otherwise an agent that declares `sessions.jobs` (opencode
+ *     background jobs) shows its own rows. A core session never claims
+ *     `sessions.jobs` just because an opencode agent is connected.
+ */
+export function runningCapsForSession(
+  capabilities: readonly string[] | null | undefined,
+  catalogue: Parameters<typeof hasSessionAgentCap>[0],
+  session: unknown,
+): RunningCaps {
+  const global = new Set(Array.isArray(capabilities) ? capabilities : []);
+  const subagents =
+    global.has(SUBAGENTS_CAPABILITY) &&
+    hasSessionAgentCap(catalogue, session, 'sessions.subagents');
+  const jobs =
+    global.has(SHELL_JOBS_CAPABILITY) ||
+    (global.has(SESSION_JOBS_CAPABILITY) &&
+      hasSessionAgentCap(catalogue, session, 'sessions.jobs'));
+  return { subagents, jobs };
+}
 
 /** 面板可见时的刷新间隔（用户要求：每 2s 一次）。 */
 export const RUNNING_POLL_MS = 2_000;

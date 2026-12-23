@@ -78,6 +78,8 @@ test('能力位缺失：一个请求都不发', async () => {
   assert.equal(hasJobsCapability([]), false);
   assert.equal(hasJobsCapability(['prompt.steer']), false);
   assert.equal(hasJobsCapability(['prompt.steer', 'shell.background']), true);
+  // T1376: an opencode-only daemon advertises per-agent agent jobs instead.
+  assert.equal(hasJobsCapability(['sessions.jobs']), true);
 
   const h = harness({ capable: false });
   assert.equal(await h.controller.load('ses_a'), false);
@@ -207,6 +209,20 @@ test('jobs 非空 → group() 在尾部产出 background 块（total/running 正
   assert.deepEqual(parseJobs({ items: [{ id: 'job_9', status: 'running', extra: 1 }] }), [
     { id: 'job_9', status: 'running' },
   ]);
+  // T1376: daemon rows spell it `job_id`; agent rows may carry both.
+  assert.deepEqual(
+    parseJobs({
+      items: [
+        { job_id: 'job_daemon', command: 'sleep 1', status: 'running' },
+        { job_id: 'job_agent', id: 'job_agent', command: 'pnpm build', status: 'running' },
+      ],
+    }),
+    [
+      { id: 'job_daemon', command: 'sleep 1', status: 'running' },
+      { id: 'job_agent', command: 'pnpm build', status: 'running' },
+    ],
+  );
+  assert.deepEqual(parseJobs({ items: [{ job_id: '', status: 'running' }] }), []);
   assert.deepEqual(parseJobs(undefined), []);
   assert.deepEqual(parseJobs({ items: 'nope' }), []);
 });

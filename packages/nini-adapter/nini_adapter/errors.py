@@ -201,6 +201,21 @@ class ConsoleLogUnsupported(AdapterFailed):
     http_status = 501
 
 
+class SessionJobsUnsupported(AdapterFailed):
+    """The agent a session was routed to cannot list/cancel its background jobs.
+
+    T1376: `/api/shell/jobs?session=` merges daemon shell jobs with the owning
+    agent's own background jobs (opencode's ``job`` table: subagent runs are
+    excluded here because they are listed through ``sessions.subagents``). Only
+    an adapter that overrides ``list_session_jobs`` and ``cancel_session_job``
+    declares ``sessions.jobs``; a core session or a stock adapter is refused
+    with this typed 501 instead of an ``AttributeError`` / 500.
+    """
+
+    code = "session_jobs_unsupported"
+    http_status = 501
+
+
 class CompactUnsupported(AdapterFailed):
     """The agent a session was routed to cannot compact its own context.
 

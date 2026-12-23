@@ -90,6 +90,8 @@ OPTIONAL_METHODS: tuple[str, ...] = (
     "questions.list",
     "questions.resolve",
     "console.log",
+    "sessions.jobs.list",
+    "sessions.jobs.cancel",
 )
 """Additive extensions dispatched from ``server._HANDLERS``, never ``METHODS``.
 
@@ -117,6 +119,15 @@ record ``{items, has_more, next_before, source?}``. It is declared under the
 ``console.log`` capability bit only when the adapter overrides
 :meth:`~nini_adapter.server.AdapterServer.console_log_page`, so an agent with no
 model-call history keeps answering ``-32601`` and never advertises the bit.
+
+``sessions.jobs.list`` / ``sessions.jobs.cancel`` (T1376) are the adapter half of
+``GET /api/shell/jobs?session=<id>`` and ``DELETE /api/shell/jobs/{id}``:
+``sessions.jobs.list {session}`` → ``{items: [...]}`` and
+``sessions.jobs.cancel {id}`` → ``{ok, job_id, status}``. They are declared under
+the ``sessions.jobs`` capability bit only when the adapter overrides **both**
+:meth:`~nini_adapter.server.AdapterServer.list_session_jobs` and
+:meth:`~nini_adapter.server.AdapterServer.cancel_session_job`, so a stock
+adapter keeps answering ``-32601`` and never advertises the bit.
 """
 
 

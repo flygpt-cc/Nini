@@ -46,6 +46,7 @@ from .errors import (
     ModelSwitchUnsupported,
     PinUnsupported,
     RenameUnsupported,
+    SessionJobsUnsupported,
 )
 from .protocol import (
     ADAPTER_PROTOCOL,
@@ -342,6 +343,12 @@ OPTIONAL_CAPABILITIES: dict[str, tuple[str, str]] = {
     # stock adapter keeps it absent so `/api/info` never advertises a window
     # that can only answer 501.
     "console_log_page": ("console.log", "_console_log_page"),
+    # T1376: background jobs owned by an agent session (opencode's job table).
+    # Only an adapter that overrides both list + cancel declares the bit and
+    # exposes the hooks; a stock adapter keeps them absent so `/api/info` and
+    # `/api/agents` never advertise a panel that can only answer 501.
+    "list_session_jobs": ("sessions.jobs", "_list_session_jobs"),
+    "cancel_session_job": ("sessions.jobs", "_cancel_session_job"),
 }
 
 
@@ -412,6 +419,8 @@ class RemoteRuntime:
     question_row = _CapabilityHook("questions", "_question_row")
     resolve_question = _CapabilityHook("questions", "_resolve_question")
     console_log_page = _CapabilityHook("console.log", "_console_log_page")
+    list_session_jobs = _CapabilityHook("sessions.jobs", "_list_session_jobs")
+    cancel_session_job = _CapabilityHook("sessions.jobs", "_cancel_session_job")
 
     def __init__(
         self,
@@ -1058,6 +1067,7 @@ class RemoteRuntime:
             "sessions.cwd": CwdUnsupported,
             "sessions.model": ModelSwitchUnsupported,
             "console.log": ConsoleLogUnsupported,
+            "sessions.jobs": SessionJobsUnsupported,
             "prompt.delivery": DeliveryUnsupported,
             "prompt.queue": DeliveryUnsupported,
         }
@@ -1718,6 +1728,32 @@ class RemoteRuntime:
         if not isinstance(payload, Mapping):
             raise AdapterProtocolError("console.log result must be an object")
         return dict(payload)
+
+    async def _list_session_jobs(self, session_id: str) -> list[dict[str, Any]]:
+        """T1376: background jobs owned by one session (``sessions.jobs``).
+
+        ``sessions.jobs.list {session}`` → ``{items: [...]}``. Mirrors the
+        daemon's ``GET /api/shell/jobs?session=`` row shape. An agent that did
+        not declare ``sessions.jobs`` is refused with the typed
+        ``501 session_jobs_unsupported``, never ``AttributeError``.
+        """
+        self._require("sessions.jobs")
+        payload = await self._rpc("sessions.jobs.list", {"session": session_id})
+        rows = payload.get("items") if isinstance(payload, Mapping) else payload
+        return [dict(item) for item in rows or () if isinstance(item, Mapping)]
+
+    async def _cancel_session_job(self, job_id: str) -> dict[str, Any]:
+        """T1376: cancel one agent-owned background job (``sessions.jobs``).
+
+        ``sessions.jobs.cancel {id}`` → ``{ok, job_id, status}``. The hook on
+        the agent performs the real cancel call; this only forwards the reply.
+        """
+        self._require("sessions.jobs")
+        payload = await self._rpc("sessions.jobs.cancel", {"id": job_id})
+        result = dict(payload) if isinstance(payload, Mapping) else {}
+        result.setdefault("ok", True)
+        result.setdefault("job_id", job_id)
+        return result
 
     async def _list_questions(self, session_id: str | None = None) -> list[dict[str, Any]]:
         """T1361: pending decision cards from the agent's ``questions.list`` RPC."""

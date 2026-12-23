@@ -156,7 +156,11 @@ import {
   type SwitchAgentOutcome,
 } from '../sessions/session-agent';
 import { echoNoticeKey, hasUserMessage } from '../sessions/echo-notice';
-import { countsForSummary } from '../sessions/running';
+import {
+  countsForSummary,
+  hasSessionJobsCapability,
+  hasShellJobsCapability,
+} from '../sessions/running';
 import { sessionProjectId } from '../sessions/projects';
 import { runSessionMove } from '../sessions/context-bar';
 import { group, reverseBlocks, type TranscriptBlock } from '../transcript/blocks';
@@ -293,6 +297,11 @@ export function ChatScreen({
   const canQueue = hasCap(agentCaps, 'prompt.queue');
   const agentSupportsSubagents = hasCap(agentCaps, 'sessions.subagents');
   const agentSupportsModel = hasCap(agentCaps, 'sessions.model');
+  // T1376: daemon shell jobs are for every session; an agent's own jobs
+  // (opencode `sessions.jobs`) only for sessions bound to that agent.
+  const agentSupportsJobs =
+    hasShellJobsCapability(capabilities) ||
+    (hasSessionJobsCapability(capabilities) && hasCap(agentCaps, 'sessions.jobs'));
   // T1091: the other selectable agents for this session (built-in first, the
   // current agent is not offered as a "switch").
   const agentChoices = useMemo(() => {
@@ -376,9 +385,12 @@ export function ChatScreen({
    */
   const runningCounts = useMemo(() => {
     const counts = countsForSummary(subagentSummaryOf(session), jobs);
-    // ADR-0006: an agent without `sessions.subagents` has no ⇉ segment.
-    return agentSupportsSubagents ? counts : { ...counts, subagents: 0 };
-  }, [agentSupportsSubagents, session, jobs]);
+    // ADR-0006 / T1376: an agent without `sessions.subagents` / jobs support
+    // shows neither segment — the daemon union alone is not enough.
+    const subagents = agentSupportsSubagents ? counts.subagents : 0;
+    const liveJobs = agentSupportsJobs ? counts.jobs : 0;
+    return { subagents, jobs: liveJobs, total: subagents + liveJobs };
+  }, [agentSupportsJobs, agentSupportsSubagents, session, jobs]);
   /**
    * 390 pt 的头部装不下四段（状态字 + 收纳 + 两个工具标签 + Stop）：
    * 收纳图标可见时工具按钮只保留字形（文案仍是 accessibilityLabel），
@@ -1868,12 +1880,6 @@ export function ChatScreen({
               ) : (
                 <TurnStatus phase={liveTurn} />
               )}
-              {/* 收纳入口：紧邻状态区，只在有未结束项时出现（150 ms 淡入淡出）。 */}
-              <RunningPill
-                subagents={runningCounts.subagents}
-                jobs={runningCounts.jobs}
-                onPress={() => setRunningPanelOpen(true)}
-              />
               {toolTabs.length > 0 ? (
                 <View style={styles.tools} testID="chat-tools">
                   {toolTabs.map((tab) => (
@@ -2184,6 +2190,18 @@ export function ChatScreen({
             ) : undefined
           }
         />
+        {/* T1376: bottom-left floating entry, above the composer band (never
+            inside it). Hidden when both counts are zero. */}
+        <View
+          pointerEvents="box-none"
+          style={[styles.runningPillWrap, { bottom: overlayBottom }]}
+        >
+          <RunningPill
+            subagents={runningCounts.subagents}
+            jobs={runningCounts.jobs}
+            onPress={() => setRunningPanelOpen(true)}
+          />
+        </View>
         <Animated.View
           pointerEvents={jumpVisible ? 'auto' : 'none'}
           style={[styles.jumpWrap, { opacity: jumpOpacity, bottom: overlayBottom }]}
@@ -2609,6 +2627,7 @@ export function ChatScreen({
         client={api}
         capabilities={capabilities}
         subagentsSupported={agentSupportsSubagents}
+        jobsSupported={agentSupportsJobs}
         jobs={jobs}
         onRefreshJobs={() => void loadJobs(sessionId)}
         onClose={() => setRunningPanelOpen(false)}
@@ -2862,6 +2881,11 @@ const makeStyles = (colors: Palette) =>
       justifyContent: 'center',
       gap: spacing.sm,
       paddingVertical: spacing.sm,
+    },
+    runningPillWrap: {
+      position: 'absolute',
+      left: spacing.md,
+      bottom: spacing.md,
     },
     jumpWrap: {
       position: 'absolute',

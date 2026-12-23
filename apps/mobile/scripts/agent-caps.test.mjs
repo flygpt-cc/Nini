@@ -36,9 +36,12 @@ const {
   sessionDeliveryOptions,
 } = await import(pathToFileURL(path.join(srcDir, 'sessions', 'agentCaps.ts')).href);
 
-const { countsForSummary, hasSubagentsCapability } = await import(
-  pathToFileURL(path.join(srcDir, 'sessions', 'running.ts')).href
-);
+const {
+  countsForSummary,
+  hasSessionJobsCapability,
+  hasShellJobsCapability,
+  hasSubagentsCapability,
+} = await import(pathToFileURL(path.join(srcDir, 'sessions', 'running.ts')).href);
 
 const source = (rel) => readFile(path.join(srcDir, rel), 'utf8');
 
@@ -61,6 +64,8 @@ const OPENCODE_CAPS = {
   resume: true,
   'sessions.remote': true,
   'sessions.adopt': true,
+  // T1376: opencode declares its own background jobs + subagents now.
+  'sessions.jobs': true,
 };
 
 const CATALOGUE = {
@@ -118,6 +123,26 @@ test('opencode 会话：子代理段不渲染，后台任务段照旧', () => {
   assert.equal(counts.jobs, 1);
   assert.equal(hasAgentCap(CATALOGUE, 'opencode', 'prompt.steer'), false);
   assert.equal(modelSwitchBlock(['sessions.model'], CATALOGUE, opencode, true), 'agent');
+});
+
+test('T1376: 只有 `sessions.jobs` 时，任务段只对声明了该位的 agent 显示', async () => {
+  const jobsVisible = (capabilities, catalogue, session) =>
+    hasShellJobsCapability(capabilities) ||
+    (hasSessionJobsCapability(capabilities) &&
+      hasSessionAgentCap(catalogue, session, 'sessions.jobs'));
+  const daemon = ['sessions.subagents', 'sessions.jobs'];
+  // opencode 声明了 `sessions.jobs` → 自己的会话显示任务段。
+  assert.equal(jobsVisible(daemon, CATALOGUE, opencode), true);
+  // nini 的映射明确不含 `sessions.jobs` → 不把 opencode 的位当成自己的。
+  assert.equal(jobsVisible(daemon, CATALOGUE, nini), false);
+  // daemon 有 `shell.background` 时对所有会话开放（历史行为）。
+  assert.equal(jobsVisible(DAEMON, CATALOGUE, nini), true);
+  // 没有目录（老服务）→ 未知即兼容。
+  assert.equal(jobsVisible(daemon, null, nini), true);
+  // 源码确实按这条公式门控（Counting + panel props）。
+  const chat = await source('screens/ChatScreen.tsx');
+  assert.match(chat, /jobsSupported=\{agentSupportsJobs\}/);
+  assert.match(chat, /const liveJobs = agentSupportsJobs \? counts\.jobs : 0;/);
 });
 
 /* 3 --------------------------------------------------------- empty catalog */

@@ -228,6 +228,8 @@ async def test_every_capability_map_entry_has_a_public_method() -> None:
         "update_session",
         "set_session_model",
         "console_log_page",
+        "list_session_jobs",
+        "cancel_session_job",
     ):
         assert isinstance(getattr(RemoteRuntime, public), _CapabilityHook)
 
@@ -256,6 +258,20 @@ async def test_every_capability_map_entry_has_a_public_method() -> None:
             "_console_log_page",
             "console_log_unsupported",
             ("ses_x",),
+            {},
+        ),
+        (
+            "list_session_jobs",
+            "_list_session_jobs",
+            "session_jobs_unsupported",
+            ("ses_x",),
+            {},
+        ),
+        (
+            "cancel_session_job",
+            "_cancel_session_job",
+            "session_jobs_unsupported",
+            ("job_x",),
             {},
         ),
     ],

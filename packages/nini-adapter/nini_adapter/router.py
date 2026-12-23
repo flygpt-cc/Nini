@@ -49,6 +49,7 @@ from .errors import (
     LoopUnsupported,
     ModelSwitchUnsupported,
     PagingUnsupported,
+    SessionJobsUnsupported,
     SubagentsUnsupported,
 )
 from .protocol import session_from_wire, session_to_wire
@@ -274,6 +275,12 @@ class AgentRouter:
         #: is still asked first for `question_row` / `resolve_question`; this
         #: is only a fast path, never the source of truth.
         self._question_agent: dict[str, str] = {}
+        #: T1376: ``job_id → agent id`` learned from `list_session_jobs`. A job
+        #: id is agent-owned and has no session argument on DELETE, so the last
+        #: listing is the fast path to its owner; the fallback probes every
+        #: connected agent that declared `sessions.jobs`. Bounded — a long-lived
+        #: daemon must not grow this forever.
+        self._job_owners: dict[str, str] = {}
         #: ``agent id → pending login``. Set by an `adapter.auth_required` event
         #: and cleared by `adapter.auth_ok` (or any successful RPC). It survives
         #: a runtime restart: only the *agent's* process generation changes, and
@@ -1447,12 +1454,39 @@ class AgentRouter:
             try:
                 hook = getattr(runtime, "subagent_summaries", None)
                 if callable(hook):
-                    found.update(await hook(ids))
+                    batch = await hook(ids)
+                    found.update(batch)
+                    for summary in batch.values():
+                        self._bind_children(agent_id, summary)
             except Exception as exc:  # noqa: BLE001 - a read model must not fail the page
                 log.warning("agent %s did not summarize subagents: %s", agent_id, exc)
             finally:
                 self.registry.release(agent_id)
         return found
+
+    def _bind_children(self, agent_id: str, summary: Any) -> None:
+        """Bind every direct child id in a §33 aggregate to the parent's agent.
+
+        T1376: opencode returns child sessions that are not in the root list (so
+        no earlier list bound them). Without this binding, ``POST
+        /api/sessions/{child}/abort`` and ``GET …/{child}/snapshot`` (the panel's
+        read-only transcript) would 404 in ``_use`` — the child belongs to the
+        same agent that just reported it. An existing binding always wins (the
+        same first-binding rule as :meth:`_claim`).
+        """
+        if not isinstance(summary, Mapping):
+            return
+        children = summary.get("children")
+        if not isinstance(children, list):
+            return
+        for child in children:
+            if not isinstance(child, Mapping):
+                continue
+            child_id = child.get("id")
+            if not isinstance(child_id, str) or not child_id:
+                continue
+            if self.bindings.get(child_id) is None:
+                self.bindings.set(child_id, agent_id)
 
     async def subagent_summary(self, parent_id: str) -> dict[str, Any]:
         """One parent's §33 aggregate, asked from the agent that owns it.
@@ -1471,7 +1505,102 @@ class AgentRouter:
                     f"agent {runtime.agent_id!r} cannot list subagents (no `sessions.subagents`)"
                 )
             summary = await hook(parent_id)
-            return dict(summary) if isinstance(summary, Mapping) else {}
+            if isinstance(summary, Mapping):
+                self._bind_children(runtime.agent_id, summary)
+                return dict(summary)
+            return {}
+
+    def session_jobs_supported(self) -> bool:
+        """T1376: True when a connected agent can list/cancel its own bg jobs.
+
+        Same rule as :meth:`subagents_supported`: answered from the agents that
+        are **up**, never from a cold profile. A core profile serves daemon shell
+        jobs (``shell.background``) rather than this per-agent hook, so it does
+        not count here; opencode declares ``sessions.jobs`` and overrides both
+        hooks, which is what makes `/api/info` advertise the bit honestly.
+        """
+        for agent_id in self.registry.running():
+            try:
+                runtime = self.registry.runtime(agent_id)
+            except Exception:  # noqa: BLE001 - reaped between list and lookup
+                continue
+            if callable(getattr(runtime, "list_session_jobs", None)):
+                return True
+            if callable(getattr(runtime, "cancel_session_job", None)):
+                return True
+            if _declares(runtime, "sessions.jobs"):
+                return True
+        return False
+
+    async def list_session_jobs(self, session_id: str) -> list[dict[str, Any]]:
+        """T1376: background jobs owned by *session_id*'s agent.
+
+        Routed through :meth:`_use` so a bound-but-reaped agent is restarted and
+        an unknown/unowned session stays a miss. An owner without the hook is
+        refused with :class:`SessionJobsUnsupported` (→ 501), never an empty list
+        that would read as "this session has no jobs". Each listed job remembers
+        its owner so the argument-less ``DELETE /api/shell/jobs/{id}`` can route
+        back without guessing.
+        """
+        async with self._use(session_id) as runtime:
+            hook = getattr(runtime, "list_session_jobs", None)
+            if not callable(hook):
+                raise SessionJobsUnsupported(
+                    f"agent {runtime.agent_id!r} cannot list session jobs (no `sessions.jobs`)"
+                )
+            raw = await hook(session_id)
+            rows = [dict(item) for item in raw or () if isinstance(item, Mapping)]
+            for row in rows:
+                job_id = row.get("job_id") or row.get("id")
+                if isinstance(job_id, str) and job_id:
+                    self._remember_job_owner(job_id, runtime.agent_id)
+            return rows
+
+    def _remember_job_owner(self, job_id: str, agent_id: str) -> None:
+        self._job_owners.pop(job_id, None)
+        self._job_owners[job_id] = agent_id
+        while len(self._job_owners) > 1024:
+            self._job_owners.pop(next(iter(self._job_owners)))
+
+    async def cancel_session_job(self, job_id: str) -> dict[str, Any]:
+        """T1376: cancel one agent-owned background job (real cancel call).
+
+        The id is agent-owned and `DELETE /api/shell/jobs/{id}` carries no
+        session, so the owner learned from the last listing is asked first; any
+        other connected agent that declared ``sessions.jobs`` is probed as a
+        fallback (an unknown job raises ``KeyError`` and the loop continues).
+        No connected hook at all is the typed 501, never a fake success.
+        """
+        owner = self._job_owners.get(job_id)
+        order: list[str] = []
+        running = list(self.registry.running())
+        if owner is not None and owner in running:
+            order.append(owner)
+        order.extend(agent_id for agent_id in running if agent_id != owner)
+        saw_hook = False
+        for agent_id in order:
+            try:
+                runtime = self.registry.runtime(agent_id)
+            except Exception:  # noqa: BLE001 - reaped between list and lookup
+                continue
+            hook = getattr(runtime, "cancel_session_job", None)
+            if not callable(hook):
+                continue
+            saw_hook = True
+            try:
+                result = await hook(job_id)
+            except (KeyError, NotImplementedError):
+                continue
+            payload = dict(result) if isinstance(result, Mapping) else {}
+            payload.setdefault("ok", True)
+            payload.setdefault("job_id", job_id)
+            self._job_owners.pop(job_id, None)
+            return payload
+        if not saw_hook:
+            raise SessionJobsUnsupported(
+                "no connected agent can cancel session jobs (no `sessions.jobs`)"
+            )
+        raise KeyError(job_id)
 
     async def console_log(self, session_id: str, limit: int = 50) -> list[dict[str, Any]]:
         """One session's newest model-call records, from the agent that owns it.

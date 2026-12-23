@@ -1875,8 +1875,8 @@ export function ChatView({
               <span aria-hidden="true">■</span> {t('action.stop')}
             </button>
           )}
-          {/* 进行中的子代理 + 后台任务：紧挨回合状态，两半都为 0 时整体不渲染。 */}
-          <RunningTasks />
+          {/* T1376: 进行中的子代理 + 后台任务 moved to the bottom-left floating
+              entry below (`<RunningTasks />` right after the composer dock). */}
           <div className="chat-panel-tabs" role="group" aria-label={t('app.filesTerminal')}>
             {tabs.map((tab) => (
               <button
@@ -2205,6 +2205,10 @@ export function ChatView({
       <EchoNotice notice={echoNotice} />
       <Composer />
       </ComposerDock>
+
+      {/* T1376: bottom-left floating entry (opencode-style). Both halves zero
+          → nothing renders; sits above the composer dock, never inside it. */}
+      <RunningTasks />
 
       {/* Contract §35: the header entry reuses the one dialog the list uses. */}
       {renaming && (

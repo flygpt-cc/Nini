@@ -26,10 +26,15 @@ import type { ShellJobLike } from '../transcript/blocks';
 
 /** `/api/info.capabilities` bit that makes `/api/shell/jobs` meaningful. */
 export const JOBS_CAPABILITY = 'shell.background';
+/** T1376: per-agent background jobs (opencode's `sessions.jobs`). */
+export const SESSION_JOBS_CAPABILITY = 'sessions.jobs';
 
-/** True when the daemon advertises background shell jobs. */
+/** True when the daemon advertises background shell jobs (or agent jobs). */
 export function hasJobsCapability(capabilities: readonly string[] | null | undefined): boolean {
-  return Array.isArray(capabilities) && capabilities.includes(JOBS_CAPABILITY);
+  return (
+    Array.isArray(capabilities) &&
+    (capabilities.includes(JOBS_CAPABILITY) || capabilities.includes(SESSION_JOBS_CAPABILITY))
+  );
 }
 
 /** The one read the phone makes: one session's jobs, newest state. */
@@ -51,9 +56,16 @@ export function parseJobs(raw: unknown): ShellJobLike[] {
   for (const item of items) {
     if (!item || typeof item !== 'object') continue;
     const row = item as Record<string, unknown>;
-    if (typeof row.id !== 'string' || row.id === '') continue;
+    // T1376: daemon rows use `job_id`, agent rows carry both; accept either.
+    const id =
+      typeof row.id === 'string' && row.id !== ''
+        ? row.id
+        : typeof row.job_id === 'string' && row.job_id !== ''
+          ? row.job_id
+          : '';
+    if (!id) continue;
     jobs.push({
-      id: row.id,
+      id,
       ...(typeof row.command === 'string' ? { command: row.command } : {}),
       ...(typeof row.status === 'string' ? { status: row.status } : {}),
       ...(typeof row.started_at === 'string' ? { started_at: row.started_at } : {}),

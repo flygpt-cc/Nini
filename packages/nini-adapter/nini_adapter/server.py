@@ -595,6 +595,33 @@ class AdapterServer(ABC):
             reply["source"] = payload["source"]
         return reply
 
+    async def _rpc_session_jobs_list(self, params: dict[str, Any]) -> dict[str, Any]:
+        """``sessions.jobs.list`` (T1376): background jobs owned by one session.
+
+        ``{session}`` → ``{items: [...]}``. Mirrors ``GET /api/shell/jobs`` so a
+        client parses one row shape whether the job is a daemon subprocess or an
+        agent-owned background job. Unknown extra keys from the adapter are
+        forwarded verbatim; a non-mapping item is dropped.
+        """
+        session_id = require_str(params, "session")
+        raw = await self.list_session_jobs(session_id)
+        items = [dict(item) for item in raw or () if isinstance(item, Mapping)]
+        return {"items": items}
+
+    async def _rpc_session_jobs_cancel(self, params: dict[str, Any]) -> dict[str, Any]:
+        """``sessions.jobs.cancel`` (T1376): cancel one background job.
+
+        ``{id}`` → ``{ok, job_id, status}``. The hook performs the agent's real
+        cancel call; this only normalises the envelope so the route can answer
+        one shape for daemon and agent jobs alike.
+        """
+        job_id = require_str(params, "id")
+        result = await self.cancel_session_job(job_id)
+        payload = dict(result) if isinstance(result, Mapping) else {}
+        payload.setdefault("ok", True)
+        payload.setdefault("job_id", job_id)
+        return payload
+
     async def _rpc_agents_list(self, params: dict[str, Any]) -> dict[str, Any]:
         """``agents.list`` (ADR-0006): the agents this adapter fronts.
 
@@ -831,6 +858,10 @@ class AdapterServer(ABC):
             caps.setdefault("questions", True)
         if _overrides(cls, "console_log_page", AdapterServer):
             caps.setdefault("console.log", True)
+        if _overrides(cls, "list_session_jobs", AdapterServer) and _overrides(
+            cls, "cancel_session_job", AdapterServer
+        ):
+            caps.setdefault("sessions.jobs", True)
         # T847: "this adapter can persist who spoke", answered from the hook's own
         # signature — the same rule `_rpc_prompt` uses before forwarding `author`.
         # T1026: commitment
@@ -1118,6 +1149,28 @@ class AdapterServer(ABC):
         """
         raise AdapterError("this adapter keeps no `/consolelog` history", code=METHOD_NOT_FOUND)
 
+    async def list_session_jobs(self, session_id: str) -> Sequence[Mapping[str, Any]]:
+        """Optional hook (T1376): background jobs owned by one session.
+
+        The rows are the same shell-job shape the daemon's
+        ``GET /api/shell/jobs?session=`` emits (``job_id`` / ``id`` /
+        ``command`` / ``status`` / ``started_at`` …). Subagent runs are not
+        included here: they are listed by ``subagent_summaries``. The default
+        refuses, so an agent with no background jobs never advertises
+        ``sessions.jobs``.
+        """
+        raise AdapterError("this adapter cannot list session jobs", code=METHOD_NOT_FOUND)
+
+    async def cancel_session_job(self, job_id: str) -> Mapping[str, Any]:
+        """Optional hook (T1376): cancel one background job (idempotent).
+
+        Returns ``{"ok": True, "job_id": <id>, "status": "cancelled"}`` (or a
+        fuller row) after the agent's real cancel call succeeded. The default
+        refuses, so an agent without a real cancel path never advertises
+        ``sessions.jobs``.
+        """
+        raise AdapterError("this adapter cannot cancel session jobs", code=METHOD_NOT_FOUND)
+
     async def snapshot(self, session_id: str, *, limit: int | None = None) -> Mapping[str, Any]:
         """Cold-start payload; compose from the other hooks unless overridden."""
         session = await self.get_session(session_id)
@@ -1154,6 +1207,8 @@ _HANDLERS: dict[str, str] = {
     "questions.list": "_rpc_questions_list",
     "questions.resolve": "_rpc_questions_resolve",
     "console.log": "_rpc_console_log_page",
+    "sessions.jobs.list": "_rpc_session_jobs_list",
+    "sessions.jobs.cancel": "_rpc_session_jobs_cancel",
 }
 assert set(METHODS) <= set(_HANDLERS), "every contract method needs a handler"
 
