@@ -11,6 +11,6 @@ import { ticTacToe } from './board/tic-tac-toe.ts';
 
 export { ticTacToe } from './board/tic-tac-toe.ts';
 export type { TttAction, TttMark, TttState } from './board/tic-tac-toe.ts';
-export { TTT_CELLS, TTT_META, TTT_SIZE, tttEmptyCells, tttReplay, tttWinner } from './board/tic-tac-toe.ts';
+export { TTT_CELLS, TTT_META, TTT_SIZE, tttEmptyCells, tttHitToAction, tttReplay, tttWinner } from './board/tic-tac-toe.ts';
 
 export const GAMES: readonly AnyGameSpec[] = [ticTacToe as unknown as AnyGameSpec];

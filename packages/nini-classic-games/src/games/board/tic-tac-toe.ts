@@ -248,3 +248,20 @@ export const ticTacToe: GameSpec<TttState, TttAction> = {
   hint,
   outcome,
 };
+
+/**
+ * Pointer hit (from `classic-render`'s hit test) → action. Structural on
+ * purpose: games live in the domain layer and must not import render types.
+ */
+export function tttHitToAction(hit: { kind: string; x?: number; y?: number; index?: number }): TttAction | null {
+  let index = -1;
+  if (hit.kind === 'board' && typeof hit.x === 'number' && typeof hit.y === 'number') {
+    const inGrid = Number.isInteger(hit.x) && Number.isInteger(hit.y)
+      && hit.x >= 0 && hit.x < TTT_SIZE && hit.y >= 0 && hit.y < TTT_SIZE;
+    if (inGrid) index = hit.y * TTT_SIZE + hit.x;
+  } else if (hit.kind === 'cell' && typeof hit.index === 'number') {
+    index = hit.index;
+  }
+  if (!Number.isInteger(index) || index < 0 || index >= TTT_CELLS) return null;
+  return { kind: 'place', index };
+}
