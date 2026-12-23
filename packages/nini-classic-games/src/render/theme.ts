@@ -49,3 +49,16 @@ export function themeFor(family: string): Palette {
   const accent = FAMILY_ACCENT[family] ?? '#60a5fa';
   return { ...BASE, accent, accentSoft: `${accent}33` };
 }
+
+/**
+ * Resolve a spec-supplied colour: a palette key (`pieceA`, `accent`, …) picks
+ * the theme colour, anything else is passed through as a CSS colour. This is
+ * how a GameSpec stays theme-independent while render owns the palette.
+ */
+export function resolveColor(color: string | undefined, fallback: string, palette: Palette): string {
+  if (!color) return fallback;
+  if (Object.prototype.hasOwnProperty.call(palette, color)) {
+    return palette[color as keyof Palette];
+  }
+  return color;
+}

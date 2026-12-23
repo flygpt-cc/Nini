@@ -1,4 +1,5 @@
 import type { CardDef, CardsView, FreeView, GridView, TextView, BoardView } from '../kernel/types.ts';
+import { resolveColor } from './theme.ts';
 import type { Palette } from './theme.ts';
 import type { DrawOp, Rect } from './types.ts';
 
@@ -31,7 +32,7 @@ export function renderGrid(view: GridView, area: Rect, p: Palette): DrawOp[] {
     const y = oy + cy * (cell + gap);
     ops.push({ kind: 'rect', x, y, w: cell, h: cell, fill: cellColor(c, p), radius: 4, hit: { kind: 'cell', index: i } });
     if (c.text !== undefined && !c.hidden) {
-      ops.push({ kind: 'text', x: x + cell / 2, y: y + cell / 2, text: String(c.text), size: Math.max(9, Math.floor(cell * 0.5)), color: c.color ?? p.text, align: 'center' });
+      ops.push({ kind: 'text', x: x + cell / 2, y: y + cell / 2, text: String(c.text), size: Math.max(9, Math.floor(cell * 0.5)), color: resolveColor(c.color, p.text, p), align: 'center' });
     }
   }
   return ops;
@@ -61,7 +62,7 @@ export function renderBoard(view: BoardView, area: Rect, p: Palette): DrawOp[] {
   }
   for (const piece of view.pieces) {
     const pt = at(piece.x, piece.y);
-    ops.push({ kind: 'circle', cx: pt.x, cy: pt.y, r, fill: piece.color || p.pieceA, stroke: p.text });
+    ops.push({ kind: 'circle', cx: pt.x, cy: pt.y, r, fill: resolveColor(piece.color, p.pieceA, p), stroke: p.text });
     if (piece.text) {
       ops.push({ kind: 'text', x: pt.x, y: pt.y, text: piece.text, size: Math.max(9, r), color: p.bg, align: 'center' });
     }

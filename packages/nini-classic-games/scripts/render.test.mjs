@@ -114,6 +114,15 @@ test('board: intersections map to (x, y) and pieces/highlights are drawn', () =>
   assert.deepEqual(hit.target, { kind: 'board', x: 2, y: 2 });
 });
 
+test('board: a palette key as piece colour resolves to the theme colour', () => {
+  const p = themeFor('board');
+  const ops = render({ kind: 'board', cols: 3, rows: 3, pieces: [{ x: 0, y: 0, color: 'pieceB', text: 'O' }] }, opts({ family: 'board' }));
+  const piece = ops.find((o) => o.kind === 'circle' && o.fill === p.pieceB);
+  assert.ok(piece, 'pieceB resolves to the palette colour');
+  const raw = render({ kind: 'board', cols: 3, rows: 3, pieces: [{ x: 0, y: 0, color: '#123456' }] }, opts({ family: 'board' }));
+  assert.ok(raw.some((o) => o.kind === 'circle' && o.fill === '#123456'), 'a raw CSS colour passes through');
+});
+
 test('cards: face-up cards show rank+suit, face-down show a back, hits carry pile+id', () => {
   const view = {
     kind: 'cards',
