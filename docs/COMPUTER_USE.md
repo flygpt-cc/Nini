@@ -34,7 +34,7 @@ Python 侧不依赖任何第三方包（标准库 + `swiftc`），与仓库其�
 
 | 工具 | 参数 | 权限 | 只读 | 说明 |
 | --- | --- | --- | --- | --- |
-| `screenshot` | `display?=0`, `region?={x,y,w,h}` | 屏幕录制 | ✅ | 返回 MCP `image/png`（base64），同时写 `~/.nini/computer-use/last.png` |
+| `screenshot` | `display?=0`, `region?={x,y,w,h}` | 屏幕录制 | ✅ | 返回 MCP `image/png`（base64），每次写 `~/.nini/computer-use/shots/<stamp>-<rand>.png` 并刷新 `last.png` 指针；超过 5 MiB 自动降采样（`downscaled:true`） |
 | `list_windows` | — | 屏幕录制（标题） | ✅ | 可见窗口：app / title / bounds / pid，前台 app 排第一 |
 | `mouse_move` | `x`, `y` | 辅助功能 | — | 绝对屏幕坐标（point），返回实际落点 |
 | `click` | `x`, `y`, `button?=left\|right` | 辅助功能 | ❌ | 单击；受保护 app 拒绝 |
@@ -142,16 +142,21 @@ uv run nini-computer-use --info     # 机器可读 JSON：权限、工具、最�
 
 ### 5.2 受保护 app（默认拒绝前台动作）
 
-`type_text` / `click` / `double_click` / `drag` / `key` 在前台 app 属于下列之一时返回
+`type_text` / `key` / `click` / `double_click` / `drag` / `scroll` 在落到下列之一时返回
 `dangerous_target`，且**不会**调用 helper：
 
 - `Keychain Access`（`com.apple.keychainaccess`）
 - `System Settings` / `System Preferences`（`com.apple.systempreferences`）
 - `SecurityAgent`
 
+键盘工具（`type_text` / `key`）问的是**当前前台 app**；坐标工具（`click` / `double_click` / `drag` /
+`scroll`）问的是**命中点下面的窗口**（helper `window_at`，`CGWindowListCopyWindowInfo` 自前向后
+取第一个包含该点的窗口），因为一个藏在 Terminal 后面的系统设置窗口依然点得到。`drag` 的起点与
+终点各查一次，`scroll` 查鼠标指针所在窗口；窗口列表读不到时回退到前台 app。
+
 理由：能往系统设置里打字，就能给自己开权限；能往钥匙串里打字，就能读走密码。
 `key` 保留逃生口（`cmd+tab`、`cmd+q`、`cmd+h`、`esc` 等），否则 agent 会被困在它不该碰的窗口里出不来。
-这是**启发式**（按前台 app 名/ bundle id 判断），不是沙箱：改了名的同款 UI 会漏过。
+这是**启发式**（按窗口 / 前台 app 的 app 名与 bundle id 判断），不是沙箱：改了名的同款 UI 会漏过。
 
 ### 5.3 审计日志
 
@@ -167,7 +172,7 @@ uv run nini-computer-use --info     # 机器可读 JSON：权限、工具、最�
 
 ### 5.4 本地性
 
-- 截图只写 `~/.nini/computer-use/last.png`，**不上传任何远端**；MCP 结果里的 base64 只回到调用方（本机或用户自己的会话）；
+- 截图只写本地 `~/.nini/computer-use/shots/`（+ `last.png` 指针），**不上传任何远端**；MCP 结果里的 base64 只回到调用方（本机或用户自己的会话）；
 - 不联网、不读环境里的密钥、不新增 brew 包；
 - `NINI_CU_SKIP_PERMISSION_PRECHECK=1` 只跳过「预检」，OS 该丢的事件照样丢——它不是提权开关；
 - 第一次运行会把 Swift 源码编译到 `~/.nini/computer-use/bin/nini-cu`（0755，约 70s），源码在仓库里，可自行审计。
