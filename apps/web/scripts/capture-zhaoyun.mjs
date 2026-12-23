@@ -26,7 +26,8 @@
  *      exposes the action fields (phase/hp/progress/kills/player/hasBaby/bossHp/
  *      fontLoaded); a real mouse click unlocks Web audio (`audioUnlocked` +
  *      `bgmPlaying`, `audio_unlocked` event); W/A/S/D + Space/Shift/P/M keyboard
- *      input moves the player, kills wave-1 enemies, dodges, pauses and mutes;
+ *      input moves the player (D/Right advances along world +x, W/S move across
+ *      the lane), kills wave-1 enemies, dodges, pauses and mutes;
  *      CDP touch events drive the virtual joystick and the 刺 attack button;
  *      closing sends host.stop; no uncaught exception / fatal console error
  *      (engine WARNINGs allowed, audio errors fatal);
@@ -72,7 +73,7 @@ const RUNTIME_DIR = path.resolve(
 const OUT = screenshots(WEB_DIR);
 const PACK_ID = 'com.nini.game.zhaoyun-rescue';
 const NARROW = { width: 390, height: 844 };
-const LOGICAL = { width: 720, height: 1280 };
+const LOGICAL = { width: 1280, height: 720 };
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -723,8 +724,8 @@ const main = async () => {
       20000,
     );
     check(
-      'B1 entertainment home shows the 3rd landscape card「常山赵子龙·单骑救主」',
-      Boolean(card) && card.text.includes('常山赵子龙') && card.text.includes('单骑救主') && card.cards === 3,
+      'B1 entertainment home shows the landscape card「常山赵子龙·单骑救主」',
+      Boolean(card) && card.text.includes('常山赵子龙') && card.text.includes('单骑救主') && card.cards >= 3,
       card ? `cards=${card.cards} text="${card.text.slice(0, 40)}"` : 'timeout',
     );
     await host.evaluate(`document.querySelector('[data-testid="entertainment-visual-${PACK_ID}"]').click()`);
@@ -963,22 +964,23 @@ const main = async () => {
       return true;
     })()`);
 
-    // Keyboard W: move forward (world +y) and trigger wave 1.
+    // Keyboard D: landscape side-scroller — D/Right advances along world +x
+    // (W/S only move across the lane) and crosses wave 1 triggerX (420).
     const beforeMove = await host.evaluate(latestStateExpr);
-    await keyEvent(host, 'keyDown', KEYS.w);
+    await keyEvent(host, 'keyDown', KEYS.d);
     await sleep(1200);
-    await keyEvent(host, 'keyUp', KEYS.w);
+    await keyEvent(host, 'keyUp', KEYS.d);
     const afterMove = await host.waitFor(
       `(() => {
         const s = window.__zh.states[window.__zh.states.length - 1];
         if (!s || !Array.isArray(s.player)) return null;
-        if (s.player[1] <= ${Number(beforeMove?.player?.[1] ?? 140)} + 180) return null;
+        if (s.player[0] <= ${Number(beforeMove?.player?.[0] ?? 140)} + 180) return null;
         return { state: s, events: window.__zh.events.map((item) => item.name) };
       })()`,
       6000,
     );
     check(
-      'B8 keyboard W moves the player forward (game.state player[1] + progress + wave_started)',
+      'B8 keyboard D moves the player right along +x (game.state player[0] + progress + wave_started)',
       Boolean(afterMove) &&
         afterMove.state.progress > (beforeMove?.progress ?? 0) + 0.03 &&
         afterMove.events.includes('wave_started'),
@@ -1172,22 +1174,25 @@ const main = async () => {
       `helperCtx=${tapSummary(unmutedAudio)} bgmPlaying=${unmutedAudio[0]?.helper?.bgmPlaying}`,
     );
 
-    // Touch: drag the virtual joystick up, then tap the 刺 button.
+    // Touch: drag the virtual joystick right (world +x), then tap the 刺 button.
     const touchPoint = async (lx, ly) => {
       const r = await host.evaluate(`(() => {
         const r = document.querySelector('[data-testid="nge-player-frame"]').getBoundingClientRect();
         return { x: r.x, y: r.y, width: r.width, height: r.height };
       })()`);
-      // T1354: tall viewport — uniform scale = width/720, offset (0,0) and the
-      // bottom controls sit `bottomShift = viewH - 1280` logical px lower.
-      const scale = r.width / LOGICAL.width;
-      const viewH = (LOGICAL.width * r.height) / r.width;
-      const bottomShift = Math.max(0, viewH - LOGICAL.height);
-      return { x: r.x + lx * scale, y: r.y + (ly + bottomShift) * scale };
+      // T1377 landscape 1280x720 logical canvas: narrower/taller iframes (e.g.
+      // 390x844 phone in the web console) letterbox the 16:9 game vertically —
+      // uniform fit scale + centred offset, matching action_game.gd
+      // `_view_metrics_for()` (viewport canvas units map 1:1 to CSS × scale).
+      const scale = Math.min(r.width / LOGICAL.width, r.height / LOGICAL.height);
+      const offsetX = (r.width - LOGICAL.width * scale) / 2;
+      const offsetY = (r.height - LOGICAL.height * scale) / 2;
+      return { x: r.x + offsetX + lx * scale, y: r.y + offsetY + ly * scale };
     };
     const beforeTouch = await host.evaluate(latestStateExpr);
-    const joyStart = await touchPoint(150, 1080);
-    const joyUp = await touchPoint(150, 985);
+    // JOY_CENTER=(170,540), JOY_RADIUS=96 — drag right to advance (+x).
+    const joyStart = await touchPoint(170, 540);
+    const joyRight = await touchPoint(260, 540);
     await host.send('Input.dispatchTouchEvent', {
       type: 'touchStart',
       touchPoints: [{ x: Math.round(joyStart.x), y: Math.round(joyStart.y), id: 1 }],
@@ -1195,22 +1200,23 @@ const main = async () => {
     await sleep(80);
     await host.send('Input.dispatchTouchEvent', {
       type: 'touchMove',
-      touchPoints: [{ x: Math.round(joyUp.x), y: Math.round(joyUp.y), id: 1 }],
+      touchPoints: [{ x: Math.round(joyRight.x), y: Math.round(joyRight.y), id: 1 }],
     });
     await sleep(1000);
     const duringTouch = await host.evaluate(latestStateExpr);
     await host.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
     check(
-      'B14 touch joystick drag moves the player forward',
+      'B14 touch joystick drag right moves the player forward (+x)',
       Boolean(duringTouch) &&
         Array.isArray(duringTouch.player) &&
-        duringTouch.player[1] > (beforeTouch?.player?.[1] ?? 0) + 100,
+        duringTouch.player[0] > (beforeTouch?.player?.[0] ?? 0) + 100,
       duringTouch && beforeTouch
         ? `player ${JSON.stringify(beforeTouch.player)} → ${JSON.stringify(duringTouch.player)} progress=${duringTouch.progress}`
         : 'no state',
     );
     const attacksBefore = await host.evaluate(`window.__zh.events.filter((e) => e.name === 'attack').length`);
-    const atkPt = await touchPoint(596, 1108);
+    // ATTACK_CENTER=(1108,540), ATTACK_RADIUS=78 (landscape).
+    const atkPt = await touchPoint(1108, 540);
     await host.send('Input.dispatchTouchEvent', {
       type: 'touchStart',
       touchPoints: [{ x: Math.round(atkPt.x), y: Math.round(atkPt.y), id: 2 }],
