@@ -400,7 +400,14 @@ test('the git ball is a detail-page control on narrow screens (T709)', () => {
 
   // 「git 根项目」的判定不在门控里，也不许为了「让列表页也有球」被删掉：
   // 会话 cwd 必须就是仓库根（`git_api.py` 的 `is_root = repo top == directory`）。
-  assert.match(gitFabSrc, /if \(!probe\?\.isRoot\) return null;/);
+  // 2026-12-23: the gate is `gitProbeOpenable` — `isRoot` OR `error` (a repository
+  // git found but cannot read as a work tree still gets its ⚠ ball).
+  assert.match(gitFabSrc, /if \(!gitProbeOpenable\(probe\)\) return null;/);
+  assert.match(
+    read('lib/gitPanel.ts'),
+    /export function gitProbeOpenable\(probe: GitProbe \| null \| undefined\): boolean \{\s+return Boolean\(probe && \(probe\.isRoot \|\| probe\.error\)\);/,
+    'openable = isRoot or a broken repo that says why',
+  );
   // 球的数据仍来自 store 的 `gitProbe`（布局层那一次按会话的探测），不是列表页
   // 额外 probe 出来的。
   assert.match(gitFabSrc, /const probe = useStore\(\(state\) => state\.gitProbe\)/);

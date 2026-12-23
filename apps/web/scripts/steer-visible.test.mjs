@@ -29,7 +29,7 @@ test('every accepted prompt names a row and inserts it right away', () => {
   const body = store.slice(start, store.indexOf('const refreshActiveTail', start));
   assert.match(
     body,
-    /if \(result\.message_id\) insertOptimisticUser\(sessionId, result\.message_id, text, undefined, localId\);/,
+    /if \(result\.message_id\)\s+insertOptimisticUser\(sessionId, result\.message_id, text, undefined, localId\);/,
     'the normal path must not wait for message.created',
   );
 });
