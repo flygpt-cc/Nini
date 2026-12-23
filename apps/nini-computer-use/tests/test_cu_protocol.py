@@ -93,7 +93,7 @@ def test_tools_list_exposes_every_tool_with_object_schema(service) -> None:
     tools = out[0]["result"]["tools"]
     names = [tool["name"] for tool in tools]
     assert names == list(TOOL_NAMES)
-    assert len(tools) == 9
+    assert len(tools) == len(TOOL_NAMES)
     for tool in tools:
         assert tool["name"] and tool["description"]
         assert tool["inputSchema"]["type"] == "object"

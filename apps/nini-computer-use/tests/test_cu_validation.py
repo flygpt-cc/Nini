@@ -129,3 +129,58 @@ def test_button_only_left_or_right() -> None:
     assert validate.button_of({"button": "right"}) == "right"
     with pytest.raises(BadArguments):
         validate.button_of({"button": "middle"})
+
+
+def test_parse_ref_requires_pid_and_dotted_path() -> None:
+    assert validate.parse_ref("4242:0.1.2") == (4242, "0.1.2")
+    assert validate.ref_of({"ref": "1:0"}) == (1, "0")
+    for bad in ("0.1", "4242:", ":0", "abc:0", "", None, 42):
+        with pytest.raises(BadArguments):
+            validate.parse_ref(bad)
+
+
+def test_center_of_needs_positive_bounds() -> None:
+    assert validate.center_of({"x": 10, "y": 20, "w": 100, "h": 50}, "4242:0") == (60, 45)
+    for bad in (None, {"x": 0, "y": 0, "w": 0, "h": 10}, {"x": "1", "y": 0, "w": 4, "h": 4}):
+        with pytest.raises(BadArguments):
+            validate.center_of(bad, "4242:0")
+
+
+def test_languages_of_accepts_bcp47_tags() -> None:
+    assert validate.languages_of({}) == []
+    assert validate.languages_of({"languages": ["zh-Hans", "en-US", "zh-Hans"]}) == [
+        "zh-Hans",
+        "en-US",
+    ]
+    for bad in ("en", ["en; rm -rf"], ["en"] * 5, [""]):
+        with pytest.raises(BadArguments):
+            validate.languages_of({"languages": bad})
+
+
+def test_steps_of_rejects_nesting_unknowns_and_overflow() -> None:
+    allowed = frozenset({"click", "key"})
+    steps = validate.steps_of({"steps": [{"tool": "click", "args": {"x": 1}}]}, allowed=allowed)
+    assert steps == [("click", {"x": 1})]
+    bad = [
+        [],
+        [{"tool": "act"}],
+        [{"tool": "drag"}],
+        [{"tool": "key"}] * (validate.MAX_ACT_STEPS + 1),
+        [{"tool": "key", "args": []}],
+    ]
+    for payload in bad:
+        with pytest.raises(BadArguments):
+            validate.steps_of({"steps": payload}, allowed=allowed)
+
+
+def test_clipboard_text_accepts_newlines_and_rejects_nul_and_overflow() -> None:
+    assert validate.clipboard_text_of({"text": "a\nb\tc"}) == "a\nb\tc"
+    for payload in (
+        {},
+        {"text": ""},
+        {"text": 5},
+        {"text": "a\x00b"},
+        {"text": "x" * (validate.MAX_CLIPBOARD_CHARS + 1)},
+    ):
+        with pytest.raises(BadArguments):
+            validate.clipboard_text_of(payload)

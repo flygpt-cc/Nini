@@ -84,6 +84,56 @@ def _fail(code: str, message: str, status: int) -> int:
     return status
 
 
+def _bundle_for(name: str) -> str:
+    lowered = name.lower()
+    if "safari" in lowered:
+        return "com.apple.Safari"
+    if "find" in lowered:
+        return "com.apple.finder"
+    return "com.apple.Terminal"
+
+
+def _ax_tree() -> list[dict]:
+    return [
+        {"ref": "4242:0", "role": "AXApplication", "title": "Terminal"},
+        {
+            "ref": "4242:0.0",
+            "role": "AXWindow",
+            "title": "nini — pytest",
+            "bounds": {"x": 0, "y": 0, "w": 1200, "h": 800},
+        },
+        {
+            "ref": "4242:0.0.0",
+            "role": "AXButton",
+            "title": "Save",
+            "bounds": {"x": 100, "y": 80, "w": 60, "h": 24},
+            "actions": ["AXPress"],
+            "enabled": True,
+        },
+        {
+            "ref": "4242:0.0.1",
+            "role": "AXStaticText",
+            "value": "All changes saved",
+            "bounds": {"x": 100, "y": 120, "w": 200, "h": 18},
+        },
+    ]
+
+
+def _ax_node(path: str) -> dict | None:
+    wanted = path.split(":")[-1]
+    for node in _ax_tree():
+        if node["ref"].split(":")[-1] == wanted:
+            return dict(node, ref=f"4242:{wanted}")
+    return None
+
+
+def _ocr_lines() -> list[dict]:
+    return [
+        {"text": "Hello", "confidence": 0.98, "bounds": {"x": 10, "y": 12, "w": 40, "h": 16}},
+        {"text": "Save", "confidence": 0.95, "bounds": {"x": 100, "y": 120, "w": 36, "h": 14}},
+    ]
+
+
 def main() -> int:
     if len(sys.argv) < 2:
         return _fail("usage", "missing command", 4)
@@ -146,6 +196,7 @@ def main() -> int:
                     "ok": True,
                     "windows": [
                         {
+                            "id": 101,
                             "app": "Terminal",
                             "title": "nini — pytest",
                             "pid": 4242,
@@ -154,6 +205,7 @@ def main() -> int:
                             "bounds": {"x": 0, "y": 0, "w": 1200, "h": 800},
                         },
                         {
+                            "id": 102,
                             "app": "Safari",
                             "title": "Nini",
                             "pid": 4343,
@@ -240,6 +292,8 @@ def main() -> int:
             return _fail("permission_denied", "Screen Recording permission is required", 3)
         out = Path(_opt("--out", "") or "")
         region = _opt("--region")
+        if _opt("--window") == "999":
+            return _fail("window_not_found", "no window with id 999", 5)
         width = int(os.environ.get("FAKE_HELPER_SCREENSHOT_WIDTH", "320"))
         height = int(os.environ.get("FAKE_HELPER_SCREENSHOT_HEIGHT", "200"))
         if region:
@@ -259,6 +313,132 @@ def main() -> int:
                 }
             )
         )
+        return 0
+    if (
+        command in {"window_info", "app_info", "ax", "ax_action", "window", "ocr"}
+        and not accessibility
+    ):
+        if command in {"ax", "ax_action", "window"}:
+            return _fail("permission_denied", "Accessibility permission is required", 3)
+    if command == "window_info":
+        wid = int(_opt("--id", "0") or 0)
+        if wid == 999:
+            return _fail("window_not_found", "no window with id 999", 5)
+        print(
+            json.dumps(
+                {
+                    "ok": True,
+                    "window": {
+                        "id": wid,
+                        "app": os.environ.get("FAKE_HELPER_WINDOW_APP", "Terminal"),
+                        "title": "nini — pytest",
+                        "pid": 4242,
+                        "bundle_id": os.environ.get(
+                            "FAKE_HELPER_WINDOW_BUNDLE", "com.apple.Terminal"
+                        ),
+                        "layer": 0,
+                        "alpha": 1,
+                        "bounds": {"x": 0, "y": 0, "w": 1200, "h": 800},
+                    },
+                }
+            )
+        )
+        return 0
+    if command == "app_info":
+        name = _opt("--app") or os.environ.get("FAKE_HELPER_FRONT_APP", "Terminal")
+        bundle = os.environ.get("FAKE_HELPER_APP_BUNDLE") or (
+            "com.apple.systempreferences" if "settings" in name.lower() else _bundle_for(name)
+        )
+        if _opt("--pid") == "999":
+            return _fail("app_not_found", "no running application with pid 999", 4)
+        print(json.dumps({"ok": True, "app": {"pid": 4242, "name": name, "bundle_id": bundle}}))
+        return 0
+    if command == "ax":
+        app = {"pid": 4242, "name": _opt("--app") or "Terminal", "bundle_id": "com.apple.Terminal"}
+        path = _opt("--path")
+        if path is not None:
+            node = _ax_node(path)
+            if node is None:
+                return _fail("element_not_found", f"no accessibility element at path {path}", 5)
+            print(json.dumps({"ok": True, "app": app, "element": node}))
+            return 0
+        nodes = [] if os.environ.get("FAKE_HELPER_AX_EMPTY") == "1" else _ax_tree()
+        print(
+            json.dumps(
+                {
+                    "ok": True,
+                    "app": app,
+                    "nodes": nodes,
+                    "count": len(nodes),
+                    "truncated": False,
+                }
+            )
+        )
+        return 0
+    if command == "ax_action":
+        path = _opt("--path") or ""
+        node = _ax_node(path)
+        if node is None:
+            return _fail("element_not_found", f"no accessibility element at path {path}", 5)
+        app = {"pid": 4242, "name": "Terminal", "bundle_id": "com.apple.Terminal"}
+        print(
+            json.dumps(
+                {
+                    "ok": True,
+                    "app": app,
+                    "action": _opt("--action", "press"),
+                    "element": node,
+                }
+            )
+        )
+        return 0
+    if command == "window":
+        wid = int(_opt("--id", "101") or 101)
+        app = {
+            "pid": 4242,
+            "name": _opt("--app") or "Terminal",
+            "bundle_id": _bundle_for(_opt("--app") or "Terminal"),
+        }
+        print(
+            json.dumps(
+                {"ok": True, "action": _opt("--action", "focus"), "app": app, "window_id": wid}
+            )
+        )
+        return 0
+    if command == "ocr":
+        if not screen:
+            return _fail("permission_denied", "Screen Recording permission is required", 3)
+        lines = [] if os.environ.get("FAKE_HELPER_OCR_EMPTY") == "1" else _ocr_lines()
+        print(
+            json.dumps(
+                {
+                    "ok": True,
+                    "width": 320,
+                    "height": 200,
+                    "scale": 2.0,
+                    "lines": lines,
+                    "count": len(lines),
+                    "languages": (_opt("--languages") or "").split(",")
+                    if _opt("--languages")
+                    else [],
+                }
+            )
+        )
+        return 0
+    if command == "clipboard_get":
+        print(
+            json.dumps(
+                {
+                    "ok": True,
+                    "text": os.environ.get("FAKE_HELPER_CLIPBOARD_TEXT", "copied text"),
+                    "types": ["public.utf8-plain-text"],
+                    "has_image": False,
+                }
+            )
+        )
+        return 0
+    if command == "clipboard_set":
+        print(json.dumps({"ok": True, "chars": len(_opt("--text", "") or "")}))
         return 0
     return _fail("bad_arguments", f"unknown command '{command}'", 4)
 

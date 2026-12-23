@@ -19,6 +19,7 @@ import CoreGraphics
 import Darwin
 import Foundation
 import ImageIO
+import Vision
 
 // MARK: - output
 
@@ -236,9 +237,11 @@ func frontmostAppName() -> String {
 
 /// One on-screen, opaque, layer-0 window as a dictionary, or ``nil`` for
 /// chrome that input never lands on (menu bar, Dock, zero-sized helpers).
-func windowEntry(_ item: [String: Any]) -> [String: Any]? {
+func windowEntry(_ item: [String: Any], filterChrome: Bool = true) -> [String: Any]? {
     let layer = (item[kCGWindowLayer as String] as? NSNumber)?.intValue ?? 0
-    guard layer == 0 else { return nil }
+    if filterChrome {
+        guard layer == 0 else { return nil }
+    }
     let boundsDict = item[kCGWindowBounds as String] as? [String: Any] ?? [:]
     let x = (boundsDict["X"] as? NSNumber)?.doubleValue ?? 0
     let y = (boundsDict["Y"] as? NSNumber)?.doubleValue ?? 0
@@ -246,7 +249,9 @@ func windowEntry(_ item: [String: Any]) -> [String: Any]? {
     let height = (boundsDict["Height"] as? NSNumber)?.doubleValue ?? 0
     guard width >= 1, height >= 1 else { return nil }
     let alpha = (item[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1
-    guard alpha > 0 else { return nil }
+    if filterChrome {
+        guard alpha > 0 else { return nil }
+    }
     let pid = (item[kCGWindowOwnerPID as String] as? NSNumber)?.intValue ?? 0
     let bundleId = pid > 0
         ? NSRunningApplication(processIdentifier: pid_t(pid))?.bundleIdentifier ?? ""
@@ -290,6 +295,234 @@ func windowAt(x: Double, y: Double) -> [String: Any]? {
         let bh = Double(bounds["h"] ?? 0)
         if x >= bx && x < bx + bw && y >= by && y < by + bh { return entry }
     }
+    return nil
+}
+
+/// Address one window by its `kCGWindowNumber` (the ``id`` in ``list_windows``).
+/// Includes off-screen/minimised windows (`.optionAll`) so a window can still be
+/// focused or restored by id.
+func windowInfo(id: Int) -> [String: Any]? {
+    let options: CGWindowListOption = [.optionAll, .excludeDesktopElements]
+    guard
+        let raw = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]]
+    else { return nil }
+    for item in raw {
+        let number = (item[kCGWindowNumber as String] as? NSNumber)?.intValue ?? 0
+        if number == id { return windowEntry(item, filterChrome: false) }
+    }
+    return nil
+}
+
+// MARK: - app lookup
+
+func appPayload(_ app: NSRunningApplication) -> [String: Any] {
+    [
+        "pid": Int(app.processIdentifier),
+        "name": app.localizedName ?? "",
+        "bundle_id": app.bundleIdentifier ?? "",
+    ]
+}
+
+/// Resolve a running app by pid, or by exact/partial bundle id / name.
+func resolveApp(pid: Int32?, name: String?) -> NSRunningApplication? {
+    if let pid, pid > 0 {
+        return NSRunningApplication(processIdentifier: pid_t(pid))
+    }
+    guard let name, !name.isEmpty else { return nil }
+    let needle = name.lowercased()
+    let apps = NSWorkspace.shared.runningApplications.filter {
+        $0.activationPolicy != .prohibited
+    }
+    return apps.first(where: { ($0.bundleIdentifier ?? "").lowercased() == needle })
+        ?? apps.first(where: { ($0.localizedName ?? "").lowercased() == needle })
+        ?? apps.first(where: { ($0.localizedName ?? "").lowercased().contains(needle) })
+        ?? apps.first(where: { ($0.bundleIdentifier ?? "").lowercased().contains(needle) })
+}
+
+func dieNoApp(_ label: String) -> Never {
+    die("app_not_found", "no running application matches '\(label)'", exit: 5)
+}
+
+// MARK: - accessibility tree
+
+func axAttribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
+    var value: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success else {
+        return nil
+    }
+    return value
+}
+
+func axText(_ element: AXUIElement, _ name: String) -> String {
+    guard let value = axAttribute(element, name) else { return "" }
+    if let string = value as? String { return string }
+    if let number = value as? NSNumber { return number.stringValue }
+    return ""
+}
+
+func axBool(_ element: AXUIElement, _ name: String) -> Bool? {
+    guard let value = axAttribute(element, name) else { return nil }
+    if let number = value as? NSNumber { return number.boolValue }
+    return nil
+}
+
+/// Children in a deterministic order (``kAXChildrenAttribute``, falling back to
+/// ``kAXWindowsAttribute`` for apps that expose no children list). Refs are
+/// dotted child indexes into this list, so the same traversal on both ends
+/// resolves the same element.
+func axChildren(_ element: AXUIElement) -> [AXUIElement] {
+    if let children = axAttribute(element, kAXChildrenAttribute as String) as? [AXUIElement],
+        !children.isEmpty
+    {
+        return children
+    }
+    if let windows = axAttribute(element, kAXWindowsAttribute as String) as? [AXUIElement] {
+        return windows
+    }
+    return []
+}
+
+func axBounds(_ element: AXUIElement) -> [String: Int]? {
+    guard let position = axAttribute(element, kAXPositionAttribute as String),
+        let size = axAttribute(element, kAXSizeAttribute as String)
+    else { return nil }
+    guard CFGetTypeID(position) == AXValueGetTypeID(),
+        CFGetTypeID(size) == AXValueGetTypeID()
+    else { return nil }
+    var point = CGPoint.zero
+    var extent = CGSize.zero
+    guard AXValueGetValue(position as! AXValue, .cgPoint, &point),
+        AXValueGetValue(size as! AXValue, .cgSize, &extent)
+    else { return nil }
+    return [
+        "x": Int(point.x.rounded()),
+        "y": Int(point.y.rounded()),
+        "w": Int(extent.width.rounded()),
+        "h": Int(extent.height.rounded()),
+    ]
+}
+
+func axActions(_ element: AXUIElement) -> [String] {
+    var names: CFArray?
+    guard AXUIElementCopyActionNames(element, &names) == .success else { return [] }
+    return (names as? [String]) ?? []
+}
+
+/// Layout-only containers with no text and no actions are dropped from the
+/// output: the model wants controls and text, not a wall of AXGroup.
+let axContainerRoles: Set<String> = [
+    "AXGroup", "AXScrollArea", "AXSplitGroup", "AXLayoutArea", "AXUnknown", "AXGenericElement",
+    "AXList", "AXOutline", "AXTable", "AXTabGroup", "AXBrowser",
+]
+
+func axNodePayload(_ element: AXUIElement, ref: String, isRoot: Bool) -> [String: Any]? {
+    var role = axText(element, kAXRoleAttribute as String)
+    if role.isEmpty && isRoot { role = "AXApplication" }
+    let title = axText(element, kAXTitleAttribute as String)
+    let label = axText(element, kAXDescriptionAttribute as String)
+    let value = axText(element, kAXValueAttribute as String)
+    let identifier = axText(element, kAXIdentifierAttribute as String)
+    if role.isEmpty && title.isEmpty && label.isEmpty && value.isEmpty && identifier.isEmpty {
+        return nil
+    }
+    let actions = axActions(element)
+    let bounds = axBounds(element)
+    if axContainerRoles.contains(role) && title.isEmpty && label.isEmpty && value.isEmpty
+        && identifier.isEmpty && actions.isEmpty && bounds == nil
+    {
+        return nil
+    }
+    var node: [String: Any] = ["ref": ref, "role": role]
+    if let bounds { node["bounds"] = bounds }
+    if !title.isEmpty { node["title"] = String(title.prefix(200)) }
+    if !label.isEmpty { node["label"] = String(label.prefix(200)) }
+    if !value.isEmpty { node["value"] = String(value.prefix(300)) }
+    if !identifier.isEmpty { node["identifier"] = String(identifier.prefix(200)) }
+    if let subrole = axAttribute(element, kAXSubroleAttribute as String) as? String,
+        !subrole.isEmpty
+    {
+        node["subrole"] = subrole
+    }
+    if let enabled = axBool(element, kAXEnabledAttribute as String) { node["enabled"] = enabled }
+    if axBool(element, kAXFocusedAttribute as String) == true { node["focused"] = true }
+    if !actions.isEmpty { node["actions"] = actions }
+    return node
+}
+
+struct AxWalk {
+    var nodes: [[String: Any]] = []
+    var truncated = false
+    var maxNodes: Int
+    var maxDepth: Int
+    var includeOffscreen: Bool
+}
+
+func axWalk(_ element: AXUIElement, ref: String, depth: Int, into walk: inout AxWalk) {
+    if walk.nodes.count >= walk.maxNodes {
+        walk.truncated = true
+        return
+    }
+    if let node = axNodePayload(element, ref: ref, isRoot: depth == 0) {
+        // An off-screen element has no position/size. Keep the app root, drop
+        // the rest unless the caller asked for everything.
+        let bounds = node["bounds"] as? [String: Int]
+        let visible = bounds != nil && (bounds?["w"] ?? 0) > 0 && (bounds?["h"] ?? 0) > 0
+        if walk.includeOffscreen || visible || depth == 0 { walk.nodes.append(node) }
+    }
+    if depth >= walk.maxDepth {
+        if !axChildren(element).isEmpty { walk.truncated = true }
+        return
+    }
+    let children = axChildren(element)
+    for (index, child) in children.enumerated() {
+        axWalk(child, ref: "\(ref).\(index)", depth: depth + 1, into: &walk)
+        if walk.truncated { return }
+    }
+}
+
+/// ``"4242:0.2.1"`` and ``"0.2.1"`` both name the same element; drop the pid.
+func axPath(_ raw: String) -> String {
+    guard let colon = raw.firstIndex(of: ":") else { return raw }
+    return String(raw[raw.index(after: colon)...])
+}
+
+/// Resolve ``0.2.1`` to an element of the app's tree (root = app element).
+func axElement(pid: Int32, path: String) -> AXUIElement? {
+    let parts = axPath(path).split(separator: ".").compactMap { Int($0) }
+    guard let first = parts.first, first == 0 else { return nil }
+    var element = AXUIElementCreateApplication(pid_t(pid))
+    for index in parts.dropFirst() {
+        let children = axChildren(element)
+        guard index >= 0, index < children.count else { return nil }
+        element = children[index]
+    }
+    return element
+}
+
+/// `AXWindowNumber` (undocumented but stable since 10.10) for a window element.
+func windowIdOf(_ window: AXUIElement) -> Int? {
+    (axAttribute(window, "AXWindowNumber") as? NSNumber)?.intValue
+}
+
+/// The AX window matching a CG window number — by `AXWindowNumber` when the app
+/// exposes it, else by identical bounds (both are in screen points).
+func axWindowElement(pid: Int32, windowNumber: Int?, boundsHint: [String: Int]?) -> AXUIElement? {
+    let root = AXUIElementCreateApplication(pid_t(pid))
+    guard let windows = axAttribute(root, kAXWindowsAttribute as String) as? [AXUIElement]
+    else { return nil }
+    if let windowNumber {
+        for window in windows {
+            if let number = axAttribute(window, "AXWindowNumber") as? NSNumber,
+                number.intValue == windowNumber
+            {
+                return window
+            }
+        }
+    }
+    if let hint = boundsHint {
+        for window in windows where axBounds(window) == hint { return window }
+    }
+    if windowNumber == nil && boundsHint == nil { return windows.first }
     return nil
 }
 
@@ -566,12 +799,35 @@ func shrinkPng(_ path: String, maxBytes: Int) -> (width: Int, height: Int, bytes
     return nil
 }
 
-func captureScreenshot(out: String, display: Int, region: [Int]?, maxBytes: Int) {
+/// Parse ``x,y,w,h`` into four ints, or die with ``bad_arguments``.
+func parseRegion(_ raw: String?) -> [Int]? {
+    guard let raw else { return nil }
+    let parts = raw.split(separator: ",").map { String($0) }
+    guard parts.count == 4 else {
+        die("bad_arguments", "--region must be x,y,w,h", exit: 4)
+    }
+    let numbers = parts.map { Int($0) ?? Int.min }
+    guard !numbers.contains(Int.min) else {
+        die("bad_arguments", "--region must be x,y,w,h in integers", exit: 4)
+    }
+    return numbers
+}
+
+/// Run `screencapture` into ``out`` and return the metadata payload.
+/// ``window`` (a `kCGWindowNumber`) captures just that window and wins over
+/// ``display``/``region``.
+func runCapture(
+    out: String, display: Int, region: [Int]?, window: Int?, maxBytes: Int
+) -> [String: Any] {
     requireScreenRecording()
     var args = ["-x", "-o", "-t", "png"]
-    if display > 0 { args += ["-D", String(display + 1)] }  // screencapture is 1-based
-    if let region, region.count == 4 {
-        args += ["-R", "\(region[0]),\(region[1]),\(region[2]),\(region[3])"]
+    if let window, window > 0 {
+        args += ["-l", String(window)]
+    } else {
+        if display > 0 { args += ["-D", String(display + 1)] }  // screencapture is 1-based
+        if let region, region.count == 4 {
+            args += ["-R", "\(region[0]),\(region[1]),\(region[2]),\(region[3])"]
+        }
     }
     args.append(out)
     let process = Process()
@@ -618,8 +874,7 @@ func captureScreenshot(out: String, display: Int, region: [Int]?, maxBytes: Int)
     let main = NSScreen.main
     let pointWidth = main.map { Int($0.frame.width) } ?? 0
     let scale = pointWidth > 0 ? Double(width) / Double(pointWidth) : 1
-    emit([
-        "ok": true,
+    return [
         "path": out,
         "width": width,
         "height": height,
@@ -628,7 +883,48 @@ func captureScreenshot(out: String, display: Int, region: [Int]?, maxBytes: Int)
         "downscaled": downscaled,
         "display": display,
         "region": region ?? [],
-    ])
+        "window": window ?? 0,
+    ]
+}
+
+// MARK: - OCR (Vision)
+
+/// Recognize text in the PNG at ``path``. Returns nil when the Vision request
+/// itself fails; an image with no text returns an empty array.
+/// Bounds are pixel rectangles in the captured image (top-left origin).
+func recognizeText(path: String, languages: [String]) -> [[String: Any]]? {
+    guard
+        let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil),
+        let image = CGImageSourceCreateImageAtIndex(source, 0, nil)
+    else { return nil }
+    let request = VNRecognizeTextRequest()
+    request.recognitionLevel = .accurate
+    request.usesLanguageCorrection = true
+    if !languages.isEmpty { request.recognitionLanguages = languages }
+    let handler = VNImageRequestHandler(cgImage: image, options: [:])
+    do {
+        try handler.perform([request])
+    } catch {
+        return nil
+    }
+    let width = Double(image.width)
+    let height = Double(image.height)
+    var lines: [[String: Any]] = []
+    for observation in (request.results ?? []) {
+        guard let candidate = observation.topCandidates(1).first else { continue }
+        let box = observation.boundingBox  // normalized, origin bottom-left
+        lines.append([
+            "text": candidate.string,
+            "confidence": Double(candidate.confidence),
+            "bounds": [
+                "x": Int((box.minX * width).rounded()),
+                "y": Int(((1 - box.maxY) * height).rounded()),
+                "w": Int((box.width * width).rounded()),
+                "h": Int((box.height * height).rounded()),
+            ],
+        ])
+    }
+    return lines
 }
 
 // MARK: - main
@@ -637,7 +933,9 @@ let rawArgs = Array(CommandLine.arguments.dropFirst())
 guard let command = rawArgs.first else {
     die(
         "usage",
-        "usage: nini-cu <permissions|frontmost|windows|window_at|position|screenshot|move|click|drag|type|key|scroll>",
+        "usage: nini-cu <permissions|frontmost|windows|window_at|window_info|app_info|position|"
+            + "screenshot|move|click|drag|type|key|scroll|ax|ax_action|window|ocr|"
+            + "clipboard_get|clipboard_set>",
         exit: 4
     )
 }
@@ -677,21 +975,14 @@ case "position":
 case "screenshot":
     let out = opts.required("out")
     let display = opts.int("display", 0)
-    var region: [Int]? = nil
-    if let raw = opts.string("region") {
-        let parts = raw.split(separator: ",").map { String($0) }
-        guard parts.count == 4 else {
-            die("bad_arguments", "--region must be x,y,w,h", exit: 4)
-        }
-        let numbers = parts.map { Int($0) ?? Int.min }
-        guard !numbers.contains(Int.min) else {
-            die("bad_arguments", "--region must be x,y,w,h in integers", exit: 4)
-        }
-        region = numbers
-    }
-    captureScreenshot(
-        out: out, display: display, region: region, maxBytes: opts.int("max-bytes", 0)
+    let region = parseRegion(opts.string("region"))
+    let window = opts.string("window").flatMap { Int($0) } ?? 0
+    var payload = runCapture(
+        out: out, display: display, region: region, window: window,
+        maxBytes: opts.int("max-bytes", 0)
     )
+    payload["ok"] = true
+    emit(payload)
 
 case "move":
     requireAccessibility()
@@ -762,6 +1053,241 @@ case "scroll":
     event.location = currentPosition()
     event.post(tap: .cghidEventTap)
     emit(["ok": true, "dx": dx, "dy": dy])
+
+case "window_info":
+    let id = opts.int("id")
+    guard let window = windowInfo(id: id) else {
+        die("window_not_found", "no window with id \(id)", exit: 5)
+    }
+    emit(["ok": true, "window": window])
+
+case "app_info":
+    let pid = opts.string("pid").flatMap { Int32($0) }
+    let name = opts.string("app") ?? opts.string("name")
+    guard let app = resolveApp(pid: pid, name: name) else {
+        dieNoApp(name ?? "pid \(pid ?? 0)")
+    }
+    emit(["ok": true, "app": appPayload(app)])
+
+case "ax":
+    requireAccessibility()
+    let pid = opts.string("pid").flatMap { Int32($0) }
+    let name = opts.string("app")
+    let app: NSRunningApplication?
+    if pid == nil && name == nil {
+        app = NSWorkspace.shared.frontmostApplication
+    } else {
+        app = resolveApp(pid: pid, name: name)
+    }
+    guard let app else {
+        if let pid { die("app_not_found", "no running application with pid \(pid)", exit: 4) }
+        dieNoApp(name ?? "frontmost")
+    }
+    let root = AXUIElementCreateApplication(app.processIdentifier)
+    var payload: [String: Any] = ["ok": true, "app": appPayload(app)]
+    if let path = opts.string("path") {
+        let ref = "\(app.processIdentifier):\(axPath(path))"
+        guard let element = axElement(pid: app.processIdentifier, path: path),
+            let node = axNodePayload(element, ref: ref, isRoot: false)
+        else {
+            die("element_not_found", "no accessibility element at path \(path)", exit: 5)
+        }
+        payload["element"] = node
+        emit(payload)
+    } else {
+        var walk = AxWalk(
+            maxNodes: max(1, opts.int("max-nodes", 200)),
+            maxDepth: max(1, opts.int("max-depth", 8)),
+            includeOffscreen: opts.has("include-offscreen")
+        )
+        axWalk(root, ref: "0", depth: 0, into: &walk)
+        // A ref is self-contained: "<pid>:<child path>", the exact string to
+        // hand back to click / ax_action.
+        let prefix = "\(app.processIdentifier):"
+        payload["nodes"] = walk.nodes.map { node -> [String: Any] in
+            guard let path = node["ref"] as? String else { return node }
+            var copy = node
+            copy["ref"] = prefix + path
+            return copy
+        }
+        payload["count"] = walk.nodes.count
+        payload["truncated"] = walk.truncated
+        emit(payload)
+    }
+
+case "ax_action":
+    requireAccessibility()
+    let pid = Int32(opts.int("pid"))
+    guard let app = resolveApp(pid: pid, name: nil) else {
+        die("app_not_found", "no running application with pid \(pid)", exit: 4)
+    }
+    let path = opts.required("path")
+    let action = (opts.string("action") ?? "press").lowercased()
+    guard let element = axElement(pid: pid, path: path) else {
+        die("element_not_found", "no accessibility element at path \(path)", exit: 5)
+    }
+    var payload: [String: Any] = ["ok": true, "app": appPayload(app), "action": action]
+    if action == "focus" {
+        let error = AXUIElementSetAttributeValue(
+            element, kAXFocusedAttribute as CFString, kCFBooleanTrue
+        )
+        guard error == .success else {
+            die("ax_action_failed", "focus failed with AX error \(error.rawValue)", exit: 5)
+        }
+    } else {
+        let actions: [String: String] = [
+            "press": kAXPressAction,
+            "confirm": kAXConfirmAction,
+            "show_menu": kAXShowMenuAction,
+            "cancel": kAXCancelAction,
+            "raise": kAXRaiseAction,
+        ]
+        guard let axName = actions[action] else {
+            die("bad_arguments", "unknown --action '\(action)'", exit: 4)
+        }
+        let error = AXUIElementPerformAction(element, axName as CFString)
+        guard error == .success else {
+            die(
+                "ax_action_failed",
+                "\(action) failed with AX error \(error.rawValue)",
+                exit: 5
+            )
+        }
+    }
+    if let node = axNodePayload(element, ref: "\(pid):\(axPath(path))", isRoot: false) {
+        payload["element"] = node
+    }
+    emit(payload)
+
+case "window":
+    let action = (opts.string("action") ?? "").lowercased()
+    guard ["focus", "minimize", "restore"].contains(action) else {
+        die("bad_arguments", "--action must be focus, minimize or restore", exit: 4)
+    }
+    requireAccessibility()
+    var target: NSRunningApplication?
+    var windowNumber: Int?
+    var boundsHint: [String: Int]?
+    if let rawId = opts.string("id") {
+        guard let id = Int(rawId) else {
+            die("bad_arguments", "--id must be an integer, got \(rawId)", exit: 4)
+        }
+        guard let info = windowInfo(id: id) else {
+            die("window_not_found", "no window with id \(id)", exit: 5)
+        }
+        let pid = Int32((info["pid"] as? Int) ?? 0)
+        target = pid > 0 ? NSRunningApplication(processIdentifier: pid_t(pid)) : nil
+        windowNumber = id
+        boundsHint = info["bounds"] as? [String: Int]
+    } else if let name = opts.string("app") {
+        target = resolveApp(pid: nil, name: name)
+    } else {
+        die("bad_arguments", "window needs --id or --app", exit: 4)
+    }
+    guard let app = target else {
+        die("app_not_found", "no running application for the requested window", exit: 5)
+    }
+    let pid = app.processIdentifier
+    var payload: [String: Any] = [
+        "ok": true,
+        "action": action,
+        "app": appPayload(app),
+        "window_id": windowNumber ?? 0,
+    ]
+    switch action {
+    case "focus":
+        app.activate(options: [.activateAllWindows])
+        if let window = axWindowElement(
+            pid: pid, windowNumber: windowNumber, boundsHint: boundsHint
+        ) {
+            AXUIElementPerformAction(window, kAXRaiseAction as CFString)
+            AXUIElementSetAttributeValue(window, kAXMainAttribute as CFString, kCFBooleanTrue)
+            AXUIElementSetAttributeValue(window, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+            payload["window_id"] = windowNumber ?? windowIdOf(window) ?? 0
+        } else if windowNumber != nil {
+            die(
+                "window_not_found",
+                "window \(windowNumber ?? 0) is not an accessibility window of \(app.localizedName ?? "the app")",
+                exit: 5
+            )
+        }
+    case "minimize", "restore":
+        guard
+            let window = axWindowElement(
+                pid: pid, windowNumber: windowNumber, boundsHint: boundsHint
+            )
+        else {
+            die(
+                "window_not_found",
+                "no accessibility window matched (id \(windowNumber.map(String.init) ?? "-"), app \(app.localizedName ?? "?"))",
+                exit: 5
+            )
+        }
+        let minimize = action == "minimize"
+        let error = AXUIElementSetAttributeValue(
+            window, kAXMinimizedAttribute as CFString,
+            minimize ? kCFBooleanTrue : kCFBooleanFalse
+        )
+        guard error == .success else {
+            die("ax_action_failed", "\(action) failed with AX error \(error.rawValue)", exit: 5)
+        }
+        if !minimize {
+            app.activate(options: [.activateAllWindows])
+            AXUIElementPerformAction(window, kAXRaiseAction as CFString)
+        }
+        payload["window_id"] = windowNumber ?? windowIdOf(window) ?? 0
+    default:
+        break
+    }
+    emit(payload)
+
+case "ocr":
+    let display = opts.int("display", 0)
+    let region = parseRegion(opts.string("region"))
+    let window = opts.string("window").flatMap { Int($0) } ?? 0
+    let languages = (opts.string("languages") ?? "")
+        .split(separator: ",")
+        .map { String($0).trimmingCharacters(in: .whitespaces) }
+        .filter { !$0.isEmpty }
+    let temp = NSTemporaryDirectory()
+        + "nini-cu-ocr-\(getpid())-\(Int(Date().timeIntervalSince1970 * 1000)).png"
+    let capture = runCapture(
+        out: temp, display: display, region: region, window: window, maxBytes: 0
+    )
+    defer { try? FileManager.default.removeItem(atPath: temp) }
+    guard let lines = recognizeText(path: temp, languages: languages) else {
+        die("ocr_failed", "the Vision text recognizer could not process the capture", exit: 5)
+    }
+    var payload = capture
+    payload.removeValue(forKey: "path")
+    payload["ok"] = true
+    payload["lines"] = lines
+    payload["count"] = lines.count
+    payload["languages"] = languages
+    emit(payload)
+
+case "clipboard_get":
+    let pasteboard = NSPasteboard.general
+    let types = (pasteboard.types ?? []).map { $0.rawValue }
+    let text = pasteboard.string(forType: .string) ?? ""
+    let hasImage = types.contains { $0.contains("png") || $0.contains("tiff") || $0.contains("image") }
+    emit([
+        "ok": true,
+        "text": text,
+        "chars": text.count,
+        "types": types,
+        "has_image": hasImage,
+    ])
+
+case "clipboard_set":
+    let text = opts.string("text") ?? ""
+    if text.isEmpty { die("bad_arguments", "empty --text", exit: 4) }
+    let pasteboard = NSPasteboard.general
+    pasteboard.clearContents()
+    guard pasteboard.setString(text, forType: .string) else {
+        die("clipboard_failed", "could not write to the clipboard", exit: 5)
+    }
+    emit(["ok": true, "chars": text.count])
 
 default:
     die("bad_arguments", "unknown command '\(command)'", exit: 4)

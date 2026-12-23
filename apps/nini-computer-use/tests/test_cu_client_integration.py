@@ -48,7 +48,7 @@ async def test_core_client_handshake_list_tools_and_call_screenshot(nini_home, f
 
         tools = await client.list_tools()
         names = [tool.name for tool in tools]
-        assert len(names) == 9
+        assert len(names) == 17
         assert names[0] == "screenshot"
         assert "drag" in names and "type_text" in names
         screenshot_schema = tools[0].input_schema

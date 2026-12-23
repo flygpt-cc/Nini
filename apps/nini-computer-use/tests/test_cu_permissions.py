@@ -20,7 +20,7 @@ def error_of(result: dict) -> dict:
 def test_tools_list_works_without_any_permission(service, monkeypatch) -> None:
     monkeypatch.setenv("FAKE_HELPER_PERMISSIONS", "denied")
     names = [tool["name"] for tool in service.list_tools()]
-    assert "screenshot" in names and len(names) == 9
+    assert "screenshot" in names and len(names) == 17
 
     stdin = io.BytesIO(
         (json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}) + "\n").encode()
@@ -28,7 +28,7 @@ def test_tools_list_works_without_any_permission(service, monkeypatch) -> None:
     stdout = io.BytesIO()
     McpServer(service, stdin=stdin, stdout=stdout).serve_forever()
     response = json.loads(stdout.getvalue().decode())
-    assert len(response["result"]["tools"]) == 9
+    assert len(response["result"]["tools"]) == 17
 
 
 def test_click_without_accessibility_returns_permission_denied_with_deeplink(
