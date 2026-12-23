@@ -19,6 +19,7 @@ export * from './catalog.ts';
 export * from './achievements.ts';
 export * from './wordbank/index.ts';
 export * from './games/index.ts';
+export * from './session.ts';
 
 import { buildCatalog } from './catalog.ts';
 import { GAMES } from './games/index.ts';
