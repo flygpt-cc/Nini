@@ -401,6 +401,7 @@ apps/desktop|main|*|-
 packages/nini-sdk-ts|fast|*|pnpm -C packages/nini-sdk-ts build
 packages/nini-client-data|fast|*|pnpm -C packages/nini-client-data exec tsc --noEmit
 packages/nini-creative|fast|*|node scripts/test-all.mjs --filter packages/nini-creative
+packages/nini-classic-games|fast|*|pnpm -C packages/nini-classic-games test
 packages/nini-game-runtime|fast|*|node scripts/test-all.mjs --filter packages/nini-game-runtime
 packages/nini-game-contract|fast|*|node scripts/test-all.mjs --filter packages/nini-game-contract
 packages/nini-game-cli|fast|*|node scripts/test-all.mjs --filter packages/nini-game-cli

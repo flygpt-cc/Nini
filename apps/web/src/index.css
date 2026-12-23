@@ -16166,3 +16166,336 @@ code.file-link-inline {
     display: block;
   }
 }
+
+/* ==================================== §C100-010 经典 100 游戏中心（窄屏） */
+/* 与 `.ent-*` 同一窄屏门控：`GameCenterPane` 只在 `isNarrow` 下渲染，这里再兜
+   一层 `display: none`。横向滚动是硬约束：`.gc-row` 自己横滑，页面本身
+   `overflow-x: hidden`，390px 下 `scrollWidth === clientWidth`。 */
+@media (max-width: 900px) {
+  .gc-header {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  /* Back to the entertainment home (only rendered when the centre was opened
+     from the home card, i.e. `onClose` is set). */
+  .gc-back {
+    align-self: flex-start;
+    min-height: 32px;
+    padding: 0 10px;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: inherit;
+    font-size: 13px;
+    opacity: 0.8;
+    cursor: pointer;
+  }
+
+  .gc-ring {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 12px;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: var(--bg-raised);
+  }
+
+  .gc-ring-dial {
+    position: relative;
+    flex: 0 0 auto;
+    width: 44px;
+    height: 44px;
+    border-radius: 50%;
+    overflow: hidden;
+  }
+
+  .gc-ring-fill {
+    position: absolute;
+    inset: 0;
+    display: block;
+    border-radius: 50%;
+  }
+
+  .gc-ring-hole {
+    position: absolute;
+    inset: 7px;
+    border-radius: 50%;
+    background: var(--bg-raised);
+  }
+
+  .gc-ring-text {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .gc-ring-count {
+    font-size: 14px;
+    font-weight: 700;
+    color: var(--text);
+  }
+
+  .gc-ring-sub {
+    font-size: 11px;
+    color: var(--text-faint);
+  }
+
+  .gc-search {
+    width: 100%;
+    box-sizing: border-box;
+    padding: 9px 12px;
+    border-radius: 10px;
+    border: 1px solid var(--line);
+    background: var(--bg-raised);
+    color: var(--text);
+    font-size: 13px;
+  }
+
+  .gc-row,
+  .gc-grid,
+  .gc-played,
+  .gc-achievements,
+  .gc-tags {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+
+  .gc-row {
+    display: flex;
+    gap: 8px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    padding-bottom: 2px;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .gc-row .gc-card-item {
+    flex: 0 0 auto;
+  }
+
+  .gc-card {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+    width: 132px;
+    padding: 10px;
+    border-radius: 12px;
+    border: 1px solid var(--line);
+    background: var(--bg-raised);
+    color: var(--text);
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .gc-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .gc-grid .gc-card-item {
+    min-width: 0;
+  }
+
+  .gc-grid .gc-card {
+    width: 100%;
+    box-sizing: border-box;
+  }
+
+  .gc-card-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    border-radius: 8px;
+    background: var(--bg-selected);
+    color: var(--text);
+    font-size: 14px;
+    font-weight: 700;
+  }
+
+  .gc-card-title {
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 18px;
+    color: var(--text);
+    overflow-wrap: anywhere;
+  }
+
+  .gc-card-meta {
+    font-size: 11px;
+    line-height: 15px;
+    color: var(--text-faint);
+  }
+
+  .gc-card-badge {
+    font-size: 10px;
+    line-height: 14px;
+    padding: 2px 6px;
+    border-radius: 999px;
+    border: 1px solid var(--line);
+    color: var(--text-muted);
+  }
+
+  .gc-card[data-state='saved'] .gc-card-badge {
+    color: var(--indigo-soft);
+    border-color: var(--indigo);
+  }
+
+  .gc-card[data-state='cleared'] .gc-card-badge {
+    color: var(--mint);
+    border-color: var(--mint);
+  }
+
+  .gc-resume,
+  .gc-start {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    box-sizing: border-box;
+    padding: 11px 14px;
+    border-radius: 12px;
+    border: 1px solid var(--indigo);
+    background: var(--indigo);
+    color: var(--on-text);
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .gc-back {
+    align-self: flex-start;
+    padding: 6px 10px;
+    border-radius: 8px;
+    border: 1px solid var(--line);
+    background: var(--bg-raised);
+    color: var(--text-muted);
+    font-size: 12px;
+    cursor: pointer;
+  }
+
+  .gc-facts {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin: 0;
+    padding: 10px 12px;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: var(--bg-raised);
+  }
+
+  .gc-fact {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 10px;
+  }
+
+  .gc-fact dt {
+    font-size: 12px;
+    color: var(--text-muted);
+  }
+
+  .gc-fact dd {
+    margin: 0;
+    font-size: 12px;
+    color: var(--text);
+    text-align: right;
+  }
+
+  .gc-tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .gc-tag {
+    font-size: 11px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    border: 1px solid var(--line);
+    color: var(--text-muted);
+  }
+
+  .gc-played-row,
+  .gc-achievement {
+    font-size: 12px;
+    line-height: 18px;
+    padding: 6px 0;
+    border-bottom: 1px solid var(--line);
+    color: var(--text);
+    overflow-wrap: anywhere;
+  }
+
+  /* 对局页：顶条 + 撑满剩余高度的 iframe（SPA 自己画棋盘与 HUD）。 */
+  .classic-player {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    background: var(--bg);
+  }
+
+  .classic-player-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--line);
+    background: var(--bg-raised);
+  }
+
+  .classic-player-title {
+    flex: 1;
+    min-width: 0;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .classic-player-actions {
+    display: flex;
+    gap: 6px;
+  }
+
+  .classic-player-btn {
+    padding: 6px 10px;
+    border-radius: 8px;
+    border: 1px solid var(--line);
+    background: var(--bg-raised);
+    color: var(--text);
+    font-size: 12px;
+    cursor: pointer;
+  }
+
+  .classic-player-result {
+    margin: 0;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--line);
+    background: var(--bg-raised);
+    color: var(--mint);
+    font-size: 13px;
+    font-weight: 600;
+  }
+
+  .classic-player-frame {
+    flex: 1;
+    width: 100%;
+    min-height: 0;
+    border: 0;
+    background: var(--bg);
+  }
+}

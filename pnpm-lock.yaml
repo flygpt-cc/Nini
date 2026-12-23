@@ -194,6 +194,12 @@ importers:
         specifier: ^7.5.14
         version: 7.5.14
 
+  packages/nini-classic-games:
+    devDependencies:
+      typescript:
+        specifier: ~6.0.3
+        version: 6.0.3
+
   packages/nini-client-data:
     devDependencies:
       typescript:

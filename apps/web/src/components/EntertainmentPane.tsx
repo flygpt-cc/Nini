@@ -47,6 +47,7 @@ import { t } from '../lib/i18n';
 import { useStore } from '../store/useStore';
 
 import { EntertainmentConfirm } from './EntertainmentConfirm';
+import { GameCenterPane } from './GameCenterPane';
 import {
   EntertainmentHome,
   type DailySectionState,
@@ -59,7 +60,8 @@ type Flow =
   | { name: 'home' }
   | { name: 'confirm'; pack: GamePack }
   | { name: 'run'; pack: GamePack; session: GameSession; resumed: boolean }
-  | { name: 'replay'; entry: ReplayEntry };
+  | { name: 'replay'; entry: ReplayEntry }
+  | { name: 'classic' };
 
 export interface EntertainmentPaneProps {
   /** False when the pane is kept mounted but another tab is in front. */
@@ -133,6 +135,9 @@ export function EntertainmentPane({ active, onDetailChange }: EntertainmentPaneP
   // entered a run): a tab switch away and back re-asserts "we are in a detail
   // page", so the bars never sit on top of a running game.
   useEffect(() => {
+    // C100-010: the classic game centre reports its own detail state
+    // (`GameCenterPane`'s `onDetailChange`), so this pane stays out of it.
+    if (flow.name === 'classic') return;
     onDetailChange(active && (flow.name === 'run' || flow.name === 'replay' || visualCard !== null));
   }, [active, flow.name, onDetailChange, visualCard]);
 
@@ -408,6 +413,18 @@ export function EntertainmentPane({ active, onDetailChange }: EntertainmentPaneP
         }}
       />
     );
+  } else if (flow.name === 'classic') {
+    content = (
+      <GameCenterPane
+        active={active}
+        onDetailChange={onDetailChange}
+        onClose={() => {
+          setFlow({ name: 'home' });
+          onDetailChange(false);
+          void refresh();
+        }}
+      />
+    );
   } else if (flow.name === 'confirm') {
     content = (
       <EntertainmentConfirm
@@ -435,6 +452,10 @@ export function EntertainmentPane({ active, onDetailChange }: EntertainmentPaneP
         onPickVisual={(card) => {
           setNotice(null);
           setVisualCard(card);
+        }}
+        onOpenClassic={() => {
+          setNotice(null);
+          setFlow({ name: 'classic' });
         }}
       />
     );

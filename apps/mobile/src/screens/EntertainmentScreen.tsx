@@ -35,6 +35,7 @@ import { useLang } from '../lang/useLang';
 import { useStore } from '../store/StoreProvider';
 import { radius, spacing, useThemedStyles, type Palette } from '../theme';
 
+import { GameCenterScreen } from './GameCenterScreen';
 import { EntertainmentReplayScreen } from './EntertainmentReplayScreen';
 import { EntertainmentRunScreen } from './EntertainmentRunScreen';
 import { VisualGameScreen } from './VisualGameScreen';
@@ -57,7 +58,8 @@ type Flow =
   | { name: 'confirm'; pack: GamePack }
   | { name: 'run'; pack: GamePack; session: GameSession; resumed: boolean }
   | { name: 'replay'; entry: ReplayEntry }
-  | { name: 'visual'; card: VisualGameCard };
+  | { name: 'visual'; card: VisualGameCard }
+  | { name: 'classic' };
 
 export function EntertainmentScreen({
   active = true,
@@ -338,6 +340,9 @@ export function EntertainmentScreen({
   /** Visual game back: home (same as its header onClose). */
   const leaveVisual = useCallback(() => setFlow({ name: 'home' }), []);
 
+  /** 经典 100 back: home (GameCenterScreen owns its own back button). */
+  const leaveClassic = useCallback(() => setFlow({ name: 'home' }), []);
+
   const startDaily = useCallback(() => {
     const record = daily.record;
     if (!record) return;
@@ -452,6 +457,14 @@ export function EntertainmentScreen({
     return <VisualGameScreen card={flow.card} onClose={leaveVisual} />;
   }
 
+  if (flow.name === 'classic') {
+    // C100-011: 经典 100 游戏中心（零 token / 离线）。No DetailBack — same reason
+    // as visual: an iOS edge swipe would otherwise drop a running game; the game
+    // centre's own back button (`gamecenter-close`) and ClassicGameScreen's
+    // BackHandler own the exit.
+    return <GameCenterScreen onClose={leaveClassic} />;
+  }
+
   return (
     <ScrollView testID="entertainment-home" style={styles.root} contentContainerStyle={styles.content}>
       <Text style={styles.title}>{t('entertainment.home.title')}</Text>
@@ -529,6 +542,21 @@ export function EntertainmentScreen({
       ) : null}
 
       {notice ? <Text style={styles.notice}>{notice}</Text> : null}
+
+      <Text style={styles.section}>{t('classic.home.title')}</Text>
+      <Pressable
+        testID="entertainment-classic"
+        style={styles.card}
+        onPress={() => {
+          setNotice(null);
+          setFlow({ name: 'classic' });
+        }}
+        accessibilityRole="button"
+        accessibilityLabel={t('classic.home.title')}
+      >
+        <Text style={styles.cardTitle}>{t('classic.home.title')}</Text>
+        <Text style={styles.cardLine}>{t('classic.home.subtitle')}</Text>
+      </Pressable>
 
       <Text style={styles.section}>{t('entertainment.home.packs')}</Text>
       {cards.map((card) => (

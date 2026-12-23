@@ -1,0 +1,1 @@
+:root{--lightningcss-light: ;--lightningcss-dark:initial;color-scheme:dark;--classic-bg:#0b0d12}html,body{background:var(--classic-bg);overscroll-behavior:none;-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent;height:100%;margin:0;overflow:hidden}#board{touch-action:manipulation;width:100%;height:100%;display:block}

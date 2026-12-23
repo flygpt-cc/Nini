@@ -73,6 +73,12 @@ export default defineConfig({
         find: /^@nini\/creative$/,
         replacement: path.join(REPO_ROOT, 'packages/nini-creative/src/index.ts'),
       },
+      // C100-010：经典 100（内核 + 目录 + 存储 + hostbridge）与 Web 壳共用同一份
+      // 源码；同 @nini/creative，按源入口解析（tsconfig `paths` 镜像这一条）。
+      {
+        find: /^@nini\/classic-games$/,
+        replacement: path.join(REPO_ROOT, 'packages/nini-classic-games/src/index.ts'),
+      },
       // Shadow data layer (§11 slice 6). Imported dynamically, so it stays a
       // separate chunk that never loads while the switch is off.
       {
