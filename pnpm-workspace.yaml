@@ -9,3 +9,4 @@ packages:
   - packages/nini-game-contract
   - packages/nini-game-cli
   - packages/nini-creative
+  - packages/nini-classic-games
