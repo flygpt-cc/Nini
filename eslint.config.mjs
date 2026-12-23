@@ -10,6 +10,10 @@ export default tseslint.config(
       '**/.venv/**',
       '**/dist/**',
       '**/build/**',
+      // C100-009: the classic-100 SPA is a build artifact committed under
+      // `public/` (see apps/web/scripts/build-classic-games.mjs). Its minified
+      // `app.js` / `chunks/*.js` are generated code, like `dist/`.
+      'apps/web/public/games/classic/**',
       '**/.expo/**',
       '**/coverage/**',
     ],

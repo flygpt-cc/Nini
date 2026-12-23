@@ -1,0 +1,35 @@
+{
+  "builtBy": "apps/web/scripts/build-classic-games.mjs",
+  "entry": "app.js",
+  "html": "index.html",
+  "css": "app.css",
+  "games": {
+    "tic-tac-toe": {
+      "file": "chunks/tic-tac-toe-CNhnaSsf.js",
+      "bytes": 5395,
+      "gzip": 2384
+    }
+  },
+  "files": [
+    {
+      "file": "app.css",
+      "bytes": 350,
+      "gzip": 231
+    },
+    {
+      "file": "app.js",
+      "bytes": 22343,
+      "gzip": 8938
+    },
+    {
+      "file": "chunks/tic-tac-toe-CNhnaSsf.js",
+      "bytes": 5395,
+      "gzip": 2384
+    },
+    {
+      "file": "index.html",
+      "bytes": 607,
+      "gzip": 380
+    }
+  ]
+}
