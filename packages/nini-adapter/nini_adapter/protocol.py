@@ -89,6 +89,7 @@ OPTIONAL_METHODS: tuple[str, ...] = (
     "agents.list",
     "questions.list",
     "questions.resolve",
+    "console.log",
 )
 """Additive extensions dispatched from ``server._HANDLERS``, never ``METHODS``.
 
@@ -109,6 +110,13 @@ cannot keeps answering ``-32601`` and never advertises the bit.
 under the ``questions`` capability bit only when the adapter overrides **both**
 :meth:`~nini_adapter.server.AdapterServer.list_questions` and
 :meth:`~nini_adapter.server.AdapterServer.resolve_question`.
+
+``console.log`` (T1375) is the adapter half of ``GET
+/api/sessions/{id}/console-log``: ``{session, limit?, before?}`` → the paged
+record ``{items, has_more, next_before, source?}``. It is declared under the
+``console.log`` capability bit only when the adapter overrides
+:meth:`~nini_adapter.server.AdapterServer.console_log_page`, so an agent with no
+model-call history keeps answering ``-32601`` and never advertises the bit.
 """
 
 

@@ -570,6 +570,31 @@ class AdapterServer(ABC):
         await self._attach_summaries([payload])
         return {"session": payload, "already": bool(already)}
 
+    async def _rpc_console_log_page(self, params: dict[str, Any]) -> dict[str, Any]:
+        """``console.log`` (T1375): one page of `/consolelog` history.
+
+        ``{session, limit?, before?}`` → ``{items, has_more, next_before,
+        source?}``, newest first. Mirrors ``GET /api/sessions/{id}/console-log``
+        so a client parses one envelope whether the records come from the core
+        engine or from an agent (opencode's sqlite mirror). An adapter that
+        keeps no model-call history leaves :meth:`console_log_page`
+        unimplemented, keeps ``-32601``, and never advertises ``console.log``.
+        """
+        session_id = require_str(params, "session")
+        limit = optional_int(params, "limit", 50) or 50
+        before = optional_str(params, "before")
+        page = await self.console_log_page(session_id, limit=limit, before=before)
+        payload = dict(page) if isinstance(page, Mapping) else {}
+        items = [dict(item) for item in payload.get("items") or () if isinstance(item, Mapping)]
+        reply: dict[str, Any] = {
+            "items": items,
+            "has_more": bool(payload.get("has_more", False)),
+            "next_before": payload.get("next_before"),
+        }
+        if isinstance(payload.get("source"), str):
+            reply["source"] = payload["source"]
+        return reply
+
     async def _rpc_agents_list(self, params: dict[str, Any]) -> dict[str, Any]:
         """``agents.list`` (ADR-0006): the agents this adapter fronts.
 
@@ -804,6 +829,8 @@ class AdapterServer(ABC):
             cls, "resolve_question", AdapterServer
         ):
             caps.setdefault("questions", True)
+        if _overrides(cls, "console_log_page", AdapterServer):
+            caps.setdefault("console.log", True)
         # T847: "this adapter can persist who spoke", answered from the hook's own
         # signature — the same rule `_rpc_prompt` uses before forwarding `author`.
         # T1026: commitment
@@ -1078,6 +1105,19 @@ class AdapterServer(ABC):
         """
         raise AdapterError("this adapter cannot resolve decision cards", code=METHOD_NOT_FOUND)
 
+    async def console_log_page(
+        self, session_id: str, *, limit: int = 50, before: str | None = None
+    ) -> Mapping[str, Any]:
+        """Optional hook (T1375): one page of model-call history (`/consolelog`).
+
+        Returns ``{"items": [...], "has_more": bool, "next_before": str|None,
+        "source": "db"|"memory"}``, newest first. ``limit`` is 1..200 and
+        ``before`` is the ``id`` of the last record the caller already has
+        (exclusive). The default refuses, so an agent with no model-call history
+        never advertises ``console.log`` and keeps answering ``-32601``.
+        """
+        raise AdapterError("this adapter keeps no `/consolelog` history", code=METHOD_NOT_FOUND)
+
     async def snapshot(self, session_id: str, *, limit: int | None = None) -> Mapping[str, Any]:
         """Cold-start payload; compose from the other hooks unless overridden."""
         session = await self.get_session(session_id)
@@ -1113,6 +1153,7 @@ _HANDLERS: dict[str, str] = {
     "agents.list": "_rpc_agents_list",
     "questions.list": "_rpc_questions_list",
     "questions.resolve": "_rpc_questions_resolve",
+    "console.log": "_rpc_console_log_page",
 }
 assert set(METHODS) <= set(_HANDLERS), "every contract method needs a handler"
 

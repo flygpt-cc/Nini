@@ -117,6 +117,13 @@ def _preset(capabilities: dict[str, Any]) -> tuple[RemoteRuntime, list[tuple[str
                     "updated_at": "2026-12-07T00:00:00Z",
                 },
             }
+        if method == "console.log":
+            return {
+                "items": [],
+                "has_more": False,
+                "next_before": None,
+                "source": "db",
+            }
         raise AssertionError(f"unexpected RPC {method}")
 
     runtime._rpc = fake_rpc  # type: ignore[method-assign]
@@ -215,7 +222,13 @@ async def test_every_capability_map_entry_has_a_public_method() -> None:
         assert callable(getattr(RemoteRuntime, impl, None)), f"{impl} is not a method"
         assert impl == f"_{public}", f"{public} does not delegate to {impl}"
     # The writers are guarded descriptors, not unconditional methods.
-    for public in ("pin_session", "rename_session", "update_session", "set_session_model"):
+    for public in (
+        "pin_session",
+        "rename_session",
+        "update_session",
+        "set_session_model",
+        "console_log_page",
+    ):
         assert isinstance(getattr(RemoteRuntime, public), _CapabilityHook)
 
 
@@ -236,6 +249,13 @@ async def test_every_capability_map_entry_has_a_public_method() -> None:
             "_set_session_model",
             "model_switch_unsupported",
             ("ses_x", "a/b"),
+            {},
+        ),
+        (
+            "console_log_page",
+            "_console_log_page",
+            "console_log_unsupported",
+            ("ses_x",),
             {},
         ),
     ],

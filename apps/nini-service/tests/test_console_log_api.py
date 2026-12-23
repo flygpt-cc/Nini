@@ -77,6 +77,144 @@ asyncio.run(Echo().run_stdio())
 """
 
 
+CONSOLE_HANDLER = r"""
+import asyncio
+
+from nini_adapter import AdapterServer
+from nini_protocol import Message, Part, Session, utcnow
+
+
+def _record(call_id, turn, text_chars):
+    stamp = "2026-12-08T10:00:00.000Z"
+    return {
+        "id": call_id,
+        "at": stamp,
+        "started_at": stamp,
+        "finished_at": "2026-12-08T10:00:00.100Z",
+        "turn": turn,
+        "model": "deepseek-mainland/deepseek-flash",
+        "status": "done",
+        "source": "db",
+        "request": {"messages": 0, "chars": 0, "tools": 0, "roles": {}},
+        "prefix": {
+            "system_hash": "",
+            "tools_hash": "",
+            "message_ids": [],
+            "message_hashes": [],
+            "common_prefix": None,
+            "diverged_at": None,
+            "reason": "none",
+        },
+        "response": {"text_chars": text_chars, "tool_calls": 1},
+        "usage": {"input": 10, "output": 2, "cached": 4, "reasoning": 0},
+        "cache_hit_rate": 0.4,
+        "duration_ms": 100,
+    }
+
+
+RECORDS = [
+    _record("call_3", "turn_2", 5),
+    _record("call_2", "turn_2", 3),
+    _record("call_1", "turn_1", 0),
+]
+
+
+class Logged(AdapterServer):
+    def __init__(self):
+        super().__init__(name="opencode-like", version="1.0.0")
+        self.rows = {}
+
+    async def list_sessions(self, limit=50, *, include_all=False, parent_id=None):
+        return list(self.rows.values())[:limit]
+
+    async def create_session(self, *, title=None, cwd=None, model=None):
+        row = Session(id=f"ses_log_{len(self.rows)}", title=title or "logged")
+        self.rows[row.id] = row
+        return row
+
+    async def get_session(self, session_id):
+        return self.rows[session_id]
+
+    async def delete_session(self, session_id):
+        self.rows.pop(session_id, None)
+
+    async def list_messages(self, session_id, *, limit=200, before=None):
+        message = Message(
+            id="msg_a",
+            session=session_id,
+            role="assistant",
+            parts=[Part(id="msg_a:text:0", message_id="msg_a", type="text", text="hello")],
+            turn="turn_2",
+        )
+        return [message]
+
+    async def prompt(self, session_id, text, *, client_request_id=None, attachments=None):
+        return {"message_id": "m_log"}
+
+    async def abort(self, session_id):
+        return True
+
+    async def resolve_permission(self, request_id, decision, *, scope="once", tool=None, by=None):
+        return {"request_id": request_id, "decision": decision}
+
+    async def console_log_page(self, session_id, *, limit=50, before=None):
+        items = list(RECORDS)
+        if before:
+            index = next((i for i, row in enumerate(items) if row["id"] == before), len(items))
+            items = items[index + 1 :]
+        size = max(1, min(int(limit or 50), 200))
+        page = items[:size]
+        more = len(items) > size
+        return {
+            "items": page,
+            "has_more": more,
+            "next_before": page[-1]["id"] if more and page else None,
+            "source": "db",
+        }
+
+
+asyncio.run(Logged().run_stdio())
+"""
+
+
+def _single_adapter_config(handler: str) -> str:
+    command = [sys.executable, "-c", handler]
+    return '[runtime]\nkind = "adapter"\ncommand = ' + json.dumps(command) + "\n"
+
+
+def _single_adapter_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, handler: str):
+    for key in ("NINI_BASE_URL", "NINI_API_KEY", "NINI_MODEL"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("NINI_HOME", str(tmp_path / "home"))
+    home = tmp_path / "home"
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "config.toml").write_text(_single_adapter_config(handler), encoding="utf-8")
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    app = create_app(
+        settings=Settings(home=home, workspace=workspace, watch_files=False, e2e="off")
+    )
+    return LiveServer(app).start()
+
+
+@pytest.fixture
+def console_adapter(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    server = _single_adapter_fixture(tmp_path, monkeypatch, CONSOLE_HANDLER)
+    try:
+        yield server
+    finally:
+        server.stop()
+
+
+@pytest.fixture
+def plain_adapter(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    server = _single_adapter_fixture(tmp_path, monkeypatch, HANDLER)
+    try:
+        yield server
+    finally:
+        server.stop()
+
+
 async def _wait_idle(runtime: Any, session_id: str, timeout: float = 10.0) -> None:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -235,5 +373,68 @@ def test_unknown_session_is_404_not_501(workspace: Path, tmp_path: Path):
         async with core_harness(workspace, tmp_path / "home") as (api, _runtime):
             response = await api.get("/api/sessions/ses_does_not_exist/console-log")
             assert response.status_code == 404
+
+    asyncio.run(scenario())
+
+
+def test_console_log_adapter_serves_pages_and_advertises_the_capability(console_adapter) -> None:
+    """T1375: an adapter with `console_log_page` (opencode) now serves `/consolelog`."""
+
+    async def scenario() -> None:
+        async with httpx.AsyncClient(
+            base_url=console_adapter.http, headers=console_adapter.headers, timeout=30
+        ) as api:
+            info = await api.get("/api/info")
+            assert info.status_code == 200, info.text
+            assert "console.log" in info.json()["capabilities"]
+
+            created = await api.post("/api/sessions", json={"title": "logged"})
+            assert created.status_code == 201, created.text
+            sid = created.json()["id"]
+
+            page = await api.get(f"/api/sessions/{sid}/console-log?limit=2")
+            assert page.status_code == 200, page.text
+            body = page.json()
+            assert [item["id"] for item in body["items"]] == ["call_3", "call_2"]
+            assert body["has_more"] is True
+            assert body["next_before"] == "call_2"
+            assert body["source"] == "db"
+            for item in body["items"]:
+                assert item["cache_hit_rate"] == item["usage"]["cached"] / item["usage"]["input"]
+
+            older = await api.get(
+                f"/api/sessions/{sid}/console-log?limit=2&before={body['next_before']}"
+            )
+            assert older.status_code == 200, older.text
+            tail = older.json()
+            assert [item["id"] for item in tail["items"]] == ["call_1"]
+            assert tail["has_more"] is False and tail["next_before"] is None
+
+            snapshot = await api.get(f"/api/sessions/{sid}/snapshot")
+            assert snapshot.status_code == 200, snapshot.text
+            assistant = [m for m in snapshot.json()["messages"] if m["role"] == "assistant"]
+            assert assistant and assistant[0].get("turn") == "turn_2"
+
+    asyncio.run(scenario())
+
+
+def test_adapter_without_console_hook_keeps_501_and_omits_the_bit(plain_adapter) -> None:
+    """T1375: an old/stock adapter keeps the typed 501 and must not advertise the bit."""
+
+    async def scenario() -> None:
+        async with httpx.AsyncClient(
+            base_url=plain_adapter.http, headers=plain_adapter.headers, timeout=30
+        ) as api:
+            info = await api.get("/api/info")
+            assert info.status_code == 200, info.text
+            assert "console.log" not in info.json()["capabilities"]
+
+            created = await api.post("/api/sessions", json={"title": "plain"})
+            assert created.status_code == 201, created.text
+            sid = created.json()["id"]
+
+            response = await api.get(f"/api/sessions/{sid}/console-log")
+            assert response.status_code == 501, response.text
+            assert response.json()["code"] == "console_log_unsupported"
 
     asyncio.run(scenario())
