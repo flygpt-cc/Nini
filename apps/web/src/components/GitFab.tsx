@@ -15,6 +15,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
 
+import { gitErrorKey, gitProbeOpenable } from '../lib/gitPanel';
 import { t } from '../lib/i18n';
 import { useLang } from '../lib/useLang';
 import { useStore } from '../store/useStore';
@@ -139,7 +140,17 @@ export function GitFab() {
     window.addEventListener('pointercancel', up);
   };
 
-  if (!probe?.isRoot) return null;
+  // A repository git found but cannot read as a work tree (`~/nini` with
+  // core.bare=true) still gets its ball: the panel then says why there is
+  // nothing to show instead of the ball silently vanishing.
+  if (!gitProbeOpenable(probe)) return null;
+  const broken = Boolean(probe && !probe.isRoot && probe.error);
+  const branch = probe?.branch || probe?.sha || '';
+  const title = broken
+    ? t('git.fab.title.broken', { message: t(gitErrorKey(probe?.error ?? '')) })
+    : probe?.isWorktree
+      ? t('git.fab.title.worktree', { branch })
+      : t('git.fab.title', { branch });
   const ahead = status?.ahead ?? 0;
   const behind = status?.behind ?? 0;
   return (
@@ -148,9 +159,11 @@ export function GitFab() {
       className={open ? 'git-fab is-open' : 'git-fab'}
       style={{ left: pos.x, top: pos.y }}
       data-testid="git-fab"
-      data-branch={probe.branch || undefined}
-      title={t('git.fab.title', { branch: probe.branch || probe.sha })}
-      aria-label={t('git.fab.title', { branch: probe.branch || probe.sha })}
+      data-branch={probe?.branch || undefined}
+      data-worktree={probe?.isWorktree ? 'true' : undefined}
+      data-broken={broken ? 'true' : undefined}
+      title={title}
+      aria-label={title}
       aria-expanded={open}
       onPointerDown={beginDrag}
       onClick={() => {
@@ -163,7 +176,7 @@ export function GitFab() {
       }}
     >
       <span className="git-fab-glyph" aria-hidden="true">
-        ⑂
+        {broken ? '⚠' : '⑂'}
       </span>
       {(ahead > 0 || behind > 0) && (
         <span className="git-fab-sync" aria-hidden="true">

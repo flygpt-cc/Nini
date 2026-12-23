@@ -19,6 +19,12 @@ export interface GitProbe {
   root: string;
   branch: string;
   sha: string;
+  /** The probed directory is a linked worktree (`git worktree add`), not the main tree. */
+  isWorktree: boolean;
+  /** The repository's main working tree (`root` itself outside a worktree). */
+  mainRoot: string;
+  /** `bare_repository` / `no_worktree` when git sees a repo but no work tree; else ''. */
+  error: string;
 }
 
 export interface GitChange {
@@ -56,6 +62,10 @@ export interface GitStatus {
   branches: GitBranch[];
   aheadCommits: GitCommit[];
   behindCommits: GitCommit[];
+  isWorktree: boolean;
+  mainRoot: string;
+  /** `bare_repository` / `no_worktree` / `git_not_installed` — why nothing can be shown. */
+  error: string;
 }
 
 export type GitChangeGroup = 'staged' | 'unstaged' | 'untracked' | 'conflict';
@@ -98,6 +108,38 @@ export interface GitLog {
   root: string;
   branch: string;
   entries: GitLogEntry[];
+}
+
+/** One row of `GET /api/git/worktrees`: git's own facts plus nini's ledger. */
+export interface GitWorktree {
+  path: string;
+  name: string;
+  branch: string;
+  head: string;
+  detached: boolean;
+  bare: boolean;
+  /** first record of `git worktree list` — never removable. */
+  isMain: boolean;
+  /** the worktree the open session sits in (`current`). */
+  isCurrent: boolean;
+  locked: string;
+  prunable: string;
+  /** under `<home>/worktrees` — created by nini's own panel. */
+  managed: boolean;
+  /** `taskScoped` (disposable) / `permanent`; '' for a hand-made worktree. */
+  retention: string;
+  createdAt: string;
+  lastAccessedAt: string;
+  sessionId: string;
+}
+
+export interface GitWorktreeList {
+  isGit: boolean;
+  root: string;
+  mainRoot: string;
+  isWorktree: boolean;
+  current: string;
+  items: GitWorktree[];
 }
 
 function asRecord(value: unknown): Record<string, unknown> {
@@ -221,7 +263,32 @@ export function parseGitProbe(raw: unknown, fallbackRoot: string): GitProbe {
     root: text(data.root, fallbackRoot),
     branch: text(data.branch),
     sha: text(data.sha),
+    isWorktree: data.is_worktree === true,
+    mainRoot: text(data.main_root),
+    error: text(data.error),
   };
+}
+
+/** `bare_repository` / `no_worktree` — a repository git found but cannot read as a work tree. */
+export function gitProbeBroken(probe: GitProbe | null | undefined): boolean {
+  return Boolean(probe && !probe.isRoot && probe.error);
+}
+
+/**
+ * Whether the panel and the ball exist for this probe: a repository root, **or**
+ * a repository whose work tree cannot be read (`error`), so the failure is said
+ * out loud instead of the ball silently vanishing (`~/nini` with core.bare=true).
+ */
+export function gitProbeOpenable(probe: GitProbe | null | undefined): boolean {
+  return Boolean(probe && (probe.isRoot || probe.error));
+}
+
+/** i18n key for a `/api/git/*` `error` code. */
+export function gitErrorKey(code: string): string {
+  if (code === 'bare_repository') return 'git.error.bare';
+  if (code === 'no_worktree') return 'git.error.noWorktree';
+  if (code === 'git_not_installed') return 'git.error.notInstalled';
+  return 'git.error.generic';
 }
 
 function parseChange(raw: unknown): GitChange | null {
@@ -277,7 +344,55 @@ export function parseGitStatus(raw: unknown): GitStatus {
     branches: parseList(data.branches, parseBranch),
     aheadCommits: parseList(data.ahead_commits, parseCommit),
     behindCommits: parseList(data.behind_commits, parseCommit),
+    isWorktree: data.is_worktree === true,
+    mainRoot: text(data.main_root),
+    error: text(data.error),
   };
+}
+
+function parseWorktree(raw: unknown): GitWorktree | null {
+  const data = asRecord(raw);
+  const path = text(data.path);
+  if (!path) return null;
+  return {
+    path,
+    name: text(data.name, path.split('/').pop() ?? path),
+    branch: text(data.branch),
+    head: text(data.head),
+    detached: data.detached === true,
+    bare: data.bare === true,
+    isMain: data.is_main === true,
+    isCurrent: data.is_current === true,
+    locked: text(data.locked),
+    prunable: text(data.prunable),
+    managed: data.managed === true,
+    retention: text(data.retention),
+    createdAt: text(data.created_at),
+    lastAccessedAt: text(data.last_accessed_at),
+    sessionId: text(data.session_id),
+  };
+}
+
+/** `GET /api/git/worktrees` → the Worktree tab's list (tolerant like the other parsers). */
+export function parseGitWorktrees(raw: unknown): GitWorktreeList {
+  const data = asRecord(raw);
+  return {
+    isGit: data.is_git === true,
+    root: text(data.root),
+    mainRoot: text(data.main_root),
+    isWorktree: data.is_worktree === true,
+    current: text(data.current),
+    items: parseList(data.items, parseWorktree),
+  };
+}
+
+/** Main working tree first, then the one this session is in, then by path. */
+export function sortWorktrees(items: readonly GitWorktree[]): GitWorktree[] {
+  return [...items].sort((a, b) => {
+    if (a.isMain !== b.isMain) return a.isMain ? -1 : 1;
+    if (a.isCurrent !== b.isCurrent) return a.isCurrent ? -1 : 1;
+    return a.path.localeCompare(b.path);
+  });
 }
 
 /** `main ↑2 ↓1` — the one-line state shown on the chip and the panel header. */
@@ -375,11 +490,11 @@ export function defaultGitBox(viewport: { width: number; height: number }): GitB
 }
 
 /** Keep the window on screen: a shrunk viewport must never hide its header. */
-export function clampGitBox(
-  box: GitBox,
-  viewport: { width: number; height: number },
-): GitBox {
-  const width = Math.min(Math.max(box.width, GIT_MIN_WIDTH), Math.max(GIT_MIN_WIDTH, viewport.width - 16));
+export function clampGitBox(box: GitBox, viewport: { width: number; height: number }): GitBox {
+  const width = Math.min(
+    Math.max(box.width, GIT_MIN_WIDTH),
+    Math.max(GIT_MIN_WIDTH, viewport.width - 16),
+  );
   const height = Math.min(
     Math.max(box.height, GIT_MIN_HEIGHT),
     Math.max(GIT_MIN_HEIGHT, viewport.height - 16),

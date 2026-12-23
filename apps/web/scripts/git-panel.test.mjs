@@ -66,7 +66,9 @@ test('changes are grouped and branches carry their upstream divergence', () => {
 });
 
 test('the desktop ball opens the same window and reads nothing itself', () => {
-  assert.match(fab, /if \(!probe\?\.isRoot\) return null;/, 'no ball outside a repo root');
+  // 2026-12-23: the ball also stays for a repository git cannot read as a work
+  // tree (core.bare=true): it says why instead of vanishing.
+  assert.match(fab, /if \(!gitProbeOpenable\(probe\)\) return null;/, 'no ball outside a repo');
   assert.match(fab, /void openGitPanel\(\)/, 'a click opens the window');
   assert.match(fab, /closeGitPanel\(\)/, 'a second click closes it');
   assert.match(fab, /movedRef\.current > DRAG_THRESHOLD/, 'dragging is not a click');
@@ -158,4 +160,23 @@ test('T1366: history tab is lazy and opens a separate commit window', () => {
   assert.match(commitWindow, /data-testid="git-commit-window"/, 'commit detail window');
   assert.match(layout, /<GitCommitWindow \/>/, 'mounted once with the panel and diff window');
   assert.match(layout, /<GitDiffWindow \/>/, 'the diff window is still mounted');
+});
+
+test('worktree tab is lazy, managed worktrees can be created and removed', () => {
+  assert.match(panel, /data-testid="git-tab-worktrees"/, 'worktree is the fourth tab');
+  assert.match(
+    panel,
+    /if \(!open \|\| tab !== 'worktrees' \|\| gitWorktrees !== null\) return;[\s\S]{0,80}loadGitWorktrees\(\)/,
+    'worktrees are read only while their tab is open',
+  );
+  assert.doesNotMatch(panel, /setInterval/, 'still no polling');
+  assert.match(store, /\/api\/git\/worktrees/, 'worktree list endpoint');
+  assert.match(store, /\/api\/git\/worktrees\/remove/, 'worktree remove endpoint');
+  assert.match(panel, /data-testid="git-worktree-remove"/, 'each linked worktree can be removed');
+  assert.match(panel, /data-testid="git-worktree-remove-confirm"/, 'a dirty one asks first');
+  assert.match(store, /worktree_dirty/, 'the 409 code is what triggers the second ask');
+  assert.match(panel, /data-testid="git-worktree-create"/, 'create from the panel');
+  assert.match(panel, /data-testid="git-status-error"/, 'broken repo says why');
+  assert.match(fab, /data-broken=/, 'the ball marks a broken repo');
+  assert.match(fab, /t\('git\.fab\.title\.worktree'/, 'and a linked worktree');
 });

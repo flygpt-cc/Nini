@@ -26,6 +26,7 @@ import {
   defaultGitBox,
   GIT_GROUP_ORDER,
   gitBranchLabel,
+  gitErrorKey,
   formatGitTime,
   groupChanges,
   loadGitBox,
@@ -33,14 +34,16 @@ import {
   resizeGitBox,
   saveGitBox,
   sortBranches,
+  sortWorktrees,
   type GitBox,
   type GitChange,
   type GitChangeGroup,
+  type GitWorktree,
 } from '../lib/gitPanel';
 import { useLang } from '../lib/useLang';
 import { useStore } from '../store/useStore';
 
-type Tab = 'changes' | 'branches' | 'history';
+type Tab = 'changes' | 'branches' | 'history' | 'worktrees';
 
 const GROUP_LABEL: Record<GitChangeGroup, string> = {
   staged: 'git.group.staged',
@@ -80,6 +83,12 @@ export function GitPanel() {
   const gitLogError = useStore((state) => state.gitLogError);
   const loadGitLog = useStore((state) => state.loadGitLog);
   const loadGitCommit = useStore((state) => state.loadGitCommit);
+  const gitWorktrees = useStore((state) => state.gitWorktrees);
+  const gitWorktreesLoading = useStore((state) => state.gitWorktreesLoading);
+  const gitWorktreesError = useStore((state) => state.gitWorktreesError);
+  const loadGitWorktrees = useStore((state) => state.loadGitWorktrees);
+  const gitCreateWorktree = useStore((state) => state.gitCreateWorktree);
+  const gitRemoveWorktree = useStore((state) => state.gitRemoveWorktree);
 
   const [tab, setTab] = useState<Tab>('changes');
   const [leaving, setLeaving] = useState(false);
@@ -91,6 +100,11 @@ export function GitPanel() {
     | null
   >(null);
   const [newBranch, setNewBranch] = useState('');
+  const [newWorktree, setNewWorktree] = useState('');
+  const [newWorktreeBase, setNewWorktreeBase] = useState('');
+  // The worktree whose removal git refused as dirty: the row asks once more
+  // and repeats with `force` (no `window.confirm`, which cannot be styled).
+  const [dirtyRemove, setDirtyRemove] = useState<string | null>(null);
   const [box, setBox] = useState<GitBox>(() => {
     const saved = typeof window === 'undefined' ? null : loadGitBox(window.localStorage);
     return clampGitBox(saved ?? defaultGitBox(viewport()), viewport());
@@ -138,6 +152,14 @@ export function GitPanel() {
     void loadGitLog();
   }, [open, tab, status?.root, gitLogLoaded, loadGitLog]);
 
+  // Worktrees are lazy as well: only the worktree tab reads
+  // `/api/git/worktrees`. A repo switch drops the list (`gitHistoryCleared`),
+  // which is what re-triggers the read for the new repository.
+  useEffect(() => {
+    if (!open || tab !== 'worktrees' || gitWorktrees !== null) return;
+    void loadGitWorktrees();
+  }, [open, tab, status?.root, gitWorktrees, loadGitWorktrees]);
+
   /** Close with the shrink animation, then unmount (the ball grows back). */
   const requestClose = () => {
     setLeaving(true);
@@ -164,7 +186,11 @@ export function GitPanel() {
       if (!drag || drag.pointer !== moveEvent.pointerId) return;
       const dx = moveEvent.clientX - drag.x;
       const dy = moveEvent.clientY - drag.y;
-      dragRef.current = { pointer: moveEvent.pointerId, x: moveEvent.clientX, y: moveEvent.clientY };
+      dragRef.current = {
+        pointer: moveEvent.pointerId,
+        x: moveEvent.clientX,
+        y: moveEvent.clientY,
+      };
       setBox((current) => clampGitBox(moveGitBox(current, dx, dy), viewport()));
     };
     const up = () => {
@@ -192,7 +218,11 @@ export function GitPanel() {
       if (!grab || grab.pointer !== moveEvent.pointerId) return;
       const dx = moveEvent.clientX - grab.x;
       const dy = moveEvent.clientY - grab.y;
-      resizeRef.current = { pointer: moveEvent.pointerId, x: moveEvent.clientX, y: moveEvent.clientY };
+      resizeRef.current = {
+        pointer: moveEvent.pointerId,
+        x: moveEvent.clientX,
+        y: moveEvent.clientY,
+      };
       setBox((current) => clampGitBox(resizeGitBox(current, dx, dy), viewport()));
     };
     const up = () => {
@@ -221,6 +251,24 @@ export function GitPanel() {
     else notify(success, 'success');
   };
 
+  const removeWorktree = async (item: GitWorktree, force: boolean) => {
+    const result = await gitRemoveWorktree(item.path, force);
+    if (result.ok) {
+      setDirtyRemove(null);
+      notify(t('git.worktree.removed', { path: item.path }), 'success');
+      return;
+    }
+    // 409 `worktree_dirty`: ask once more on the row itself, then force.
+    if (!force && result.code === 'worktree_dirty') {
+      setDirtyRemove(item.path);
+      return;
+    }
+    notify(
+      t('git.worktree.removeFailed', { message: result.message ?? result.code ?? '' }),
+      'error',
+    );
+  };
+
   if (!open) return null;
 
   return (
@@ -232,6 +280,11 @@ export function GitPanel() {
     >
       <header className="git-head" onPointerDown={beginDrag}>
         <span className="git-head-title">⑂ {gitBranchLabel(status) || t('git.panel.title')}</span>
+        {status?.isWorktree && (
+          <span className="git-worktree-tag" data-testid="git-head-worktree">
+            {t('git.worktree.badge')}
+          </span>
+        )}
         {status?.hasRemote && (
           <span className={clsx('git-sync', status.behind > 0 && 'is-behind')}>
             {t('git.sync.summary', { ahead: status.ahead, behind: status.behind })}
@@ -258,6 +311,7 @@ export function GitPanel() {
           onClick={() => {
             void refresh();
             if (tab === 'history') void loadGitLog(true);
+            if (tab === 'worktrees') void loadGitWorktrees(true);
           }}
           disabled={loading || busy}
           aria-label={t('git.action.refresh')}
@@ -306,6 +360,16 @@ export function GitPanel() {
         >
           {t('git.tab.history')}
         </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'worktrees'}
+          className={clsx('git-tab', tab === 'worktrees' && 'is-active')}
+          onClick={() => setTab('worktrees')}
+          data-testid="git-tab-worktrees"
+        >
+          {t('git.tab.worktrees', { n: gitWorktrees?.items.length ?? 0 })}
+        </button>
       </div>
 
       <div className="git-body">
@@ -313,7 +377,11 @@ export function GitPanel() {
           <p className="git-muted">{t('git.loading')}</p>
         ) : error ? (
           <p className="git-error">{t('git.error', { message: error })}</p>
-        ) : !status ? null : tab === 'changes' ? (
+        ) : !status ? null : status.error ? (
+          <p className="git-error" data-testid="git-status-error">
+            {t(gitErrorKey(status.error))}
+          </p>
+        ) : tab === 'changes' ? (
           total === 0 ? (
             <p className="git-muted">{t('git.empty.changes')}</p>
           ) : (
@@ -408,7 +476,7 @@ export function GitPanel() {
               ))}
             </ul>
           )
-        ) : (
+        ) : tab === 'branches' ? (
           <>
             {/* 与远程的差异排在分支列表**上面**：分支可能有上百个，版本差异是
                 打开这一页最先要看的东西，不能埋在列表底部。 */}
@@ -511,8 +579,124 @@ export function GitPanel() {
               </ul>
             )}
           </>
-        )}
+        ) : gitWorktreesError ? (
+          <p className="git-error" data-testid="git-worktree-error">
+            {t('git.worktree.error', { message: gitWorktreesError })}
+          </p>
+        ) : gitWorktreesLoading && !gitWorktrees ? (
+          <p className="git-muted">{t('git.worktree.loading')}</p>
+        ) : (
+          <>
+            <div className="git-branch-new git-worktree-new">
+              <input
+                value={newWorktree}
+                onChange={(event) => setNewWorktree(event.target.value)}
+                placeholder={t('git.worktree.branchPlaceholder')}
+                spellCheck={false}
+                aria-label={t('git.worktree.branchPlaceholder')}
+                data-testid="git-worktree-branch"
+              />
+              <input
+                value={newWorktreeBase}
+                onChange={(event) => setNewWorktreeBase(event.target.value)}
+                placeholder={t('git.worktree.basePlaceholder')}
+                spellCheck={false}
+                aria-label={t('git.worktree.basePlaceholder')}
+                data-testid="git-worktree-base"
+              />
+              <button
+                type="button"
+                className="btn small ghost"
+                disabled={busy || !newWorktree.trim()}
+                data-testid="git-worktree-create"
+                onClick={() => {
+                  const branch = newWorktree.trim();
+                  void gitCreateWorktree(branch, newWorktreeBase.trim()).then((failure) => {
+                    if (failure) notify(t('git.action.failed', { message: failure }), 'error');
+                    else {
+                      setNewWorktree('');
+                      setNewWorktreeBase('');
+                      notify(t('git.worktree.created', { path: branch }), 'success');
+                    }
+                  });
+                }}
+              >
+                {t('git.worktree.create')}
+              </button>
+            </div>
 
+            {(gitWorktrees?.items.length ?? 0) === 0 ? (
+              <p className="git-muted">{t('git.worktree.empty')}</p>
+            ) : (
+              <ul className="git-worktrees" data-testid="git-worktree-list">
+                {sortWorktrees(gitWorktrees?.items ?? []).map((item) => (
+                  <li
+                    key={item.path}
+                    className={clsx('git-worktree', item.isCurrent && 'is-current')}
+                    data-testid="git-worktree"
+                    data-path={item.path}
+                  >
+                    <span className="git-worktree-top">
+                      <span className="git-worktree-name">{item.name}</span>
+                      {item.isMain && (
+                        <span className="git-worktree-tag">{t('git.worktree.main')}</span>
+                      )}
+                      {item.isCurrent && (
+                        <span className="git-worktree-tag">{t('git.worktree.current')}</span>
+                      )}
+                      {item.managed && (
+                        <span className="git-worktree-tag">{t('git.worktree.managed')}</span>
+                      )}
+                      <code className="git-branch-sha">{item.head}</code>
+                    </span>
+                    <span className="git-worktree-meta">
+                      <span className="git-worktree-branch">
+                        {item.branch || (item.detached ? `@${item.head}` : '—')}
+                      </span>
+                      <span className="git-worktree-path" title={item.path}>
+                        {item.path}
+                      </span>
+                    </span>
+                    {!item.isMain &&
+                      !item.isCurrent &&
+                      (dirtyRemove === item.path ? (
+                        <span className="git-worktree-confirm" data-testid="git-worktree-confirm">
+                          {t('git.worktree.removeConfirm')}
+                          <button
+                            type="button"
+                            className="btn small ghost"
+                            data-testid="git-worktree-remove-confirm"
+                            disabled={busy}
+                            onClick={() => void removeWorktree(item, true)}
+                          >
+                            {t('git.worktree.removeForce')}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn small ghost"
+                            data-testid="git-worktree-remove-cancel"
+                            onClick={() => setDirtyRemove(null)}
+                          >
+                            {t('git.worktree.cancel')}
+                          </button>
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          className="btn small ghost"
+                          data-testid="git-worktree-remove"
+                          disabled={busy}
+                          onClick={() => void removeWorktree(item, false)}
+                        >
+                          {t('git.worktree.remove')}
+                        </button>
+                      ))}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </>
+        )}
       </div>
 
       {menu && menu.kind === 'change' && (
@@ -603,7 +787,12 @@ export function GitPanel() {
         />
       )}
 
-      <div className="git-resize" onPointerDown={beginResize} role="separator" aria-label={t('git.action.resize')} />
+      <div
+        className="git-resize"
+        onPointerDown={beginResize}
+        role="separator"
+        aria-label={t('git.action.resize')}
+      />
     </section>
   );
 }

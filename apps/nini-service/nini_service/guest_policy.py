@@ -252,9 +252,11 @@ ROUTE_RULES: tuple[RouteRule, ...] = (
     # --- terminal -------------------------------------------------------
     _rule(None, r"/api/shell/jobs.*", "shell.jobs"),
     # --- git ------------------------------------------------------------
-    # Real GET routes are probe/status/diff; there is no GET branch (branch is
-    # a POST that writes, left unmapped -> deny). Verified against the router.
-    _rule("GET", r"/api/git/(?:probe|status|diff).*", "git.read"),
+    # Real GET routes are probe/status/diff/worktrees; there is no GET branch
+    # (branch is a POST that writes, left unmapped -> deny). Verified against the
+    # router. Worktree create/remove is a write as well and stays unmapped for
+    # guests (like fetch/branch), never a wider `git.read`.
+    _rule("GET", r"/api/git/(?:probe|status|diff|worktrees).*", "git.read"),
     _rule("POST", r"/api/git/(?:stage|unstage|discard)", "git.write"),
     # --- generated media ------------------------------------------------
     _rule(None, r"/api/media/.*", "media.generate"),

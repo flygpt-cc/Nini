@@ -28,6 +28,8 @@ panel's job is to say "这里不是 git 仓库", not to look broken.
 
 from __future__ import annotations
 
+import json
+import os
 import re
 import shutil
 import subprocess
@@ -38,6 +40,7 @@ from fastapi import APIRouter, Request
 from pydantic import BaseModel, Field
 
 from nini_service.errors import ApiError, unprocessable
+from nini_service.models import iso, now
 
 router = APIRouter(prefix="/api/git")
 
@@ -58,6 +61,15 @@ MAX_LOG_LIMIT = 100
 #: floating window is not a file viewer, so the text is cut at a bounded size
 #: and flagged `truncated: true` instead of shipping megabytes over the wire.
 MAX_COMMIT_DIFF = 200_000
+#: Creating/removing a worktree checks out or deletes a whole tree; bounded so a
+#: stuck filesystem cannot hold the panel forever.
+WORKTREE_TIMEOUT = 30.0
+#: nini-managed worktrees live under `<home>/worktrees/<repo>/<id>` — never
+#: inside or beside the repository (Cursor keeps `~/.cursor/worktrees/...` for
+#: the same reason: a repository must not see its own clones).
+WORKTREES_DIRNAME = "worktrees"
+#: The sidecar ledger of nini-created worktrees (Cursor: `worktree.metadata`).
+WORKTREE_LEDGER_FILE = "worktrees.json"
 
 _SHA_RE = re.compile(r"^[0-9a-fA-F]{4,40}$")
 
@@ -559,6 +571,449 @@ def _branch_name(git: str, root: Path) -> str:
     return out.strip() if code == 0 else ""
 
 
+# ---------------------------------------------------------------- worktrees
+#
+# `git worktree` is git's own feature — `.git/worktrees/<id>`, branches and the
+# object store all stay in git's hands. What git does not keep is *where* a
+# worktree came from and whether it is ours to delete, so nini adds the same
+# thin sidecar layer Cursor does: its own worktrees live under
+# `<home>/worktrees/<repo>/<id>` and are recorded in a small JSON ledger
+# (`<home>/worktrees.json`, keyed by absolute path). Worktrees created by hand
+# are listed (git is the truth) but marked `managed: false`; nini never deletes
+# what it did not create.
+
+
+def _parse_worktree_list(out: str) -> list[dict[str, Any]]:
+    """`git worktree list --porcelain` → one record per worktree, in git's order.
+
+    The first record is the main working tree; every later one is a linked
+    worktree. `branch` is the short name (`refs/heads/` stripped) and is empty
+    for a detached or bare entry.
+    """
+    records: list[dict[str, Any]] = []
+    current: dict[str, Any] | None = None
+    for line in out.splitlines():
+        if not line.strip():
+            if current is not None:
+                records.append(current)
+                current = None
+            continue
+        key, _, value = line.partition(" ")
+        if key == "worktree":
+            if current is not None:
+                records.append(current)
+            current = {
+                "path": value.strip(),
+                "head": "",
+                "branch": "",
+                "detached": False,
+                "bare": False,
+                "locked": "",
+                "prunable": "",
+            }
+            continue
+        if current is None:
+            continue
+        if key == "HEAD":
+            current["head"] = value.strip()
+        elif key == "branch":
+            ref = value.strip()
+            current["branch"] = ref[len("refs/heads/") :] if ref.startswith("refs/heads/") else ref
+        elif key == "detached":
+            current["detached"] = True
+        elif key == "bare":
+            current["bare"] = True
+        elif key == "locked":
+            current["locked"] = value.strip()
+        elif key == "prunable":
+            current["prunable"] = value.strip()
+    if current is not None:
+        records.append(current)
+    return records
+
+
+def _ledger_path(request: Request) -> Path:
+    return Path(request.app.state.settings.home) / WORKTREE_LEDGER_FILE
+
+
+def _worktrees_root(request: Request) -> Path:
+    return Path(request.app.state.settings.home) / WORKTREES_DIRNAME
+
+
+def _ledger_load(path: Path) -> dict[str, dict[str, Any]]:
+    """`{path: entry}`; a missing or unreadable file is an empty ledger, never an error."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    items = data.get("items") if isinstance(data, dict) else None
+    if not isinstance(items, dict):
+        return {}
+    return {str(key): dict(value) for key, value in items.items() if isinstance(value, dict)}
+
+
+def _ledger_save(path: Path, items: dict[str, dict[str, Any]]) -> None:
+    """Atomic replace so a crash mid-write never truncates the ledger."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    body = json.dumps({"version": 1, "items": items}, ensure_ascii=False, indent=1, sort_keys=True)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(body + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _is_under(path: Path, root: Path) -> bool:
+    try:
+        return path == root or root in path.parents
+    except (OSError, ValueError):
+        return False
+
+
+def _repo_anchor(git: str, directory: Path) -> Path | None:
+    """Where repo-wide `git worktree` commands run for `directory`.
+
+    The working-tree root when there is one; otherwise the git directory. The
+    second branch is the `~/nini` case (`core.bare=true`): `rev-parse
+    --show-toplevel` fails there, yet `git worktree list` / `git worktree add`
+    still work.
+    """
+    top = _repo_root(git, directory)
+    if top is not None:
+        return top
+    code, out, _ = _run(
+        [git, "rev-parse", "--absolute-git-dir"], timeout=STATUS_TIMEOUT, cwd=directory
+    )
+    git_dir = out.strip() if code == 0 else ""
+    return Path(git_dir) if git_dir else None
+
+
+def _git_dirs(git: str, cwd: Path) -> tuple[Path, Path] | None:
+    """`(git_dir, common_dir)`, both resolved; `None` outside a repository."""
+    code, out, _ = _run(
+        [git, "rev-parse", "--absolute-git-dir", "--git-common-dir"],
+        timeout=STATUS_TIMEOUT,
+        cwd=cwd,
+    )
+    lines = out.splitlines()
+    if code != 0 or len(lines) < 2:
+        return None
+    git_dir = Path(lines[0].strip())
+    common = Path(lines[1].strip())
+    if not common.is_absolute():
+        common = cwd / common
+    try:
+        return git_dir.resolve(), common.resolve()
+    except (OSError, RuntimeError):
+        return None
+
+
+def _worktree_state(git: str, top: Path) -> dict[str, Any]:
+    """`{is_worktree, main_root}` for the working tree at `top`.
+
+    A linked worktree has its own git dir (`.git/worktrees/<id>`) but shares the
+    repository's common dir; a submodule or a plain clone has both equal, which
+    is why the comparison — not "is `.git` a file" — decides.
+    """
+    state: dict[str, Any] = {"is_worktree": False, "main_root": str(top)}
+    dirs = _git_dirs(git, top)
+    if dirs is None or dirs[0] == dirs[1]:
+        return state
+    state["is_worktree"] = True
+    code, out, _ = _run([git, "worktree", "list", "--porcelain"], timeout=WORKTREE_TIMEOUT, cwd=top)
+    if code == 0:
+        records = _parse_worktree_list(out)
+        if records:
+            state["main_root"] = records[0]["path"]
+    return state
+
+
+def _repository_error(git: str, directory: Path) -> str:
+    """Why no work tree was found although git sees a repository.
+
+    `~/nini` with `core.bare=true` is the real case: `rev-parse --show-toplevel`
+    exits 128 and the old probe answered `is_git:false`, so the ball vanished
+    with no explanation. An empty answer means "not a repository".
+    """
+    code, out, _ = _run(
+        [git, "rev-parse", "--absolute-git-dir"], timeout=STATUS_TIMEOUT, cwd=directory
+    )
+    if code != 0 or not out.strip():
+        return ""
+    code, out, _ = _run(
+        [git, "rev-parse", "--is-bare-repository"], timeout=STATUS_TIMEOUT, cwd=directory
+    )
+    return "bare_repository" if code == 0 and out.strip() == "true" else "no_worktree"
+
+
+def _worktree_rows(
+    git: str,
+    anchor: Path,
+    current: str,
+    ledger: dict[str, dict[str, Any]],
+    owned_root: Path,
+) -> list[dict[str, Any]]:
+    """The wire rows of `GET /api/git/worktrees` (git's truth + ledger overlay)."""
+    code, out, _ = _run(
+        [git, "worktree", "list", "--porcelain"], timeout=WORKTREE_TIMEOUT, cwd=anchor
+    )
+    records = _parse_worktree_list(out) if code == 0 else []
+    rows: list[dict[str, Any]] = []
+    for index, record in enumerate(records):
+        path = record["path"]
+        owned = _is_under(Path(path), owned_root)
+        meta = ledger.get(path) if owned else None
+        if not isinstance(meta, dict):
+            meta = {}
+        rows.append(
+            {
+                "path": path,
+                "name": Path(path).name or path,
+                "branch": record["branch"],
+                "head": record["head"][:8],
+                "detached": record["detached"],
+                "bare": record["bare"],
+                "is_main": index == 0,
+                "is_current": bool(current) and path == current,
+                "locked": record["locked"],
+                "prunable": record["prunable"],
+                "managed": owned,
+                "retention": str(meta.get("retention") or "") if owned else "",
+                "created_at": str(meta.get("created_at") or ""),
+                "last_accessed_at": str(meta.get("last_accessed_at") or ""),
+                "session_id": str(meta.get("session_id") or ""),
+            }
+        )
+    return rows
+
+
+def _worktree_payload(request: Request, git: str, directory: Path, anchor: Path) -> dict[str, Any]:
+    top = _repo_root(git, directory)
+    current = str(top) if top is not None else ""
+    rows = _worktree_rows(
+        git, anchor, current, _ledger_load(_ledger_path(request)), _worktrees_root(request)
+    )
+    main_root = rows[0]["path"] if rows else ""
+    return {
+        "is_git": True,
+        "root": current or str(directory),
+        "main_root": main_root,
+        "is_worktree": bool(current) and bool(main_root) and current != main_root,
+        "current": current,
+        "items": rows,
+    }
+
+
+def _branch_exists(git: str, cwd: Path, branch: str) -> bool:
+    code, out, _ = _run(
+        [git, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"],
+        timeout=BRANCH_TIMEOUT,
+        cwd=cwd,
+    )
+    return code == 0 and bool(out.strip())
+
+
+def _slug(value: str) -> str:
+    """A directory-safe leaf for `<home>/worktrees/<repo>/<id>` (`feat/x` → `feat-x`)."""
+    leaf = re.sub(r"[^A-Za-z0-9._-]+", "-", value).strip("-.")
+    return leaf or "worktree"
+
+
+@router.get("/worktrees")
+async def git_worktrees(
+    request: Request, root: str | None = None, session: str | None = None
+) -> dict[str, Any]:
+    """Every worktree of the repository this session/root sits in.
+
+    `items` is git's own truth (`git worktree list --porcelain`) with the nini
+    ledger laid over it: `managed` means the directory lives under
+    `<home>/worktrees` (created by the panel), `is_main` / `is_current` tell the
+    UI which rows are protected. A directory that is not a repository answers
+    `is_git:false` with an empty list (200), like `/status`.
+    """
+    directory = await _root(request, root, session)
+    git = _git()
+    if git is None:
+        raise ApiError(501, "git_not_installed", "git is not available on this machine")
+    payload: dict[str, Any] = {
+        "is_git": False,
+        "root": str(directory),
+        "main_root": "",
+        "is_worktree": False,
+        "current": "",
+        "items": [],
+    }
+    anchor = _repo_anchor(git, directory)
+    if anchor is None:
+        return payload
+    payload.update(_worktree_payload(request, git, directory, anchor))
+    return payload
+
+
+class GitWorktreeCreateIn(BaseModel):
+    branch: str = ""
+    base: str = ""
+
+
+class GitWorktreeRemoveIn(BaseModel):
+    path: str = ""
+    force: bool = False
+
+
+@router.post("/worktrees")
+async def git_create_worktree(
+    request: Request,
+    body: GitWorktreeCreateIn,
+    root: str | None = None,
+    session: str | None = None,
+) -> dict[str, Any]:
+    """Create a worktree under `<home>/worktrees/<repo>/<id>` and register it as a project.
+
+    * a branch name that does not exist yet → `git worktree add -b <branch> <path> <base|HEAD>`;
+    * an existing branch → `git worktree add <path> <branch>` (the same thing
+      `git worktree add` itself does when handed a branch);
+    * the new directory is registered as a writable root (a nini project), so a
+      session can start in it straight away;
+    * the ledger records it as `managed` / `taskScoped` (Cursor's default: a
+      disposable sandbox), the only ownership nini's own cleanup may touch.
+    """
+    directory = await _root(request, root, session)
+    git = _git() or ""
+    anchor = _repo_anchor(git, directory)
+    if anchor is None:
+        raise ApiError(422, "not_a_repository", f"{directory} is not inside a git repository")
+    branch = (body.branch or "").strip()
+    if not branch or branch.startswith("-"):
+        raise unprocessable("branch: a branch name is required")
+    code, _, _ = _run(
+        [git, "check-ref-format", "--branch", branch], timeout=BRANCH_TIMEOUT, cwd=anchor
+    )
+    if code != 0:
+        raise unprocessable(f"branch {branch!r} is not a valid branch name")
+    base = (body.base or "").strip()
+    if base.startswith("-"):
+        raise unprocessable("base: a git ref is required, not an option")
+
+    rows = _worktree_rows(git, anchor, "", {}, _worktrees_root(request))
+    main_root = rows[0]["path"] if rows else str(anchor)
+    parent = _worktrees_root(request) / _slug(Path(main_root).name or "repo")
+    target = parent / _slug(branch)
+    suffix = 2
+    while target.exists():
+        target = parent / f"{_slug(branch)}-{suffix}"
+        suffix += 1
+    parent.mkdir(parents=True, exist_ok=True)
+    if _branch_exists(git, anchor, branch):
+        argv = [git, "worktree", "add", str(target), branch]
+    else:
+        argv = [git, "worktree", "add", "-b", branch, str(target), base or "HEAD"]
+    code, out, err = _run(argv, timeout=WORKTREE_TIMEOUT, cwd=anchor)
+    if code != 0:
+        raise ApiError(422, "git_failed", (err or out or "git worktree add failed").strip())
+
+    stamp = iso(now())
+    ledger_path = _ledger_path(request)
+    ledger = _ledger_load(ledger_path)
+    ledger[str(target)] = {
+        "managed": True,
+        "retention": "taskScoped",
+        "branch": branch,
+        "base_ref": base or "HEAD",
+        "created_at": stamp,
+        "last_accessed_at": stamp,
+        "session_id": session or "",
+    }
+    _ledger_save(ledger_path, ledger)
+
+    # A worktree nobody can open a session in is a dead end: register it as a
+    # project root (the same row `POST /api/workspaces` writes).
+    registered = False
+    registry = getattr(request.app.state, "workspaces", None)
+    if registry is not None:
+        try:
+            await registry.register(target)
+            registered = True
+        except Exception:  # noqa: BLE001 - the worktree exists; only the registration failed
+            registered = False
+    payload = _worktree_payload(request, git, directory, anchor)
+    payload.update({"ok": True, "created": str(target), "registered": registered})
+    return payload
+
+
+@router.post("/worktrees/remove")
+async def git_remove_worktree(
+    request: Request,
+    body: GitWorktreeRemoveIn,
+    root: str | None = None,
+    session: str | None = None,
+) -> dict[str, Any]:
+    """`git worktree remove [--force] <path>` — only worktrees of this repository.
+
+    * `path` must be one of the repository's own worktrees (git's list): a client
+      can never point `git worktree remove` at an arbitrary directory;
+    * the main working tree and the worktree the session sits in are refused;
+    * a dirty worktree answers `409 worktree_dirty` (git's own refusal) and the
+      UI asks once more with `force: true`;
+    * the ledger entry and the project registration are dropped with it.
+    """
+    directory = await _root(request, root, session)
+    git = _git() or ""
+    anchor = _repo_anchor(git, directory)
+    if anchor is None:
+        raise ApiError(422, "not_a_repository", f"{directory} is not inside a git repository")
+    requested = (body.path or "").strip()
+    if not requested:
+        raise unprocessable("path: a worktree path is required")
+    top = _repo_root(git, directory)
+    current = str(top) if top is not None else ""
+    ledger_path = _ledger_path(request)
+    ledger = _ledger_load(ledger_path)
+    rows = _worktree_rows(git, anchor, current, ledger, _worktrees_root(request))
+    wanted = Path(requested).expanduser()
+    try:
+        wanted = wanted.resolve()
+    except (OSError, RuntimeError):
+        pass
+    match = next(
+        (row for row in rows if row["path"] == requested or Path(row["path"]) == wanted), None
+    )
+    if match is None:
+        raise ApiError(404, "worktree_not_found", f"{requested!r} is not a worktree of {anchor}")
+    if match["is_main"]:
+        raise ApiError(422, "worktree_is_main", "the main working tree cannot be removed")
+    if match["is_current"]:
+        raise ApiError(
+            422, "worktree_is_current", "the worktree this session is in cannot be removed"
+        )
+    path = match["path"]
+    if match["prunable"]:
+        # The directory is already gone; `git worktree remove` refuses a missing
+        # path, so drop the stale admin record with `prune` instead.
+        argv = [git, "worktree", "prune"]
+    else:
+        argv = [git, "worktree", "remove"]
+        if body.force:
+            argv.append("--force")
+        argv.append(path)
+    code, out, err = _run(argv, timeout=WORKTREE_TIMEOUT, cwd=anchor)
+    if code != 0:
+        detail = (err or out or "git worktree remove failed").strip()
+        if not body.force and ("--force" in detail or "modified or untracked" in detail):
+            raise ApiError(409, "worktree_dirty", detail)
+        raise ApiError(422, "git_failed", detail)
+    if path in ledger:
+        ledger.pop(path, None)
+        _ledger_save(ledger_path, ledger)
+    registry = getattr(request.app.state, "workspaces", None)
+    unregister = getattr(registry, "remove", None)
+    if callable(unregister):
+        try:
+            await unregister(path, force=True)
+        except Exception:  # noqa: BLE001 - the worktree is gone; only the project row remains
+            pass
+    payload = _worktree_payload(request, git, directory, anchor)
+    payload.update({"ok": True, "removed": path})
+    return payload
+
+
 @router.get("/log")
 async def git_log(
     request: Request,
@@ -674,6 +1129,9 @@ async def git_status(
         "ahead": 0,
         "behind": 0,
         "has_remote": False,
+        "is_worktree": False,
+        "main_root": "",
+        "error": "",
         "changes": [],
         "branches": [],
         "ahead_commits": [],
@@ -684,10 +1142,12 @@ async def git_status(
         return payload
     top = _repo_root(git, directory)
     if top is None:
+        payload["error"] = _repository_error(git, directory)
         return payload
     payload["is_git"] = True
     payload["is_root"] = top == directory
     payload["root"] = str(top)
+    payload.update(_worktree_state(git, top))
     payload.update(_describe(git, top))
     payload["changes"] = _changes(git, top)
     payload["branches"] = _branches(git, top)
@@ -715,18 +1175,23 @@ async def git_probe(
         "root": str(directory),
         "branch": "",
         "sha": "",
+        "is_worktree": False,
+        "main_root": "",
+        "error": "",
     }
     git = _git()
     if git is None:
         return payload
     top = _repo_root(git, directory)
     if top is None:
+        payload["error"] = _repository_error(git, directory)
         return payload
     payload["is_git"] = True
     payload["root"] = str(top)
     payload["is_root"] = top == directory
     if not payload["is_root"]:
         return payload
+    payload.update(_worktree_state(git, top))
     code, out, _ = _run(
         [git, "symbolic-ref", "--short", "-q", "HEAD"], timeout=BRANCH_TIMEOUT, cwd=top
     )

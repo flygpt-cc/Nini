@@ -138,14 +138,17 @@ import {
   type FavoritesPort,
 } from '../lib/favoritesApi';
 import {
+  gitProbeOpenable,
   parseGitCommit,
   parseGitLog,
   parseGitProbe,
   parseGitStatus,
+  parseGitWorktrees,
   type GitCommitDetail,
   type GitLogEntry,
   type GitProbe,
   type GitStatus,
+  type GitWorktreeList,
 } from '../lib/gitPanel';
 import { isSessionGoneError } from '../lib/sessionDelete';
 import {
@@ -827,6 +830,32 @@ export interface WebStore extends DataState {
   loadGitCommit(sha: string): Promise<void>;
   clearGitCommit(): void;
   /**
+   * Worktree tab — every worktree of the repository the panel belongs to
+   * (`GET /api/git/worktrees`: git's own `worktree list` with nini's ledger
+   * laid over it). Lazy like the history tab: the list is read when the tab is
+   * opened, and dropped whenever the repository target changes.
+   */
+  gitWorktrees: GitWorktreeList | null;
+  gitWorktreesLoading: boolean;
+  gitWorktreesError: string | null;
+  loadGitWorktrees(force?: boolean): Promise<void>;
+  /**
+   * `POST /api/git/worktrees` — create a worktree for `branch` under
+   * `<home>/worktrees/<repo>/<id>` (an existing branch is checked out there, a
+   * new one is created at `base`, default `HEAD`). Resolves `null` or the
+   * daemon's failure message.
+   */
+  gitCreateWorktree(branch: string, base?: string): Promise<string | null>;
+  /**
+   * `POST /api/git/worktrees/remove`. `{ ok:true }`, or the failure with its
+   * machine code: `worktree_dirty` (409) means the panel asks once more and
+   * repeats with `force:true`.
+   */
+  gitRemoveWorktree(
+    path: string,
+    force?: boolean,
+  ): Promise<{ ok: boolean; code?: string; message?: string }>;
+  /**
    * Writes. Each returns the daemon's own failure message (dirty tree, detached
    * HEAD, …) so the panel can say what happened instead of "操作失败".
    */
@@ -1264,7 +1293,7 @@ function gitTargetQuery(state: Pick<WebStore, 'activeSessionId' | 'gitProbe'>): 
   if (sessionId) return `session=${encodeURIComponent(sessionId)}`;
   const probe = state.gitProbe;
   const root = (probe?.root || '').trim();
-  if (!probe?.isRoot || !root) return null;
+  if (!gitProbeOpenable(probe) || !root) return null;
   return `root=${encodeURIComponent(root)}`;
 }
 /**
@@ -1281,6 +1310,9 @@ function gitHistoryCleared(): Pick<
   | 'gitCommit'
   | 'gitCommitLoading'
   | 'gitCommitError'
+  | 'gitWorktrees'
+  | 'gitWorktreesLoading'
+  | 'gitWorktreesError'
 > {
   return {
     gitLog: [],
@@ -1290,6 +1322,10 @@ function gitHistoryCleared(): Pick<
     gitCommit: null,
     gitCommitLoading: false,
     gitCommitError: null,
+    // The worktree list belongs to the same repository target.
+    gitWorktrees: null,
+    gitWorktreesLoading: false,
+    gitWorktreesError: null,
   };
 }
 /**
@@ -2252,9 +2288,7 @@ export const useStore = create<WebStore>()((set, get) => {
     state: WebStore,
     effective: unknown = state.server?.effective,
   ): string | null =>
-    canUseAgentFilter(effective)
-      ? effectiveAgentFilter(state.agents, state.agentFilter)
-      : null;
+    canUseAgentFilter(effective) ? effectiveAgentFilter(state.agents, state.agentFilter) : null;
 
   /**
    * T758 — the list's whole scope: the `(project, agent)` pair the next
@@ -3229,7 +3263,8 @@ export const useStore = create<WebStore>()((set, get) => {
       // them. The response already names the user message, and an agent that
       // does not report `delivered` (opencode's HTTP adapter) otherwise needed
       // the turn's mirror before the row appeared: 用户反馈「插队投递消息不上屏」.
-      if (result.message_id) insertOptimisticUser(sessionId, result.message_id, text, undefined, localId);
+      if (result.message_id)
+        insertOptimisticUser(sessionId, result.message_id, text, undefined, localId);
       else removeLocalOutbound(localId);
       if (result.message_id) ackPromptLocal(entry, result.message_id);
       else settlePromptLocal(entry);
@@ -3888,10 +3923,7 @@ export const useStore = create<WebStore>()((set, get) => {
       if (isMultiAgent(info.capabilities)) {
         await get().loadAgents({ capabilities: info.capabilities, effective: info.effective });
         if (get().transport !== transport) return;
-      } else if (
-        needsAgentCatalogue(info) ||
-        hasAgentHistoryCapability(info.capabilities)
-      ) {
+      } else if (needsAgentCatalogue(info) || hasAgentHistoryCapability(info.capabilities)) {
         // Not awaited: on this path no `?agent=` depends on the answer (see
         // `loadAgents`), so the first page must not wait for it.
         void get().loadAgents({ capabilities: info.capabilities, effective: info.effective });
@@ -4163,6 +4195,9 @@ export const useStore = create<WebStore>()((set, get) => {
     gitCommit: null,
     gitCommitLoading: false,
     gitCommitError: null,
+    gitWorktrees: null,
+    gitWorktreesLoading: false,
+    gitWorktreesError: null,
     favorites: typeof window === 'undefined' ? [] : loadFavorites(window.localStorage),
     favoritesOpen: false,
     // Seeded from storage: a reload that lands mid-`connecting` must not write
@@ -4489,9 +4524,7 @@ export const useStore = create<WebStore>()((set, get) => {
         // which is why the filter stays 所有 agent there — the pre-T840 wire.
         const capabilities = options?.capabilities ?? get().server?.capabilities;
         const effective =
-          options && 'effective' in options
-            ? options.effective
-            : get().server?.effective;
+          options && 'effective' in options ? options.effective : get().server?.effective;
         const multi = isMultiAgent(capabilities);
         const allowed = canUseAgentFilter(effective);
         // Keep the user's pick if it still exists; otherwise start on the
@@ -4713,7 +4746,7 @@ export const useStore = create<WebStore>()((set, get) => {
         const rootChanged = Boolean(previousRoot) && cached.root !== previousRoot;
         set({
           gitProbe: cached,
-          ...(cached.isRoot
+          ...(gitProbeOpenable(cached)
             ? {}
             : { gitStatus: null, gitPanelOpen: false, ...gitHistoryCleared() }),
           ...(rootChanged ? gitHistoryCleared() : {}),
@@ -4759,8 +4792,8 @@ export const useStore = create<WebStore>()((set, get) => {
       const previousRoot = get().gitProbe?.root ?? '';
       set({
         gitProbe: probe,
-        ...(probe?.isRoot
-          ? previousRoot && probe.root !== previousRoot
+        ...(gitProbeOpenable(probe)
+          ? previousRoot && probe?.root !== previousRoot
             ? gitHistoryCleared()
             : {}
           : { gitStatus: null, gitPanelOpen: false, ...gitHistoryCleared() }),
@@ -4861,8 +4894,81 @@ export const useStore = create<WebStore>()((set, get) => {
       }
     },
 
-    clearGitCommit: () =>
-      set({ gitCommit: null, gitCommitLoading: false, gitCommitError: null }),
+    clearGitCommit: () => set({ gitCommit: null, gitCommitLoading: false, gitCommitError: null }),
+
+    loadGitWorktrees: async (force = false) => {
+      const state = get();
+      const transport = state.transport;
+      const target = gitTargetQuery(state);
+      if (!transport || !gitProbeOpenable(state.gitProbe) || !target) return;
+      // Lazy: the tab asks on open; only a refresh or a retry forces a re-read.
+      if (!force && state.gitWorktrees && !state.gitWorktreesError) return;
+      set({ gitWorktreesLoading: true, gitWorktreesError: null });
+      try {
+        const raw = await transport.transport.request<unknown>(
+          'GET',
+          `/api/git/worktrees?${target}`,
+        );
+        // A new connection or a switched conversation must not land the old
+        // repository's worktrees on the new one.
+        if (get().transport !== transport || gitTargetQuery(get()) !== target) return;
+        set({
+          gitWorktrees: parseGitWorktrees(raw),
+          gitWorktreesLoading: false,
+          gitWorktreesError: null,
+        });
+      } catch (error) {
+        if (isAbortError(error)) return;
+        if (get().transport !== transport || gitTargetQuery(get()) !== target) return;
+        set({ gitWorktreesLoading: false, gitWorktreesError: errorMessage(error) });
+      }
+    },
+
+    gitCreateWorktree: async (branch, base = '') => {
+      const state = get();
+      const transport = state.transport;
+      const target = gitTargetQuery(state);
+      if (!transport) return '未连接';
+      if (!target) return '当前目录不是 git 仓库根目录';
+      set({ gitBusy: true });
+      try {
+        const raw = await transport.transport.request<unknown>(
+          'POST',
+          `/api/git/worktrees?${target}`,
+          { branch, base },
+        );
+        // The daemon answers the refreshed list: adopt it without a second read.
+        set({ gitBusy: false, gitWorktrees: parseGitWorktrees(raw) });
+        await get().refreshGit();
+        return null;
+      } catch (error) {
+        set({ gitBusy: false });
+        return errorMessage(error);
+      }
+    },
+
+    gitRemoveWorktree: async (path, force = false) => {
+      const state = get();
+      const transport = state.transport;
+      const target = gitTargetQuery(state);
+      if (!transport) return { ok: false, message: '未连接' };
+      if (!target) return { ok: false, message: '当前目录不是 git 仓库根目录' };
+      set({ gitBusy: true });
+      try {
+        const raw = await transport.transport.request<unknown>(
+          'POST',
+          `/api/git/worktrees/remove?${target}`,
+          { path, force },
+        );
+        set({ gitBusy: false, gitWorktrees: parseGitWorktrees(raw) });
+        await get().refreshGit();
+        return { ok: true };
+      } catch (error) {
+        set({ gitBusy: false });
+        // `worktree_dirty` (409) is the one failure the panel asks about again.
+        return { ok: false, code: errorCodeOf(error), message: errorMessage(error) };
+      }
+    },
 
     gitStage: async (paths) => gitWrite(get, set, '/api/git/stage', { paths }),
     gitUnstage: async (paths) => gitWrite(get, set, '/api/git/unstage', { paths }),
@@ -4874,12 +4980,12 @@ export const useStore = create<WebStore>()((set, get) => {
 
     openGitPanel: async () => {
       const probe = get().gitProbe;
-      if (!probe?.isRoot) return;
+      if (!gitProbeOpenable(probe)) return;
       set({ gitPanelOpen: true });
       await get().refreshGit();
       // Local refs first (instant), then one throttled fetch so 「远程领先/落后」
       // is not stale: `git status` never contacts the remote on its own.
-      const last = gitFetchAt.get(probe.root) ?? 0;
+      const last = (probe && gitFetchAt.get(probe.root)) || 0;
       if (Date.now() - last > GIT_FETCH_INTERVAL_MS) void get().gitFetch();
     },
 
@@ -4889,10 +4995,15 @@ export const useStore = create<WebStore>()((set, get) => {
       const wasOpen = get().gitPanelOpen;
       // Nothing of the previous conversation may be shown under the new one; an
       // open window shows its loading line until the new repo's status lands.
-      set({ gitStatus: null, gitError: null, ...gitHistoryCleared(), ...(wasOpen ? { gitLoading: true } : {}) });
+      set({
+        gitStatus: null,
+        gitError: null,
+        ...gitHistoryCleared(),
+        ...(wasOpen ? { gitLoading: true } : {}),
+      });
       await get().probeGit(sessionId);
       if (!wasOpen) return;
-      if (get().gitProbe?.isRoot) await get().refreshGit();
+      if (gitProbeOpenable(get().gitProbe)) await get().refreshGit();
       else set({ gitPanelOpen: false, gitLoading: false });
     },
 
@@ -4900,7 +5011,7 @@ export const useStore = create<WebStore>()((set, get) => {
       const transport = get().transport;
       const probe = get().gitProbe;
       const target = gitTargetQuery(get());
-      if (!transport || !probe?.isRoot || !target) return;
+      if (!transport || !gitProbeOpenable(probe) || !target) return;
       set({ gitLoading: true, gitError: null });
       try {
         const raw = await transport.transport.request<unknown>('GET', `/api/git/status?${target}`);
@@ -4911,7 +5022,8 @@ export const useStore = create<WebStore>()((set, get) => {
         // A different repository, a branch switch (checkout/new branch) or a
         // disappeared repository invalidates the history/commit read.
         const targetChanged =
-          previousRoot !== status.root || (previousBranch !== '' && previousBranch !== status.branch);
+          previousRoot !== status.root ||
+          (previousBranch !== '' && previousBranch !== status.branch);
         set({
           gitStatus: status,
           gitLoading: false,
@@ -6117,11 +6229,7 @@ export const useStore = create<WebStore>()((set, get) => {
       // and this guard keeps a stale command path (`/new`, an auto-run callback)
       // from sending a POST that could only answer 403.
       if (
-        !canCreateSession(
-          get().server?.capabilities,
-          get().server?.effective,
-          get().connectionMode,
-        )
+        !canCreateSession(get().server?.capabilities, get().server?.effective, get().connectionMode)
       ) {
         get().notify(t('session.create.denied'), 'error');
         return;
@@ -6852,9 +6960,7 @@ export const useStore = create<WebStore>()((set, get) => {
       if (!transport) return;
       set((state) => ({
         questions: state.questions.map((entry) =>
-          entry.request.id === id
-            ? { ...entry, submitting: true, error: undefined }
-            : entry,
+          entry.request.id === id ? { ...entry, submitting: true, error: undefined } : entry,
         ),
       }));
       try {
@@ -7141,7 +7247,8 @@ export const useStore = create<WebStore>()((set, get) => {
         // cursor ends in a readable status instead of a silent loop.
         const anchor = since !== null ? since : get().lastSeq > 0 ? get().lastSeq : null;
         if (anchor === null) {
-          const reason = '事件流游标无法确定（服务端未宣告 latest，且没有可用快照），已停止自动重连';
+          const reason =
+            '事件流游标无法确定（服务端未宣告 latest，且没有可用快照），已停止自动重连';
           set({ status: 'error', statusDetail: reason, error: reason });
           get().notify(reason, 'error');
           return;

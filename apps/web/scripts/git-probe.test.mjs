@@ -488,7 +488,11 @@ test('the layout owns the trigger; the composer chip does not', () => {
   assert.match(layout, /selectedProjectPath/, 'the selected project path feeds the fallback');
   assert.match(layout, /<GitFab \/>/, 'the ball is rendered by the same layout');
   assert.doesNotMatch(chip, /probeGit/, 'the chip is no longer the only producer');
-  assert.match(fab, /if \(!probe\?\.isRoot\) return null;/, 'still hidden outside a repo root');
+  assert.match(
+    fab,
+    /if \(!gitProbeOpenable\(probe\)\) return null;/,
+    'still hidden outside a repo',
+  );
 
   assert.match(store, /gitProbeKey\(/, 'the cache key carries the connection identity');
   assert.match(store, /gitProbeCache\.clear\(\)/, 'a new connection drops the old answers');
