@@ -24,6 +24,7 @@ import { BottomTabs } from './src/components/BottomTabs';
 import { ConnectionBar } from './src/components/ConnectionBar';
 import { DemoBanner } from './src/components/DemoBanner';
 import { DetailsSheet } from './src/components/DetailsSheet';
+import { LocalFilePreviewProvider } from './src/components/LocalFilePreview';
 import { ModelSheet } from './src/components/ModelSheet';
 import { NewSessionSheet } from './src/components/NewSessionSheet';
 import { ProviderSettingsSheet } from './src/components/ProviderSettingsSheet';
@@ -863,16 +864,18 @@ function Shell() {
     }
     if (screen.name === 'chat') {
       return (
-        <ChatScreen
-          sessionId={screen.sessionId}
-          readOnly={screen.readOnly ?? null}
-          onBack={() => setScreen({ name: 'sessions' })}
-          onOpenSession={openSession}
-          onOpenTool={openTool}
-          onOpenShare={openShare}
-          onOpenModel={openModelSheet}
-          onOpenNewSession={canCreateSession ? newSession : undefined}
-        />
+        <LocalFilePreviewProvider sessionId={screen.sessionId}>
+          <ChatScreen
+            sessionId={screen.sessionId}
+            readOnly={screen.readOnly ?? null}
+            onBack={() => setScreen({ name: 'sessions' })}
+            onOpenSession={openSession}
+            onOpenTool={openTool}
+            onOpenShare={openShare}
+            onOpenModel={openModelSheet}
+            onOpenNewSession={canCreateSession ? newSession : undefined}
+          />
+        </LocalFilePreviewProvider>
       );
     }
     // `sessions`: the phone shows the full list; the iPad shows the sidebar

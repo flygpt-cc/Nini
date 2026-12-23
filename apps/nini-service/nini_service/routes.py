@@ -19,7 +19,7 @@ from nini_adapter.signature import params as signature_params
 from nini_core import settle_conditionally
 from nini_core.authors import author_matches
 from nini_core.errors import QuestionNotFound
-from nini_core.roots import real_path
+from nini_core.roots import RootNotAllowed, real_path
 from nini_protocol import PROTOCOL_VERSION
 from pydantic import BaseModel, Field
 
@@ -1547,6 +1547,9 @@ async def info(request: Request) -> dict[str, Any]:
         "files.content",
         "files.diff",
         "files.search",
+        # T1378: `GET /api/files/link-preview` — read-only preview for a local
+        # file link in a chat message (host absolute paths included).
+        "files.linkPreview",
         # Contract §41: `GET /api/files/raw` — the read-only byte pipe every
         # client uses for image/audio/video preview (Range + ETag). An older
         # daemon does not carry the bit, so the client falls back to showing a
@@ -4337,6 +4340,49 @@ async def file_content(
     request: Request, path: str, root: str | None = None, session: str | None = None
 ) -> dict[str, Any]:
     return (await _files_of(request, root, session)).read(path)
+
+
+async def _link_preview_service(
+    request: Request,
+    root: str | None,
+    session: str | None,
+) -> tuple[FileService, bool]:
+    """`(service, allow_outside)` for `GET /api/files/link-preview` (T1378).
+
+    The host may open an absolute path outside every registered root, so
+    `allow_outside` is true for the host and false for a guest (a guest keeps
+    the exact scope `_files_of` handed it — out of scope stays `403`). Relative
+    paths resolve against the active session's cwd when no explicit `root=` is
+    given, which is what a chat link like `docs/notes.md` means.
+    """
+    scope = scope_of(request)
+    service = await _files_of(request, root, session)
+    if scope.is_guest:
+        return service, False
+    if not (root and root.strip()) and session:
+        try:
+            row = await runtime_of(request).get_session(session)
+        except Exception:  # noqa: BLE001 - an unknown id just skips the cwd base
+            row = None
+        cwd = getattr(row, "cwd", None)
+        if isinstance(cwd, str) and cwd:
+            try:
+                service = await request.app.state.files.scoped(cwd, extra=[cwd])
+            except RootNotAllowed:
+                pass
+    return service, True
+
+
+@router.get("/files/link-preview")
+async def file_link_preview(
+    request: Request,
+    path: str,
+    root: str | None = None,
+    session: str | None = None,
+) -> dict[str, Any]:
+    """Read-only preview for a local file link clicked in a conversation."""
+    service, allow_outside = await _link_preview_service(request, root, session)
+    return service.read_link_preview(path, allow_outside=allow_outside)
 
 
 @router.put("/files/content")

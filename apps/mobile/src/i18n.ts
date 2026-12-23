@@ -3778,6 +3778,55 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '目录加载失败',
     en: 'Could not load the folder',
   },
+  // T1378 — read-only preview for local file links clicked in chat.
+  'mobile.filePreview.title': {
+    zh: '文件预览',
+    en: 'File preview',
+  },
+  'mobile.filePreview.loading': {
+    zh: '读取中…',
+    en: 'Loading…',
+  },
+  'mobile.filePreview.failed': {
+    zh: '无法打开文件：{message}',
+    en: 'Could not open the file: {message}',
+  },
+  'mobile.filePreview.tooLarge': {
+    zh: '文件过大，无法预览（上限 4 MiB）',
+    en: 'File is too large to preview (limit 4 MiB)',
+  },
+  'mobile.filePreview.notFound': {
+    zh: '文件不存在或已被移动',
+    en: 'The file does not exist or was moved',
+  },
+  'mobile.filePreview.forbidden': {
+    zh: '无权读取该文件',
+    en: 'Not allowed to read this file',
+  },
+  'mobile.filePreview.invalid': {
+    zh: '该路径不是可预览的 UTF-8 文本文件',
+    en: 'This path is not a previewable UTF-8 text file',
+  },
+  'mobile.filePreview.unsupported': {
+    zh: '不支持预览此类型的文件（二进制/媒体）',
+    en: 'Preview is not supported for this file type (binary/media)',
+  },
+  'mobile.filePreview.noConnection': {
+    zh: '未连接到服务，无法读取文件',
+    en: 'Not connected to the service; cannot read the file',
+  },
+  'mobile.filePreview.htmlNote': {
+    zh: 'HTML 在安全沙箱中渲染（脚本已禁用）',
+    en: 'HTML renders in a sandbox (scripts disabled)',
+  },
+  'mobile.filePreview.viewSource': {
+    zh: '查看源码',
+    en: 'View source',
+  },
+  'mobile.filePreview.viewRendered': {
+    zh: '查看渲染',
+    en: 'View rendered',
+  },
   // T796 — media rendering & playback. The capability bits decide what may
   // render; these strings are what an honest degradation says out loud.
   'mobile.media.title': {

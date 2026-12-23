@@ -13,6 +13,7 @@ import {
 import { t } from '../i18n';
 import { copyWithToast } from '../lib/copy-actions';
 import { codeCopyText } from '../lib/copy';
+import { useLocalFilePreview } from '../lib/localFilePreviewContext';
 import {
   parseInline,
   parseMarkdown,
@@ -60,6 +61,7 @@ function tokenStyle(token: InlineToken, styles: MdStyles): StyleProp<TextStyle> 
 
 function InlineRuns({ tokens }: { tokens: InlineToken[] }) {
   const styles = useThemedStyles(makeStyles);
+  const openFile = useLocalFilePreview();
   return (
     <>
       {tokens.map((token, index) => {
@@ -73,6 +75,39 @@ function InlineRuns({ tokens }: { tokens: InlineToken[] }) {
               onPress={() => {
                 void Linking.openURL(token.href).catch(() => undefined);
               }}
+            >
+              {token.text}
+            </Text>
+          );
+        }
+        if (token.type === 'file-link') {
+          if (!openFile) {
+            return (
+              <Text key={index} style={styles.fileLinkStatic} selectable>
+                {token.text}
+              </Text>
+            );
+          }
+          return (
+            <Text
+              key={index}
+              style={styles.link}
+              accessibilityRole="link"
+              accessibilityLabel={token.text}
+              onPress={() => openFile(token.href)}
+            >
+              {token.text}
+            </Text>
+          );
+        }
+        if (token.type === 'code' && token.href && openFile) {
+          return (
+            <Text
+              key={index}
+              style={[styles.inlineCode, styles.fileCodeLink]}
+              accessibilityRole="link"
+              accessibilityLabel={token.text}
+              onPress={() => openFile(token.href as string)}
             >
               {token.text}
             </Text>
@@ -446,6 +481,13 @@ const makeStyles = (colors: Palette) =>
       backgroundColor: colors.inlineCodeBg,
     },
     link: {
+      color: colors.indigoText,
+      textDecorationLine: 'underline',
+    },
+    fileLinkStatic: {
+      color: colors.text,
+    },
+    fileCodeLink: {
       color: colors.indigoText,
       textDecorationLine: 'underline',
     },

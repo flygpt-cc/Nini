@@ -20,8 +20,11 @@
  *   - `*` emphasis does not nest inside `**` (the inner text is kept verbatim);
  *   - a paragraph keeps its single newlines (chat replies use them as breaks)
  *     instead of joining them into one line like CommonMark does;
- *   - only `http(s)://` links become links; anything else (`mailto:`, relative
- *     paths, bare domains) renders as its label text and never calls `Linking`.
+ *   - `http(s)://` links become `link` tokens (opened by the OS);
+ *   - local file links (`file:///abs`, `/abs`, `~/…`, relative file paths) and
+ *     bare/inline-code local paths become `file-link` tokens (T1378) that the
+ *     app opens in its read-only file preview; unsupported schemes and plain
+ *     relative URLs stay text and never call `Linking`.
  */
 
 export type HeadingLevel = 1 | 2 | 3;
@@ -95,11 +98,319 @@ export type Block =
 
 export type InlineToken =
   | { type: 'text'; text: string }
-  | { type: 'code'; text: string }
+  | { type: 'code'; text: string; href?: string }
   | { type: 'strong'; text: string }
   | { type: 'em'; text: string }
   | { type: 'del'; text: string }
-  | { type: 'link'; text: string; href: string };
+  | { type: 'link'; text: string; href: string }
+  | { type: 'file-link'; text: string; href: string };
+
+/* --------------------------------------------------------- local file links */
+
+export type PreviewKind = 'markdown' | 'html' | 'code' | 'text' | 'unsupported';
+export type PreviewErrorKind = 'tooLarge' | 'notFound' | 'forbidden' | 'invalid' | 'failed';
+
+interface BareFilePath {
+  start: number;
+  end: number;
+  text: string;
+  path: string;
+}
+
+const MARKDOWN_EXTS = new Set(['md', 'markdown', 'mdx']);
+const HTML_EXTS = new Set(['html', 'htm', 'xhtml']);
+const CODE_EXTS = new Set([
+  'py',
+  'pyi',
+  'js',
+  'jsx',
+  'mjs',
+  'cjs',
+  'ts',
+  'tsx',
+  'mts',
+  'cts',
+  'sh',
+  'bash',
+  'zsh',
+  'fish',
+  'ps1',
+  'bat',
+  'cmd',
+  'json',
+  'jsonc',
+  'yaml',
+  'yml',
+  'toml',
+  'ini',
+  'cfg',
+  'conf',
+  'properties',
+  'css',
+  'scss',
+  'sass',
+  'less',
+  'xml',
+  'svg',
+  'sql',
+  'go',
+  'rs',
+  'java',
+  'kt',
+  'kts',
+  'scala',
+  'c',
+  'h',
+  'cc',
+  'cpp',
+  'cxx',
+  'hpp',
+  'cs',
+  'swift',
+  'm',
+  'mm',
+  'rb',
+  'php',
+  'pl',
+  'lua',
+  'r',
+  'dart',
+  'vue',
+  'svelte',
+  'graphql',
+  'gql',
+  'proto',
+  'dockerfile',
+  'makefile',
+  'gradle',
+  'lock',
+  'env',
+  'txt',
+  'text',
+  'log',
+  'csv',
+  'tsv',
+  'diff',
+  'patch',
+]);
+const BINARY_EXTS = new Set([
+  'png',
+  'jpg',
+  'jpeg',
+  'gif',
+  'webp',
+  'ico',
+  'bmp',
+  'tif',
+  'tiff',
+  'avif',
+  'heic',
+  'pdf',
+  'zip',
+  'tar',
+  'gz',
+  'tgz',
+  'bz2',
+  'xz',
+  '7z',
+  'rar',
+  'mp3',
+  'wav',
+  'flac',
+  'aac',
+  'm4a',
+  'ogg',
+  'mp4',
+  'mov',
+  'avi',
+  'mkv',
+  'webm',
+  'wasm',
+  'exe',
+  'dll',
+  'so',
+  'dylib',
+  'bin',
+  'class',
+  'jar',
+  'sqlite',
+  'db',
+  'ttf',
+  'otf',
+  'woff',
+  'woff2',
+]);
+const KNOWN_FILE_EXTS = new Set([...MARKDOWN_EXTS, ...HTML_EXTS, ...CODE_EXTS]);
+const ABSOLUTE_ROOT_PREFIXES = [
+  '/Users/',
+  '/home/',
+  '/private/',
+  '/tmp/',
+  '/var/',
+  '/opt/',
+  '/etc/',
+  '/mnt/',
+  '/Volumes/',
+  '/root/',
+  '/srv/',
+  '/usr/local/',
+];
+const SCHEME = /^[A-Za-z][A-Za-z0-9+.-]*:/;
+const EXTERNAL_SCHEME = /^(?:https?|mailto|tel|javascript|data|ftp|ws|wss):/i;
+const BARE_LOCAL_PATH =
+  /(?:file:\/\/[^\s<>"'`，。；：！？、（）【】《》「」『』]+|~\/[^\s<>"'`，。；：！？、（）【】《》「」『』]+|\/(?:Users|home|private|tmp|var|opt|etc|mnt|Volumes|root|srv|usr\/local)\/[^\s<>"'`，。；：！？、（）【】《》「」『』]*)/g;
+
+/** Lowercased extension without the dot; `.env` → `env`, no dot → `''`. */
+export function extensionOf(path: string | null | undefined): string {
+  if (!path) return '';
+  const clean = path.split(/[?#]/, 1)[0] ?? '';
+  const base = clean.slice(clean.lastIndexOf('/') + 1);
+  const match = /\.([A-Za-z0-9]+)$/.exec(base);
+  return match ? match[1].toLowerCase() : '';
+}
+
+function normalizeLocalPath(path: string): string {
+  return path.replace(/\/{2,}/g, '/');
+}
+
+function isKnownRoot(path: string): boolean {
+  return ABSOLUTE_ROOT_PREFIXES.some(
+    (prefix) => path === prefix.slice(0, -1) || path.startsWith(prefix),
+  );
+}
+
+function isAbsoluteFilePath(path: string): boolean {
+  if (!path.startsWith('/') || path.startsWith('//') || path.length < 2) return false;
+  if (path.startsWith('/api/')) return false;
+  if (isKnownRoot(path)) return true;
+  const ext = extensionOf(path);
+  return Boolean(ext) && KNOWN_FILE_EXTS.has(ext);
+}
+
+function isRelativeFilePath(path: string): boolean {
+  if (!path || path.startsWith('/') || path.startsWith('//')) return false;
+  if (path.endsWith('/')) return false;
+  const ext = extensionOf(path);
+  return Boolean(ext) && KNOWN_FILE_EXTS.has(ext);
+}
+
+/**
+ * The local file path a markdown/HTML href points at, or `null` when it is an
+ * external URL / in-app route / ordinary prose (same rules as the web console).
+ */
+export function localFileTarget(href: string | null | undefined): string | null {
+  if (!href) return null;
+  let raw = href.trim();
+  if (!raw) return null;
+  if (raw.startsWith('<') && raw.endsWith('>')) raw = raw.slice(1, -1).trim();
+  if (!raw || raw.startsWith('#') || raw.startsWith('//')) return null;
+  if (EXTERNAL_SCHEME.test(raw)) return null;
+
+  if (/^file:/i.test(raw)) {
+    // Hand-rolled instead of `new URL`: Hermes does not guarantee `URL`, and
+    // the forms we accept are just `file:///abs`, `file://localhost/abs` and
+    // `file:/abs`.
+    let after = raw.replace(/^file:/i, '');
+    if (after.startsWith('///')) {
+      after = after.slice(2);
+    } else if (after.startsWith('//')) {
+      const rest = after.slice(2);
+      const slash = rest.indexOf('/');
+      if (slash === -1) return null;
+      const host = rest.slice(0, slash);
+      if (host && host.toLowerCase() !== 'localhost') return null;
+      after = rest.slice(slash);
+    }
+    const rawPath = after.split(/[?#]/, 1)[0] ?? '';
+    try {
+      const pathname = decodeURIComponent(rawPath);
+      if (!pathname.startsWith('/')) return null;
+      return normalizeLocalPath(pathname);
+    } catch {
+      return null;
+    }
+  }
+  if (SCHEME.test(raw)) return null;
+
+  raw = raw.replace(/\\/g, '/');
+  if (raw.startsWith('~/')) return raw.length > 2 ? normalizeLocalPath(raw) : null;
+  if (raw.startsWith('/')) {
+    const clean = raw.split(/[?#]/, 1)[0] ?? raw;
+    return isAbsoluteFilePath(clean) ? normalizeLocalPath(clean) : null;
+  }
+  const clean = raw.split(/[?#]/, 1)[0] ?? raw;
+  return isRelativeFilePath(clean) ? normalizeLocalPath(clean) : null;
+}
+
+/** True when `href` names a local file (the predicate form for callers/tests). */
+export function isLocalFileHref(href: string | null | undefined): boolean {
+  return localFileTarget(href) !== null;
+}
+
+/** Inline code is only a file link for a strong file signal (absolute / `~/` / `file://`). */
+export function localFileTargetFromCode(text: string | null | undefined): string | null {
+  const trimmed = (text ?? '').trim();
+  if (!trimmed || trimmed.includes('\n')) return null;
+  const target = localFileTarget(trimmed);
+  if (!target) return null;
+  if (/^file:/i.test(trimmed)) return target;
+  if (trimmed.startsWith('/') || trimmed.startsWith('~/')) return target;
+  if (trimmed.startsWith('./') || trimmed.startsWith('../')) return target;
+  return null;
+}
+
+function trimBareTail(value: string): string {
+  return value.replace(/[.,;:!?)\]}。，；：！？）】》」』]+$/u, '');
+}
+
+/** Bare local paths in prose (known root / `~/` / `file://` only). */
+export function findBareLocalPaths(text: string): BareFilePath[] {
+  if (!text) return [];
+  const found: BareFilePath[] = [];
+  BARE_LOCAL_PATH.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = BARE_LOCAL_PATH.exec(text)) !== null) {
+    const start = match.index;
+    const previous = start > 0 ? text[start - 1] : '';
+    if (previous && /[A-Za-z0-9_:/.-]/.test(previous)) continue;
+    const trimmed = trimBareTail(match[0]);
+    if (!trimmed) continue;
+    const target = localFileTarget(trimmed);
+    if (!target) continue;
+    found.push({ start, end: start + trimmed.length, text: trimmed, path: target });
+  }
+  return found;
+}
+
+/** Preview renderer kind by extension. */
+export function previewKindForPath(path: string | null | undefined): PreviewKind {
+  const ext = extensionOf(path);
+  if (MARKDOWN_EXTS.has(ext)) return 'markdown';
+  if (HTML_EXTS.has(ext)) return 'html';
+  if (BINARY_EXTS.has(ext)) return 'unsupported';
+  if (CODE_EXTS.has(ext)) return 'code';
+  return 'text';
+}
+
+/** Map a transport/RPC error to a copy key. */
+export function previewErrorKind(error: unknown): PreviewErrorKind {
+  const record =
+    error && typeof error === 'object' ? (error as Record<string, unknown>) : {};
+  const status = typeof record.status === 'number' ? record.status : 0;
+  const code = typeof record.code === 'string' ? record.code : '';
+  if (status === 413 || code === 'file_too_large') return 'tooLarge';
+  if (status === 404 || code === 'not_found') return 'notFound';
+  if (
+    status === 403 ||
+    code === 'forbidden' ||
+    code === 'path_escape' ||
+    code === 'forbidden_path'
+  ) {
+    return 'forbidden';
+  }
+  if (status === 422 || code === 'unprocessable' || code === 'bad_path') return 'invalid';
+  return 'failed';
+}
 
 /* ------------------------------------------------------------------ constants */
 
@@ -146,6 +457,22 @@ function isWordChar(ch: string | undefined): boolean {
  * Unmatched openers are emitted as text, so a half-streamed `**bo` never loses
  * characters.
  */
+function pushTextTokens(tokens: InlineToken[], text: string): void {
+  if (!text) return;
+  const parts = findBareLocalPaths(text);
+  if (parts.length === 0) {
+    tokens.push({ type: 'text', text });
+    return;
+  }
+  let cursor = 0;
+  for (const part of parts) {
+    if (part.start > cursor) tokens.push({ type: 'text', text: text.slice(cursor, part.start) });
+    tokens.push({ type: 'file-link', text: part.text, href: part.path });
+    cursor = part.end;
+  }
+  if (cursor < text.length) tokens.push({ type: 'text', text: text.slice(cursor) });
+}
+
 export function parseInline(source: string): InlineToken[] {
   const tokens: InlineToken[] = [];
   let text = '';
@@ -153,7 +480,7 @@ export function parseInline(source: string): InlineToken[] {
 
   const flush = () => {
     if (text) {
-      tokens.push({ type: 'text', text });
+      pushTextTokens(tokens, text);
       text = '';
     }
   };
@@ -172,7 +499,13 @@ export function parseInline(source: string): InlineToken[] {
       const close = findClosing(source, ticks, i + ticks.length);
       if (close !== -1 && close > i + ticks.length) {
         flush();
-        tokens.push({ type: 'code', text: source.slice(i + ticks.length, close) });
+        const inner = source.slice(i + ticks.length, close);
+        const fileHref = localFileTargetFromCode(inner);
+        tokens.push(
+          fileHref
+            ? { type: 'code', text: inner, href: fileHref }
+            : { type: 'code', text: inner },
+        );
         i = close + ticks.length;
         continue;
       }
@@ -196,8 +529,13 @@ export function parseInline(source: string): InlineToken[] {
           if (isExternalHref(href)) {
             tokens.push({ type: 'link', text: label || href, href });
           } else {
-            // No https: keep the words, never hand it to Linking.
-            text += label || href;
+            const target = localFileTarget(href);
+            if (target) {
+              tokens.push({ type: 'file-link', text: label || href, href: target });
+            } else {
+              // Neither external nor a local file: keep the words, never Linking.
+              text += label || href;
+            }
           }
           i = hrefEnd + 1;
           continue;

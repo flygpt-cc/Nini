@@ -12710,6 +12710,77 @@ button.context-chip[aria-expanded='true'] {
   white-space: pre;
 }
 
+/* T1378 — local file links in chat markdown + link preview dialog. */
+.file-link {
+  color: var(--link);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+button.file-link {
+  display: inline;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  text-align: left;
+}
+button.file-link:hover,
+.file-link:hover {
+  text-decoration-thickness: 2px;
+}
+.file-link.is-static {
+  cursor: text;
+}
+code.file-link-inline {
+  font-family: var(--mono);
+  font-size: inherit;
+  padding: 0 3px;
+  border-radius: 3px;
+  background: var(--bg-sunken);
+}
+.link-preview-body {
+  display: flex;
+  flex-direction: column;
+}
+.link-preview-status,
+.link-preview-error {
+  padding: 18px 16px;
+  margin: 0;
+}
+.link-preview-markdown {
+  padding: 14px 18px;
+}
+.link-preview-html-wrap {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.link-preview-note {
+  margin: 0;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--line);
+}
+.link-preview-html {
+  flex: 1;
+  min-height: 320px;
+  width: 100%;
+  border: 0;
+  background: white;
+}
+.link-preview-code {
+  margin: 0;
+  padding: 12px 14px;
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text);
+  white-space: pre;
+  overflow: auto;
+}
+
 /* Draggable divider on the right panel's left edge (desk layout only). */
 .right-panel {
   position: relative;

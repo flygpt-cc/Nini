@@ -11,8 +11,12 @@
  *   2. unordered + ordered lists, nesting from indentation, start numbers;
  *   3. fenced code blocks with a language, and the streaming case (`closed: false`);
  *   4. inline code / bold / italic / strikethrough;
- *   5. links: only http(s) becomes a link, everything else stays text;
- *   6. quotes, paragraphs with kept newlines, and `---` dividers.
+ *   5. links: http(s) stays a `link` token, local file links become `file-link`
+ *      tokens, and everything else (mailto, javascript, plain relative URLs)
+ *      stays text;
+ *   6. quotes, paragraphs with kept newlines, and `---` dividers;
+ *   7. T1378: local file targets (file://, /abs, ~/, relative), bare paths,
+ *      inline-code paths, preview kinds and error mapping.
  */
 
 import assert from 'node:assert/strict';
@@ -47,9 +51,17 @@ execFileSync(
   { cwd: repoRoot, stdio: ['ignore', 'ignore', 'inherit'] },
 );
 
-const { parseMarkdown, parseInline, isExternalHref } = await import(
-  pathToFileURL(path.join(outDir, 'parse.js')).href
-);
+const {
+  parseMarkdown,
+  parseInline,
+  isExternalHref,
+  localFileTarget,
+  localFileTargetFromCode,
+  isLocalFileHref,
+  previewKindForPath,
+  previewErrorKind,
+  findBareLocalPaths,
+} = await import(pathToFileURL(path.join(outDir, 'parse.js')).href);
 
 test('ATX headings 1–3, not 4+', () => {
   assert.deepEqual(parseMarkdown('# Title'), [{ type: 'heading', level: 1, text: 'Title' }]);
@@ -140,7 +152,7 @@ test('inline code, bold, italic, strikethrough', () => {
   assert.deepEqual(parseInline('\\*not italic\\*'), [{ type: 'text', text: '*not italic*' }]);
 });
 
-test('links: https is a link, everything else stays text', () => {
+test('links: https is a link, local files become file-link, others stay text', () => {
   assert.deepEqual(parseInline('[docs](https://nini.dev/x)'), [
     { type: 'link', text: 'docs', href: 'https://nini.dev/x' },
   ]);
@@ -150,16 +162,83 @@ test('links: https is a link, everything else stays text', () => {
 
   const mailto = parseInline('[mail](mailto:a@b.c)');
   assert.deepEqual(mailto, [{ type: 'text', text: 'mail' }]);
-  const relative = parseInline('see [the file](./docs/x.md)');
-  // The label is kept as text (two runs: the leading words, then the label).
-  assert.deepEqual(relative, [
+  const relativeFile = parseInline('see [the file](./docs/x.md)');
+  assert.deepEqual(relativeFile, [
     { type: 'text', text: 'see ' },
-    { type: 'text', text: 'the file' },
+    { type: 'file-link', text: 'the file', href: './docs/x.md' },
+  ]);
+  assert.deepEqual(parseInline('[page](docs/guide)'), [
+    { type: 'text', text: 'page' },
   ]);
   assert.equal(isExternalHref('https://a.b'), true);
   assert.equal(isExternalHref('/api/pty'), false);
+  assert.equal(isLocalFileHref('https://a.b/c.md'), false);
+  assert.equal(isLocalFileHref('/Users/jerry/x.md'), true);
   // No token ever carries a javascript: href.
   assert.ok(parseInline('[x](javascript:alert(1))').every((token) => token.type !== 'link'));
+});
+
+test('T1378: local file links (file://, absolute, ~/, relative) become file-link tokens', () => {
+  const example = '/Users/jerry/skill-workstation/docs/pac/20261223-ASC生态全景调研.md';
+  assert.deepEqual(parseInline(`[report](file://${example})`), [
+    { type: 'file-link', text: 'report', href: example },
+  ]);
+  assert.deepEqual(parseInline(`[report](${example})`), [
+    { type: 'file-link', text: 'report', href: example },
+  ]);
+  assert.deepEqual(parseInline('[notes](~/notes/today.md)'), [
+    { type: 'file-link', text: 'notes', href: '~/notes/today.md' },
+  ]);
+  assert.deepEqual(parseInline('[code](/tmp/a.py)'), [
+    { type: 'file-link', text: 'code', href: '/tmp/a.py' },
+  ]);
+  assert.equal(localFileTarget('https://example.com/x.md'), null);
+  assert.equal(localFileTarget('/api/files/content'), null);
+  assert.equal(localFileTarget('docs/page'), null);
+  assert.equal(localFileTarget('example.com'), null);
+  assert.equal(localFileTarget('file:///tmp/a%20b.md'), '/tmp/a b.md');
+});
+
+test('T1378: bare prose paths and inline-code paths are clickable', () => {
+  const example = '/Users/jerry/skill-workstation/docs/pac/20261223-ASC生态全景调研.md';
+  assert.deepEqual(parseInline(`请查看 ${example}`), [
+    { type: 'text', text: '请查看 ' },
+    { type: 'file-link', text: example, href: example },
+  ]);
+  assert.deepEqual(parseInline('看 ~/notes/a.md。'), [
+    { type: 'text', text: '看 ' },
+    { type: 'file-link', text: '~/notes/a.md', href: '~/notes/a.md' },
+    { type: 'text', text: '。' },
+  ]);
+  // URLs never turn into local links.
+  assert.deepEqual(parseInline('https://example.com/Users/a/b.md'), [
+    { type: 'text', text: 'https://example.com/Users/a/b.md' },
+  ]);
+  assert.deepEqual(parseInline(`\`${example}\``), [
+    { type: 'code', text: example, href: example },
+  ]);
+  assert.deepEqual(parseInline('`foo.md`'), [{ type: 'code', text: 'foo.md' }]);
+  assert.equal(localFileTargetFromCode('npm run dev'), null);
+  assert.deepEqual(
+    findBareLocalPaths(`查看 ${example}，再看 /tmp/x.py。`).map((part) => part.path),
+    [example, '/tmp/x.py'],
+  );
+});
+
+test('T1378: preview kinds and error mapping', () => {
+  assert.equal(previewKindForPath('/a/b/x.md'), 'markdown');
+  assert.equal(previewKindForPath('/a/b/index.html'), 'html');
+  assert.equal(previewKindForPath('/a/b/run.sh'), 'code');
+  assert.equal(previewKindForPath('/a/b/data.json'), 'code');
+  assert.equal(previewKindForPath('/a/b/README'), 'text');
+  assert.equal(previewKindForPath('/a/b/a.png'), 'unsupported');
+  assert.equal(previewKindForPath('/a/b/a.pdf'), 'unsupported');
+  assert.equal(previewErrorKind({ status: 413 }), 'tooLarge');
+  assert.equal(previewErrorKind({ code: 'file_too_large' }), 'tooLarge');
+  assert.equal(previewErrorKind({ status: 404 }), 'notFound');
+  assert.equal(previewErrorKind({ status: 403, code: 'path_escape' }), 'forbidden');
+  assert.equal(previewErrorKind({ status: 422 }), 'invalid');
+  assert.equal(previewErrorKind(new Error('x')), 'failed');
 });
 
 test('quotes, paragraphs with kept newlines, dividers', () => {

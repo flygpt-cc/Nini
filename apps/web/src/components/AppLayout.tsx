@@ -38,6 +38,7 @@ import { GitFab } from './GitFab';
 import { GitPanel } from './GitPanel';
 import { FilePanel } from './FilePanel';
 import { InsightsPage } from './InsightsPage';
+import { LocalFileLinkProvider } from './LinkPreviewDialog';
 import { MachineSwitcher, ModeBadge, type RemotePrefill } from './ModeBadge';
 import { ModeSwitch } from './ModeSwitch';
 import { NarrowTopBar } from './NarrowTopBar';
@@ -614,6 +615,7 @@ export function AppLayout({ view = 'chat' }: { view?: 'chat' | 'insights' | 'set
     .join(' · ');
 
   return (
+    <LocalFileLinkProvider>
     <div
       className={clsx('shell', panel !== null && 'has-panel')}
       data-panel={panel ?? 'none'}
@@ -896,5 +898,6 @@ export function AppLayout({ view = 'chat' }: { view?: 'chat' | 'insights' | 'set
       />
       <RemoteSheet open={remoteOpen} onClose={closeRemoteSheet} prefill={remotePrefill} />
     </div>
+    </LocalFileLinkProvider>
   );
 }
