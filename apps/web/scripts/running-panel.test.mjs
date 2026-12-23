@@ -24,6 +24,7 @@
  */
 
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
@@ -48,6 +49,7 @@ const {
   hasRunning,
   isRunningChild,
   isRunningJob,
+  runningCapsForSession,
   runningPanelCopy,
   selectRunningChildren,
   selectRunningJobs,
@@ -455,6 +457,70 @@ test('clicking a subagent loads the read-only transcript (snapshot, then older);
   assert.doesNotMatch(componentSource, /<Composer/);
   assert.doesNotMatch(componentSource, /<textarea/);
   assert.doesNotMatch(componentSource, /sendPrompt/);
+});
+
+/* ------------------------------------- 9. per-agent gate + bottom-left pill */
+
+test('T1376: the running entry is a bottom-left floating pill (not in the head)', () => {
+  const chat = readFileSync(
+    path.join(webDir, 'src/components/ChatView.tsx'),
+    'utf8',
+  );
+  // The component is a direct child of `<section className="chat">`, after the
+  // composer dock — never inside `.chat-head-actions`.
+  const head = chat.slice(chat.indexOf('<div className="chat-head-actions">'), chat.indexOf('</header>'));
+  assert.doesNotMatch(head, /<RunningTasks\s*\/>/);
+  assert.match(chat, /<\/ComposerDock>\s*\{?[\s\S]{0,200}<RunningTasks\s*\/>/);
+
+  const css = readFileSync(path.join(webDir, 'src/styles/running-tasks.css'), 'utf8');
+  assert.match(css, /\.chat > \.running-badge \{[\s\S]*?position: absolute/);
+  assert.match(css, /bottom: calc\(var\(--composer-dock-h, var\(--composer-h, 84px\)\) \+ 12px\)/);
+});
+
+test('T1376: capability gating uses the session agent, not only the daemon union', () => {
+  const catalogue = {
+    items: [
+      { id: 'core', caps: { tools: true, 'sessions.subagents': true } },
+      { id: 'oc', caps: { 'sessions.subagents': true, 'sessions.jobs': true } },
+      { id: 'plain', caps: { 'sessions.subagents': false, 'sessions.jobs': false } },
+    ],
+  };
+  const core = { id: 'ses_core', agent: 'core' };
+  const oc = { id: 'ses_oc', agent: 'oc' };
+  const plain = { id: 'ses_plain', agent: 'plain' };
+
+  // Daemon union with no per-agent bit: core sees shell jobs, not the agent's.
+  assert.deepEqual(runningCapsForSession(['sessions.subagents', 'shell.background'], catalogue, core), {
+    subagents: true,
+    jobs: true,
+  });
+  assert.deepEqual(
+    runningCapsForSession(['sessions.subagents', 'shell.background', 'sessions.jobs'], catalogue, plain),
+    { subagents: false, jobs: true },
+  );
+
+  // Only an agent that declared `sessions.jobs` gets jobs without shell.background.
+  assert.deepEqual(
+    runningCapsForSession(['sessions.subagents', 'sessions.jobs'], catalogue, oc),
+    { subagents: true, jobs: true },
+  );
+  assert.deepEqual(
+    runningCapsForSession(['sessions.subagents', 'sessions.jobs'], catalogue, core),
+    { subagents: true, jobs: false },
+  );
+  // Nothing declared → both hidden (no requests, no badge).
+  assert.deepEqual(runningCapsForSession([], catalogue, oc), { subagents: false, jobs: false });
+  // Unknown catalogue keeps compatibility: daemon bits are enough.
+  assert.deepEqual(runningCapsForSession(['sessions.jobs'], null, oc), {
+    subagents: false,
+    jobs: true,
+  });
+});
+
+test('T1376: a jobs-less agent panel hides the jobs section', () => {
+  assert.match(componentSource, /showJobs=\{sessionCaps\.jobs\}/);
+  assert.match(componentSource, /\{showJobs && \(/);
+  assert.match(componentSource, /runningCapsForSession\(capabilities, agents, session\)/);
 });
 
 /* ------------------------------------------------------------- 8. empty state */

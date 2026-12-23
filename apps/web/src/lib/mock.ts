@@ -1000,6 +1000,15 @@ export class MockTransport implements Transport {
         started_at: ago(600_000),
         exit_code: 0,
       },
+      {
+        // T1376 opencode demo session: an agent-owned background job.
+        job_id: 'job_opencode_lint',
+        session: 'ses_demo_opencode',
+        command: 'opencode run --check',
+        status: 'running',
+        started_at: ago(40_000),
+        exit_code: null,
+      },
     ];
   }
 
@@ -1027,6 +1036,7 @@ export class MockTransport implements Transport {
       status: Session['status'],
       updatedMsAgo: number,
       children: SubagentChild[],
+      agent?: string,
     ): void => {
       const summary = summaryFromChildren(children);
       this.sessions.set(id, {
@@ -1039,6 +1049,7 @@ export class MockTransport implements Transport {
         updated_at: ago(updatedMsAgo),
         parent_id: null,
         kind: 'root',
+        ...(this.multiAgents && agent ? { agent } : {}),
         // `total: 0` is a summary a service may send; it must render no badge.
         subagent_summary: summary ?? { total: 0, running: 0, descendants: 0, children: [] },
       });
@@ -1102,6 +1113,27 @@ export class MockTransport implements Transport {
     ]);
 
     seedParent('ses_demo_solo', '整理发布检查单', 'idle', 420_000, []);
+
+    // T1376 demo: an opencode-owned session with one running child and one
+    // running job — both halves gated by that agent's capability map.
+    seedParent(
+      'ses_demo_opencode',
+      'opencode 会话（子代理 + 后台任务）',
+      'running',
+      30_000,
+      [
+        {
+          id: 'ses_demo_opencode_child',
+          label: 'explore',
+          status: 'running',
+          started_at: ago(60_000),
+          finished_at: null,
+          tool_calls: 3,
+          tokens: 1800,
+        },
+      ],
+      'opencode',
+    );
 
     // The parents' own turns, so opening one is not an empty conversation.
     this.seedExchange(
@@ -1757,6 +1789,7 @@ export class MockTransport implements Transport {
           'insights.context',
           'sessions.subagents',
           'shell.background',
+          'sessions.jobs',
           'mock',
           ...(this.withProjects ? ['projects.list', 'workspaces'] : []),
           ...(this.multiAgents ? ['agents.multi'] : []),
@@ -2327,6 +2360,17 @@ export class MockTransport implements Transport {
         running: false,
         capabilities: {},
         error: 'handshake failed: ws://127.0.0.1:4100 refused',
+      },
+      {
+        // T1376 demo: an agent that owns subagents + its own background jobs
+        // (opencode's `sessions.subagents` / `sessions.jobs` bits).
+        id: 'opencode',
+        name: 'OpenCode',
+        transport: 'stdio',
+        default: false,
+        running: true,
+        capabilities: { 'sessions.subagents': true, 'sessions.jobs': true },
+        error: null,
       },
     ];
     const added = [...this.addedAgents.values()].map((row) => ({

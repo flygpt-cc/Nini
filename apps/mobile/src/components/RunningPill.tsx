@@ -1,12 +1,12 @@
 /**
- * 会话头部状态区右侧的「进行中」收纳按钮（2026-12-07）。
+ * 当前会话左下角悬浮的「进行中」收纳按钮（2026-12-07；T1376 改为左下角浮标）。
  *
  * 用户要求原话：
  *   「增加当前会话子代理 + 后台任务 进行中未结束的收纳图标，用来手动结束」
  *
- * 形态：`⇉ 2 · ▣ 1` 合成**一个**按钮，紧邻 `<TurnStatus />`，只有数字确实
- * 大于 0 时才出现（都为 0 不渲染）；出现 / 消失走 150 ms 淡入淡出
- * （`RUNNING_PILL_FADE_MS`），关掉动效时立刻切换。
+ * 形态：`⇉ 2 · ▣ 1` 合成**一个**按钮，悬浮在会话左下角、输入框上方（与
+ * opencode 左下角浮标同款），只有数字确实大于 0 时才出现（都为 0 不渲染）；
+ * 出现 / 消失走 150 ms 淡入淡出（`RUNNING_PILL_FADE_MS`），关掉动效时立刻切换。
  *
  * 计数口径由 `src/sessions/running.ts` 决定（只数未结束项），本组件不数数。
  */
@@ -16,7 +16,7 @@ import { Animated, Pressable, StyleSheet, Text } from 'react-native';
 
 import { t } from '../i18n';
 import { RUNNING_PILL_FADE_MS } from '../sessions/running';
-import { radius, useThemedStyles, type Palette } from '../theme';
+import { useThemedStyles, type Palette } from '../theme';
 import { useReduceMotion } from './RunningMark';
 
 export interface RunningPillProps {
@@ -90,13 +90,18 @@ const makeStyles = (colors: Palette) =>
       flexShrink: 0,
       flexDirection: 'row',
       alignItems: 'center',
-      gap: 2,
-      paddingHorizontal: 5,
-      paddingVertical: 2,
-      borderRadius: radius.sm,
+      gap: 4,
+      paddingHorizontal: 9,
+      paddingVertical: 5,
+      borderRadius: 999,
       borderWidth: StyleSheet.hairlineWidth,
       borderColor: colors.lineStrong,
       backgroundColor: colors.surface,
+      shadowColor: '#000000',
+      shadowOpacity: 0.28,
+      shadowRadius: 8,
+      shadowOffset: { width: 0, height: 2 },
+      elevation: 4,
     },
     pressed: {
       opacity: 0.6,

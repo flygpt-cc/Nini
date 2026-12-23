@@ -42,6 +42,7 @@ const {
   createRunningPoller,
   endJob,
   hasCapability,
+  hasSessionJobsCapability,
   hasShellJobsCapability,
   hasSubagentsCapability,
   isRunningChildStatus,
@@ -236,6 +237,38 @@ test('2. 只数未结束：子代理 running/streaming，任务 running', () => 
   assert.equal(hasSubagentsCapability(['sessions.subagents']), true);
   assert.equal(hasShellJobsCapability(['shell.background']), true);
   assert.equal(hasShellJobsCapability(['prompt.steer']), false);
+  assert.equal(hasSessionJobsCapability(['sessions.jobs']), true);
+  assert.equal(hasSessionJobsCapability(['shell.background']), false);
+});
+
+/* ----------------------------------- 2b. T1376 bottom-left pill + agent gate */
+
+test('2b. T1376: 浮标在左下角、输入框上方；任务能力按会话所属 agent 门控', async () => {
+  const chat = await source(CHAT);
+  // The pill is no longer inside `subtitleRow` in the header.
+  const header = chat.slice(
+    chat.indexOf('<View style={styles.subtitleRow}>'),
+    chat.indexOf('testID="chat-tools"'),
+  );
+  assert.doesNotMatch(header, /<RunningPill/);
+  // It floats inside `listWrap` with bottom = overlayBottom (above the band),
+  // wrapped in a box-none view so touches outside the pill pass through.
+  assert.match(chat, /<View\s+pointerEvents="box-none"\s+style=\{\[styles\.runningPillWrap, \{ bottom: overlayBottom \}\]\}/);
+  assert.match(chat, /runningPillWrap:\s*\{\s*position: 'absolute',\s*left: spacing\.md/);
+  assert.match(chat, /jobsSupported=\{agentSupportsJobs\}/);
+  assert.match(
+    chat,
+    /const agentSupportsJobs =\s*hasShellJobsCapability\(capabilities\) \|\|\s*\(hasSessionJobsCapability\(capabilities\) && hasCap\(agentCaps, 'sessions\.jobs'\)\)/,
+  );
+  assert.match(chat, /const liveJobs = agentSupportsJobs \? counts\.jobs : 0;/);
+
+  const panel = await source(PANEL);
+  assert.match(
+    panel,
+    /const canJobs =\s*jobsSupported !== false &&\s*\(hasShellJobsCapability\(capabilities\) \|\| hasSessionJobsCapability\(capabilities\)\)/,
+  );
+  assert.match(panel, /\{canJobs \? \(/);
+  assert.match(panel, /\{\(canJobs \? data\.jobs : \[\]\)\.map/);
 });
 
 /* ------------------------------------------------- 3. two section headings */
@@ -459,10 +492,11 @@ test('8. 空态：当前没有未结束的任务', async () => {
   const panel = await source(PANEL);
   assert.match(panel, /testID="running-empty"/);
   assert.match(panel, /\{loaded && empty \? \(/);
-  // ADR-0006: an agent without subagents has no 子代理段, so only jobs count.
+  // ADR-0006 + T1376: a hidden section (no subagents / no jobs) does not
+  // count toward the empty state.
   assert.match(
     panel,
-    /const empty =\n {4}\(canSubagents \? data\.subagents\.length === 0 : true\) && data\.jobs\.length === 0;/,
+    /const empty =\n {4}\(canSubagents \? data\.subagents\.length === 0 : true\) &&\n {4}\(canJobs \? data\.jobs\.length === 0 : true\);/,
   );
 
   try {

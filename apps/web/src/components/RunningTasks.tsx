@@ -5,8 +5,10 @@
  * 子代理点开以模态框进行内容展示」
  *
  * 三块 UI，逻辑全部在 `lib/runningPanel.ts`（那里有 node 测试）：
- *   - 头部状态区右侧的 `⇉ 2 ▣ 1` 按钮：两半都为 0 时整体不渲染，计数变化时
- *     150ms 淡入淡出而不是跳变；
+ *   - T1376：左下角悬浮的 `⇉ 2 ▣ 1` 浮标（opencode 风格，`.chat` 内绝对定位、
+ *     在输入框上方，不占头部）：两半都为 0 时整体不渲染，计数变化时 150ms
+ *     淡入淡出而不是跳变；两半的显示都按 `runningCapsForSession()` 用会话所属
+ *     agent 的能力位门控（不只是 daemon 并集）；
  *   - 侧边面板：`子代理 (N)` / `后台任务 (M)` 两段，只列未结束项；打开期间每
  *     2s 刷新，关闭立刻停；子代理的「结束」要二次确认，后台任务一次点击即可；
  *   - 只读 transcript 模态：点子代理行打开，`snapshot?limit=50` 按需拉取，
@@ -31,10 +33,9 @@ import {
   fetchTranscriptPage,
   hasRunning,
   RUNNING_BADGE_FADE_MS,
+  runningCapsForSession,
   runningPanelCopy,
   RunningPanelController,
-  SHELL_JOBS_CAPABILITY,
-  SUBAGENTS_CAPABILITY,
   type RunningPanelState,
   type TranscriptPage,
 } from '../lib/runningPanel';
@@ -43,7 +44,6 @@ import type { Message } from '../lib/types';
 import { useLang } from '../lib/useLang';
 import { useStore } from '../store/useStore';
 import type { NiniClient } from '../lib/api';
-import { hasSessionAgentCap } from '../lib/agentCaps';
 import { Markdown } from './Markdown';
 import { statusDotClass } from '../lib/sessions';
 import '../styles/running-tasks.css';
@@ -134,16 +134,11 @@ export function RunningTasks() {
   );
   const transport = useStore((state) => state.transport);
   const agents = useStore((state) => state.agents);
-  const subagentsEnabled = useStore((state) =>
-    Boolean(state.server?.capabilities?.includes(SUBAGENTS_CAPABILITY)),
-  );
-  const jobsEnabled = useStore((state) =>
-    Boolean(state.server?.capabilities?.includes(SHELL_JOBS_CAPABILITY)),
-  );
-  // ADR-0006: the subagent段 belongs to the session's agent; the daemon union
-  // (`sessions.subagents`) is not enough. `shell.background` stays daemon-level
-  // (`▣ M` keeps showing on an opencode conversation).
-  const sessionSubagents = subagentsEnabled && hasSessionAgentCap(agents, session, 'sessions.subagents');
+  const capabilities = useStore((state) => state.server?.capabilities);
+  // T1376: both halves are gated by the daemon union **and** this session's
+  // agent (`/api/agents`), so an opencode job panel never appears on a core
+  // session just because some connected agent can serve one.
+  const sessionCaps = runningCapsForSession(capabilities, agents, session);
 
   // `runningPanelCopy()` reads the active language; this re-renders on flip.
   useLang();
@@ -153,16 +148,17 @@ export function RunningTasks() {
   const { state, controller } = useRunningPanel(
     sessionId,
     transport,
-    sessionSubagents,
-    jobsEnabled,
+    sessionCaps.subagents,
+    sessionCaps.jobs,
   );
 
   const [open, setOpen] = useState(false);
   const [transcript, setTranscript] = useState<SubagentChild | null>(null);
   // The badge only paints segments this agent can actually have.
-  const counts = sessionSubagents
-    ? state.counts
-    : { ...state.counts, subagents: 0, total: state.counts.jobs };
+  const counts = {
+    subagents: sessionCaps.subagents ? state.counts.subagents : 0,
+    jobs: sessionCaps.jobs ? state.counts.jobs : 0,
+  };
   const presence = usePresence(hasRunning(counts));
 
   // Switching sessions closes every surface of the previous one.
@@ -226,7 +222,8 @@ export function RunningTasks() {
         <RunningPanel
           state={state}
           copy={copy}
-          showSubagents={sessionSubagents}
+          showSubagents={sessionCaps.subagents}
+          showJobs={sessionCaps.jobs}
           onClose={() => setOpen(false)}
           onRetry={() => void controller?.refresh()}
           onOpenChild={openTranscript}
@@ -262,6 +259,7 @@ function RunningPanel({
   state,
   copy,
   showSubagents,
+  showJobs,
   onClose,
   onRetry,
   onOpenChild,
@@ -272,6 +270,8 @@ function RunningPanel({
   copy: ReturnType<typeof runningPanelCopy>;
   /** ADR-0006: the agent cannot have subagents → no section, no requests. */
   showSubagents: boolean;
+  /** T1376: the agent has no background jobs → no jobs section. */
+  showJobs: boolean;
   onClose: () => void;
   onRetry: () => void;
   onOpenChild: (child: SubagentChild) => void;
@@ -284,7 +284,8 @@ function RunningPanel({
   }, []);
 
   const total =
-    (showSubagents ? state.runningChildren.length : 0) + state.runningJobs.length;
+    (showSubagents ? state.runningChildren.length : 0) +
+    (showJobs ? state.runningJobs.length : 0);
   const showEmpty = !state.loading && total === 0;
 
   return (
@@ -380,6 +381,7 @@ function RunningPanel({
             </section>
           )}
 
+          {showJobs && (
           <section
             className="running-section"
             data-testid="running-section-jobs"
@@ -410,6 +412,7 @@ function RunningPanel({
               </ul>
             )}
           </section>
+          )}
         </div>
       </div>
     </>

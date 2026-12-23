@@ -13,6 +13,7 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, Query, Request, Response
 from fastapi.responses import StreamingResponse
+from nini_adapter.errors import SessionJobsUnsupported
 from nini_adapter.signature import can_pass, note_drop, will_handle
 from nini_adapter.signature import params as signature_params
 from nini_core import settle_conditionally
@@ -923,6 +924,43 @@ def _supports_subagents(runtime: Any) -> bool:
     return callable(getattr(runtime, "subagent_summaries", None))
 
 
+def _supports_session_jobs(runtime: Any) -> bool:
+    """T1376: True when a connected agent can answer per-session job reads/ends.
+
+    Mirrors :func:`_supports_subagents`: the multi-agent router reports
+    ``session_jobs_supported`` from its connected agents; only without such a
+    hook (single adapter runtime) does a callable ``list_session_jobs`` /
+    ``cancel_session_job`` count. Daemon shell jobs are tracked separately by
+    ``shell.background``, so a core-only daemon never gains this bit.
+    """
+    probe = getattr(runtime, "session_jobs_supported", None)
+    if probe is not None:
+        try:
+            return bool(probe() if callable(probe) else probe)
+        except Exception:  # noqa: BLE001 - a capability probe must never 500
+            return False
+    return callable(getattr(runtime, "list_session_jobs", None)) or callable(
+        getattr(runtime, "cancel_session_job", None)
+    )
+
+
+def _merge_shell_jobs(*groups: Any) -> list[dict[str, Any]]:
+    """Merge daemon + agent job rows, daemon first, one row per job id."""
+    merged: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for group in groups:
+        for item in group or ():
+            if not isinstance(item, Mapping):
+                continue
+            row = dict(item)
+            job_id = row.get("job_id") or row.get("id")
+            if not isinstance(job_id, str) or not job_id or job_id in seen:
+                continue
+            seen.add(job_id)
+            merged.append(row)
+    return merged
+
+
 # ------------------------------------------------------------------ loop mode
 #: Budget keys the core controller understands (``nini_core.loop``). A key that
 #: is not listed here is rejected instead of silently dropped: the caller asked
@@ -1609,6 +1647,11 @@ async def info(request: Request) -> dict[str, Any]:
     # agents, because it owns the delegate whether or not an agent can serve it.
     if _supports_subagents(runtime):
         capabilities.append("sessions.subagents")
+    # T1376: per-agent background jobs (opencode's job table). A daemon-level
+    # extension in the same union style as `sessions.subagents`; clients still
+    # gate per session with `/api/agents` so a core session does not claim it.
+    if _supports_session_jobs(runtime):
+        capabilities.append("sessions.jobs")
     # `/consolelog` (2026-12-08): the per-call ring is a core feature. Advertised
     # only when the live runtime (or a connected agent behind the router) keeps
     # it, so a pure-ACP daemon never renders a window that answers 501.
@@ -4662,7 +4705,33 @@ async def create_shell_job(request: Request, body: ShellJobIn) -> dict[str, Any]
 
 @router.get("/shell/jobs")
 async def list_shell_jobs(request: Request, session: str | None = None) -> dict[str, Any]:
-    return {"items": _shelljobs(request).list(session=session)}
+    """List background jobs; a session-scoped read merges daemon + agent jobs.
+
+    Daemon jobs (`app.state.shelljobs`) stay first and win on duplicate ids.
+    When the session belongs to an agent that declared ``sessions.jobs``
+    (opencode's ``job`` table), its rows are appended. A runtime without either
+    is the historical ``404 shell_unavailable``; an agent that cannot serve this
+    particular session degrades to the daemon half instead of failing the poll.
+    """
+    manager = getattr(request.app.state, "shelljobs", None)
+    runtime = runtime_of(request)
+    agent_supported = bool(session) and _supports_session_jobs(runtime)
+    hook = getattr(runtime, "list_session_jobs", None) if agent_supported else None
+    if manager is None and not callable(hook):
+        # Preserve the old refusal when nobody can answer this read.
+        return {"items": _shelljobs(request).list(session=session)}
+    daemon_items = manager.list(session=session) if manager is not None else []
+    agent_items: list[Any] = []
+    if session and callable(hook):
+        try:
+            raw = await hook(session)
+            agent_items = list(raw or ())
+        except (KeyError, SessionJobsUnsupported):
+            agent_items = []
+        except Exception as exc:  # noqa: BLE001 - a read model must not 500 a poll
+            log.warning("agent session jobs failed for %s: %s", session, exc)
+            agent_items = []
+    return {"items": _merge_shell_jobs(daemon_items, agent_items)}
 
 
 @router.get("/shell/jobs/{job_id}")
@@ -4681,10 +4750,38 @@ async def get_shell_job(request: Request, job_id: str, limit: int | None = None)
 
 @router.delete("/shell/jobs/{job_id}")
 async def kill_shell_job(request: Request, job_id: str) -> dict[str, Any]:
-    """Stop a running job (idempotent: a finished one just reports its state)."""
+    """Stop a running job (idempotent: a finished one just reports its state).
 
-    job = await _shelljobs(request).kill(job_id)
-    return job.snapshot()
+    Daemon jobs are killed through the in-process manager first (its historical
+    ``404 not_found`` for an unknown id is preserved); a job id the manager does
+    not know falls through to the owning agent's real cancel hook when one is
+    connected (T1376: opencode ``POST /api/experimental/job/{id}/cancel``).
+    """
+    manager = getattr(request.app.state, "shelljobs", None)
+    runtime = runtime_of(request)
+    hook = getattr(runtime, "cancel_session_job", None) if _supports_session_jobs(runtime) else None
+    if manager is not None:
+        try:
+            job = await manager.kill(job_id)
+            return job.snapshot()
+        except ApiError as exc:
+            if exc.status_code != 404:
+                raise
+    if callable(hook):
+        try:
+            result = await hook(job_id)
+        except (KeyError, SessionJobsUnsupported, NotImplementedError):
+            result = None
+        if isinstance(result, Mapping):
+            payload = dict(result)
+            payload.setdefault("ok", True)
+            payload.setdefault("job_id", job_id)
+            return payload
+        if result is not None:
+            return {"ok": True, "job_id": job_id}
+    if manager is None and not callable(hook):
+        _shelljobs(request)  # raises the historical 404 shell_unavailable
+    raise not_found(f"no such job: {job_id}")
 
 
 # --------------------------------------------------------------------- relay

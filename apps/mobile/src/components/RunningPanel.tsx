@@ -41,6 +41,7 @@ import {
   childTitle,
   createRunningPoller,
   endJob,
+  hasSessionJobsCapability,
   hasShellJobsCapability,
   hasSubagentsCapability,
   jobElapsedMs,
@@ -64,6 +65,12 @@ export interface RunningPanelProps {
    * union's decision (unknown agent ⇒ unchanged).
    */
   subagentsSupported?: boolean;
+  /**
+   * T1376: this session's agent may show background jobs — daemon
+   * `shell.background`, or its own `sessions.jobs` (opencode). `false` hides
+   * the 后台任务 section and its rows; `undefined` keeps the union's decision.
+   */
+  jobsSupported?: boolean;
   /** 后台任务行来自 store（`state.jobs`），与尾部 `background` 行同一份数据。 */
   jobs: readonly ShellJobLike[];
   /** 触发 store 的 `loadJobs`（它自己按能力位与在飞去重）。 */
@@ -79,6 +86,7 @@ export function RunningPanel({
   client,
   capabilities,
   subagentsSupported,
+  jobsSupported,
   jobs,
   onRefreshJobs,
   onClose,
@@ -90,7 +98,9 @@ export function RunningPanel({
   useLang();
 
   const canSubagents = subagentsSupported !== false && hasSubagentsCapability(capabilities);
-  const canJobs = hasShellJobsCapability(capabilities);
+  const canJobs =
+    jobsSupported !== false &&
+    (hasShellJobsCapability(capabilities) || hasSessionJobsCapability(capabilities));
   const canAbort = canSubagents;
 
   const [children, setChildren] = useState<SubagentChild[]>([]);
@@ -185,7 +195,8 @@ export function RunningPanel({
   );
 
   const empty =
-    (canSubagents ? data.subagents.length === 0 : true) && data.jobs.length === 0;
+    (canSubagents ? data.subagents.length === 0 : true) &&
+    (canJobs ? data.jobs.length === 0 : true);
 
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
@@ -288,11 +299,13 @@ export function RunningPanel({
             );
           })}
 
-          {/* 第二段：后台任务 (M) */}
-          <Text style={[styles.sectionTitle, styles.sectionTitleGap]} testID="running-section-jobs">
-            {t('running.panel.jobs', { count: data.jobs.length })}
-          </Text>
-          {data.jobs.map((job) => {
+          {/* 第二段：后台任务 (M) — 该 agent 没有任务位时整段不渲染 */}
+          {canJobs ? (
+            <Text style={[styles.sectionTitle, styles.sectionTitleGap]} testID="running-section-jobs">
+              {t('running.panel.jobs', { count: data.jobs.length })}
+            </Text>
+          ) : null}
+          {(canJobs ? data.jobs : []).map((job) => {
             const elapsed = jobElapsedMs(job, now);
             return (
               <View key={job.id} style={styles.row} testID={`running-job-${job.id}`}>

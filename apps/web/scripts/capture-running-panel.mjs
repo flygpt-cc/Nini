@@ -7,8 +7,12 @@
  *
  * Asserted (exit code 0 only when every check passes):
  *
- *   A. 1360 — the chat head shows `⇉ 1 ▣ 2` for `ses_demo_fanout` (3 children,
- *      one still running; two background jobs still running, one exited ignored);
+ *   A. 1360 — the bottom-left floating pill shows `⇉ 1 ▣ 2` for
+ *      `ses_demo_fanout` (3 children, one still running; two background jobs
+ *      still running, one exited ignored); it is a direct child of `.chat`,
+ *      not in the head / context bar / composer, and sits above the composer;
+ *   A4. an opencode-bound session (`ses_demo_opencode`) shows its own `⇉ 1 ▣ 1`
+ *      (T1376: per-agent `sessions.jobs` + `sessions.subagents`);
  *   B. clicking it opens the side panel with `子代理 (1)` / `后台任务 (2)`;
  *   C. clicking the running subagent opens the read-only transcript modal
  *      (`snapshot?limit=50`); Esc closes it;
@@ -104,7 +108,7 @@ const main = async () => {
       20000,
     );
     runner.check(
-      'A. 头部徽标 `⇉ 1 ▣ 2`（1 个运行中子代理 + 2 个运行中任务）',
+      'A. 左下角浮标 `⇉ 1 ▣ 2`（1 个运行中子代理 + 2 个运行中任务）',
       Boolean(badge),
       '徽标未出现或计数不对',
     );
@@ -124,22 +128,34 @@ const main = async () => {
       JSON.stringify({ badgeText, badgeAria }),
     );
 
-    const inHead = await page.evaluate(
+    const placement = await page.evaluate(
       `(() => {
         const el = document.querySelector('${BADGE}');
         const head = document.querySelector('.chat-head-actions');
         const bar = document.querySelector('.context-bar');
+        const composer = document.querySelector('.composer');
+        const badgeRect = el ? el.getBoundingClientRect() : null;
+        const composerRect = composer ? composer.getBoundingClientRect() : null;
+        const chatRect = document.querySelector('.chat')?.getBoundingClientRect() ?? null;
         return {
+          directChildOfChat: Boolean(el && el.parentElement?.classList.contains('chat')),
           inHead: Boolean(head && head.contains(el)),
           inContextBar: Boolean(bar && bar.contains(el)),
           inComposer: Boolean(el && el.closest('.composer')),
+          bottomLeft: Boolean(badgeRect && chatRect && badgeRect.left - chatRect.left < chatRect.width / 3),
+          aboveComposer: Boolean(badgeRect && composerRect && badgeRect.bottom <= composerRect.top + 2),
         };
       })()`,
     );
     runner.check(
-      'A3. 徽标在会话头部状态区，不在上下文条 / 输入框里',
-      inHead.inHead && !inHead.inContextBar && !inHead.inComposer,
-      JSON.stringify(inHead),
+      'A3. 浮标是 .chat 的子元素、在左下角、输入框上方，不在头部 / 上下文条 / 输入框里',
+      placement.directChildOfChat &&
+        !placement.inHead &&
+        !placement.inContextBar &&
+        !placement.inComposer &&
+        placement.bottomLeft &&
+        placement.aboveComposer,
+      JSON.stringify(placement),
     );
 
     /* --------------------------------------------------------- B. panel */
@@ -272,6 +288,23 @@ const main = async () => {
     await page.evaluate(clickExpression('[data-testid="running-close"]'));
     const panelClosed = await page.waitFor(`!document.querySelector('${PANEL}')`, 6000);
     runner.check('F. × 关闭面板', Boolean(panelClosed), '面板没关掉');
+
+    /* ------------------------------------------------- G. opencode session */
+    await page.evaluate(
+      `document.querySelector('[data-session-id="ses_demo_opencode"] .session-item')?.click() ?? null`,
+    );
+    const ocBadge = await page.waitFor(
+      `(() => {
+        const el = document.querySelector('${BADGE}');
+        return Boolean(el && el.dataset.subagents === '1' && el.dataset.jobs === '1');
+      })()`,
+      15000,
+    );
+    runner.check(
+      'G. opencode 会话显示自己的 `⇉ 1 ▣ 1`（按会话所属 agent 能力位）',
+      Boolean(ocBadge),
+      'opencode 会话浮标未出现或计数不对',
+    );
     await page.send('Page.close');
 
     const failed = runner.summary('running-panel');

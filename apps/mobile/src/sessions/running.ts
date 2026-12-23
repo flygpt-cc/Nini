@@ -32,6 +32,9 @@ export const RUNNING_PILL_FADE_MS = 150;
 /** 子代理能力位（没有它 ⇒ 不请求 `/children`、不画子代理段）。 */
 export const SUBAGENTS_CAPABILITY = 'sessions.subagents';
 
+/** T1376：按会话所属 agent 的后台任务位（opencode 的 job 表）。 */
+export const SESSION_JOBS_CAPABILITY = 'sessions.jobs';
+
 /** 子会话里算「未结束」的状态；`streaming` 与 `running` 同属进行中。 */
 export const RUNNING_CHILD_STATUSES = ['running', 'streaming'] as const;
 
@@ -60,6 +63,13 @@ export function hasShellJobsCapability(
   capabilities: readonly string[] | null | undefined,
 ): boolean {
   return hasCapability(capabilities, 'shell.background');
+}
+
+/** T1376：agent 自己拥有的后台任务位（opencode 的 `sessions.jobs`）。 */
+export function hasSessionJobsCapability(
+  capabilities: readonly string[] | null | undefined,
+): boolean {
+  return hasCapability(capabilities, SESSION_JOBS_CAPABILITY);
 }
 
 /**

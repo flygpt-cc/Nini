@@ -18,6 +18,7 @@
 
 export type AgentCapBit =
   | 'sessions.subagents'
+  | 'sessions.jobs'
   | 'prompt.steer'
   | 'prompt.queue'
   | 'sessions.model'
