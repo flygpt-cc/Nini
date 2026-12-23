@@ -907,6 +907,7 @@ ROUTE_CASES: list[tuple[str, str, tuple[str, ...]]] = [
     ("GET", "/api/git/probe", ("git.read",)),
     ("GET", "/api/git/status", ("git.read",)),
     ("GET", "/api/git/diff", ("git.read",)),
+    ("GET", "/api/git/worktrees", ("git.read",)),
     ("POST", "/api/git/stage", ("git.write",)),
     ("POST", "/api/git/unstage", ("git.write",)),
     ("POST", "/api/git/discard", ("git.write",)),
@@ -949,6 +950,8 @@ UNLISTED_CASES: list[tuple[str, str]] = [
     ("GET", "/api/local-workspaces"),
     ("POST", "/api/git/fetch"),
     ("POST", "/api/git/branch"),
+    ("POST", "/api/git/worktrees"),
+    ("POST", "/api/git/worktrees/remove"),
     ("POST", "/api/pty"),
     # loop *status* is deliberately not a read we allow (only the audit is)
     ("GET", "/api/sessions/ses_1/loop"),

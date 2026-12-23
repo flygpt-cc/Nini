@@ -2587,6 +2587,102 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '新',
     en: 'New',
   },
+  'git.tab.worktrees': {
+    zh: '工作树 {n}',
+    en: 'Worktrees {n}',
+  },
+  'git.error.bare': {
+    zh: '这是一个裸仓库（core.bare=true），没有可显示的工作区',
+    en: 'This repository is bare (core.bare=true): there is no working tree to show',
+  },
+  'git.error.noWorktree': {
+    zh: 'git 找到了仓库，但读不到它的工作区',
+    en: 'git found a repository but could not read a working tree',
+  },
+  'git.error.notInstalled': {
+    zh: '这台机器上找不到 git 命令',
+    en: 'git is not installed on this machine',
+  },
+  'git.error.generic': {
+    zh: '这个目录打不开 git 面板',
+    en: 'The git panel cannot be opened for this directory',
+  },
+  'git.worktree.loading': {
+    zh: '读取工作树…',
+    en: 'Reading worktrees…',
+  },
+  'git.worktree.error': {
+    zh: '读取工作树失败：{message}',
+    en: 'Could not read worktrees: {message}',
+  },
+  'git.worktree.empty': {
+    zh: '没有工作树',
+    en: 'No worktrees',
+  },
+  'git.worktree.badge': {
+    zh: '工作树',
+    en: 'worktree',
+  },
+  'git.worktree.main': {
+    zh: '主仓',
+    en: 'main',
+  },
+  'git.worktree.current': {
+    zh: '当前',
+    en: 'current',
+  },
+  'git.worktree.managed': {
+    zh: '面板创建',
+    en: 'panel',
+  },
+  'git.worktree.remove': {
+    zh: '移除',
+    en: 'Remove',
+  },
+  'git.worktree.removeConfirm': {
+    zh: '这个工作树有未提交的改动，仍要强制移除？',
+    en: 'This worktree has uncommitted changes. Remove it anyway?',
+  },
+  'git.worktree.removeForce': {
+    zh: '强制移除',
+    en: 'Force remove',
+  },
+  'git.worktree.cancel': {
+    zh: '取消',
+    en: 'Cancel',
+  },
+  'git.worktree.branchPlaceholder': {
+    zh: '分支名，如 feat/panel',
+    en: 'Branch name, e.g. feat/panel',
+  },
+  'git.worktree.basePlaceholder': {
+    zh: '起点（分支或提交，默认 HEAD）',
+    en: 'Start point (branch or commit, default HEAD)',
+  },
+  'git.worktree.create': {
+    zh: '新建工作树',
+    en: 'New worktree',
+  },
+  'git.worktree.created': {
+    zh: '已新建工作树：{path}',
+    en: 'Worktree created: {path}',
+  },
+  'git.worktree.removed': {
+    zh: '已移除工作树：{path}',
+    en: 'Worktree removed: {path}',
+  },
+  'git.worktree.removeFailed': {
+    zh: '移除工作树失败：{message}',
+    en: 'Could not remove the worktree: {message}',
+  },
+  'git.fab.title.worktree': {
+    zh: 'Git 浮窗：{branch}（工作树，点击打开/收起，可拖动）',
+    en: 'Git window: {branch} (worktree; click to open/close, drag to move)',
+  },
+  'git.fab.title.broken': {
+    zh: 'Git 浮窗：{message}',
+    en: 'Git window: {message}',
+  },
   'context.project.moveFailedFallback': {
     zh: '移动失败，会话没有变化，请稍后重试。',
     en: 'The move failed and the session is unchanged. Try again.',
@@ -5751,7 +5847,7 @@ export const MESSAGES: Record<string, Entry> = {
   },
   'agentHistory.title': {
     zh: 'Agent 历史（直接打开，不复制）',
-    en: "Agent history (opened directly, nothing copied)",
+    en: 'Agent history (opened directly, nothing copied)',
   },
   'agentHistory.hint': {
     zh: '这里的会话已经在这个 agent 的会话列表里：选中一条就直接打开并接着用，不复制、不新建。',
@@ -7828,7 +7924,10 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '关闭后访客看不到会话列表。',
     en: 'When off, guests cannot see the session list.',
   },
-  'settings.guestPolicy.bit.sessions.read.label': { zh: '会话内容与搜索', en: 'Session contents & search' },
+  'settings.guestPolicy.bit.sessions.read.label': {
+    zh: '会话内容与搜索',
+    en: 'Session contents & search',
+  },
   'settings.guestPolicy.bit.sessions.read.desc': {
     zh: '关闭后访客打不开会话正文，也不能用搜索和收藏。',
     en: 'When off, guests cannot open transcripts, search, or favourites.',
@@ -7838,7 +7937,10 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '关闭后访客看不到可选 agent 列表。',
     en: 'When off, guests cannot see the agent directory.',
   },
-  'settings.guestPolicy.bit.projects.list.label': { zh: '项目与工作区列表', en: 'Project & workspace list' },
+  'settings.guestPolicy.bit.projects.list.label': {
+    zh: '项目与工作区列表',
+    en: 'Project & workspace list',
+  },
   'settings.guestPolicy.bit.projects.list.desc': {
     zh: '关闭后访客看不到主机上的项目与工作区列表。',
     en: 'When off, guests cannot list projects or workspaces on this machine.',
@@ -7898,12 +8000,18 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '关闭后访客新建的会话只能落 echo，不会进入模型。',
     en: 'When off, new guest sessions fall back to echo and never reach a model.',
   },
-  'settings.guestPolicy.bit.agents.select.label': { zh: '选择其它 Agent', en: 'Select other agents' },
+  'settings.guestPolicy.bit.agents.select.label': {
+    zh: '选择其它 Agent',
+    en: 'Select other agents',
+  },
   'settings.guestPolicy.bit.agents.select.desc': {
     zh: '关闭后访客不能把会话绑到已配置的其它 agent。',
     en: 'When off, guests cannot bind sessions to other configured agents.',
   },
-  'settings.guestPolicy.bit.agents.tools.label': { zh: '驱动执行工具的会话', en: 'Tool-capable sessions' },
+  'settings.guestPolicy.bit.agents.tools.label': {
+    zh: '驱动执行工具的会话',
+    en: 'Tool-capable sessions',
+  },
   'settings.guestPolicy.bit.agents.tools.desc': {
     zh: '关闭后访客不能向会执行主机工具（bash/write/edit）的会话发消息。',
     en: 'When off, guests cannot prompt a session whose engine runs host tools (bash/write/edit).',
@@ -7956,7 +8064,10 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '关闭后访客不能修改服务配置与 MCP 配置。',
     en: 'When off, guests cannot change service or MCP configuration.',
   },
-  'settings.guestPolicy.bit.providers.manage.label': { zh: '管理 Provider', en: 'Manage providers' },
+  'settings.guestPolicy.bit.providers.manage.label': {
+    zh: '管理 Provider',
+    en: 'Manage providers',
+  },
   'settings.guestPolicy.bit.providers.manage.desc': {
     zh: '关闭后访客不能增删改或测试模型服务商。',
     en: 'When off, guests cannot add, edit, delete, or test model providers.',
@@ -7971,7 +8082,10 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '关闭后访客不能触发导入任务。',
     en: 'When off, guests cannot start import jobs.',
   },
-  'settings.guestPolicy.bit.pairing.manage.label': { zh: '管理配对与中继', en: 'Manage pairing & relay' },
+  'settings.guestPolicy.bit.pairing.manage.label': {
+    zh: '管理配对与中继',
+    en: 'Manage pairing & relay',
+  },
   'settings.guestPolicy.bit.pairing.manage.desc': {
     zh: '关闭后访客不能读取或操作配对码与中继设置。',
     en: 'When off, guests cannot read or change pairing codes or relay settings.',

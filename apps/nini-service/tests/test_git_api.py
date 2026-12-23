@@ -459,3 +459,166 @@ def test_fetch_updates_the_remote_tracking_branch(client: TestClient, workspace:
     after = client.get("/api/git/status", params={"root": str(work)}).json()
     assert after["behind"] == 1
     assert [commit["subject"] for commit in after["behind_commits"]] == ["remote ahead"]
+
+
+# ------------------------------------------------------------------ worktrees
+#
+# Worktree management follows git's own truth (`git worktree list --porcelain`)
+# with a small sidecar ledger on top (Cursor's `worktree.metadata` idea): nini's
+# worktrees live under `<home>/worktrees/<repo>/<id>`, are recorded in
+# `<home>/worktrees.json`, and only those are `managed`.
+
+
+def test_worktrees_lists_the_main_tree_and_creates_a_managed_one(
+    client: TestClient, repo: Path, tmp_path: Path
+) -> None:
+    import json
+
+    listed = client.get("/api/git/worktrees", params={"root": str(repo)}).json()
+    assert listed["is_git"] is True
+    assert listed["is_worktree"] is False
+    assert [row["is_main"] for row in listed["items"]] == [True]
+    assert listed["items"][0]["managed"] is False
+    assert listed["main_root"] == str(repo)
+
+    created = client.post(
+        "/api/git/worktrees", params={"root": str(repo)}, json={"branch": "feat/wt"}
+    )
+    assert created.status_code == 200, created.text
+    body = created.json()
+    expected = tmp_path / "home" / "worktrees" / "repo" / "feat-wt"
+    assert body["created"] == str(expected), body
+    assert expected.is_dir()
+    assert (expected / "a.txt").read_text() == "one\n"
+
+    rows = {row["path"]: row for row in body["items"]}
+    assert rows[str(repo)]["is_main"] is True
+    row = rows[str(expected)]
+    assert row["branch"] == "feat/wt"
+    assert row["managed"] is True
+    assert row["retention"] == "taskScoped"
+    assert row["is_current"] is False
+
+    ledger = json.loads((tmp_path / "home" / "worktrees.json").read_text(encoding="utf-8"))
+    assert str(expected) in ledger["items"]
+
+    # The new worktree is registered as a project root, so a session can open
+    # there straight away (and the panel's `root=` query is accepted).
+    probe = client.get("/api/git/probe", params={"root": str(expected)}).json()
+    assert probe["is_git"] is True
+    assert probe["is_root"] is True
+    assert probe["is_worktree"] is True
+    assert probe["main_root"] == str(repo)
+
+
+def test_worktrees_create_reuses_an_existing_branch_and_refuses_bad_names(
+    client: TestClient, repo: Path, tmp_path: Path
+) -> None:
+    created = client.post(
+        "/api/git/worktrees", params={"root": str(repo)}, json={"branch": "feature/x"}
+    )
+    assert created.status_code == 200, created.text
+    row = next(r for r in created.json()["items"] if r["managed"])
+    assert row["branch"] == "feature/x"
+
+    bad = client.post("/api/git/worktrees", params={"root": str(repo)}, json={"branch": "-x"})
+    assert bad.status_code == 422
+    invalid = client.post(
+        "/api/git/worktrees", params={"root": str(repo)}, json={"branch": "bad..name"}
+    )
+    assert invalid.status_code == 422
+    empty = client.post("/api/git/worktrees", params={"root": str(repo)}, json={"branch": ""})
+    assert empty.status_code == 422
+
+
+def test_worktrees_remove_refuses_main_current_and_unknown(
+    client: TestClient, repo: Path, tmp_path: Path
+) -> None:
+    listed = client.get("/api/git/worktrees", params={"root": str(repo)}).json()
+    created = client.post(
+        "/api/git/worktrees", params={"root": str(repo)}, json={"branch": "feat/gone"}
+    ).json()
+    target = created["created"]
+    assert target != str(repo)
+
+    main = client.post(
+        "/api/git/worktrees/remove", params={"root": str(repo)}, json={"path": listed["main_root"]}
+    )
+    assert main.status_code == 422
+    assert main.json()["code"] == "worktree_is_main"
+
+    current = client.post(
+        "/api/git/worktrees/remove", params={"root": str(target)}, json={"path": target}
+    )
+    assert current.status_code == 422
+    assert current.json()["code"] == "worktree_is_current"
+
+    unknown = client.post(
+        "/api/git/worktrees/remove", params={"root": str(repo)}, json={"path": str(tmp_path)}
+    )
+    assert unknown.status_code == 404
+
+    removed = client.post(
+        "/api/git/worktrees/remove", params={"root": str(repo)}, json={"path": target}
+    )
+    assert removed.status_code == 200, removed.text
+    assert removed.json()["removed"] == target
+    assert not Path(target).exists()
+    remaining = {row["path"] for row in removed.json()["items"]}
+    assert target not in remaining
+    ledger = (tmp_path / "home" / "worktrees.json").read_text(encoding="utf-8")
+    assert target not in ledger
+
+
+def test_worktrees_remove_a_dirty_one_needs_force(client: TestClient, repo: Path) -> None:
+    created = client.post(
+        "/api/git/worktrees", params={"root": str(repo)}, json={"branch": "feat/dirty"}
+    ).json()
+    target = Path(created["created"])
+    (target / "a.txt").write_text("changed\n")
+
+    refused = client.post(
+        "/api/git/worktrees/remove", params={"root": str(repo)}, json={"path": str(target)}
+    )
+    assert refused.status_code == 409, refused.text
+    assert refused.json()["code"] == "worktree_dirty"
+    assert target.exists()
+
+    forced = client.post(
+        "/api/git/worktrees/remove",
+        params={"root": str(repo)},
+        json={"path": str(target), "force": True},
+    )
+    assert forced.status_code == 200, forced.text
+    assert not target.exists()
+
+
+def test_worktrees_on_a_plain_directory_answer_is_git_false(
+    client: TestClient, workspace: Path
+) -> None:
+    plain = workspace / "plain-wt"
+    plain.mkdir()
+    body = client.get("/api/git/worktrees", params={"root": str(plain)}).json()
+    assert body["is_git"] is False
+    assert body["items"] == []
+
+
+def test_probe_and_status_explain_a_bare_repository(client: TestClient, workspace: Path) -> None:
+    """`~/nini` with core.bare=true: no work tree, but not "not a repository"."""
+    repo_dir = workspace / "bare-wt"
+    repo_dir.mkdir()
+    _git(repo_dir, "init", "-q", "-b", "main")
+    _git(repo_dir, "config", "user.email", "t@example.com")
+    _git(repo_dir, "config", "user.name", "T")
+    (repo_dir / "a.txt").write_text("one\n")
+    _git(repo_dir, "add", "a.txt")
+    _git(repo_dir, "commit", "-q", "-m", "first")
+    _git(repo_dir, "config", "core.bare", "true")
+
+    probe = client.get("/api/git/probe", params={"root": str(repo_dir)}).json()
+    assert probe["is_git"] is False
+    assert probe["is_root"] is False
+    assert probe["error"] == "bare_repository"
+
+    status = client.get("/api/git/status", params={"root": str(repo_dir)}).json()
+    assert status["error"] == "bare_repository"
