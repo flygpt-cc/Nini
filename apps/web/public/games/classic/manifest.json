@@ -5,9 +5,9 @@
   "css": "app.css",
   "games": {
     "tic-tac-toe": {
-      "file": "chunks/tic-tac-toe-CNhnaSsf.js",
-      "bytes": 5395,
-      "gzip": 2384
+      "file": "chunks/tic-tac-toe-Dn_vKJht.js",
+      "bytes": 5473,
+      "gzip": 2410
     }
   },
   "files": [
@@ -19,12 +19,12 @@
     {
       "file": "app.js",
       "bytes": 22343,
-      "gzip": 8938
+      "gzip": 8940
     },
     {
-      "file": "chunks/tic-tac-toe-CNhnaSsf.js",
-      "bytes": 5395,
-      "gzip": 2384
+      "file": "chunks/tic-tac-toe-Dn_vKJht.js",
+      "bytes": 5473,
+      "gzip": 2410
     },
     {
       "file": "index.html",
