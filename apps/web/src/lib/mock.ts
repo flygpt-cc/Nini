@@ -2631,6 +2631,10 @@ export class MockTransport implements Transport {
     this.emit('part.updated', id, { message_id: user.id, part: userPart });
 
     this.setSessionStatus(id, 'running');
+    // T1381 / §29: mock emits the turn bracket exactly like the real daemon
+    // (`turn.finished` is what settles `pendingTurn`; `message.completed`
+    // alone only closes that one model step).
+    this.emit('turn.started', id, { message_id: user.id });
     void this.runTurn(id, text);
     return user.id;
   }
@@ -2811,6 +2815,10 @@ export class MockTransport implements Transport {
       this.emit('error', sessionId, { code: 'aborted', message: '本轮已被用户中断' });
     }
     this.setSessionStatus(sessionId, 'idle');
+    this.emit('turn.finished', sessionId, {
+      message_id: messageId,
+      reason: aborted ? 'aborted' : 'completed',
+    });
   }
 
   private requestPermission(

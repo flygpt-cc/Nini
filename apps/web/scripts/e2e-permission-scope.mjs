@@ -179,6 +179,7 @@ class FakeScopeService {
   async driveTurn(n) {
     const now = new Date().toISOString();
     this.emit('session.updated', { session: { ...SESSION, status: 'running', updated_at: now } });
+    this.emit('turn.started', { message_id: `msg_u${n}` });
     this.emit('message.created', {
       message: { id: `msg_u${n}`, session: SESSION_ID, role: 'user', created_at: now },
     });
@@ -272,6 +273,7 @@ class FakeScopeService {
     this.emit('session.updated', {
       session: { ...SESSION, status: 'idle', updated_at: new Date().toISOString() },
     });
+    this.emit('turn.finished', { message_id: `msg_a${n}`, reason: 'completed' });
   }
 
   envelope(type, data, seq) {

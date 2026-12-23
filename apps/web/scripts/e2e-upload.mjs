@@ -402,6 +402,7 @@ class FakeUploadService {
     const userId = `msg_user_${index}`;
     const assistantId = `msg_assistant_${index}`;
     this.emit('session.updated', { session: { ...SESSION, status: 'running', updated_at: now } });
+    this.emit('turn.started', { message_id: userId });
     this.emit('message.created', {
       message: { id: userId, session: SESSION_ID, role: 'user', created_at: now },
     });
@@ -444,6 +445,7 @@ class FakeUploadService {
       usage: { input_tokens: 10, output_tokens: 4 },
     });
     this.emit('session.updated', { session: { ...SESSION, status: 'idle', updated_at: now } });
+    this.emit('turn.finished', { message_id: assistantId, reason: 'completed' });
   }
 
   attachWebSocket(server) {

@@ -158,9 +158,13 @@ import {
 import { echoNoticeKey, hasUserMessage } from '../sessions/echo-notice';
 import {
   countsForSummary,
+  createRunningPoller,
   hasSessionJobsCapability,
   hasShellJobsCapability,
+  hasSubagentsCapability,
+  mergeSubagentSummary,
 } from '../sessions/running';
+import { fetchRunningChildren } from '../sessions/running-fetch';
 import { sessionProjectId } from '../sessions/projects';
 import { runSessionMove } from '../sessions/context-bar';
 import { group, reverseBlocks, type TranscriptBlock } from '../transcript/blocks';
@@ -378,19 +382,61 @@ export function ChatScreen({
   // switch, `turn.finished`, foreground resume) and empty on a daemon without
   // `shell.background` — the capability gate lives in the puller, once.
   const jobs = useMemo(() => jobsFor(state, sessionId), [state, sessionId]);
+  // T1381: opencode subagents have no push frame, so the open session polls
+  // `/children` and merges the rows with the pushed `session.subagent_summary`
+  // (`mergeSubagentSummary`: nini push wins, opencode pulled rows fill in).
+  const [fetchedChildren, setFetchedChildren] = useState<SubagentChild[]>([]);
+  const canPollSubagents =
+    !readOnly && agentSupportsSubagents && hasSubagentsCapability(capabilities);
+  const canPollJobs = !readOnly && agentSupportsJobs;
+  useEffect(() => {
+    // Switching conversations drops the previous session's pulled rows first.
+    setFetchedChildren([]);
+    if (!sessionId || (!canPollSubagents && !canPollJobs)) return undefined;
+    let alive = true;
+    const poller = createRunningPoller({
+      load: () => {
+        // Jobs: the store controller dedupes in-flight reads and gates on the
+        // jobs capability; it feeds the tail block, the pill and the panel.
+        if (canPollJobs) void loadJobs(sessionId);
+        // Subagents: only when this agent declares `sessions.subagents`.
+        if (canPollSubagents && api) {
+          void fetchRunningChildren(api, sessionId).then(
+            (rows) => {
+              if (alive) setFetchedChildren(rows);
+            },
+            () => {
+              // A failed pull is not an error banner: keep the last known rows
+              // and try again on the next 2 s tick.
+            },
+          );
+        }
+      },
+    });
+    poller.start();
+    return () => {
+      alive = false;
+      poller.stop();
+    };
+  }, [api, canPollJobs, canPollSubagents, loadJobs, sessionId]);
+  const liveSummary = useMemo(
+    () => mergeSubagentSummary(subagentSummaryOf(session), fetchedChildren),
+    [fetchedChildren, session],
+  );
   /**
    * 头部收纳图标的计数（2026-12-07）：子代理 `running` / `streaming` + 后台任务
-   * `running`，都为 0 时组件不渲染。子代理数取会话行上已推送的 summary（实时、
-   * 无额外请求），任务数取 store 拉回的 `state.jobs`。
+   * `running`，都为 0 时组件不渲染。T1381：子代理数取合并后的 summary（nini
+   * 推送优先 / opencode 用拉取的 `/children`），任务数取 store 拉回的 `state.jobs`
+   * （会话挂载期间每 2 s 由上面的 poller 刷新）。
    */
   const runningCounts = useMemo(() => {
-    const counts = countsForSummary(subagentSummaryOf(session), jobs);
+    const counts = countsForSummary(liveSummary, jobs);
     // ADR-0006 / T1376: an agent without `sessions.subagents` / jobs support
     // shows neither segment — the daemon union alone is not enough.
     const subagents = agentSupportsSubagents ? counts.subagents : 0;
     const liveJobs = agentSupportsJobs ? counts.jobs : 0;
     return { subagents, jobs: liveJobs, total: subagents + liveJobs };
-  }, [agentSupportsJobs, agentSupportsSubagents, session, jobs]);
+  }, [agentSupportsJobs, agentSupportsSubagents, liveSummary, jobs]);
   /**
    * 390 pt 的头部装不下四段（状态字 + 收纳 + 两个工具标签 + Stop）：
    * 收纳图标可见时工具按钮只保留字形（文案仍是 accessibilityLabel），
@@ -2629,6 +2675,9 @@ export function ChatScreen({
         subagentsSupported={agentSupportsSubagents}
         jobsSupported={agentSupportsJobs}
         jobs={jobs}
+        // T1381: the open session's 2 s `/children` pull feeds the panel too;
+        // its own poll stays for immediate post-abort refresh.
+        liveChildren={fetchedChildren}
         onRefreshJobs={() => void loadJobs(sessionId)}
         onClose={() => setRunningPanelOpen(false)}
         onOpenChild={(child) => {

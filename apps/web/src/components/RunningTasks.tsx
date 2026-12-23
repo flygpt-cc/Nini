@@ -9,8 +9,9 @@
  *     在输入框上方，不占头部）：两半都为 0 时整体不渲染，计数变化时 150ms
  *     淡入淡出而不是跳变；两半的显示都按 `runningCapsForSession()` 用会话所属
  *     agent 的能力位门控（不只是 daemon 并集）；
- *   - 侧边面板：`子代理 (N)` / `后台任务 (M)` 两段，只列未结束项；打开期间每
- *     2s 刷新，关闭立刻停；子代理的「结束」要二次确认，后台任务一次点击即可；
+ *   - 侧边面板：`子代理 (N)` / `后台任务 (M)` 两段，只列未结束项；打开期间
+ *     每 2s 刷新（T1381：会话挂载期间即持续轮询，关闭面板不停，切换会话 /
+ *     卸载才停）；子代理的「结束」要二次确认，后台任务一次点击即可；
  *   - 只读 transcript 模态：点子代理行打开，`snapshot?limit=50` 按需拉取，
  *     可加载更早，没有发送框。
  *
@@ -77,7 +78,11 @@ function useRunningPanel(
       onChange: setState,
     });
     setController(ctrl);
-    void ctrl.refresh();
+    // T1381: the session's running list polls for as long as the conversation
+    // is mounted — the floating pill has to appear / change even while the
+    // panel is closed. `dimensions` (session / transport / caps) are the effect
+    // deps, so switching sessions or losing a capability disposes the timer.
+    void ctrl.startPolling();
     return () => {
       ctrl.dispose();
       setController(null);
@@ -167,12 +172,12 @@ export function RunningTasks() {
     setTranscript(null);
   }, [sessionId]);
 
-  // The panel is the only thing that polls: open → start, closed → stop.
+  // T1381: opening the panel only asks for one immediate refresh; the 2 s poll
+  // belongs to the mounted session (`useRunningPanel`), so closing the panel
+  // never stops the floating badge from updating.
   useEffect(() => {
-    if (!controller) return undefined;
-    if (open) void controller.startPolling();
-    else controller.stopPolling();
-    return () => controller.stopPolling();
+    if (!controller || !open) return;
+    void controller.refresh();
   }, [controller, open]);
 
   // Esc closes the top-most surface first, and never reaches what is below it.

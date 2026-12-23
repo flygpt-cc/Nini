@@ -796,3 +796,134 @@ test('T1370 reasoning then text keeps both parts when each part.updated precedes
   assert.equal(textRows[0].text.length, 987, 'the 987-char answer must survive');
   assert.equal(textRows[0].text, body);
 });
+
+/* -------------------------------------------------------------------------
+ * T1381 — a multi-step tool turn stays running through `message.completed`
+ * ---------------------------------------------------------------------- */
+
+const runningSessionState = () => ({
+  ...emptyState(),
+  sessions: {
+    [SESSION]: { id: SESSION, title: 't', cwd: '/tmp', model: 'm', status: 'running' },
+  },
+  sending: { [SESSION]: true },
+});
+
+test('T1381: message.completed closes only that model step — the turn stays running', () => {
+  let { state } = apply(runningSessionState(), [
+    envelope(1, 'turn.started', { message_id: 'msg_u' }),
+    envelope(2, 'message.created', {
+      message: { id: MESSAGE, session: SESSION, role: 'assistant', status: 'streaming' },
+    }),
+    envelope(3, 'message.completed', {
+      message_id: MESSAGE,
+      usage: { input_tokens: 10, output_tokens: 5 },
+      notice: 'tools_only',
+    }),
+  ]);
+
+  assert.equal(state.messageById[MESSAGE]?.status, 'completed', 'the step message is settled');
+  assert.equal(
+    state.messageById[MESSAGE]?.data?.notice,
+    'tools_only',
+    'the engine notice lands on the message (same as the snapshot)',
+  );
+  assert.equal(
+    state.sessions[SESSION].status,
+    'running',
+    'nini publishes message.completed per model step; the turn is NOT over',
+  );
+  assert.equal(state.sending[SESSION], true, 'the request flag is not this event’s to clear');
+
+  // The next step calls a tool: the session must still be running.
+  ({ state } = apply(state, [
+    envelope(4, 'tool.call', {
+      message_id: MESSAGE,
+      part_id: 'prt_tool',
+      tool: 'bash',
+      input: { command: 'ls' },
+    }),
+  ]));
+  assert.equal(state.sessions[SESSION].status, 'running');
+
+  // `tool.result` settles the part but does not end the turn either.
+  ({ state } = apply(state, [
+    envelope(5, 'tool.result', {
+      message_id: MESSAGE,
+      part_id: 'prt_tool',
+      status: 'done',
+      output: 'ok',
+    }),
+  ]));
+  assert.equal(state.sessions[SESSION].status, 'running');
+
+  // `turn.finished` is the real end: status + sending + pendingTurn all clear.
+  ({ state } = apply(state, [envelope(6, 'turn.finished', { message_id: MESSAGE })]));
+  assert.equal(state.sessions[SESSION].status, 'idle');
+  assert.equal(state.sending[SESSION], false);
+  assert.equal(state.pendingTurn?.[SESSION], false);
+});
+
+test('T1381: session.updated{idle} still ends the turn (server truth wins)', () => {
+  const { state } = apply(runningSessionState(), [
+    envelope(1, 'session.updated', {
+      session: { id: SESSION, title: 't', cwd: '/tmp', model: 'm', status: 'idle' },
+    }),
+  ]);
+  assert.equal(state.sessions[SESSION].status, 'idle');
+});
+
+test('T1381: live tool / streaming activity keeps the session running when status dropped', () => {
+  // A missed `turn.started` / a step completion used to leave the row idle while
+  // the tool card still said running. The live proof now restores the row.
+  const idleSession = {
+    ...emptyState(),
+    sessions: {
+      [SESSION]: { id: SESSION, title: 't', cwd: '/tmp', model: 'm', status: 'idle' },
+    },
+  };
+  let { state } = apply(idleSession, [
+    envelope(1, 'message.created', {
+      message: { id: MESSAGE, session: SESSION, role: 'assistant', status: 'streaming' },
+    }),
+  ]);
+  assert.equal(state.sessions[SESSION].status, 'running', 'a streaming message means a live turn');
+
+  // Back to idle (server row), then an active tool part lands without tool.call.
+  state = {
+    ...state,
+    sessions: { [SESSION]: { ...state.sessions[SESSION], status: 'idle' } },
+  };
+  ({ state } = apply(state, [
+    envelope(2, 'part.updated', {
+      message_id: MESSAGE,
+      part: {
+        id: 'prt_pending',
+        message_id: MESSAGE,
+        type: 'tool',
+        tool: 'bash',
+        state: { status: 'pending' },
+      },
+    }),
+  ]));
+  assert.equal(state.sessions[SESSION].status, 'running', 'a pending/running tool is live proof');
+
+  // A finished tool is not proof: it never sets running by itself.
+  state = {
+    ...state,
+    sessions: { [SESSION]: { ...state.sessions[SESSION], status: 'idle' } },
+  };
+  ({ state } = apply(state, [
+    envelope(3, 'part.updated', {
+      message_id: MESSAGE,
+      part: {
+        id: 'prt_pending',
+        message_id: MESSAGE,
+        type: 'tool',
+        tool: 'bash',
+        state: { status: 'done' },
+      },
+    }),
+  ]));
+  assert.equal(state.sessions[SESSION].status, 'idle');
+});

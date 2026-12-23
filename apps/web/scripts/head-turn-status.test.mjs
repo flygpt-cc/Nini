@@ -44,7 +44,7 @@ const build = await compileForNode(
 );
 const { setLang, t } = await build.load('lib/i18n.js');
 const { turnStatusView } = await build.load('lib/turnStatus.js');
-const { turnIsRunning } = await build.load('lib/pendingTurn.js');
+const { turnIsRunning, preserveRunningOnStaleSnapshot } = await build.load('lib/pendingTurn.js');
 
 const css = read('index.css');
 const chatView = read('components', 'ChatView.tsx');
@@ -225,5 +225,50 @@ test('7. 回归：仍是一套色块 + 文案，reduced-motion 只关动效', ()
     css,
     /\.turn-status\[data-animated='1'\] \.turn-status-text\s*\{[^}]*color:\s*var\(--accent-text\)/,
     '两态的品牌色在 media query 之外',
+  );
+});
+
+/* --------------------- 8. T1381：旧快照不能把本地 running 打回 idle */
+
+test('8. preserveRunningOnStaleSnapshot: fresh snapshot wins; a stale idle read keeps running', () => {
+  const localRunning = { id: 's', status: 'running', updated_at: 'x' };
+  // Fresh snapshot (`last_seq >= appliedSeq`) is server truth: its idle wins.
+  assert.equal(
+    preserveRunningOnStaleSnapshot({ id: 's', status: 'idle' }, localRunning, 10, 10).status,
+    'idle',
+    'same-or-newer snapshot wins on status',
+  );
+  assert.equal(
+    preserveRunningOnStaleSnapshot({ id: 's', status: 'idle' }, localRunning, 12, 10).status,
+    'idle',
+    'newer snapshot wins',
+  );
+  // Snapshot raced a live event we already applied: keep local running.
+  const kept = preserveRunningOnStaleSnapshot({ id: 's', status: 'idle' }, localRunning, 7, 10);
+  assert.equal(kept.status, 'running', 'stale idle snapshot must not knock a live turn to idle');
+  assert.equal(kept.id, 's', 'other columns are preserved');
+  // A snapshot that says running always wins (local may have missed turn.started).
+  assert.equal(
+    preserveRunningOnStaleSnapshot({ id: 's', status: 'running' }, { id: 's', status: 'idle' }, 7, 10)
+      .status,
+    'running',
+  );
+  // No local row / no claimed running: unchanged.
+  assert.equal(preserveRunningOnStaleSnapshot({ id: 's', status: 'idle' }, undefined, 7, 10).status, 'idle');
+  assert.equal(
+    preserveRunningOnStaleSnapshot({ id: 's', status: 'error' }, localRunning, 7, 10).status,
+    'error',
+    'only a plain idle is overridden — error stays',
+  );
+  // Source wiring: refreshActiveTail/hydrate/refreshSessionSnapshot all route
+  // through the helper, and the pinned server-truth expression is still there.
+  const store = read('store', 'useStore.ts');
+  assert.match(
+    store,
+    /local\.updated_at > snapshot\.session\.updated_at\s*\n\s*\? \{ \.\.\.local, status: snapshot\.session\.status \}/,
+  );
+  assert.ok(
+    (store.match(/preserveRunningOnStaleSnapshot\(/g) ?? []).length >= 3,
+    'snapshot merges must preserve a live local running over a stale idle read',
   );
 });

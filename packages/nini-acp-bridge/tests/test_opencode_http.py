@@ -245,6 +245,8 @@ def test_capabilities_do_not_claim_a_model_switch() -> None:
     # the handshake bit is what decides: without it `RemoteRuntime` refuses the
     # switch before any RPC, and the route answers 501 instead of 500.
     assert not OpenCodeHttpAdapter.capabilities.get("sessions.model")
+    # T1381 / §29: the adapter itself publishes turn.started / turn.finished.
+    assert OpenCodeHttpAdapter.capabilities.get("turn.events") is True
 
 
 def test_update_session_moves_the_session_directory() -> None:
@@ -259,6 +261,8 @@ def test_update_session_moves_the_session_directory() -> None:
             return httpx.Response(200, json={"data": SESSION})
         if request.method == "GET" and request.url.path == "/api/session/ses_1":
             return httpx.Response(200, json={"data": moved})
+        if request.method == "GET" and request.url.path == "/api/session/active":
+            return httpx.Response(200, json={"data": {}})
         return httpx.Response(404, json={})
 
     adapter = OpenCodeHttpAdapter(Service("http://x", "p"))
@@ -279,8 +283,11 @@ def test_update_session_moves_the_session_directory() -> None:
     assert seen == [
         ("POST", "/api/session/ses_1/move", {"directory": "/new/dir"}),
         ("GET", "/api/session/ses_1", None),
+        # T1381: get_session asks the live active map for "running".
+        ("GET", "/api/session/active", None),
     ]
     assert session.cwd == "/new/dir"
+    assert session.status is SessionStatus.IDLE, "the active map says this session is idle"
     assert adapter.capabilities_for_wire().get("sessions.cwd") is True
 
 

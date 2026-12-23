@@ -173,6 +173,7 @@ export class FakeBusyService {
     const n = this.turn;
     const now = new Date().toISOString();
     this.emit('session.updated', { session: { ...SESSION, status: 'running', updated_at: now } });
+    this.emit('turn.started', { message_id: 'msg_u1' });
     this.emit('message.created', {
       message: { id: 'msg_u1', session: SESSION_ID, role: 'user', created_at: now },
     });
@@ -198,6 +199,7 @@ export class FakeBusyService {
       usage: { input_tokens: 8, output_tokens: 4 },
     });
     this.emit('session.updated', { session: { ...SESSION, status: 'idle', updated_at: now } });
+    this.emit('turn.finished', { message_id: 'msg_a1', reason: 'completed' });
   }
 
   envelope(type, data, seq) {

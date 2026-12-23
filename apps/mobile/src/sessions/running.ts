@@ -148,6 +148,37 @@ export function countsForSummary(
   return { subagents, jobs: live, total: subagents + live };
 }
 
+/**
+ * T1381 — combine the two live child sources into one summary.
+ *
+ * nini pushes `session.subagents` onto the session row (the parent's summary is
+ * authoritative and arrives without a request); opencode has no push, so the
+ * phone pulls `GET /api/sessions/{id}/children` every poll. Rules:
+ *
+ *   - a pushed summary always wins (nini), except its `children` sample is
+ *     filled from the pulled rows when the sample is empty;
+ *   - with no summary (opencode), the pulled rows become the summary, so the
+ *     running count follows the exact same `running` / `streaming` rule;
+ *   - nothing from either side ⇒ `null` (the badge renders nothing).
+ */
+export function mergeSubagentSummary(
+  summary: SubagentSummary | null | undefined,
+  fetched: readonly SubagentChild[],
+): SubagentSummary | null {
+  if (summary) {
+    if (summary.children.length > 0 || fetched.length === 0) return summary;
+    return { ...summary, children: [...fetched] };
+  }
+  if (fetched.length === 0) return null;
+  const running = runningChildren(fetched).length;
+  return {
+    total: fetched.length,
+    running,
+    descendants: fetched.length,
+    children: [...fetched],
+  };
+}
+
 /* -------------------------------------------------------------- panel rows */
 
 export interface RunningPanelData {

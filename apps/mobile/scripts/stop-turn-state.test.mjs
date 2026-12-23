@@ -165,6 +165,75 @@ test('提交后到 turn.started 之前：stop 可见；turn.started 交接后仍
 });
 
 /* -------------------------------------------------------------------------- */
+/* 7b. T1381 opencode turn: turn.finished itself returns the session to idle   */
+/* -------------------------------------------------------------------------- */
+
+test('T1381: turn.finished 把会话置回 idle（opencode 没有 session.updated{idle}）', () => {
+  let state = baseState({ status: 'idle' });
+  state = applyEvent(state, event('turn.started', { message_id: 'm1' }, 1));
+  assert.equal(state.sessions.s1.status, 'running');
+  state = applyEvent(
+    state,
+    event(
+      'message.created',
+      { message: { id: 'm1', session: 's1', role: 'assistant', created_at: '2026-12-08T00:00:01Z' } },
+      2,
+    ),
+  );
+
+  // A dropped/quiet status row must not lose the turn: live tool activity keeps
+  // the session row running (same rule as the web reducer).
+  state = chatReducer(state, { type: 'session-status', sessionId: 's1', status: 'idle' });
+  state = applyEvent(
+    state,
+    event('tool.call', { message_id: 'm1', part_id: 'p1', tool: 'bash' }, 3),
+  );
+  assert.equal(state.sessions.s1.status, 'running', 'tool.call marks the session running');
+  state = chatReducer(state, { type: 'session-status', sessionId: 's1', status: 'idle' });
+  state = applyEvent(
+    state,
+    event(
+      'part.updated',
+      {
+        message_id: 'm1',
+        part: {
+          id: 'p2',
+          message_id: 'm1',
+          type: 'tool',
+          state: { status: 'pending' },
+        },
+      },
+      4,
+    ),
+  );
+  assert.equal(state.sessions.s1.status, 'running', 'a pending tool part is live proof');
+
+  // `message.completed` (one model step) does not end the turn.
+  state = applyEvent(state, event('message.completed', { message_id: 'm1' }, 5));
+  assert.equal(state.sessions.s1.status, 'running');
+
+  // opencode's only terminal frame: no `session.updated{idle}` follows.
+  state = applyEvent(state, event('turn.finished', { message_id: 'm1', reason: 'completed' }, 6));
+  assert.equal(state.sessions.s1.status, 'idle', 'turn.finished alone must clear running');
+  assert.equal(pendingTurnFor(state, 's1'), false);
+
+  // checkpoint_exhausted still lands on the same frame while status goes idle.
+  state = applyEvent(state, event('turn.started', { message_id: 'm2' }, 7));
+  assert.equal(state.sessions.s1.status, 'running');
+  state = applyEvent(
+    state,
+    event(
+      'turn.finished',
+      { message_id: 'm2', reason: 'checkpoint_exhausted', checkpoints: 2, steps: 4 },
+      8,
+    ),
+  );
+  assert.equal(state.sessions.s1.status, 'idle');
+  assert.equal(state.checkpointExhausted.s1?.checkpoints, 2);
+  assert.equal(state.checkpointExhausted.s1?.steps, 4);
+});
+
+/* -------------------------------------------------------------------------- */
 /* 8. queue 的提交不置 pending                                                  */
 /* -------------------------------------------------------------------------- */
 
