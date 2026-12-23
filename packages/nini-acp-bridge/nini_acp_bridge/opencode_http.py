@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import json
 import logging
 import time
 from collections.abc import Mapping
@@ -386,6 +387,18 @@ def session_of(raw: Any) -> Session | None:
     )
 
 
+def _tool_error_text(raw: Any) -> str:
+    """opencode `session.tool.failed.error` → the one-line message a card shows."""
+    if isinstance(raw, str) and raw.strip():
+        return raw.strip()
+    if isinstance(raw, Mapping):
+        for key in ("message", "text"):
+            value = raw.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+    return ""
+
+
 def _tool_status(content: Mapping[str, Any]) -> str:
     state = content.get("state")
     if isinstance(state, Mapping):
@@ -498,6 +511,10 @@ class OpenCodeHttpAdapter(AdapterServer):
         self._client: httpx.AsyncClient | None = None
         self._prompted: set[str] = set()
         self._parts: dict[tuple[str, str, str, int], Part] = {}
+        #: T1372: live `session.tool.*` parts keyed (session, message, call id).
+        #: Their deterministic id (`<mid>:tool:<call_id>`) matches `message_of`
+        #: so a live tool card and the reloaded snapshot fold into one row.
+        self._tools: dict[tuple[str, str, str], Part] = {}
         self._permission_sessions: dict[str, str] = {}
         #: T1225: ``request_id`` this adapter itself answered over HTTP, so the
         #: `permission.replied` echo opencode broadcasts for that same reply is
@@ -1430,6 +1447,16 @@ class OpenCodeHttpAdapter(AdapterServer):
             await self._delta(session_id, data, "text")
         elif kind == "session.reasoning.delta":
             await self._delta(session_id, data, "reasoning")
+        elif kind == "session.tool.input.started":
+            await self._tool_started(session_id, data)
+        elif kind == "session.tool.input.ended":
+            await self._tool_input(session_id, data)
+        elif kind == "session.tool.called":
+            await self._tool_called(session_id, data)
+        elif kind == "session.tool.success":
+            await self._tool_finished(session_id, data, ok=True)
+        elif kind == "session.tool.failed":
+            await self._tool_finished(session_id, data, ok=False)
         elif kind == "session.execution.started":
             if session_id in self._prompted or self._turn_authors.get(session_id):
                 # T1224: this turn is one of ours — a prompt just sent, or one
@@ -1470,6 +1497,162 @@ class OpenCodeHttpAdapter(AdapterServer):
             await self._external_form_reply(session_id, data)
         elif kind == "form.cancelled":
             await self._external_form_cancel(session_id, data)
+
+    def _live_message_id(self, data: Mapping[str, Any]) -> str:
+        raw = data.get("assistantMessageID") or data.get("assistant_message_id")
+        return raw if isinstance(raw, str) and raw else "live"
+
+    async def _ensure_live_message(self, session_id: str, message_id: str) -> None:
+        """Open the assistant message a live part belongs to, once.
+
+        T1372: a tool frame can be the first frame of a step (or the reasoning
+        delta before it), so every live part path shares this single guard.
+        """
+        if self._message_known(message_id):
+            return
+        self._note_message(message_id)
+        await self.emit(
+            "message.created",
+            session_id,
+            {"message": {"id": message_id, "session": session_id, "role": "assistant"}},
+        )
+
+    # ------------------------------------------- T1372 live tool frames
+    # opencode's SSE publishes `session.tool.*` (input streaming, called,
+    # success/failed). Dropping them left a live turn as reasoning-only messages
+    # -> `summaryRun.calls === 0` -> `ToolRunRow` painted every `思考` mark
+    # unfolded until a reload. These map to the same tool part shape `message_of`
+    # builds for history: same id, same `{name, call_id}` ref.
+    async def _tool_started(self, session_id: str, data: Mapping[str, Any]) -> None:
+        call_id = data.get("id")
+        if not isinstance(call_id, str) or not call_id:
+            return
+        message_id = self._live_message_id(data)
+        await self._ensure_live_message(session_id, message_id)
+        key = (session_id, message_id, call_id)
+        if key in self._tools:
+            return
+        raw_name = data.get("name")
+        name = raw_name.strip() if isinstance(raw_name, str) and raw_name.strip() else "tool"
+        part = Part(
+            id=f"{message_id}:tool:{call_id}",
+            message_id=message_id,
+            type="tool",
+            tool=_tool_ref(name, call_id),
+            state={"status": "pending"},
+        )
+        self._tools[key] = part
+        await self.emit(
+            "part.updated",
+            session_id,
+            {"message_id": message_id, "part": part.model_dump(mode="json")},
+        )
+
+    async def _tool_input(self, session_id: str, data: Mapping[str, Any]) -> None:
+        call_id = data.get("id")
+        if not isinstance(call_id, str) or not call_id:
+            return
+        message_id = self._live_message_id(data)
+        part = self._tools.get((session_id, message_id, call_id))
+        if part is None:
+            return
+        text = data.get("text")
+        if not isinstance(text, str) or not text.strip():
+            return
+        try:
+            value: Any = json.loads(text)
+        except ValueError:
+            value = text
+        state = dict(part.state or {})
+        state["input"] = value
+        part.state = state
+        await self.emit(
+            "part.updated",
+            session_id,
+            {"message_id": message_id, "part": part.model_dump(mode="json")},
+        )
+
+    async def _tool_called(self, session_id: str, data: Mapping[str, Any]) -> None:
+        call_id = data.get("id")
+        if not isinstance(call_id, str) or not call_id:
+            return
+        message_id = self._live_message_id(data)
+        await self._ensure_live_message(session_id, message_id)
+        key = (session_id, message_id, call_id)
+        part = self._tools.get(key)
+        if part is None:
+            raw_name = data.get("name")
+            name = raw_name.strip() if isinstance(raw_name, str) and raw_name.strip() else "tool"
+            part = Part(
+                id=f"{message_id}:tool:{call_id}",
+                message_id=message_id,
+                type="tool",
+                tool=_tool_ref(name, call_id),
+                state={"status": "running"},
+            )
+            self._tools[key] = part
+        state = dict(part.state or {})
+        state["status"] = "running"
+        if data.get("input") is not None:
+            state["input"] = data.get("input")
+        part.state = state
+        await self.emit(
+            "part.updated",
+            session_id,
+            {"message_id": message_id, "part": part.model_dump(mode="json")},
+        )
+        tool_name = part.tool.get("name") if isinstance(part.tool, Mapping) else part.tool
+        payload: dict[str, Any] = {
+            "message_id": message_id,
+            "part_id": part.id,
+            "tool": tool_name if isinstance(tool_name, str) and tool_name else "tool",
+            "input": state.get("input"),
+            "call_id": call_id,
+        }
+        await self.emit("tool.call", session_id, payload)
+
+    async def _tool_finished(self, session_id: str, data: Mapping[str, Any], *, ok: bool) -> None:
+        call_id = data.get("id")
+        if not isinstance(call_id, str) or not call_id:
+            return
+        message_id = self._live_message_id(data)
+        key = (session_id, message_id, call_id)
+        part = self._tools.pop(key, None)
+        if part is None:
+            await self._ensure_live_message(session_id, message_id)
+            part = Part(
+                id=f"{message_id}:tool:{call_id}",
+                message_id=message_id,
+                type="tool",
+                tool=_tool_ref("tool", call_id),
+                state={"status": "running"},
+            )
+        state = dict(part.state or {})
+        content = data.get("content")
+        error_text = "" if ok else _tool_error_text(data.get("error"))
+        if ok:
+            state["status"] = "completed"
+        else:
+            state["status"] = "error"
+            if error_text:
+                state["error"] = error_text
+        if content is not None:
+            state["output"] = content
+        part.state = state
+        await self.emit(
+            "part.updated",
+            session_id,
+            {"message_id": message_id, "part": part.model_dump(mode="json")},
+        )
+        payload: dict[str, Any] = {
+            "message_id": message_id,
+            "part_id": part.id,
+            "status": "completed" if ok else "failed",
+            "output": content if content is not None else state.get("output"),
+        }
+        if error_text:
+            payload["error"] = error_text
+        await self.emit("tool.result", session_id, payload)
 
     async def _delta(self, session_id: str, data: Mapping[str, Any], part_type: str) -> None:
         text = data.get("delta")
