@@ -11,18 +11,21 @@
  * `status` 仍是 `idle`；客户端若漏一次 `session.updated`，`status` 会一直停在
  * idle，而回合实际在跑。
  *
- * 修法：`TurnStatus` 增加**必填** `running`，由调用方用
- * `turnIsRunning({ pendingTurn, sending, status })` 合成 —— 与头部「停止」按钮
- * 是同一个布尔，所以标签和按钮不可能再各说各话。
+ * T1382 起头部不再渲染 `TurnStatus`（也不再有头部 Stop 按钮）；同一个
+ * `turnRunning = turnIsRunning({ pendingTurn, sending, status })` 改为喂给
+ * 左下角悬浮标 `<RunningTasks turnRunning={turnRunning} />`，Composer 的 stop
+ * 方形按钮仍由 `turnIsRunning` 驱动。纯函数（turnStatusView / turnIsRunning）
+ * 与 `TurnStatus` 组件文件保留，内部 running 判定继续验证。
  *
- * 这里钉住七件事（纯函数 + 源码断言，不启浏览器）：
+ * 这里钉住八件事（纯函数 + 源码断言，不启浏览器）：
  *   1. idle + pendingTurn → 回合进行中（不是空闲）；
  *   2. idle + sending → 同上；
  *   3. status=running（无 pending）→ 回合进行中；
  *   4. streaming 消息优先于 running → 模型输出中；
  *   5. turn.finished（pending 撤掉、status 回 idle）→ 空闲；
- *   6. 停止按钮与状态由同一个 `turnRunning` 驱动，pending 窗口可见、结束后消失；
- *   7. 回归：渲染分支与 reduced-motion 规则不变（色块 + 文案）。
+ *   6. 悬浮标与 Composer stop 由同一个 `turnRunning` 驱动，pending 窗口亮、结束后消失；
+ *   7. 回归：头部已无 TurnStatus / Stop，组件文件渲染分支与 reduced-motion 不变；
+ *   8. T1381 旧快照保护不变。
  */
 
 import assert from 'node:assert/strict';
@@ -140,8 +143,9 @@ test('5. turn.finished 后（pendingTurn=false、status=idle）→ 空闲', () =
 
 /* --------------------------------- 6. 停止按钮与状态同一个 turnRunning 驱动 */
 
-test('6. 头部「停止」在 pending 窗口可见、回合结束后消失（与状态同一个布尔）', () => {
-  // 源码：ChatView 只合成一次 turnRunning，状态标签和停止按钮都用它。
+test('6. 悬浮标与 Composer stop 同一个 turnRunning：pending 窗口亮、回合结束后消失', () => {
+  // 源码：ChatView 只合成一次 turnRunning，喂给左下角 RunningTasks；头部不再
+  // 渲染 TurnStatus，也没有头部停止按钮。
   assert.match(
     chatView,
     /const turnRunning = turnIsRunning\(\{ pendingTurn, sending, status: session\.status \}\);/,
@@ -149,18 +153,14 @@ test('6. 头部「停止」在 pending 窗口可见、回合结束后消失（�
   );
   assert.match(
     chatView,
-    /<TurnStatus sessionId=\{session\.id\} status=\{session\.status\} running=\{turnRunning\} \/>/,
-    '状态标签消费 turnRunning',
+    /<RunningTasks turnRunning=\{turnRunning\} \/>/,
+    '悬浮标消费 turnRunning',
   );
-  const stopAt = chatView.indexOf('data-chat-stop="1"');
-  assert.ok(stopAt > 0, '停止按钮还在头部');
-  const guard = chatView.slice(Math.max(0, stopAt - 600), stopAt);
-  assert.match(
-    guard,
-    /\{turnRunning && \(/,
-    "停止按钮由 turnRunning 守卫，不是 session.status === 'running'",
-  );
-  assert.doesNotMatch(guard, /session\.status === 'running'/, '停止按钮不能再直接看裸会话状态');
+  assert.doesNotMatch(chatView, /<TurnStatus/, '头部不再渲染回合标语');
+  assert.doesNotMatch(chatView, /chat-stop-turn|data-chat-stop/, '头部不再有停止按钮');
+  const composer = read('components', 'Composer.tsx');
+  assert.match(composer, /turnIsRunning\(\{\s*pendingTurn,\s*sending,\s*status:/);
+  assert.match(composer, /const showStop = visual\.primary === 'stop' && !compacting;/);
 
   // 组件把 running 原样交给判定，不给默认值（漏传 = 编译错误）。
   assert.match(component, /running: boolean;/, 'TurnStatus 的 running 必填');
@@ -169,7 +169,7 @@ test('6. 头部「停止」在 pending 窗口可见、回合结束后消失（�
     /turnStatusView\(\{ sessionStatus: status, streamingMessage, running: running \|\| activeTool \}\)/,
   );
 
-  // 行为：三个来源覆盖「提交 → 回合结束」，按钮与标签同进同出。
+  // 行为：三个来源覆盖「提交 → 回合结束」，浮标与 Composer stop 同进同出。
   const windowTimeline = [
     headerAt({ status: 'idle', sending: true }), // 请求在飞
     headerAt({ status: 'idle', pendingTurn: true }), // 等 turn.started
@@ -180,7 +180,7 @@ test('6. 头部「停止」在 pending 窗口可见、回合结束后消失（�
   assert.deepEqual(
     windowTimeline.map((view) => view.running),
     [true, true, true, true, false],
-    '停止按钮可见性：端点前后都不闪',
+    '悬浮标 / stop 可见性：端点前后都不闪',
   );
   assert.deepEqual(
     windowTimeline.map((view) => view.text),
@@ -203,8 +203,8 @@ test('7. 回归：仍是一套色块 + 文案，reduced-motion 只关动效', ()
   const callSites = files.filter((file) => readFileSync(file, 'utf8').includes('<TurnStatus '));
   assert.deepEqual(
     callSites.map((file) => path.relative(SRC, file)),
-    ['components/ChatView.tsx'],
-    'TurnStatus 只有头部一个渲染点，且已传 running',
+    [],
+    'T1382：任何组件都不再渲染 TurnStatus（组件文件保留供单测/未来用）',
   );
 
   // 三个指示器分支、一个根节点、文案来自 view.text —— 视觉结构没动。

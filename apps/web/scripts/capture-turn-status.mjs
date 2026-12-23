@@ -1,20 +1,17 @@
 #!/usr/bin/env node
 /**
- * Screenshot for the two coarse turn states (2026-12-07 第四版).
+ * T1382: the header no longer shows a turn slogan — the live turn is only the
+ * bottom-left floating badge. This script captures that new contract in a real
+ * browser (CDP + `?mock=1`) and writes `screenshots/turn-status.png`:
+ *
+ *   A. `ses_demo_fanout` (status=running) → header has no `.turn-status` / no
+ *      header Stop; the floating badge (`data-running="1"`) shows the running
+ *      segment `.run-dot`;
+ *   B. `ses_demo_single` (idle) after sending a prompt (mock streams tokens) →
+ *      same: no header turn slogan, badge running segment lit.
  *
  *   node apps/web/scripts/capture-turn-status.mjs
  *   E2E_SKIP_BUILD=1 node apps/web/scripts/capture-turn-status.mjs
- *
- * 真实浏览器（CDP + `?mock=1`）里各截一次会话头部，再拼成一张
- * `screenshots/turn-status.png`（上：模型输出中 / 下：回合进行中）：
- *
- *   A. `ses_demo_fanout`（mock 里 status=running、没有 streaming 消息）→
- *      `回合进行中` + 旋转环；
- *   B. 在 `ses_demo_single`（idle）里发一句话，mock 会真的流式吐 token →
- *      `模型输出中` + 呼吸双点。
- *
- * 两张原图分别留在 `screenshots/turn-status-streaming.png` /
- * `turn-status-running.png`（不伪造：都是 Page.captureScreenshot 的真实像素）。
  */
 
 import { execFileSync } from 'node:child_process';
@@ -48,25 +45,24 @@ const IDLE_SESSION = 'ses_demo_single';
 
 const runner = createRunner();
 
-const READ_STATUS = `(() => {
-  const host = document.querySelector('.chat-head .turn-status');
-  if (!host) return null;
-  const text = host.querySelector('.turn-status-text')?.textContent?.trim() ?? '';
-  const dots = [...host.querySelectorAll('.turn-status-dots i')].map((el) => {
-    const style = getComputedStyle(el);
-    return { animation: style.animationName, delay: style.animationDelay, size: style.width };
-  });
-  const ringEl = host.querySelector('.turn-status-ring');
-  const ring = ringEl ? getComputedStyle(ringEl) : null;
+const READ_STATE = `(() => {
+  const badge = document.querySelector('[data-testid="running-badge"]');
+  const dot = badge?.querySelector('.running-badge-seg.is-running .run-dot');
+  const dotStyle = dot ? getComputedStyle(dot) : null;
   return {
-    state: host.getAttribute('data-turn-status'),
-    indicator: host.getAttribute('data-indicator'),
-    text,
-    dots,
-    ring: ring && { animation: ring.animationName, duration: ring.animationDuration },
-    color: getComputedStyle(host.querySelector('.turn-status-text')).color,
-    weight: getComputedStyle(host.querySelector('.turn-status-text')).fontWeight,
-    size: getComputedStyle(host.querySelector('.turn-status-text')).fontSize,
+    headTurnStatus: document.querySelector('.chat-head .turn-status') !== null,
+    headStop: document.querySelector('.chat-head [data-chat-stop="1"]') !== null,
+    badge: badge
+      ? {
+          running: badge.getAttribute('data-running'),
+          subagents: badge.getAttribute('data-subagents'),
+          jobs: badge.getAttribute('data-jobs'),
+          hasTurnDot: Boolean(dot),
+          animation: dotStyle?.animationName ?? null,
+          color: dotStyle?.color ?? null,
+        }
+      : null,
+    composerStop: document.querySelector('[data-composer-stop]') !== null,
   };
 })()`;
 
@@ -77,14 +73,12 @@ async function openSession(page, id) {
   return await page.waitFor(`document.querySelectorAll('.chat-head').length === 1`, 10000);
 }
 
-/** Crop the session header at 2× and save one PNG. */
+/** Crop the bottom-left floating badge + header at 2× and save one PNG. */
 async function captureHead(page, name) {
   const rect = await page.evaluate(`(() => {
     const head = document.querySelector('.chat-head');
     if (!head) return null;
-    const body = document.querySelector('.chat-title');
-    const r = body.getBoundingClientRect();
-    // Include the whole title + status column, a little padding.
+    const r = head.getBoundingClientRect();
     return { x: r.left - 8, y: r.top - 6, width: Math.max(r.width, 420) + 16, height: r.height + 12 };
   })()`);
   const { data } = await page.send('Page.captureScreenshot', {
@@ -92,10 +86,10 @@ async function captureHead(page, name) {
     clip: { ...rect, scale: 2 },
     captureBeyondViewport: true,
   });
-  const file2 = path.join(OUT, name);
-  await writeFile(file2, Buffer.from(data, 'base64'));
-  log(`· 截图：${file2}`);
-  return file2;
+  const file = path.join(OUT, name);
+  await writeFile(file, Buffer.from(data, 'base64'));
+  log(`· 截图：${file}`);
+  return file;
 }
 
 let server;
@@ -105,7 +99,7 @@ let page;
 
 try {
   await mkdir(OUT, { recursive: true });
-  buildWeb({ webDir: WEB_DIR, repoRoot: REPO_ROOT });
+  if (process.env.E2E_SKIP_BUILD !== '1') buildWeb({ webDir: WEB_DIR, repoRoot: REPO_ROOT });
 
   const port = await freePort();
   server = await startStaticServer({ port, distDir: DIST });
@@ -129,29 +123,30 @@ try {
   const connected = await page.waitFor(`document.querySelector('.pill-connected') !== null`, 15000);
   runner.check('mock 控制台连上', connected === true);
 
-  /* ----------------------------- A. 回合进行中（running，无 streaming 消息） */
+  /* --------------------------------- A. 运行中会话：头部无标语，浮标运行分段亮 */
   await page.waitFor(
     `document.querySelector('[data-session-id="${RUNNING_SESSION}"]') !== null`,
     10000,
   );
   await openSession(page, RUNNING_SESSION);
   const runningSeen = await page.waitFor(
-    `document.querySelector('.chat-head .turn-status[data-turn-status="running"]') !== null`,
+    `document.querySelector('[data-testid="running-badge"][data-running="1"] .run-dot') !== null`,
     10000,
   );
-  const running = await page.evaluate(READ_STATUS);
+  const running = await page.evaluate(READ_STATE);
   runner.check(
-    'A. 运行中会话显示「回合进行中」+ 旋转环',
+    'A. 运行中会话：头部无回合标 / 无停止按钮；浮标运行分段带呼吸点',
     runningSeen === true &&
-      running?.state === 'running' &&
-      running.text === '回合进行中' &&
-      running.indicator === 'ring' &&
-      running.ring?.animation === 'spin',
+      running?.headTurnStatus === false &&
+      running?.headStop === false &&
+      running?.badge?.running === '1' &&
+      running?.badge?.hasTurnDot === true &&
+      running?.badge?.animation === 'run-breathe',
     JSON.stringify(running),
   );
   const runningShot = await captureHead(page, 'turn-status-running.png');
 
-  /* --------------------------------- B. 模型输出中（真的流式吐 token） */
+  /* --------------------------------- B. 流式中会话：同样只走悬浮标 */
   await openSession(page, IDLE_SESSION);
   await sleep(300);
   await page.evaluate(setterExpression('.composer textarea', '给我一句话的总结。'));
@@ -164,31 +159,21 @@ try {
     return true;
   })()`);
   const streamingSeen = await page.waitFor(
-    `document.querySelector('.chat-head .turn-status[data-turn-status="streaming"]') !== null`,
+    `document.querySelector('[data-testid="running-badge"][data-running="1"] .run-dot') !== null`,
     15000,
   );
-  const streaming = await page.evaluate(READ_STATUS);
+  const streaming = await page.evaluate(READ_STATE);
   runner.check(
-    'B. 流式中的会话显示「模型输出中」+ 呼吸双点（错开 0.3s）',
+    'B. 流式中会话：头部无回合标；浮标运行分段亮、Composer stop 可用',
     streamingSeen === true &&
-      streaming?.state === 'streaming' &&
-      streaming.text === '模型输出中' &&
-      streaming.indicator === 'dots' &&
-      streaming.dots?.length === 2 &&
-      streaming.dots[0]?.animation === 'turn-status-breathe' &&
-      streaming.dots[1]?.delay === '0.3s',
+      streaming?.headTurnStatus === false &&
+      streaming?.headStop === false &&
+      streaming?.badge?.running === '1' &&
+      streaming?.badge?.hasTurnDot === true &&
+      streaming?.composerStop === true,
     JSON.stringify(streaming),
   );
   const streamingShot = await captureHead(page, 'turn-status-streaming.png');
-
-  runner.check(
-    'C. 两态都是 12px / 600 / brand，不退回灰',
-    running?.size === '12px' &&
-      running.weight === '600' &&
-      running.color === streaming?.color &&
-      running.size === streaming?.size,
-    JSON.stringify({ running: running?.color, streaming: streaming?.color }),
-  );
 
   /* --------------------------- C. 拼成一张（上 streaming / 下 running） */
   const target = path.join(OUT, 'turn-status.png');
@@ -206,7 +191,7 @@ canvas = Image.new('RGBA', (width, height), (10, 10, 12, 255))
 draw = ImageDraw.Draw(canvas)
 label_font = None
 y = pad
-for label, img in (('streaming (Model streaming)', top), ('running (Turn in progress)', bottom)):
+for label, img in (('T1382 header (no turn slogan)', top), ('T1382 header (no turn slogan)', bottom)):
     draw.text((pad, y), label, fill=(200, 200, 210, 255), font=label_font)
     y += label_h
     canvas.alpha_composite(img, (pad, y))
@@ -218,7 +203,7 @@ canvas.convert('RGB').save(sys.argv[3])
     target,
   ]);
   log(`· 合成：${target}`);
-  runner.check('D. turn-status.png 已生成', true);
+  runner.check('C. turn-status.png 已生成', true);
 
   const failed = runner.summary('turn status screenshot');
   if (failed > 0) process.exitCode = 1;

@@ -112,7 +112,6 @@ import { RunningTasks } from './RunningTasks';
 import { SessionRenameDialog } from './SessionRenameDialog';
 import { BreakMark, EvictedMark, SteerChipLine } from './SteerChip';
 import { ToolCard } from './ToolCard';
-import { TurnStatus } from './TurnStatus';
 import { LoopDivider } from './LoopChip';
 
 const EMPTY_IDS: string[] = [];
@@ -1221,7 +1220,6 @@ export function ChatView({
   const busyNotice = useStore((state) => state.busyNotice);
   const retryBlockedSend = useStore((state) => state.retryBlockedSend);
   const dismissBusy = useStore((state) => state.dismissBusy);
-  const abort = useStore((state) => state.abort);
   const imageNotice = useStore((state) => state.imageNotice);
   const dismissImageNotice = useStore((state) => state.dismissImageNotice);
   /** §34: checkpoints of the open session (null/undefined for an old service). */
@@ -1842,13 +1840,8 @@ export function ChatView({
               </button>
             )}
           </div>
-          {/* 2026-12-07: the turn status is one of two coarse states — 模型输出中
-              (token stream) or 回合进行中 (tools / subagent wait). No step counters.
-              2026-12-08: `running` 是回合级布尔（与右边的停止按钮同一个），
-              覆盖「已提交、`turn.started` 还没到」的空窗，头部不再显示空闲。 */}
-          <div className="chat-sub muted small">
-            <TurnStatus sessionId={session.id} status={session.status} running={turnRunning} />
-          </div>
+          {/* T1382: the header no longer paints a turn slogan (模型输出中 / 回合进行中);
+              the live turn is shown only by the bottom-left running badge. */}
         </div>
         {status === 'reconnecting' && (
           <span className="chat-warning">{t('status.reconnectBanner')}</span>
@@ -1856,27 +1849,9 @@ export function ChatView({
         {/* Session-scoped side panels: these used to sit in the global top bar,
             which the user reported as crowded and out of place. */}
         <div className="chat-head-actions">
-          {/* A turn started anywhere (CLI, phone) is visible and stoppable here,
-              not only from the composer's filled square. 2026-12-08：也覆盖
-              「已提交、回合还没宣布开始」的 pending 窗口。 */}
-          {turnRunning && (
-            <button
-              type="button"
-              className="chat-stop-turn"
-              data-chat-stop="1"
-              data-state="running"
-              aria-label={t('action.stop')}
-              title={t('action.stop')}
-              onClick={() => void abort()}
-            >
-              <span className="run-dot" aria-hidden="true">
-                ●
-              </span>
-              <span aria-hidden="true">■</span> {t('action.stop')}
-            </button>
-          )}
-          {/* T1376: 进行中的子代理 + 后台任务 moved to the bottom-left floating
-              entry below (`<RunningTasks />` right after the composer dock). */}
+          {/* T1382: the header Stop button is gone — the composer's filled square
+              stays the one stop control. T1376: 进行中的子代理 + 后台任务 live in the
+              bottom-left floating entry below (`<RunningTasks />`). */}
           <div className="chat-panel-tabs" role="group" aria-label={t('app.filesTerminal')}>
             {tabs.map((tab) => (
               <button
@@ -2208,7 +2183,7 @@ export function ChatView({
 
       {/* T1376: bottom-left floating entry (opencode-style). Both halves zero
           → nothing renders; sits above the composer dock, never inside it. */}
-      <RunningTasks />
+      <RunningTasks turnRunning={turnRunning} />
 
       {/* Contract §35: the header entry reuses the one dialog the list uses. */}
       {renaming && (

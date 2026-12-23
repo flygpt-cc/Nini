@@ -172,20 +172,20 @@ const main = async () => {
         spans: rows.map((row) => row.querySelector('.subagent-inline-meta')?.textContent ?? ''),
         tools: rows.map((row) => row.querySelector('.subagent-inline-tools')?.textContent ?? ''),
         full: rows.map((row) => row.getAttribute('title') ?? ''),
-        running: rows.filter((row) => !!row.querySelector('.dot-running')).length,
+        dots: rows.filter((row) => !!row.querySelector('.dot')).length,
         height: rows[0] ? Math.round(rows[0].getBoundingClientRect().height) : 0,
         line: style.borderLeftWidth,
         rail: style.borderLeftColor,
       };
     })()`);
     runner.check(
-      '内联行：label + 耗时 + 工具次数 + 运行中状态点',
+      '内联行：label + 耗时 + 工具次数（T1382 无状态圆点）',
       inline.labels.length === 3 &&
         inline.labels[0] === 'explore' &&
         /\d+m \d{2}s|\d+s/.test(inline.spans[0] ?? '') &&
         inline.tools[0] === '⚙14' &&
         /次工具 · .*tokens/.test(inline.full[0] ?? '') &&
-        inline.running === 1,
+        inline.dots === 0,
       JSON.stringify(inline),
     );
     runner.check(

@@ -77,6 +77,8 @@ export const RUNNING_BADGE_FADE_MS = 150;
 export const SUBAGENT_GLYPH = '⇉';
 /** `▣` = 后台任务（与 tail 行的 `background_running` 同一字形）。 */
 export const JOB_GLYPH = '▣';
+/** T1382：主回合运行中（无子代理 / 无后台任务）也要有浮标，用呼吸圆点。 */
+export const RUN_GLYPH = '●';
 
 /** 子代理「未结束」的唯一判据（`queued` 还没开始，不算在跑）。 */
 export function isRunningChild(child: SubagentChild): boolean {
@@ -108,19 +110,28 @@ export function countRunning(
   return { subagents: selectRunningChildren(children).length, jobs: selectRunningJobs(jobs).length };
 }
 
-/** 两半都为零 → 入口整个不渲染（不是显示 `⇉ 0`）。 */
-export function hasRunning(counts: RunningCounts): boolean {
-  return counts.subagents > 0 || counts.jobs > 0;
+/**
+ * T1382：入口是否渲染。主回合在跑（`running`）本身就是「进行中」，即使
+ * `/children` 与 `/shell/jobs` 都空（nini 主引擎常见）也要显示浮标；子代理 /
+ * 后台任务有任意一个未结束也显示。两半都零且回合空闲 → 整体不渲染。
+ */
+export function hasRunning(counts: RunningCounts, running = false): boolean {
+  return running || counts.subagents > 0 || counts.jobs > 0;
 }
 
 export interface BadgeSegment {
   glyph: string;
   count: number;
+  running?: boolean;
 }
 
-/** 按钮里真正画出来的分段：数量为 0 的一半直接省略。 */
-export function badgeSegments(counts: RunningCounts): BadgeSegment[] {
+/**
+ * 按钮里真正画出来的分段：数量为 0 的一半直接省略；主回合运行中时先放一个
+ * 运行分段（无数字），两个引擎同源（不按 agent / 引擎区分）。
+ */
+export function badgeSegments(counts: RunningCounts, running = false): BadgeSegment[] {
   const segments: BadgeSegment[] = [];
+  if (running) segments.push({ glyph: RUN_GLYPH, count: 0, running: true });
   if (counts.subagents > 0) segments.push({ glyph: SUBAGENT_GLYPH, count: counts.subagents });
   if (counts.jobs > 0) segments.push({ glyph: JOB_GLYPH, count: counts.jobs });
   return segments;
@@ -128,15 +139,17 @@ export function badgeSegments(counts: RunningCounts): BadgeSegment[] {
 
 /** `⇉ 2` 的纯文本形式（`aria-label` 走 {@link RunningPanelCopy.badgeAria}）。 */
 export function badgeText(segment: BadgeSegment): string {
-  return `${segment.glyph} ${segment.count}`;
+  return segment.count > 0 ? `${segment.glyph} ${segment.count}` : segment.glyph;
 }
 
 /* --------------------------------------------------------------- 文案 zh/en */
 
 export interface RunningPanelCopy {
-  badgeAria(counts: RunningCounts): string;
+  badgeAria(counts: RunningCounts, running?: boolean): string;
   panelTitle: string;
   panelHint: string;
+  /** T1382：只有主回合在跑、两个计数都为 0 时面板里的一行说明。 */
+  turnRunning: string;
   sectionSubagents(count: number): string;
   sectionJobs(count: number): string;
   empty: string;
@@ -168,14 +181,16 @@ function elapsedMs(startedAt: string | null | undefined, now: number): number | 
 
 function zhCopy(): RunningPanelCopy {
   return {
-    badgeAria: (counts) => {
+    badgeAria: (counts, running = false) => {
       const pieces: string[] = [];
+      if (running) pieces.push('回合进行中');
       if (counts.subagents > 0) pieces.push(`${counts.subagents} 个子代理`);
       if (counts.jobs > 0) pieces.push(`${counts.jobs} 个后台任务`);
-      return `${pieces.join('、')}进行中，打开列表`;
+      return pieces.length > 0 ? `${pieces.join('、')}，打开列表` : '打开列表';
     },
     panelTitle: '进行中的任务',
     panelHint: '只统计这个会话里还没结束的子代理与后台任务。',
+    turnRunning: '当前回合正在运行',
     sectionSubagents: (count) => `子代理 (${count})`,
     sectionJobs: (count) => `后台任务 (${count})`,
     empty: '当前没有未结束的任务',
@@ -207,14 +222,16 @@ function zhCopy(): RunningPanelCopy {
 
 function enCopy(): RunningPanelCopy {
   return {
-    badgeAria: (counts) => {
+    badgeAria: (counts, running = false) => {
       const pieces: string[] = [];
+      if (running) pieces.push('Turn running');
       if (counts.subagents > 0) pieces.push(`${counts.subagents} subagent${counts.subagents === 1 ? '' : 's'}`);
       if (counts.jobs > 0) pieces.push(`${counts.jobs} background job${counts.jobs === 1 ? '' : 's'}`);
-      return `${pieces.join(', ')} running — open the list`;
+      return pieces.length > 0 ? `${pieces.join(', ')} — open the list` : 'Open the list';
     },
     panelTitle: 'Running now',
     panelHint: 'Only unfinished subagents and background jobs of this session.',
+    turnRunning: 'The current turn is running',
     sectionSubagents: (count) => `Subagents (${count})`,
     sectionJobs: (count) => `Background jobs (${count})`,
     empty: 'Nothing is running right now',

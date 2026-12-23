@@ -17,9 +17,11 @@ import { Animated, Pressable, StyleSheet, Text } from 'react-native';
 import { t } from '../i18n';
 import { RUNNING_PILL_FADE_MS } from '../sessions/running';
 import { useThemedStyles, type Palette } from '../theme';
-import { useReduceMotion } from './RunningMark';
+import { RunningMark, useReduceMotion } from './RunningMark';
 
 export interface RunningPillProps {
+  /** T1382：当前会话的回合正在运行（nini / opencode 同一套判定）。 */
+  running: boolean;
   /** 未结束的子代理数（`running` / `streaming`）。 */
   subagents: number;
   /** 未结束的后台任务数（`running`）。 */
@@ -28,10 +30,12 @@ export interface RunningPillProps {
   onPress(): void;
 }
 
-export function RunningPill({ subagents, jobs, onPress }: RunningPillProps) {
+export function RunningPill({ running, subagents, jobs, onPress }: RunningPillProps) {
   const styles = useThemedStyles(makeStyles);
   const reduceMotion = useReduceMotion();
-  const visible = subagents + jobs > 0;
+  // T1382: a live turn keeps the pill visible even with zero children / jobs;
+  // the rule is identical for every engine (no per-engine branching).
+  const visible = running || subagents + jobs > 0;
   // `mounted` outlives `visible` by one fade so the pill can animate out.
   const [mounted, setMounted] = useState(visible);
   const opacity = useRef(new Animated.Value(visible ? 1 : 0)).current;
@@ -61,11 +65,23 @@ export function RunningPill({ subagents, jobs, onPress }: RunningPillProps) {
       <Pressable
         onPress={onPress}
         accessibilityRole="button"
-        accessibilityLabel={t('running.pill.aria', { subagents, jobs })}
+        accessibilityLabel={
+          running
+            ? subagents + jobs > 0
+              ? t('running.pill.ariaRunning', { subagents, jobs })
+              : t('running.pill.ariaTurn')
+            : t('running.pill.aria', { subagents, jobs })
+        }
         testID="running-pill"
         hitSlop={6}
         style={({ pressed }) => [styles.pill, pressed ? styles.pressed : null]}
       >
+        {running ? (
+          <Text style={styles.segment} testID="running-pill-turn">
+            <RunningMark />
+          </Text>
+        ) : null}
+        {running && (subagents > 0 || jobs > 0) ? <Text style={styles.dot}>·</Text> : null}
         {subagents > 0 ? (
           <Text style={styles.segment}>
             <Text style={styles.glyph}>⇉</Text>

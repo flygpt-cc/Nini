@@ -239,11 +239,11 @@ test('6. 状态切换是 150ms 淡入淡出，不跳变', () => {
   assert.match(css, /animation:\s*turn-status-fade 150ms/);
   // 换态时重挂载，让 150ms fade 重新跑（否则文案会硬切）。
   assert.match(component, /key=\{view\.state\}/);
-  // 头部把回合级 `running`（不是裸 `session.status`）交给 TurnStatus（2026-12-08）。
-  assert.match(
-    chatView,
-    /<TurnStatus sessionId=\{session\.id\} status=\{session\.status\} running=\{turnRunning\} \/>/,
-  );
+  // T1382：头部不再渲染 TurnStatus（去掉「模型输出中 / 回合进行中」标语），
+  // 回合运行态只喂给左下角悬浮标（同一 turnRunning，仍是回合级布尔）。
+  assert.doesNotMatch(chatView, /<TurnStatus/);
+  assert.doesNotMatch(chatView, /chat-stop-turn|data-chat-stop/);
+  assert.match(chatView, /<RunningTasks turnRunning=\{turnRunning\} \/>/);
 });
 
 /* ------------------------------ 7. 子代理 / 后台任务行不受影响（回归） */
@@ -266,8 +266,11 @@ test('7. 子代理 / 后台任务行的「M 运行中」照旧工作', () => {
   assert.match(t('chat.background.row', { total: 2, running: 1 }), /运行中/);
   assert.match(rule(".tail-label[data-running='1']"), /color:\s*var\(--accent-text\)/);
   assert.equal(Object.hasOwn(MESSAGES, 'status.session.running'), true, '会话状态文案仍在');
-  // 回合状态区没有搬回项目 / agent / 模型那一行：仍挂在 .chat-sub。
-  assert.match(chatView, /<div className="chat-sub muted small">\s*\n\s*<TurnStatus/);
+  // T1382：头部的回合状态区整体移除，运行中也不残留标语或 Stop 按钮；
+  // 子代理 / 后台任务仍由左下角 RunningTasks 渲染（run-dot 保留）。
+  assert.doesNotMatch(chatView, /<TurnStatus/);
+  assert.doesNotMatch(chatView, /chat-stop-turn|data-chat-stop/);
+  assert.match(chatView, /<RunningTasks turnRunning=\{turnRunning\} \/>/);
 });
 
 test('a running tool keeps the header busy even if the session row missed it', () => {
@@ -279,4 +282,10 @@ test('a running tool keeps the header busy even if the session row missed it', (
   assert.match(component, /status === 'running' \|\| status === 'pending'/);
   assert.match(component, /const activeTool = useStore/);
   assert.match(component, /running: running \|\| activeTool/);
+  // T1382: the header no longer paints it; RunningTasks uses the same fallback
+  // so a running tool / streaming message still lights the floating badge.
+  const runningTasks = read('components', 'RunningTasks.tsx');
+  assert.match(runningTasks, /sessionHasActiveTool/);
+  assert.match(runningTasks, /sessionHasStreamingMessage/);
+  assert.match(runningTasks, /const turnLive = turnRunning \|\| streaming \|\| activeTool;/);
 });

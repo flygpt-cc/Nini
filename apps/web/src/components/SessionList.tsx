@@ -32,7 +32,6 @@ import {
   hasOverflowChildren,
   inlineChildList,
   isSubagentSession,
-  statusDotClass,
   subagentCopy,
   subagentSummaryOf,
   type SubagentChild,
@@ -923,10 +922,6 @@ export function SessionList({
                                 标题仍是单行省略号，390 下挤压的是可省略的项目名，
                                 不会把标题挤断。 */}
                             <SessionReplicaBadge session={session} />
-                            <span
-                              className={clsx('dot', `dot-${session.status}`)}
-                              aria-hidden="true"
-                            />
                             <span className="session-time">{formatClock(session.updated_at)}</span>
                             {sessionProject && (
                               <span className="session-project">{sessionProject}</span>
@@ -1079,10 +1074,6 @@ export function SessionList({
                                     title={`${session.title} › ${child.label} · ${copy.meta(child)}`}
                                     onClick={() => openSheet(session, summary, child.id)}
                                   >
-                                    <span
-                                      className={clsx('dot', statusDotClass(child.status))}
-                                      aria-hidden="true"
-                                    />
                                     <span className="subagent-inline-label">{child.label}</span>
                                     <span className="subagent-inline-meta">
                                       {inlineSpan(child)}

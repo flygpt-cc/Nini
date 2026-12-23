@@ -71,6 +71,8 @@ export interface RunningPanelProps {
    * the 后台任务 section and its rows; `undefined` keeps the union's decision.
    */
   jobsSupported?: boolean;
+  /** T1382：主回合运行中（即使子代理 / 后台任务两段都为 0，面板也要说明在跑）。 */
+  turnRunning?: boolean;
   /** 后台任务行来自 store（`state.jobs`），与尾部 `background` 行同一份数据。 */
   jobs: readonly ShellJobLike[];
   /** T1381：会话挂载期间轮询拉到的实时子代理行（与 summary 合并前的全量）。 */
@@ -89,6 +91,7 @@ export function RunningPanel({
   capabilities,
   subagentsSupported,
   jobsSupported,
+  turnRunning = false,
   jobs,
   liveChildren,
   onRefreshJobs,
@@ -352,7 +355,13 @@ export function RunningPanel({
             );
           })}
 
-          {loaded && empty ? (
+          {turnRunning ? (
+            <Text style={styles.statusText} testID="running-turn-active">
+              {t('running.turn.active')}
+            </Text>
+          ) : null}
+
+          {loaded && empty && !turnRunning ? (
             <Text style={styles.empty} testID="running-empty">
               {t('running.empty')}
             </Text>

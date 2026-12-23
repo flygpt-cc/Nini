@@ -3237,6 +3237,18 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '未结束：{subagents} 个子代理、{jobs} 个后台任务',
     en: 'Unfinished: {subagents} subagents, {jobs} background jobs',
   },
+  'running.pill.ariaTurn': {
+    zh: '回合进行中，打开列表',
+    en: 'Turn running — open the list',
+  },
+  'running.pill.ariaRunning': {
+    zh: '回合进行中，{subagents} 个子代理、{jobs} 个后台任务，打开列表',
+    en: 'Turn running, {subagents} subagents, {jobs} background jobs — open the list',
+  },
+  'running.turn.active': {
+    zh: '当前回合正在运行',
+    en: 'The current turn is running',
+  },
   'running.panel.title': {
     zh: '进行中',
     en: 'Still running',

@@ -12,8 +12,8 @@
  *   1. 只有一种 keyframes：`run-breathe`，1.2s ease-in-out infinite，
  *      opacity 1 → 0.45，颜色走 `var(--accent)`；
  *   2. 五处、且只有五处带运行标 —— run 摘要行的「N 进行中」、`⇉` 子代理 tail 行
- *      （running > 0）、`▣` 后台任务 tail 行（running > 0）、回合运行中的 Stop
- *      按钮、steer 芯片 pending/inflight；
+ *      （running > 0）、`▣` 后台任务 tail 行（running > 0）、左下角运行浮标的
+ *      主回合运行分段（T1382，非子代理/后台任务也亮）、steer 芯片 pending/inflight；
  *   3. `failed` / `denied` / `done` 不加动效（失败红保持静态，别抢戏）；
  *   4. `prefers-reduced-motion: reduce` 下同一选择器 `animation: none`，但**保留**
  *      brand 色与 600 字重（不退回和 done 一样的灰）。
@@ -33,6 +33,7 @@ const webDir = path.resolve(here, '..');
 const read = (...segments) => readFileSync(path.join(webDir, 'src', ...segments), 'utf8');
 
 const chatView = read('components', 'ChatView.tsx');
+const runningTasks = read('components', 'RunningTasks.tsx');
 const steerChip = read('components', 'SteerChip.tsx');
 const css = read('index.css');
 
@@ -124,12 +125,18 @@ test('3/5 background tail row: same rule, running > 0 only', () => {
   assert.match(tail, /font-weight:\s*600/);
 });
 
-test('4/5 running turn: the Stop button is the running state and breathes', () => {
-  const stop = around(chatView, 'className="chat-stop-turn"');
-  assert.match(stop, /data-state="running"/);
-  assert.match(stop, /className="run-dot"/);
-  // The red box still means "stop": only the dot carries the brand breath.
-  assert.match(rule('.chat-stop-turn'), /border:\s*1px solid var\(--danger/);
+test('4/5 live turn: the floating running badge segment breathes (no header stop/turn label)', () => {
+  const badge = around(runningTasks, 'data-testid="running-badge"');
+  assert.match(badge, /data-testid="running-badge"/);
+  assert.match(badge, /data-running=\{turnLive \? '1' : '0'\}/);
+  // The running segment borrows the one shared `.run-dot` breath.
+  assert.match(runningTasks, /className=\{clsx\('running-badge-glyph', segment\.running && 'run-dot'\)\}/);
+  assert.match(runningTasks, /badgeSegments\(counts, turnLive\)/);
+  // T1382: the removed header visuals stay removed — no Stop button, no
+  // TurnStatus slogan, and no list-row dot.
+  assert.doesNotMatch(chatView, /chat-stop-turn|data-chat-stop|TurnStatus/);
+  const sessionsList = read('components', 'SessionList.tsx');
+  assert.doesNotMatch(sessionsList, /dot-\$\{session\.status\}|dot, statusDotClass/);
 });
 
 test('5/5 steer chip: pending + inflight (`isPendingVisible`) get the dot', () => {

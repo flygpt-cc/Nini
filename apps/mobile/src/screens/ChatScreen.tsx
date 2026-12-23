@@ -36,14 +36,12 @@ import { QuestionDock } from '../components/QuestionDock';
 import { QuestionHostContext, type QuestionHostValue } from '../components/QuestionHost';
 import { ProjectFilterSheet } from '../components/ProjectFilterSheet';
 import { QueueBar } from '../components/QueueBar';
-import { RunningMark } from '../components/RunningMark';
 import { RunningPanel } from '../components/RunningPanel';
 import { RunningPill } from '../components/RunningPill';
 import { SubagentModal } from '../components/SubagentModal';
 import { SubagentRow } from '../components/SubagentRow';
 import { SteerChipRow } from '../components/SteerChip';
 import { ToolRunRow, type RunPartEntry } from '../components/ToolRunRow';
-import { TurnStatus } from '../components/TurnStatus';
 import {
   composerAction,
   deliveryForAction,
@@ -954,9 +952,9 @@ export function ChatScreen({
   );
 
   /**
-   * Header turn-level state (2026-12-07): a streaming message is 模型输出中,
-   * otherwise a running session is 回合进行中; idle keeps the session label.
-   * The transcript no longer prints per-step progress at all.
+   * T1382: the header no longer paints a turn slogan.
+   * `liveTurn` only hides the idle session label while the turn is live; the
+   * running pill is driven separately by `running` (turnIsRunning).
    */
   const liveTurn = useMemo(() => turnPhase(messages, session?.status), [messages, session?.status]);
   const hasDraft = text.trim().length > 0;
@@ -1923,9 +1921,7 @@ export function ChatScreen({
                 <Text style={styles.subtitle} numberOfLines={1}>
                   {session ? sessionStatusLabel(session.status) : t('mobile.chat.syncing')}
                 </Text>
-              ) : (
-                <TurnStatus phase={liveTurn} />
-              )}
+              ) : null}
               {toolTabs.length > 0 ? (
                 <View style={styles.tools} testID="chat-tools">
                   {toolTabs.map((tab) => (
@@ -1950,23 +1946,6 @@ export function ChatScreen({
               ) : null}
             </View>
           </View>
-          {running && !readOnly ? (
-            <Pressable
-              onPress={() => void stop()}
-              disabled={aborting || sending}
-              style={({ pressed }) => [styles.stop, pressed ? styles.pressed : null]}
-            >
-              {aborting || sending ? (
-                <ActivityIndicator size="small" color={colors.error} />
-              ) : (
-                <View style={styles.stopLabel}>
-                  {/* A turn is running: the Stop slot breathes (design §4 → brand). */}
-                  <RunningMark />
-                  <Text style={styles.stopText}>{t('action.stop')}</Text>
-                </View>
-              )}
-            </Pressable>
-          ) : null}
           {/* §38 收藏入口：星标 + 数量。停在 Stop 之前，read-only 子会话不显示
               （那边没有可写的东西）。 */}
           {!readOnly && (favoritesAvailable || favorites.length > 0) ? (
@@ -2243,6 +2222,7 @@ export function ChatScreen({
           style={[styles.runningPillWrap, { bottom: overlayBottom }]}
         >
           <RunningPill
+            running={running}
             subagents={runningCounts.subagents}
             jobs={runningCounts.jobs}
             onPress={() => setRunningPanelOpen(true)}
@@ -2674,6 +2654,7 @@ export function ChatScreen({
         capabilities={capabilities}
         subagentsSupported={agentSupportsSubagents}
         jobsSupported={agentSupportsJobs}
+        turnRunning={running}
         jobs={jobs}
         // T1381: the open session's 2 s `/children` pull feeds the panel too;
         // its own poll stays for immediate post-abort refresh.
@@ -2840,23 +2821,6 @@ const makeStyles = (colors: Palette) =>
       fontSize: 11,
       fontWeight: '600',
       color: colors.muted,
-    },
-    stop: {
-      paddingHorizontal: spacing.md,
-      paddingVertical: 6,
-      borderRadius: radius.md,
-      borderWidth: StyleSheet.hairlineWidth,
-      borderColor: colors.error,
-    },
-    stopText: {
-      fontSize: 12,
-      fontWeight: '700',
-      color: colors.error,
-    },
-    stopLabel: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: spacing.xs,
     },
     // §38 收藏入口（头部右侧，Stop 之前）：星标 + 数量徽标。
     favoritesEntry: {

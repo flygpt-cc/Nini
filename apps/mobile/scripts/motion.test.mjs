@@ -14,7 +14,7 @@
  * pin that the five surfaces use *it* (not five bespoke spinners), that motion
  * is real but optional, and that the colours did not drift:
  *
- *   1. ToolRunRow / SubagentRow / BackgroundRow / ChatScreen / SteerChip all
+ *   1. ToolRunRow / SubagentRow / BackgroundRow / RunningPill / SteerChip all
  *      import `RunningMark` and render it under their running condition;
  *   2. the mark follows OS "reduce motion" (`isReduceMotionEnabled` +
  *      `reduceMotionChanged`) — animated only when motion is allowed;
@@ -61,12 +61,17 @@ test('BackgroundRow: `▣ … · M 运行中` renders the mark when running > 0'
   assert.match(src, /block\.running > 0 \? <RunningMark \/> : null/);
 });
 
-test('ChatScreen: the running turn’s Stop slot renders the mark', () => {
+test('T1382: the header Stop mark is gone; RunningPill carries the live-turn mark', () => {
   const src = source('src/screens/ChatScreen.tsx');
-  assert.match(src, /import \{ RunningMark \} from '\.\.\/components\/RunningMark';/);
-  // The Stop button only exists while a turn runs (`running && !readOnly`).
-  assert.match(src, /\{running && !readOnly \? \(/);
-  assert.match(src, /styles\.stopLabel[\s\S]{0,400}<RunningMark \/>/);
+  // No header Stop button and no RunningMark import in the screen.
+  assert.doesNotMatch(src, /\{running && !readOnly \? \(/);
+  assert.doesNotMatch(src, /styles\.stopLabel|<RunningMark/);
+  // The floating pill takes `running` and renders the shared breathing mark.
+  assert.match(src, /<RunningPill[\s\S]{0,160}running=\{running\}/);
+  const pill = source('src/components/RunningPill.tsx');
+  assert.match(pill, /import \{ RunningMark, useReduceMotion \} from '\.\/RunningMark';/);
+  assert.match(pill, /const visible = running \|\| subagents \+ jobs > 0;/);
+  assert.match(pill, /running \? \([\s\S]{0,160}<RunningMark \/>/);
 });
 
 test('SteerChip: a pending / inflight chip renders the mark', () => {
