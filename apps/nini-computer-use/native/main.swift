@@ -216,29 +216,8 @@ func windowList() -> [[String: Any]] {
     else { return [] }
     var out: [[String: Any]] = []
     for item in raw {
-        let layer = (item[kCGWindowLayer as String] as? NSNumber)?.intValue ?? 0
-        guard layer == 0 else { continue }
-        let boundsDict = item[kCGWindowBounds as String] as? [String: Any] ?? [:]
-        let x = (boundsDict["X"] as? NSNumber)?.doubleValue ?? 0
-        let y = (boundsDict["Y"] as? NSNumber)?.doubleValue ?? 0
-        let width = (boundsDict["Width"] as? NSNumber)?.doubleValue ?? 0
-        let height = (boundsDict["Height"] as? NSNumber)?.doubleValue ?? 0
-        guard width >= 1, height >= 1 else { continue }
-        let alpha = (item[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1
-        guard alpha > 0 else { continue }
-        out.append([
-            "app": (item[kCGWindowOwnerName as String] as? String) ?? "",
-            "title": (item[kCGWindowName as String] as? String) ?? "",
-            "pid": (item[kCGWindowOwnerPID as String] as? NSNumber)?.intValue ?? 0,
-            "layer": layer,
-            "alpha": alpha,
-            "bounds": [
-                "x": Int(x.rounded()),
-                "y": Int(y.rounded()),
-                "w": Int(width.rounded()),
-                "h": Int(height.rounded()),
-            ],
-        ])
+        guard let entry = windowEntry(item) else { continue }
+        out.append(entry)
     }
     // Frontmost app first — that is what an agent usually cares about.
     let front = frontmostAppName()
@@ -253,6 +232,65 @@ func windowList() -> [[String: Any]] {
 
 func frontmostAppName() -> String {
     NSWorkspace.shared.frontmostApplication?.localizedName ?? ""
+}
+
+/// One on-screen, opaque, layer-0 window as a dictionary, or ``nil`` for
+/// chrome that input never lands on (menu bar, Dock, zero-sized helpers).
+func windowEntry(_ item: [String: Any]) -> [String: Any]? {
+    let layer = (item[kCGWindowLayer as String] as? NSNumber)?.intValue ?? 0
+    guard layer == 0 else { return nil }
+    let boundsDict = item[kCGWindowBounds as String] as? [String: Any] ?? [:]
+    let x = (boundsDict["X"] as? NSNumber)?.doubleValue ?? 0
+    let y = (boundsDict["Y"] as? NSNumber)?.doubleValue ?? 0
+    let width = (boundsDict["Width"] as? NSNumber)?.doubleValue ?? 0
+    let height = (boundsDict["Height"] as? NSNumber)?.doubleValue ?? 0
+    guard width >= 1, height >= 1 else { return nil }
+    let alpha = (item[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1
+    guard alpha > 0 else { return nil }
+    let pid = (item[kCGWindowOwnerPID as String] as? NSNumber)?.intValue ?? 0
+    let bundleId = pid > 0
+        ? NSRunningApplication(processIdentifier: pid_t(pid))?.bundleIdentifier ?? ""
+        : ""
+    return [
+        "id": (item[kCGWindowNumber as String] as? NSNumber)?.intValue ?? 0,
+        "app": (item[kCGWindowOwnerName as String] as? String) ?? "",
+        "title": (item[kCGWindowName as String] as? String) ?? "",
+        "pid": pid,
+        "bundle_id": bundleId,
+        "layer": layer,
+        "alpha": alpha,
+        "bounds": [
+            "x": Int(x.rounded()),
+            "y": Int(y.rounded()),
+            "w": Int(width.rounded()),
+            "h": Int(height.rounded()),
+        ],
+    ]
+}
+
+/// The topmost window whose bounds contain the point — the window an input
+/// event posted at ``(x, y)`` would land on. ``CGWindowListCopyWindowInfo``
+/// returns windows front-to-back, so the first hit is the right one.
+///
+/// Deliberately does *not* preflight Screen Recording: owner name/bounds/pid
+/// are readable without it, and only `kCGWindowName` (the title) degrades to
+/// "". A missing permission must not break the click guard (the caller falls
+/// back to the frontmost app when the result has no app identity at all).
+func windowAt(x: Double, y: Double) -> [String: Any]? {
+    let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
+    guard
+        let raw = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]]
+    else { return nil }
+    for item in raw {
+        guard let entry = windowEntry(item) else { continue }
+        guard let bounds = entry["bounds"] as? [String: Int] else { continue }
+        let bx = Double(bounds["x"] ?? 0)
+        let by = Double(bounds["y"] ?? 0)
+        let bw = Double(bounds["w"] ?? 0)
+        let bh = Double(bounds["h"] ?? 0)
+        if x >= bx && x < bx + bw && y >= by && y < by + bh { return entry }
+    }
+    return nil
 }
 
 // MARK: - mouse
@@ -420,19 +458,44 @@ func typeUnicode(_ text: String) {
     }
 }
 
-func pasteText(_ text: String) {
+/// Every type/data pair on the pasteboard right now. ``NSPasteboardItem``
+/// objects become useless once the pasteboard changes, so the bytes are copied
+/// out first — this is what lets an image clipboard survive a paste.
+func snapshotPasteboard() -> [[NSPasteboard.PasteboardType: Data]] {
     let pasteboard = NSPasteboard.general
-    let saved = pasteboard.string(forType: .string)
+    guard let items = pasteboard.pasteboardItems else { return [] }
+    return items.map { item in
+        var copy: [NSPasteboard.PasteboardType: Data] = [:]
+        for type in item.types {
+            if let data = item.data(forType: type) { copy[type] = data }
+        }
+        return copy
+    }
+}
+
+func restorePasteboard(_ snapshot: [[NSPasteboard.PasteboardType: Data]]) {
+    let pasteboard = NSPasteboard.general
+    pasteboard.clearContents()
+    guard !snapshot.isEmpty else { return }
+    let items: [NSPasteboardItem] = snapshot.map { entry in
+        let item = NSPasteboardItem()
+        for (type, data) in entry { item.setData(data, forType: type) }
+        return item
+    }
+    pasteboard.writeObjects(items)
+}
+
+func pasteText(_ text: String) {
+    let saved = snapshotPasteboard()
+    let pasteboard = NSPasteboard.general
     pasteboard.clearContents()
     pasteboard.setString(text, forType: .string)
     usleep(40_000)
     press(parseCombo("cmd+v"))
     usleep(180_000)
     // Restore what was there before: typing must not destroy the user's
-    // clipboard. An image clipboard cannot be restored (Pasteboard exposes it
-    // as data we did not snapshot); documented in docs/COMPUTER_USE.md.
-    pasteboard.clearContents()
-    if let saved { pasteboard.setString(saved, forType: .string) }
+    // clipboard, images included.
+    restorePasteboard(saved)
 }
 
 // MARK: - screenshot
@@ -448,7 +511,62 @@ func pngSize(_ path: String) -> (Int, Int)? {
     return nil
 }
 
-func captureScreenshot(out: String, display: Int, region: [Int]?) {
+/// PNG encoding of ``image`` into memory.
+func pngData(_ image: CGImage) -> Data? {
+    let output = NSMutableData()
+    guard
+        let destination = CGImageDestinationCreateWithData(
+            output, "public.png" as CFString, 1, nil
+        )
+    else { return nil }
+    CGImageDestinationAddImage(destination, image, nil)
+    guard CGImageDestinationFinalize(destination) else { return nil }
+    return output as Data
+}
+
+/// Re-encode ``path`` as a PNG no larger than ``maxBytes``, halving each side
+/// until it fits. Returns the dimensions/size actually written, or ``nil``
+/// when the image cannot be read or does not fit even after 8 halvings.
+func shrinkPng(_ path: String, maxBytes: Int) -> (width: Int, height: Int, bytes: Int)? {
+    guard
+        let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil),
+        var image = CGImageSourceCreateImageAtIndex(source, 0, nil)
+    else { return nil }
+    var width = image.width
+    var height = image.height
+    for _ in 0..<8 {
+        width /= 2
+        height /= 2
+        if width < 1 || height < 1 { return nil }
+        guard
+            let context = CGContext(
+                data: nil,
+                width: width,
+                height: height,
+                bitsPerComponent: 8,
+                bytesPerRow: 0,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            )
+        else { return nil }
+        context.interpolationQuality = .high
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        guard let scaled = context.makeImage() else { return nil }
+        image = scaled
+        guard let data = pngData(image) else { return nil }
+        if data.count <= maxBytes {
+            do {
+                try data.write(to: URL(fileURLWithPath: path), options: .atomic)
+            } catch {
+                return nil
+            }
+            return (width, height, data.count)
+        }
+    }
+    return nil
+}
+
+func captureScreenshot(out: String, display: Int, region: [Int]?, maxBytes: Int) {
     requireScreenRecording()
     var args = ["-x", "-o", "-t", "png"]
     if display > 0 { args += ["-D", String(display + 1)] }  // screencapture is 1-based
@@ -478,10 +596,25 @@ func captureScreenshot(out: String, display: Int, region: [Int]?) {
             exit: 5
         )
     }
-    guard let (width, height) = pngSize(out) else {
+    guard var (width, height) = pngSize(out) else {
         die("capture_failed", "screencapture produced no readable PNG at \(out)", exit: 5)
     }
-    let size = (try? FileManager.default.attributesOfItem(atPath: out)[.size] as? NSNumber)??.intValue ?? 0
+    func fileSize() -> Int {
+        (try? FileManager.default.attributesOfItem(atPath: out)[.size] as? NSNumber)??.intValue ?? 0
+    }
+    var size = fileSize()
+    // A Retina full-screen PNG is routinely larger than the MCP line the client
+    // will read (5 MiB is ~6.7 MiB of base64). Halve the image until it fits
+    // instead of failing the call: a 1x screenshot is still readable.
+    var downscaled = false
+    if maxBytes > 0 && size > maxBytes {
+        if let fitted = shrinkPng(out, maxBytes: maxBytes) {
+            width = fitted.width
+            height = fitted.height
+            size = fitted.bytes
+            downscaled = true
+        }
+    }
     let main = NSScreen.main
     let pointWidth = main.map { Int($0.frame.width) } ?? 0
     let scale = pointWidth > 0 ? Double(width) / Double(pointWidth) : 1
@@ -492,6 +625,7 @@ func captureScreenshot(out: String, display: Int, region: [Int]?) {
         "height": height,
         "bytes": size,
         "scale": scale,
+        "downscaled": downscaled,
         "display": display,
         "region": region ?? [],
     ])
@@ -501,7 +635,11 @@ func captureScreenshot(out: String, display: Int, region: [Int]?) {
 
 let rawArgs = Array(CommandLine.arguments.dropFirst())
 guard let command = rawArgs.first else {
-    die("usage", "usage: nini-cu <permissions|frontmost|windows|position|screenshot|move|click|drag|type|key|scroll>", exit: 4)
+    die(
+        "usage",
+        "usage: nini-cu <permissions|frontmost|windows|window_at|position|screenshot|move|click|drag|type|key|scroll>",
+        exit: 4
+    )
 }
 let opts = Options(Array(rawArgs.dropFirst()))
 
@@ -522,6 +660,16 @@ case "windows":
     requireScreenRecording()
     emit(["ok": true, "windows": windowList()])
 
+case "window_at":
+    // No permission preflight: bounds/owner/pid come back even without Screen
+    // Recording (only the title degrades to ""), and the click guard must not
+    // stop working just because the title is unreadable.
+    let x = opts.double("x")
+    let y = opts.double("y")
+    var payload: [String: Any] = ["ok": true]
+    if let hit = windowAt(x: x, y: y) { payload["window"] = hit }
+    emit(payload)
+
 case "position":
     let point = currentPosition()
     emit(["ok": true, "x": Int(point.x.rounded()), "y": Int(point.y.rounded())])
@@ -541,7 +689,9 @@ case "screenshot":
         }
         region = numbers
     }
-    captureScreenshot(out: out, display: display, region: region)
+    captureScreenshot(
+        out: out, display: display, region: region, maxBytes: opts.int("max-bytes", 0)
+    )
 
 case "move":
     requireAccessibility()

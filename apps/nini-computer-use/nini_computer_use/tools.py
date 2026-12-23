@@ -18,6 +18,7 @@ import base64
 import hashlib
 import json
 import time
+import uuid
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
@@ -266,6 +267,10 @@ class ComputerUseService:
             if screenshot_path is not None
             else last_screenshot_path(self.environ)
         )
+        # Each capture also lands in <state>/shots/<stamp>-<rand>.png so two
+        # consecutive screenshots never overwrite each other; last.png stays the
+        # "newest one" pointer for humans and scripts.
+        self.shots_dir = self.screenshot_path.parent / "shots"
         self._handlers: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
             "screenshot": self._screenshot,
             "list_windows": self._list_windows,
@@ -376,16 +381,53 @@ class ComputerUseService:
             return {}
         return payload if isinstance(payload, dict) else {}
 
+    def _window_at(self, x: int, y: int) -> dict[str, Any]:
+        """Topmost window under a screen point, or ``{}`` when unknown.
+
+        Owner / bundle id / bounds come from ``CGWindowListCopyWindowInfo`` and
+        need no Screen Recording (only the title degrades to an empty string),
+        so the coordinate guard keeps working without that grant.
+        """
+        try:
+            payload = self.helper.call("window_at", "--x", x, "--y", y)
+        except CuError:
+            return {}
+        window = payload.get("window") if isinstance(payload, dict) else None
+        return window if isinstance(window, dict) else {}
+
+    def _point_target(self, x: int, y: int) -> dict[str, Any]:
+        """The app an input event posted at ``(x, y)`` would land on.
+
+        Coordinate tools ask about the window *under the point*, not the
+        frontmost app: a visible System Settings / Keychain window behind the
+        Terminal is still clickable. Frontmost is only the fallback for when
+        the window list cannot be read.
+        """
+        return self._window_at(x, y) or self._frontmost()
+
+    def _pointer_target(self) -> dict[str, Any]:
+        """The app under the mouse pointer (where a scroll lands)."""
+        try:
+            payload = self.helper.call("position")
+            return self._point_target(int(payload.get("x", 0)), int(payload.get("y", 0)))
+        except (CuError, TypeError, ValueError):
+            return self._frontmost()
+
     # -- tools -------------------------------------------------------------
     def _screenshot(self, args: dict[str, Any]) -> dict[str, Any]:
         display = validate.display_of(args)
         region = validate.region_of(args)
         self.probe.require(screen_recording=True, tool="screenshot")
-        target = self.screenshot_path
-        target.parent.mkdir(parents=True, exist_ok=True)
+        latest = self.screenshot_path
+        self.shots_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
+        target = self.shots_dir / f"{stamp}-{uuid.uuid4().hex[:8]}.png"
         helper_args: list[str | int | float] = ["--out", str(target), "--display", display]
         if region is not None:
             helper_args += ["--region", ",".join(str(part) for part in region)]
+        # The helper downscales in place until the PNG fits --max-bytes, so a
+        # Retina/5K full-screen capture never fails with image_too_large.
+        helper_args += ["--max-bytes", MAX_IMAGE_BYTES]
         meta = self.helper.call("screenshot", *helper_args, timeout=45.0)
         try:
             data = target.read_bytes()
@@ -399,12 +441,18 @@ class ComputerUseService:
                 "pass a smaller 'region' or a lower display index",
                 code="image_too_large",
             )
+        try:
+            latest.write_bytes(data)
+        except OSError:
+            latest = target  # type: ignore[assignment]
         payload = {
             "path": str(target),
+            "last_path": str(latest),
             "width": int(meta.get("width") or 0),
             "height": int(meta.get("height") or 0),
             "bytes": len(data),
             "scale": meta.get("scale"),
+            "downscaled": bool(meta.get("downscaled")),
             "display": display,
             "region": list(region) if region else None,
             "sha256": hashlib.sha256(data).hexdigest(),
@@ -444,7 +492,7 @@ class ComputerUseService:
         button = validate.button_of(args)
         tool = "double_click" if count == 2 else "click"
         self.probe.require(accessibility=True, tool=tool)
-        safety.guard_frontmost(tool, self._frontmost(), allow=self._allow_protected())
+        safety.guard_frontmost(tool, self._point_target(x, y), allow=self._allow_protected())
         payload = self.helper.call(
             "click", "--x", x, "--y", y, "--button", button, "--count", count
         )
@@ -461,7 +509,9 @@ class ComputerUseService:
         button = validate.button_of(args)
         duration = validate.duration_of(args)
         self.probe.require(accessibility=True, tool="drag")
-        safety.guard_frontmost("drag", self._frontmost(), allow=self._allow_protected())
+        allow = self._allow_protected()
+        for px, py in ((from_x, from_y), (to_x, to_y)):
+            safety.guard_frontmost("drag", self._point_target(px, py), allow=allow)
         self.helper.call(
             "drag",
             "--from-x",
@@ -513,6 +563,7 @@ class ComputerUseService:
     def _scroll(self, args: dict[str, Any]) -> dict[str, Any]:
         dx, dy = validate.scroll_of(args)
         self.probe.require(accessibility=True, tool="scroll")
+        safety.guard_frontmost("scroll", self._pointer_target(), allow=self._allow_protected())
         self.helper.call("scroll", "--dx", dx, "--dy", dy)
         return {"dx": dx, "dy": dy}
 

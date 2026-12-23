@@ -15,6 +15,10 @@ Controls (environment variables):
 ``FAKE_HELPER_HOST_BUNDLE``               host bundle id (default ``com.apple.Terminal``)
 ``FAKE_HELPER_FRONT_APP``                 frontmost app name (default Terminal)
 ``FAKE_HELPER_FRONT_BUNDLE``              frontmost bundle id
+``FAKE_HELPER_WINDOW_APP``                app of the window under a point
+                                          (default = FAKE_HELPER_FRONT_APP)
+``FAKE_HELPER_WINDOW_BUNDLE``             bundle id of that window
+``FAKE_HELPER_WINDOW_NONE``               ``1`` = ``window_at`` hits nothing
 ``FAKE_HELPER_CALLS``                     file to append one JSON line per call
 ``FAKE_HELPER_FAIL``                      ``nojson`` | ``crash``
 ``FAKE_HELPER_SCREENSHOT_WIDTH``          PNG width (default 320)
@@ -158,6 +162,34 @@ def main() -> int:
                             "bounds": {"x": 100, "y": 80, "w": 900, "h": 700},
                         },
                     ],
+                }
+            )
+        )
+        return 0
+    if command == "window_at":
+        if os.environ.get("FAKE_HELPER_WINDOW_NONE") == "1":
+            print(json.dumps({"ok": True}))
+            return 0
+        app = os.environ.get("FAKE_HELPER_WINDOW_APP") or os.environ.get(
+            "FAKE_HELPER_FRONT_APP", "Terminal"
+        )
+        bundle = os.environ.get("FAKE_HELPER_WINDOW_BUNDLE") or os.environ.get(
+            "FAKE_HELPER_FRONT_BUNDLE", "com.apple.Terminal"
+        )
+        print(
+            json.dumps(
+                {
+                    "ok": True,
+                    "window": {
+                        "id": 42,
+                        "app": app,
+                        "title": "nini — pytest",
+                        "pid": 4242,
+                        "bundle_id": bundle,
+                        "layer": 0,
+                        "alpha": 1,
+                        "bounds": {"x": 0, "y": 0, "w": 1200, "h": 800},
+                    },
                 }
             )
         )
