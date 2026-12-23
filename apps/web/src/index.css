@@ -16178,6 +16178,21 @@ code.file-link-inline {
     gap: 2px;
   }
 
+  /* Back to the entertainment home (only rendered when the centre was opened
+     from the home card, i.e. `onClose` is set). */
+  .gc-back {
+    align-self: flex-start;
+    min-height: 32px;
+    padding: 0 10px;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: inherit;
+    font-size: 13px;
+    opacity: 0.8;
+    cursor: pointer;
+  }
+
   .gc-ring {
     display: flex;
     align-items: center;

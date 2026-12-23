@@ -71,6 +71,8 @@ export interface EntertainmentHomeProps {
   /** NGE `kind: 'visual'` cards (empty/absent on hosts without the runtime). */
   visualCards?: readonly VisualGameCard[];
   onPickVisual?: (card: VisualGameCard) => void;
+  /** C100-010: open the 经典 100 game centre (offline, zero tokens). */
+  onOpenClassic?: () => void;
 }
 
 function dailyUsageText(record: DailyRecord): string {
@@ -97,6 +99,7 @@ export function EntertainmentHome({
   onOpenReplay,
   visualCards = [],
   onPickVisual,
+  onOpenClassic,
 }: EntertainmentHomeProps) {
   return (
     <div className="ent-page" data-testid="entertainment-home">
@@ -179,6 +182,21 @@ export function EntertainmentHome({
           <p className="ent-notice" role="status">
             {notice}
           </p>
+        ) : null}
+
+        {onOpenClassic ? (
+          <section className="ent-classic" data-testid="entertainment-classic-section">
+            <h3 className="ent-section">{t('classic.home.title')}</h3>
+            <button
+              type="button"
+              className="ent-card"
+              data-testid="entertainment-classic"
+              onClick={() => onOpenClassic()}
+            >
+              <span className="ent-card-title">{t('classic.home.title')}</span>
+              <span className="ent-card-line">{t('classic.home.subtitle')}</span>
+            </button>
+          </section>
         ) : null}
 
         <h3 className="ent-section">{t('entertainment.home.packs')}</h3>

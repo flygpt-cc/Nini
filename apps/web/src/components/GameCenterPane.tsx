@@ -46,9 +46,11 @@ export interface GameCenterPaneProps {
   active: boolean;
   /** `true` = detail or a running game is in front: the narrow chrome folds away. */
   onDetailChange(detail: boolean): void;
+  /** Back to the entertainment home (shown on the centre's home screen only). */
+  onClose?: () => void;
 }
 
-export function GameCenterPane({ active, onDetailChange }: GameCenterPaneProps) {
+export function GameCenterPane({ active, onDetailChange, onClose }: GameCenterPaneProps) {
   const store = useMemo(() => createClassicStore(), []);
   const today = useMemo(() => localDateKey(new Date()), []);
   const [screen, setScreen] = useState<Screen>({ name: 'home' });
@@ -147,6 +149,7 @@ export function GameCenterPane({ active, onDetailChange }: GameCenterPaneProps) 
         onResume={resumeLast}
         visualCards={visual}
         onPickVisual={(card) => setVisualCard(visual.find((item) => item.id === card.id) ?? null)}
+        onBack={onClose}
       />
     );
   }

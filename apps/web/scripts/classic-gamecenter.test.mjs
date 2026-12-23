@@ -290,3 +290,35 @@ test('ClassicPlayer: iframe src carries the play params, sandbox and back button
   assert.ok(html.includes('data-testid="classic-player-restart"'));
   assert.ok(!html.includes('data-testid="classic-player-result"'), 'no result banner before a finish');
 });
+
+test('wiring: entertainment home → GameCenterPane (web), back button on the centre home', () => {
+  const read = (relative) => readFileSync(path.join(repoRoot, relative), 'utf8');
+  const home = read('apps/web/src/components/EntertainmentHome.tsx');
+  assert.match(home, /onOpenClassic/);
+  assert.match(home, /data-testid="entertainment-classic"/, 'the home has a 经典 100 entry card');
+  assert.match(home, /t\('classic\.home\.title'\)/);
+
+  const pane = read('apps/web/src/components/EntertainmentPane.tsx');
+  assert.match(pane, /import \{ GameCenterPane \} from '\.\/GameCenterPane';/);
+  assert.match(pane, /\| \{ name: 'classic' \};/);
+  assert.match(pane, /<GameCenterPane\b/);
+  assert.match(pane, /setFlow\(\{ name: 'classic' \}\)/);
+
+  const center = read('apps/web/src/components/GameCenterPane.tsx');
+  assert.match(center, /onClose\?: \(\) => void;/);
+  assert.match(center, /onBack=\{onClose\}/, 'the centre home shows a back button when onClose is given');
+
+  const centerHome = read('apps/web/src/components/GameCenterHome.tsx');
+  assert.match(centerHome, /data-testid="gamecenter-back"/);
+
+  // The centre home renders the back button only when `onBack` is passed.
+  const store = host.createClassicStore(null);
+  assert.ok(
+    renderHome(homeProps(store, { onBack: noop })).includes('data-testid="gamecenter-back"'),
+    'back button is rendered when the centre was opened from the home card',
+  );
+  assert.ok(
+    !renderHome(homeProps(store)).includes('data-testid="gamecenter-back"'),
+    'no back button when the centre is the whole tab',
+  );
+});

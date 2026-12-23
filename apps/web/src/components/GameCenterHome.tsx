@@ -35,6 +35,8 @@ export interface GameCenterHomeProps {
   onResume(): void;
   visualCards: readonly ClassicVisualCard[];
   onPickVisual(card: ClassicVisualCard): void;
+  /** Back to the entertainment home (absent when the centre is the whole tab). */
+  onBack?: () => void;
 }
 
 function badgeText(status: GameCardStatus): string {
@@ -100,6 +102,7 @@ export function GameCenterHome({
   onResume,
   visualCards,
   onPickVisual,
+  onBack,
 }: GameCenterHomeProps) {
   const pct = ring.total > 0 ? Math.round((ring.cleared / ring.total) * 100) : 0;
   const playedRows = Object.entries(progress.games)
@@ -113,6 +116,16 @@ export function GameCenterHome({
     <div className="ent-page gc-page" data-testid="gamecenter-home">
       <div className="ent-scroll">
         <header className="gc-header">
+          {onBack ? (
+            <button
+              type="button"
+              className="gc-back"
+              data-testid="gamecenter-back"
+              onClick={onBack}
+            >
+              {t('classic.detail.back')}
+            </button>
+          ) : null}
           <h2 className="ent-title">{t('classic.home.title')}</h2>
           <p className="ent-subtitle">{t('classic.home.subtitle')}</p>
         </header>
