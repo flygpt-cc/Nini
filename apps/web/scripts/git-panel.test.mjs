@@ -90,7 +90,7 @@ test('the window drags and its header buttons still click', () => {
 
 test('switching the conversation replaces both the ball and the window', () => {
   assert.match(store, /syncGitToSession: async \(sessionId\)/, 'one switch routine');
-  assert.match(store, /gitStatus: null, gitError: null/, 'the old repo rows are dropped');
+  assert.match(store, /gitStatus: null,\s+gitError: null/, 'the old repo rows are dropped');
   assert.match(
     store,
     /previous !== id\) void get\(\)\.syncGitToSession\(id\)/,
