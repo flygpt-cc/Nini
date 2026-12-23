@@ -2747,8 +2747,8 @@ socket 无条件处理 ⇒ 一个配对进来的访客可在主机上开交互�
 | `POST /api/uploads` | `files.upload` |
 | WS `pty.open/input/resize/close` | `pty.open` |
 | `* /api/shell/jobs*` | `shell.jobs` |
-| `GET /api/git/{probe,status,diff}` | `git.read` |
-| `POST /api/git/{stage,unstage,discard}` | `git.write` |
+| `GET /api/git/{probe,status,diff,worktrees}` | `git.read` |
+| `POST /api/git/{stage,unstage,discard}` | `git.write`（`POST /api/git/worktrees`、`/api/git/worktrees/remove` 是写操作，未映射 → 访客 deny） |
 | `* /api/media/*` | `media.generate` |
 | `GET/POST /api/questions*` | `questions.answer` |
 | `POST /api/permissions/{id}` | `permissions.approve` |
