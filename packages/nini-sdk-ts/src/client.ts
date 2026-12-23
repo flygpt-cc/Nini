@@ -591,6 +591,29 @@ export class NiniClient {
     );
   }
 
+  /**
+   * `GET /api/files/link-preview?path=&session=` (T1378) — read-only preview for
+   * a local file link in a conversation. `session` resolves relative paths
+   * against that session's cwd; the host may name absolute paths outside its
+   * roots while a guest stays inside its own file scope (the service enforces it).
+   */
+  fileLinkPreview(
+    path: string,
+    options: RequestOptions & { session?: string | null } = {},
+  ): Promise<FileContent> {
+    const query = new URLSearchParams({ path });
+    if (options.session) query.set('session', options.session);
+    const requestOptions: RequestOptions = {};
+    if (options.signal) requestOptions.signal = options.signal;
+    if (options.cache !== undefined) requestOptions.cache = options.cache;
+    return this.transport.request<FileContent>(
+      'GET',
+      `/api/files/link-preview?${query.toString()}`,
+      undefined,
+      requestOptions.signal || requestOptions.cache !== undefined ? requestOptions : undefined,
+    );
+  }
+
   /** `PUT /api/files/content`; a stale `expected_hash` rejects with status 409. */
   async writeFile(input: WriteFileInput): Promise<WriteFileResult> {
     this.assertWritable();

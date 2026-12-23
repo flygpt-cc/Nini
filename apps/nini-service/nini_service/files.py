@@ -424,6 +424,91 @@ class FileService:
             "size": len(data),
         }
 
+    def read_link_preview(self, path: str | None, *, allow_outside: bool = False) -> dict[str, Any]:
+        """Read-only preview for a file link found in a conversation message.
+
+        Unlike :meth:`read` a host user may preview an absolute path *outside*
+        every registered root (a chat reply can link anywhere on the machine),
+        including ``~/`` paths expanded with `~`. ``allow_outside`` is only true
+        for the host: a guest stays inside its scoped root (the same containment
+        as :meth:`resolve`, out of scope is `403 path_escape`).
+
+        Symlinks are resolved before every check. The daemon's private home is
+        refused through :meth:`is_private`; directories / non-regular files and
+        non-UTF-8 files are `422`; a file above the text limit is an explicit
+        `413` (not the historical `422` of `read`) so the client can tell
+        "too big to preview" from "not text".
+        """
+        raw = (path or "").strip()
+        if not raw:
+            raise bad_request("path is required", code="bad_path")
+        if "\x00" in raw:
+            raise bad_request("path contains a NUL byte", code="bad_path")
+        if raw == "~" or raw.startswith("~/"):
+            try:
+                candidate = Path(raw).expanduser()
+            except RuntimeError:
+                raise bad_request(f"cannot expand {raw!r}", code="bad_path") from None
+        else:
+            candidate = Path(raw)
+        from_root = not candidate.is_absolute()
+        if from_root:
+            candidate = self.root / candidate
+        try:
+            resolved = candidate.resolve(strict=False)
+        except (OSError, RuntimeError) as exc:  # symlink loops, permission errors
+            raise forbidden(f"cannot resolve {raw!r}: {exc}", code="path_escape") from None
+        if from_root or not allow_outside:
+            if resolved != self.root and self.root not in resolved.parents:
+                raise forbidden(f"{raw!r} escapes the allowed file scope", code="path_escape")
+        if self.is_private(resolved):
+            raise forbidden(
+                f"{raw!r} is inside the daemon's private home and is never servable",
+                code="path_escape",
+            )
+        if not resolved.exists():
+            raise not_found(f"{raw!r} does not exist")
+        if not resolved.is_file():
+            raise unprocessable(f"{raw!r} is not a regular file")
+        try:
+            stat = resolved.stat()
+        except OSError as exc:
+            raise ApiError(500, "file_unreadable", f"{raw!r} could not be read: {exc}") from None
+        if stat.st_size > MAX_FILE_BYTES:
+            raise ApiError(
+                413,
+                "file_too_large",
+                f"{raw!r} is {stat.st_size} bytes; preview is capped at {MAX_FILE_BYTES} bytes",
+                details={"size": stat.st_size, "limit": MAX_FILE_BYTES},
+            )
+        try:
+            data = resolved.read_bytes()
+        except PermissionError:
+            raise ApiError(
+                403,
+                "forbidden_path",
+                f"{raw!r} exists but is not readable by the daemon",
+            ) from None
+        except OSError as exc:
+            raise ApiError(500, "file_unreadable", f"{raw!r} could not be read: {exc}") from None
+        if len(data) > MAX_FILE_BYTES:
+            raise ApiError(
+                413,
+                "file_too_large",
+                f"{raw!r} is {len(data)} bytes; preview is capped at {MAX_FILE_BYTES} bytes",
+                details={"size": len(data), "limit": MAX_FILE_BYTES},
+            )
+        try:
+            content = data.decode("utf-8")
+        except UnicodeDecodeError:
+            raise unprocessable(f"{raw!r} is not UTF-8 text") from None
+        return {
+            "path": str(resolved),
+            "content": content,
+            "hash": _hash(data),
+            "size": len(data),
+        }
+
     # ------------------------------------------------------------------ raw
     def raw(self, path: str | None) -> RawFile:
         """Resolve a binary file for `GET /api/files/raw` (contract §41).

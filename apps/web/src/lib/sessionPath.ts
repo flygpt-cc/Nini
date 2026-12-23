@@ -270,6 +270,21 @@ export function fileContentUrl(input: FileTarget & { path: string }): string {
   ])}`;
 }
 
+/**
+ * T1378 — read-only preview for a local file link in a conversation.
+ *
+ * Unlike `/files/content` the host may name an absolute path outside every
+ * root; a relative path is resolved against the session cwd (`session=`) or an
+ * explicit `root=`. The route answers a `FileContent` shape.
+ */
+export function fileLinkPreviewUrl(input: FileTarget & { path: string }): string {
+  return `/api/files/link-preview${query([
+    ['path', input.path],
+    ['root', input.root],
+    ['session', input.session],
+  ])}`;
+}
+
 /** `PUT /api/files/content`：正文走 body，根/会话走 query（与 `?root=` 同一规则）。 */
 export function fileWriteUrl(root?: string | null, session?: string | null): string {
   return `/api/files/content${query([
@@ -312,6 +327,18 @@ export async function fetchFileContent(
   return client.transport.request<FileContent>(
     'GET',
     fileContentUrl(input),
+    undefined,
+    asOptions(input.signal),
+  );
+}
+
+export async function fetchLinkPreview(
+  client: RequestClient,
+  input: FileTarget & { path: string; signal?: AbortSignal },
+): Promise<FileContent> {
+  return client.transport.request<FileContent>(
+    'GET',
+    fileLinkPreviewUrl(input),
     undefined,
     asOptions(input.signal),
   );

@@ -2258,6 +2258,75 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '无法读取文件：{message}',
     en: 'Could not read the file: {message}',
   },
+  // T1378 — read-only preview for local file links in a conversation.
+  'file.linkPreview.title': {
+    zh: '文件预览',
+    en: 'File preview',
+  },
+  'file.linkPreview.loading': {
+    zh: '读取中…',
+    en: 'Loading…',
+  },
+  'file.linkPreview.failed': {
+    zh: '无法打开文件：{message}',
+    en: 'Could not open the file: {message}',
+  },
+  'file.linkPreview.tooLarge': {
+    zh: '文件过大，无法预览（上限 4 MiB）',
+    en: 'File is too large to preview (limit 4 MiB)',
+  },
+  'file.linkPreview.notFound': {
+    zh: '文件不存在或已被移动',
+    en: 'The file does not exist or was moved',
+  },
+  'file.linkPreview.forbidden': {
+    zh: '无权读取该文件',
+    en: 'Not allowed to read this file',
+  },
+  'file.linkPreview.invalid': {
+    zh: '该路径不是可预览的 UTF-8 文本文件',
+    en: 'This path is not a previewable UTF-8 text file',
+  },
+  'file.linkPreview.unsupported': {
+    zh: '不支持预览此类型的文件（二进制/媒体）',
+    en: 'Preview is not supported for this file type (binary/media)',
+  },
+  'file.linkPreview.noConnection': {
+    zh: '未连接到服务，无法读取文件',
+    en: 'Not connected to the service; cannot read the file',
+  },
+  'file.linkPreview.htmlNote': {
+    zh: 'HTML 在安全沙箱中渲染（脚本已禁用）',
+    en: 'HTML renders in a sandbox (scripts disabled)',
+  },
+  'file.linkPreview.viewSource': {
+    zh: '查看源码',
+    en: 'View source',
+  },
+  'file.linkPreview.viewRendered': {
+    zh: '查看渲染',
+    en: 'View rendered',
+  },
+  'file.linkPreview.kind.markdown': {
+    zh: 'Markdown',
+    en: 'Markdown',
+  },
+  'file.linkPreview.kind.html': {
+    zh: 'HTML',
+    en: 'HTML',
+  },
+  'file.linkPreview.kind.code': {
+    zh: '代码',
+    en: 'Code',
+  },
+  'file.linkPreview.kind.text': {
+    zh: '文本',
+    en: 'Text',
+  },
+  'file.linkPreview.kind.unsupported': {
+    zh: '不支持',
+    en: 'Unsupported',
+  },
   'app.resizePanel': {
     zh: '拖动调整文件/终端面板宽度',
     en: 'Drag to resize the files/terminal panel',

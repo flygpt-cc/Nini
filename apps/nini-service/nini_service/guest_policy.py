@@ -242,7 +242,7 @@ ROUTE_RULES: tuple[RouteRule, ...] = (
     # `diff` is a git-flavoured read of a file, so it shares `git.read` (no
     # dedicated capability) rather than becoming a files.write.
     _rule("GET", r"/api/files/diff", "git.read"),
-    _rule("GET|HEAD", r"/api/files/(?:tree|content|raw|search)", "files.read"),
+    _rule("GET|HEAD", r"/api/files/(?:tree|content|raw|search|link-preview)", "files.read"),
     # T811 §41.8: minting a media token for `files.raw` is a *read* grant, not a
     # write — it must be listed before the catch-all POST rule below. Its scope
     # still comes from `_files_of()`, so a guest mints inside its own file set.
