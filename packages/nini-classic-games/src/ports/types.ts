@@ -55,6 +55,16 @@ export interface SaveEnvelope {
   savedAt: number;
 }
 
+/** What a finished game contributes beyond the outcome itself. */
+export interface StatsDelta {
+  /** Force-clear (some games clear without `outcome.result === 'win'`). */
+  cleared?: boolean;
+  /** Achievement ids unlocked by this finish. */
+  achievements?: string[];
+  /** Local YYYY-MM-DD this finish counted towards the daily challenge. */
+  dailyDate?: string;
+}
+
 export interface FinishResult {
   gameId: string;
   outcome: Outcome;
@@ -65,6 +75,7 @@ export interface FinishResult {
   /** `finishKey({gameId, seed, moveCount, outcome})` — a repeat finish is ignored. */
   idempotencyKey: string;
   finishedAt: number;
+  stats?: StatsDelta;
 }
 
 export interface GameRecord {

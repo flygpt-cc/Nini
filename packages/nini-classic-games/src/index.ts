@@ -12,3 +12,4 @@ export * from './kernel/types.ts';
 export * from './kernel/hash.ts';
 export * from './kernel/ticker.ts';
 export * from './ports/index.ts';
+export * from './storage/index.ts';

@@ -6,6 +6,7 @@ export type {
   HostCommands,
   Progress,
   SaveEnvelope,
+  StatsDelta,
   StoragePort,
 } from './types.ts';
 export { KEYS, MAX_FINISHED_KEYS, STORAGE_PREFIX } from './types.ts';

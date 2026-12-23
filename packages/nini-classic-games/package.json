@@ -13,6 +13,6 @@
   },
   "scripts": {
     "build": "tsc --noEmit -p tsconfig.json",
-    "test": "tsc --noEmit -p tsconfig.json && node scripts/kernel.test.mjs && node scripts/ports.test.mjs"
+    "test": "tsc --noEmit -p tsconfig.json && node scripts/kernel.test.mjs && node scripts/ports.test.mjs && node scripts/storage.test.mjs"
   }
 }
