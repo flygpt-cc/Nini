@@ -3,7 +3,7 @@
     "name": "Nini",
     "slug": "nini",
     "version": "1.0.0",
-    "orientation": "portrait",
+    "orientation": "default",
     "userInterfaceStyle": "automatic",
     "backgroundColor": "#000000",
     "icon": "./assets/icon.png",
@@ -49,6 +49,12 @@
       "backgroundColor": "#000000"
     },
     "plugins": [
+      [
+        "expo-screen-orientation",
+        {
+          "initialOrientation": "PORTRAIT_UP"
+        }
+      ],
       "./plugins/withNetworkSecurityConfig",
       "./plugins/withBrandNativeAssets",
       "./plugins/withUITestTarget",

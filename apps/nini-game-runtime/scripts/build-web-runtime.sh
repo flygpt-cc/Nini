@@ -230,7 +230,7 @@ echo
 echo "Next steps:"
 echo "  local check:  python3 -m http.server 8080 --directory ${OUT_DIR}"
 echo "                open http://127.0.0.1:8080/index.html?pack=com.nini.demo.blocks"
-echo "                open http://127.0.0.1:8080/index.html?pack=com.nini.game.zhaoyun-rescue (portrait, fullscreen)"
+echo "                open http://127.0.0.1:8080/index.html?pack=com.nini.game.zhaoyun-rescue (landscape, fullscreen)"
 echo "                open http://127.0.0.1:8080/index.html?pack=com.nini.game.copper-bay (landscape, 3D 5v5 tank)"
 echo "  embed in web console: serve ${OUT_DIR} at /games/nge/web/ (or set VITE_NGE_WEB_BASE)"
 echo "  deploy:       scripts/deploy-nge-web.sh --src ${OUT_DIR}"

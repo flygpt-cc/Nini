@@ -13,6 +13,7 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
+import * as ScreenOrientation from 'expo-screen-orientation';
 import { WebView } from 'react-native-webview';
 
 import {
@@ -63,6 +64,11 @@ import { radius, spacing, useThemedStyles, type Palette } from '../theme';
  *   - the hidden reveal handle is a small visible translucent pill (48×22,
  *     three dots) placed below the safe area (`insets.top + spacing.xs`) so it
  *     never lands on the Dynamic Island / notch.
+ *
+ * T1377: every NGE visual game is landscape, so the screen locks the device to
+ * landscape while mounted (app.json allows all orientations) and restores
+ * PORTRAIT_UP when it unmounts / exits; the normal app shell locks portrait
+ * on mount, so every other screen stays portrait.
  *
  * T1354: the WebView is truly edge-to-edge (`contentInsetAdjustmentBehavior=
  * "never"`, `automaticallyAdjustContentInsets={false}`, zero `contentInset`,
@@ -131,6 +137,19 @@ export function VisualGameScreen({
   useEffect(() => {
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => true);
     return () => subscription.remove();
+  }, []);
+
+  // T1377: NGE games are landscape side-scrollers — rotate to landscape while
+  // this screen is mounted and restore portrait when leaving (unmount / exit).
+  useEffect(() => {
+    void ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.LANDSCAPE).catch(
+      () => undefined,
+    );
+    return () => {
+      void ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.PORTRAIT_UP).catch(
+        () => undefined,
+      );
+    };
   }, []);
 
   const reload = useCallback(() => {

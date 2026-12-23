@@ -8,7 +8,7 @@
  * non-zero if any of them fails:
  *   1. `godot --headless --import` (project parses, scripts compile, no errors)
  *   2. `scripts/smoke_test.gd` (pack/config/scene/behaviors/save/replay/perf/bridge)
- *   2b. `scripts/action_game_test.gd` (T1343 portrait action pack: deterministic
+ *   2b. `scripts/action_game_test.gd` (T1343/T1377 landscape side-scroller action pack: deterministic
  *      gameplay, story beats, boss phases, restart/pause, hard techno audio)
  *   3. HostBridge stdio round-trips against the main scene for both
  *      `com.nini.demo.blocks` and `com.nini.game.zhaoyun-rescue`: host.hello ->
@@ -278,7 +278,9 @@ function runStdioRoundTrip({ pack, checkActionState = false, checkTankState = fa
           typeof last.bossHp === 'number' &&
           typeof last.result === 'string' &&
           typeof last.audioUnlocked === 'boolean' &&
-          typeof last.fontLoaded === 'boolean';
+          typeof last.fontLoaded === 'boolean' &&
+          typeof last.orientation === 'string' &&
+          last.orientation === 'landscape';
         const hasPaused = seen.some((msg) => msg.t === 'game.event' && msg.name === 'paused');
         const hasResumed = seen.some((msg) => msg.t === 'game.event' && msg.name === 'resumed');
         actionStateOk = hasFields && hasPaused && hasResumed;
@@ -290,6 +292,7 @@ function runStdioRoundTrip({ pack, checkActionState = false, checkTankState = fa
           player: last.player,
           hasBaby: last.hasBaby,
           bossHp: last.bossHp,
+          orientation: last.orientation,
           fontLoaded: last.fontLoaded,
           audioUnlocked: last.audioUnlocked,
         })}`;

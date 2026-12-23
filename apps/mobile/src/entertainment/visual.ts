@@ -18,7 +18,8 @@ import type { CardKind } from './catalog';
 
 export type VisualPlatform = 'pico' | 'ios' | 'android' | 'web' | 'desktop';
 export type VisualLaunchMode = 'play' | 'room' | 'spectate';
-/** Player aspect: portrait cards fill the player viewport edge-to-edge (T1343/T1354). */
+/** Player aspect: every NGE card is landscape (T1377); the value is kept for
+ * backward compatibility with callers that still read `visualOrientation`. */
 export type VisualOrientation = 'landscape' | 'portrait';
 
 export interface VisualGameCard {
@@ -85,13 +86,13 @@ export const VISUAL_CARDS: readonly VisualGameCard[] = [
     packId: 'com.nini.game.zhaoyun-rescue',
     kind: 'visual',
     title: '常山赵子龙·单骑救主',
-    oneLiner: '长坂坡竖版动作闯关 · Hard Techno 音效',
+    oneLiner: '长坂坡横版动作闯关 · Hard Techno 音效',
     gameFormat: 'nge.pack/1',
     version: '1.0.0',
     platforms: ['pico', 'desktop', 'web', 'ios', 'android'],
-    packHash: '32c388267df3b213bd8dfac342b3776ec907e3c58f239955c6fa2e8af8894bcf',
+    packHash: '8102b5b3b9d98ff0bd4b529c84d1a197abce662b455a65a5649fdc28894ed13d',
     entry: 'play',
-    orientation: 'portrait',
+    orientation: 'landscape',
   },
   {
     id: 'nge:com.nini.game.copper-bay',

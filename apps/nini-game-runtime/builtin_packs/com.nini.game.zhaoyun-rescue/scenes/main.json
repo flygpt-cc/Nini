@@ -44,10 +44,10 @@
   "gameplay": {
     "kind": "action_zhaoyun",
     "version": 1,
-    "orientation": "portrait",
+    "orientation": "landscape",
     "logicalSize": [
-      720,
-      1280
+      1280,
+      720
     ],
     "title": "常山赵子龙·单骑救主",
     "subtitle": "长坂坡 · 单骑救主",
@@ -85,13 +85,13 @@
       "name": "长坂坡",
       "bridgeName": "长坂桥",
       "length": 6400,
-      "laneWidth": 720,
+      "laneHeight": 720,
       "margin": 48,
       "start": [
-        360,
-        140
+        140,
+        360
       ],
-      "scrollAnchor": 0.62,
+      "scrollAnchor": 0.34,
       "bridgeStart": 5600
     },
     "player": {
@@ -273,8 +273,6 @@
       {
         "id": "lady_mi",
         "type": "npc",
-        "triggerY": 1850,
-        "x": 180,
         "name": "糜夫人",
         "dialog": [
           "糜夫人：赵将军，妾身难随大军，阿斗便托付于你！",
@@ -283,28 +281,29 @@
         "grant": "baby",
         "announce": "糜夫人托付阿斗",
         "sfx": "baby_rescue",
-        "autoPickupAfterY": 1910
+        "triggerX": 1850,
+        "y": 560,
+        "autoPickupAfterX": 1910
       },
       {
         "id": "xiahou_en",
         "type": "spawn",
-        "triggerY": 3250,
-        "x": 470,
         "enemy": "xiahou_en",
         "announce": "夏侯恩携青釭剑拦路",
         "dialog": [
           "夏侯恩：常山赵子龙？青釭剑在此，拿命来！",
           "赵云：青釭宝剑，合该归我！"
         ],
-        "sfx": "boss_phase"
+        "sfx": "boss_phase",
+        "triggerX": 3250,
+        "y": 360
       },
       {
         "id": "zhanghe",
         "type": "boss",
-        "triggerY": 5650,
         "spawn": [
-          360,
-          6030
+          6030,
+          360
         ],
         "boss": "zhang_he",
         "announce": "长坂桥 · 张郃",
@@ -313,183 +312,115 @@
           "赵云：挡我救主者，死！"
         ],
         "sfx": "boss_spawn",
-        "zhangfeiAtPhase": 1
+        "zhangfeiAtPhase": 1,
+        "triggerX": 5650
       }
     ],
     "waves": [
       {
         "id": "w1",
-        "triggerY": 420,
         "spawns": [
           {
             "type": "cao_soldier",
             "offsets": [
               [
-                -140,
-                120
+                120,
+                -140
               ],
               [
-                0,
-                190
-              ],
-              [
-                140,
-                120
-              ]
-            ]
-          }
-        ]
-      },
-      {
-        "id": "w2",
-        "triggerY": 900,
-        "spawns": [
-          {
-            "type": "cao_soldier",
-            "offsets": [
-              [
-                -170,
-                140
-              ],
-              [
-                170,
-                140
-              ]
-            ]
-          },
-          {
-            "type": "cao_archer",
-            "offsets": [
-              [
-                -70,
-                330
-              ],
-              [
-                90,
-                350
-              ]
-            ]
-          }
-        ]
-      },
-      {
-        "id": "w3",
-        "triggerY": 1400,
-        "spawns": [
-          {
-            "type": "cao_soldier",
-            "offsets": [
-              [
-                -140,
-                140
-              ],
-              [
-                0,
-                210
-              ],
-              [
-                140,
-                140
-              ]
-            ]
-          },
-          {
-            "type": "cao_elite",
-            "offsets": [
-              [
-                0,
-                300
-              ]
-            ]
-          }
-        ]
-      },
-      {
-        "id": "w4",
-        "triggerY": 2250,
-        "spawns": [
-          {
-            "type": "cao_soldier",
-            "offsets": [
-              [
-                -180,
-                150
-              ],
-              [
-                180,
-                150
-              ],
-              [
-                0,
-                220
-              ]
-            ]
-          },
-          {
-            "type": "cao_cavalry",
-            "offsets": [
-              [
-                -120,
-                350
+                190,
+                0
               ],
               [
                 120,
-                350
+                140
               ]
             ]
           }
-        ]
+        ],
+        "triggerX": 420
       },
       {
-        "id": "w5",
-        "triggerY": 2700,
+        "id": "w2",
         "spawns": [
+          {
+            "type": "cao_soldier",
+            "offsets": [
+              [
+                140,
+                -170
+              ],
+              [
+                140,
+                170
+              ]
+            ]
+          },
           {
             "type": "cao_archer",
             "offsets": [
               [
-                -150,
-                330
+                330,
+                -70
+              ],
+              [
+                350,
+                90
+              ]
+            ]
+          }
+        ],
+        "triggerX": 900
+      },
+      {
+        "id": "w3",
+        "spawns": [
+          {
+            "type": "cao_soldier",
+            "offsets": [
+              [
+                140,
+                -140
+              ],
+              [
+                210,
+                0
+              ],
+              [
+                140,
+                140
+              ]
+            ]
+          },
+          {
+            "type": "cao_elite",
+            "offsets": [
+              [
+                300,
+                0
+              ]
+            ]
+          }
+        ],
+        "triggerX": 1400
+      },
+      {
+        "id": "w4",
+        "spawns": [
+          {
+            "type": "cao_soldier",
+            "offsets": [
+              [
+                150,
+                -180
               ],
               [
                 150,
-                330
-              ]
-            ]
-          },
-          {
-            "type": "cao_elite",
-            "offsets": [
-              [
-                -80,
                 180
               ],
               [
-                90,
-                180
-              ]
-            ]
-          }
-        ]
-      },
-      {
-        "id": "w6",
-        "triggerY": 3800,
-        "spawns": [
-          {
-            "type": "cao_soldier",
-            "offsets": [
-              [
-                -170,
-                140
-              ],
-              [
-                170,
-                140
-              ],
-              [
-                0,
-                200
+                220,
+                0
               ]
             ]
           },
@@ -497,35 +428,31 @@
             "type": "cao_cavalry",
             "offsets": [
               [
-                -130,
-                350
+                350,
+                -120
               ],
               [
-                130,
-                350
+                350,
+                120
               ]
             ]
           }
-        ]
+        ],
+        "triggerX": 2250
       },
       {
-        "id": "w7",
-        "triggerY": 4300,
+        "id": "w5",
         "spawns": [
           {
             "type": "cao_archer",
             "offsets": [
               [
-                -160,
-                340
+                330,
+                -150
               ],
               [
-                0,
-                390
-              ],
-              [
-                160,
-                340
+                330,
+                150
               ]
             ]
           },
@@ -533,39 +460,35 @@
             "type": "cao_elite",
             "offsets": [
               [
-                -90,
-                170
+                180,
+                -80
               ],
               [
-                90,
-                170
+                180,
+                90
               ]
             ]
           }
-        ]
+        ],
+        "triggerX": 2700
       },
       {
-        "id": "w8",
-        "triggerY": 4800,
+        "id": "w6",
         "spawns": [
           {
             "type": "cao_soldier",
             "offsets": [
               [
-                -180,
-                140
+                140,
+                -170
               ],
               [
-                180,
-                140
+                140,
+                170
               ],
               [
-                0,
-                210
-              ],
-              [
-                -90,
-                290
+                200,
+                0
               ]
             ]
           },
@@ -573,12 +496,35 @@
             "type": "cao_cavalry",
             "offsets": [
               [
-                -130,
-                370
+                350,
+                -130
               ],
               [
-                130,
-                370
+                350,
+                130
+              ]
+            ]
+          }
+        ],
+        "triggerX": 3800
+      },
+      {
+        "id": "w7",
+        "spawns": [
+          {
+            "type": "cao_archer",
+            "offsets": [
+              [
+                340,
+                -160
+              ],
+              [
+                390,
+                0
+              ],
+              [
+                340,
+                160
               ]
             ]
           },
@@ -586,12 +532,66 @@
             "type": "cao_elite",
             "offsets": [
               [
-                0,
-                330
+                170,
+                -90
+              ],
+              [
+                170,
+                90
               ]
             ]
           }
-        ]
+        ],
+        "triggerX": 4300
+      },
+      {
+        "id": "w8",
+        "spawns": [
+          {
+            "type": "cao_soldier",
+            "offsets": [
+              [
+                140,
+                -180
+              ],
+              [
+                140,
+                180
+              ],
+              [
+                210,
+                0
+              ],
+              [
+                290,
+                -90
+              ]
+            ]
+          },
+          {
+            "type": "cao_cavalry",
+            "offsets": [
+              [
+                370,
+                -130
+              ],
+              [
+                370,
+                130
+              ]
+            ]
+          },
+          {
+            "type": "cao_elite",
+            "offsets": [
+              [
+                330,
+                0
+              ]
+            ]
+          }
+        ],
+        "triggerX": 4800
       }
     ],
     "dialogue": {

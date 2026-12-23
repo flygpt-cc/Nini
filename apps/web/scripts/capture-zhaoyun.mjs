@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * T1343 — real-browser evidence for 《常山赵子龙·单骑救主》 (portrait action pack
+ * T1343/T1377 — real-browser evidence for 《常山赵子龙·单骑救主》 (landscape side-scroller action pack
  * + hard-techno audio) in the Web console and on the standalone Godot page.
  *
  *   NGE_WEB_DIR=<export dir> SCREENSHOT_DIR=<dir> \
@@ -19,8 +19,8 @@
  *      y=0 and y=844, viewport meta carries viewport-fit=cover + fullscreen CSS),
  *      screenshot;
  *   B. host page (`apps/web/dist`, `?mock=1&tab=entertainment&lang=zh`, 390x844):
- *      the third visual card「常山赵子龙·单骑救主」opens a portrait player
- *      (`data-orientation="portrait"`, `.nge-player--portrait`, iframe fills
+ *      the third visual card「常山赵子龙·单骑救主」opens a landscape player
+ *      (`data-orientation="landscape"`, `.nge-player`, iframe fills
  *      the whole 390x844 player body — no 9:16 letterbox), runtime.hello →
  *      host.launch → running, game.state
  *      exposes the action fields (phase/hp/progress/kills/player/hasBaby/bossHp/
@@ -564,7 +564,7 @@ const main = async () => {
 
   try {
     /* ------------------------------------------------------------ A. standalone */
-    log('\n=== A. standalone portrait page (?pack=com.nini.game.zhaoyun-rescue, 390x844) ===');
+    log('\n=== A. standalone landscape page (?pack=com.nini.game.zhaoyun-rescue, 390x844) ===');
     const standalone = await openRecordedPage(cdp, {
       url: `${base}/games/nge/web/index.html?pack=${PACK_ID}&mode=play`,
       viewport: NARROW,
@@ -590,7 +590,7 @@ const main = async () => {
       120000,
     );
     check(
-      'A1 standalone portrait page boots Godot (canvas + WebGL, loading overlay removed)',
+      'A1 standalone landscape page boots Godot (canvas + WebGL, loading overlay removed)',
       Boolean(started) && started.width === 390 && started.height === 844,
       started
         ? `${started.width}x${started.height} (css ${started.cssWidth}x${started.cssHeight}) ${started.version} / ${started.renderer}`
@@ -702,11 +702,11 @@ const main = async () => {
       standaloneFatal.length === 0,
       standaloneFatal.slice(0, 3).join(' | ') || 'none',
     );
-    await shoot(cdp, standalone.sessionId, 't1343-standalone-portrait.png');
+    await shoot(cdp, standalone.sessionId, 't1343-standalone-landscape.png');
     await cdp.send('Target.closeTarget', { targetId: standalone.targetId });
 
     /* ------------------------------------------------------- B. iframe host page */
-    log('\n=== B. web console portrait player (390x844, ?mock=1&tab=entertainment) ===');
+    log('\n=== B. web console landscape player (390x844, ?mock=1&tab=entertainment) ===');
     const host = await openRecordedPage(cdp, {
       url: `${base}/?mock=1&tab=entertainment&lang=zh`,
       viewport: NARROW,
@@ -723,7 +723,7 @@ const main = async () => {
       20000,
     );
     check(
-      'B1 entertainment home shows the 3rd portrait card「常山赵子龙·单骑救主」',
+      'B1 entertainment home shows the 3rd landscape card「常山赵子龙·单骑救主」',
       Boolean(card) && card.text.includes('常山赵子龙') && card.text.includes('单骑救主') && card.cards === 3,
       card ? `cards=${card.cards} text="${card.text.slice(0, 40)}"` : 'timeout',
     );
@@ -760,11 +760,11 @@ const main = async () => {
     const bandTop = bodyRect ? rect.y - bodyRect.y : 0;
     const bandBottom = bodyRect ? bodyRect.y + bodyRect.height - (rect.y + rect.height) : 0;
     check(
-      'B2 portrait card opens VisualGamePlayer (data-orientation=portrait, .nge-player--portrait, pack iframe)',
+      'B2 landscape card opens VisualGamePlayer (data-orientation=landscape, .nge-player, pack iframe)',
       Boolean(opened) &&
-        opened.orientation === 'portrait' &&
-        opened.frameOrientation === 'portrait' &&
-        opened.className.includes('nge-player--portrait') &&
+        opened.orientation === 'landscape' &&
+        opened.frameOrientation === 'landscape' &&
+        opened.className === 'nge-player' &&
         opened.src.startsWith(`/games/nge/web/index.html?pack=${PACK_ID}`) &&
         opened.src.includes('mode=play') &&
         opened.src.includes('bridge=web') &&
@@ -846,9 +846,9 @@ const main = async () => {
         s0.hasSword === false &&
         s0.bossHp === 0 &&
         s0.result === '' &&
-        s0.orientation === 'portrait' &&
-        s0.logicalWidth === 720 &&
-        s0.logicalHeight === 1280 &&
+        s0.orientation === 'landscape' &&
+        s0.logicalWidth === 1280 &&
+        s0.logicalHeight === 720 &&
         s0.fontLoaded === true,
       JSON.stringify({
         phase: s0.phase, hp: s0.hp, maxHp: s0.maxHp, progress: s0.progress, kills: s0.kills,
@@ -1226,7 +1226,7 @@ const main = async () => {
       Boolean(touchAttack),
       touchAttack ? `attack events ${attacksBefore} → ${await host.evaluate(`window.__zh.events.filter((e) => e.name === 'attack').length`)}` : 'timeout',
     );
-    await shoot(cdp, host.sessionId, 't1343-player-portrait-running.png');
+    await shoot(cdp, host.sessionId, 't1343-player-landscape-running.png');
 
     // Close: host.stop + unmount, back to the entertainment home. T1352: the
     // floating bar auto-hides, so reveal it via the top-centre hotspot first.

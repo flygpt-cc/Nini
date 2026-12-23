@@ -334,7 +334,7 @@ test('built-in demo packs validate against the contract and match the catalogue 
 });
 
 
-test('T1343 常山赵子龙·单骑救主 pack: data-only, portrait gameplay, OFL font, hard techno audio', () => {
+test('T1343/T1377 常山赵子龙·单骑救主 pack: data-only, landscape side-scroller gameplay, OFL font, hard techno audio', () => {
   const packDir = path.join(packsDirForTest(), 'com.nini.game.zhaoyun-rescue');
   const manifest = JSON.parse(readFileSync(path.join(packDir, 'manifest.json'), 'utf8'));
   assert.equal(manifest.id, 'com.nini.game.zhaoyun-rescue');
@@ -370,12 +370,22 @@ test('T1343 常山赵子龙·单骑救主 pack: data-only, portrait gameplay, OF
   const packConfig = JSON.parse(readFileSync(path.join(packDir, 'config', 'package.json'), 'utf8'));
   assert.equal(packConfig.values.bpm, 158);
   assert.equal(packConfig.values.difficulty, 'normal');
-  // portrait gameplay block: 720x1280 canvas, hard techno audio, story + waves + boss
+  // landscape side-scroller gameplay block: 1280x720 canvas, horizontal stage,
+  // hard techno audio, story + waves + boss
   const scene = JSON.parse(readFileSync(path.join(packDir, 'scenes', 'main.json'), 'utf8'));
   const gameplay = scene.gameplay;
   assert.equal(gameplay.kind, 'action_zhaoyun');
-  assert.equal(gameplay.orientation, 'portrait');
-  assert.deepEqual(gameplay.logicalSize, [720, 1280]);
+  assert.equal(gameplay.orientation, 'landscape');
+  assert.deepEqual(gameplay.logicalSize, [1280, 720]);
+  // T1377: 长坂坡 scrolls left -> right on world x (laneHeight = 720, start on
+  // the left, scrollAnchor on the left third); waves/story trigger on triggerX.
+  assert.equal(gameplay.stage.laneHeight, 720);
+  assert.equal(gameplay.stage.laneWidth, undefined);
+  assert.ok(gameplay.stage.start[0] < 200, `start x ${gameplay.stage.start[0]}`);
+  assert.ok(gameplay.stage.scrollAnchor >= 0.2 && gameplay.stage.scrollAnchor < 0.5);
+  assert.ok(gameplay.waves.every((wave) => typeof wave.triggerX === 'number' && wave.triggerY === undefined));
+  assert.ok(gameplay.story.every((item) => typeof item.triggerX === 'number' && item.triggerY === undefined));
+  assert.ok(gameplay.waves.every((wave) => wave.spawns.every((group) => group.offsets.every((off) => off.length === 2))));
   assert.equal(gameplay.title, '常山赵子龙·单骑救主');
   assert.equal(gameplay.font, 'fonts/NotoSansSC-Zhaoyun.bin');
   assert.ok(manifest.files.some((file) => file.path === gameplay.font), 'gameplay.font must be declared in manifest');

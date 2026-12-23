@@ -21,7 +21,7 @@ src/nge/bridge.gd           HostBridge nini.hostbridge/1 (stdio / Web postMessag
 src/nge/pack_fs.gd          .ngepack manifest + file hash verification, entry selection
 src/nge/scene_loader.gd     nge.scene/1 JSON -> Godot nodes (primitives, lights, camera; `gameplay` -> action layer)
 src/nge/behaviors.gd        Whitelisted behavior interpreter (spin/bob/orbit/pulse/...)
-src/nge/action_game.gd      Data-driven portrait action game (长坂坡·单骑救主): story/waves/boss/HUD/procedural art
+src/nge/action_game.gd      Data-driven landscape side-scrolling action game (长坂坡·单骑救主): story/waves/boss/HUD/procedural art
 src/nge/tank_game.gd        Data-driven landscape 3D tank 5v5 game (Copper Bay): match/AI/HUD draw/input/3D sync
 src/nge/tank_art.gd         Procedural 3D battlefield + tank models + shell/mine/explosion pools (no assets)
 src/nge/tank_audio.gd       Tank pack procedural SFX/BGM synthesizer (Web via NgeAudioWebBridge, `tank_*`)
@@ -32,13 +32,13 @@ src/nge/save_store.gd       nge.save/1 + nge.replay/1 canonical hash chain
 src/nge/perf_governor.gd    Refresh rate choice, budget verdicts, degrade ladder
 src/nge/room_client.gd      nini-game-room WebSocket client (create/join/relay/reconnect)
 builtin_packs/              Four built-in packs: com.nini.demo.blocks / com.nini.demo.vr-screen /
-                            com.nini.game.zhaoyun-rescue (portrait action + OFL Noto Sans SC subset) /
+                            com.nini.game.zhaoyun-rescue (landscape side-scroller action + OFL Noto Sans SC subset) /
                             com.nini.game.copper-bay (landscape 3D 5v5 tank)
 scripts/build-pico-apk.sh   Godot --export-release + adb install with explicit prereq checks
 scripts/build-web-runtime.sh Godot Web export -> build/web (index.html/js/wasm/pck) with query/host bridge
 scripts/fetch-openxr-vendors.sh  fetch pinned godot_openxr_vendors addon into addons/ (gitignored)
 scripts/smoke_test.gd       Headless runtime smoke (packs/config/scene/behaviors/save/perf/bridge)
-scripts/action_game_test.gd Headless deterministic gameplay test for zhaoyun-rescue (94 checks)
+scripts/action_game_test.gd Headless deterministic gameplay test for zhaoyun-rescue (198 checks)
 scripts/tank_game_test.gd   Headless deterministic gameplay/visual test for copper-bay (201 checks)
 scripts/render_audio.gd     Render BGM + SFX WAVs into build/audio/ for analysis
 scripts/audio-analysis.mjs  Measures peak/RMS/clipping/BPM≈158/loop seam/SFX (no deps)
@@ -103,28 +103,27 @@ attached.
 The web console embeds the export at `/games/nge/web/index.html` (override with
 `VITE_NGE_WEB_BASE` at build time) in its `VisualGamePlayer` iframe: it sends
 `host.hello` → `host.launch { packId, mode: 'play' }`, shows loading/running/
-error states, and sends `host.stop` on close. Cards with `orientation: 'portrait'`
-fill the whole player viewport edge-to-edge (T1354: the iframe is 100% of the
-body and the action game expands its logical view height); the two demo cards
-stay landscape.
+error states, and sends `host.stop` on close. All NGE visual cards are
+landscape (T1377); the player iframe fills the whole viewport edge-to-edge, and
+ultra-wide viewports expand the action game's logical view width.
 
 `scripts/build-web-runtime.sh` post-processes the exported `index.html` (T1354):
 the viewport meta gets `viewport-fit=cover` (+ `maximum-scale=1.0`) and a
 `<style id="nini-fullscreen">` block makes `html, body, #canvas` fill the
 viewport with no scroll / overscroll / touch panning. On Web the action game
-reads CSS `env(safe-area-inset-top)` through `JavaScriptBridge` and shifts the
-top HUD below the notch / Dynamic Island (background still starts at y=0).
+reads CSS `env(safe-area-inset-top/left/right)` through `JavaScriptBridge` and
+shifts the HUD below / inside the notch and Dynamic Island.
 
 ```bash
-# portrait action game (standalone page; 390x844 phone frame recommended)
+# landscape side-scrolling action game (standalone page; 1280x720)
 http://127.0.0.1:8080/index.html?pack=com.nini.game.zhaoyun-rescue&mode=play
 ```
 
-### 常山赵子龙·单骑救主 (portrait action pack, T1343)
+### 常山赵子龙·单骑救主 (landscape side-scroller action pack, T1343/T1377)
 
 `com.nini.game.zhaoyun-rescue` is a data-only pack (`nge.pack/1`): its scene
 JSON carries a `gameplay` block (`kind: "action_zhaoyun"`, `orientation:
-"portrait"`, `logicalSize: [720, 1280]`) that `NgeActionGame` interprets — the
+"landscape"`, `logicalSize: [1280, 720]`) that `NgeActionGame` interprets — the
 pack ships **no code**. It adds: the OFL Noto Sans SC subset
 `fonts/NotoSansSC-Zhaoyun.bin` — the raw OTF bytes declared `kind: data` (an
 `.otf` inside the Godot project would be imported and get a `.import` sidecar
@@ -134,21 +133,21 @@ loaded by assigning the bytes to `FontFile.data` — HUD (`ui/hud.json`), config
 (`difficulty` / `music` / `sfx` / `bpm` 152–162, default 158) and credits
 (`data/credits.json`).
 
-* **Layout**: 720x1280 logical canvas (T1354): tall portrait viewports (taller
-  than 9:16, e.g. 393x852 / 390x844) keep the 720 logical width and expand the
-  logical view height (`720 * vp.y / vp.x`) so the stage fills the screen
-  edge-to-edge (no letterbox bands; controls anchor to the bottom, overlays
-  and result panel stay centered, HUD moves below `env(safe-area-inset-top)` on
-  Web); wider viewports stay uniformly scaled and centered (letterboxed, never
-  stretched) — `project.godot` uses stretch `canvas_items` with
-  `aspect="expand"` so old 3D/2D packs are untouched. The vertical 长坂坡
-  lane scrolls 6400 px: 8 waves, 糜夫人托付阿斗 (mid stage), 夏侯恩 drops
-  青釭剑, boss 张郃 with 3 phases + 张飞 arriving at phase 2 on 长坂桥.
-* **Controls**: WASD/方向键 move; Space/J attack (spear thrust, cooldown);
-  Shift/K dodge (dash with i-frames + cooldown); P pause; M mute; R restart on
-  the result layer. Touch: left-bottom virtual joystick, bottom-right 刺 (attack)
-  and 闪 (dodge) buttons; HUD 暂停/静音 buttons; the result layer restarts in
-  place (the runtime keeps running — only `host.stop` quits).
+* **Layout**: 1280x720 logical canvas (T1377): a true horizontal side-scroller
+  — world x runs left -> right along 长坂坡 (6400 px: 8 waves, 糜夫人托付阿斗
+  at 1850, 夏侯恩 drops 青釭剑 at 3250, boss 张郃 at 命长坂桥 5650 + 张飞
+  arriving at phase 2), the camera follows the player on x at `scrollAnchor`
+  0.34, and world y is the road lane depth (`laneHeight` 720). Ultra-wide
+  viewports (wider than 16:9, e.g. 21:9 phones) expand the logical view width
+  (`720 * vp.x / vp.y`) edge-to-edge; narrower viewports (4:3, square,
+  portrait) stay uniformly scaled and centered (letterboxed, never stretched).
+  On Web the HUD shifts by `env(safe-area-inset-top/left/right)`.
+* **Controls**: WASD/方向键 move (D/Right advances right, W/S move across the
+  lane); Space/J attack (spear thrust, cooldown); Shift/K dodge (dash with
+  i-frames + cooldown); P pause; M mute; R restart on the result layer. Touch:
+  left-hand virtual joystick, right-hand 刺 (attack) and 闪 (dodge) buttons;
+  HUD 暂停/静音 buttons at the top-right; the result layer restarts in place
+  (the runtime keeps running — only `host.stop` quits).
 * **Art**: 100% procedural `_draw()` — ink-wash battlefield, burning village
   silhouettes, moon/embers, white-armoured red-caped 赵云 with spear, 襁褓阿斗,
   enemy soldiers/archers/cavalry/elite, 夏侯恩, boss 张郃, 张飞, 长坂桥, HUD and

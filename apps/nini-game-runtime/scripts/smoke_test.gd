@@ -71,7 +71,7 @@ func _test_packs() -> void:
 	var expected := {
 		"com.nini.demo.blocks": "0be84f431cc582d83df7d09ba0cddadfc4f3614fd4066730da46f8d05bc50cec",
 		"com.nini.demo.vr-screen": "08639cb8619e6ed8c7715072f0adfc7df54fb57727c9caa9264359a25616df8b",
-		"com.nini.game.zhaoyun-rescue": "32c388267df3b213bd8dfac342b3776ec907e3c58f239955c6fa2e8af8894bcf",
+		"com.nini.game.zhaoyun-rescue": "8102b5b3b9d98ff0bd4b529c84d1a197abce662b455a65a5649fdc28894ed13d",
 		"com.nini.game.copper-bay": "e61ff7bfe5da6bbf67030462ef3a0c575c36d66e61f6d0047317d9f4450d18b2",
 	}
 	for pack_id in expected.keys():
@@ -124,11 +124,11 @@ func _test_action_pack() -> void:
 	var game: NgeActionGame = loaded.get("gameplay", null)
 	_check("action pack builds gameplay node", game != null)
 	if game != null:
-		_check("action pack portrait logical canvas 720x1280", int(game._logical.x) == 720 and int(game._logical.y) == 1280, str(game._logical))
+		_check("action pack landscape logical canvas 1280x720", int(game._logical.x) == 1280 and int(game._logical.y) == 720 and str(game.state_snapshot().get("orientation", "")) == "landscape", str(game._logical))
 		_check("action pack font loads from pack otf", game.state_snapshot().get("fontLoaded", false) == true)
 		game.apply_config({"difficulty": "normal", "music": false, "sfx": false, "bpm": 158})
-		game.step(1.0 / 60.0, {"move": Vector2(0, 1)})
-		_check("action pack step advances player", game.player_pos.y > 140.0, str(game.player_pos))
+		game.step(1.0 / 60.0, {"move": Vector2(1, 0)})
+		_check("action pack step advances player along +x (horizontal scroll)", game.player_pos.x > 140.0, str(game.player_pos))
 	root.queue_free()
 
 ## T1373: Copper Bay 5v5 tank pack — data-only manifest, scene budget, credits

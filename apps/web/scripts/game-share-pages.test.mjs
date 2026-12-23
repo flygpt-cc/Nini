@@ -58,7 +58,7 @@ const PAGES = [
     slug: 'zhaoyun.html',
     packId: 'com.nini.game.zhaoyun-rescue',
     title: '常山赵子龙·单骑救主',
-    description: '长坂坡竖版动作闯关 · Hard Techno 音效',
+    description: '长坂坡横版动作闯关 · Hard Techno 音效',
   },
   {
     slug: 'blocks.html',
@@ -196,6 +196,21 @@ test('full-screen iframe loads the runtime pack on a black page with a noscript 
       /#game \{[^}]*aspect-ratio|letterbox/i.test(html),
       false,
       `${page.slug} iframe must stay full-viewport (no 9:16 letterbox)`,
+    );
+
+    // T1377: portrait phones get a clear rotate-to-landscape hint that never
+    // blocks the game iframe (pointer-events: none) and is hidden on desktop.
+    assert.match(
+      html,
+      /<p class="rotate-hint" role="status">请横屏游玩 · Rotate to landscape<\/p>/,
+    );
+    assert.match(
+      html,
+      /\.rotate-hint \{[^}]*pointer-events: none;[^}]*display: none;/,
+    );
+    assert.match(
+      html,
+      /@media \(orientation: portrait\) and \(max-width: 900px\) \{[^}]*\.rotate-hint \{\s*display: block;/,
     );
 
     // Without JS (or if the iframe fails), a direct 「开始游戏」 link is offered.

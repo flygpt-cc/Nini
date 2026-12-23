@@ -86,10 +86,17 @@ test('catalog exposes text + visual kinds without changing the 8 text packs', ()
   const visualCards = visual.visualCards();
   assert.equal(visualCards.length, 4);
   assert.ok(visualCards.every((card) => card.kind === 'visual'));
-  // T1373: the Copper Bay 5v5 tank card is landscape and mirrors visual.ts.
+  // T1373/T1377: every visual card — Copper Bay, 常山赵子龙 and the demos — is
+  // landscape (the portrait zhaoyun card is gone); cards mirror visual.ts.
+  for (const card of visualCards) {
+    assert.equal(visual.visualOrientation(card), 'landscape', `${card.packId} must be landscape`);
+  }
   const tank = visualCards.find((card) => card.packId === 'com.nini.game.copper-bay');
   assert.ok(tank, 'com.nini.game.copper-bay visual card must exist');
-  assert.equal(visual.visualOrientation(tank), 'landscape');
+  const zhaoyun = visualCards.find((card) => card.packId === 'com.nini.game.zhaoyun-rescue');
+  assert.ok(zhaoyun, 'com.nini.game.zhaoyun-rescue visual card must exist');
+  assert.equal(visual.visualOrientation(zhaoyun), 'landscape');
+  assert.equal(zhaoyun.oneLiner, '长坂坡横版动作闯关 · Hard Techno 音效');
   const visualSource = readFileSync(
     path.join(repoRoot, 'apps/mobile/src/entertainment/visual.ts'),
     'utf8',

@@ -95,9 +95,9 @@ test('the eight text packs stay kind "text" and the visual cards are kind "visua
     assert.ok(card.platforms.includes('pico'), 'visual cards must list PICO');
     assert.ok(card.title.length > 0 && card.oneLiner.length > 0);
   }
-  // T1343: the three cards — two landscape demos (orientation omitted =
-  // landscape), the portrait 《常山赵子龙·单骑救主》 action game and (T1373)
-  // the landscape Copper Bay 5v5 tank pack.
+  // T1377: every NGE visual card is landscape — the two demos omit orientation
+  // (defaults to landscape), 《常山赵子龙·单骑救主》 is now a 1280x720 landscape
+  // side-scroller and (T1373) Copper Bay is landscape.
   assert.deepEqual(
     cards.map((card) => card.packId),
     [
@@ -110,9 +110,12 @@ test('the eight text packs stay kind "text" and the visual cards are kind "visua
   assert.equal(visual.visualOrientation(cards[0]), 'landscape');
   assert.equal(cards[0].orientation, undefined);
   assert.equal(visual.visualOrientation(cards[1]), 'landscape');
-  assert.equal(cards[2].orientation, 'portrait');
-  assert.equal(visual.visualOrientation(cards[2]), 'portrait');
+  assert.equal(cards[2].orientation, 'landscape');
+  assert.equal(visual.visualOrientation(cards[2]), 'landscape');
   assert.equal(cards[2].title, '常山赵子龙·单骑救主');
+  assert.equal(cards[2].oneLiner, '长坂坡横版动作闯关 · Hard Techno 音效');
+  // every visual card must be landscape (T1377: no portrait cards remain)
+  for (const card of cards) assert.equal(visual.visualOrientation(card), 'landscape');
   assert.equal(cards[3].orientation, 'landscape');
   assert.equal(visual.visualOrientation(cards[3]), 'landscape');
   assert.equal(cards[3].title, 'Copper Bay · 铜湾坦克战');
