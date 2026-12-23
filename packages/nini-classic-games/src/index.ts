@@ -21,6 +21,7 @@ export * from './wordbank/index.ts';
 export * from './games/index.ts';
 export * from './session.ts';
 export * from './render/index.ts';
+export * from './shell/host.ts';
 
 import { buildCatalog } from './catalog.ts';
 import { GAMES } from './games/index.ts';

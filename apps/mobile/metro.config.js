@@ -9,6 +9,7 @@ const sdkSrc = path.resolve(workspaceRoot, 'packages/nini-sdk-ts/src');
 const clientDataSrc = path.resolve(workspaceRoot, 'packages/nini-client-data/src');
 const gameRuntimeSrc = path.resolve(workspaceRoot, 'packages/nini-game-runtime/src');
 const creativeSrc = path.resolve(workspaceRoot, 'packages/nini-creative/src');
+const classicGamesSrc = path.resolve(workspaceRoot, 'packages/nini-classic-games/src');
 const config = getDefaultConfig(projectRoot);
 
 config.watchFolders = [workspaceRoot];
@@ -28,6 +29,8 @@ config.resolver.nodeModulesPaths = [
  *    `/sqlite` entry imports `node:sqlite`, which Metro cannot resolve;
  *  - `@nini/creative` -> the creation runtime (work directory + one chapter per
  *    turn + media orchestration);
+ *  - `@nini/classic-games` -> the classic-100 kernel + catalog + storage + host
+ *    logic shared with the web shell (C100-011);
  *  - `@nini/game-runtime` -> the `nini.game/1` engine;
  *  - `@nini/game-runtime/packs` -> the eight built-in game packs (data only),
  *    shared with the web client so both read the same ids and copy;
@@ -50,6 +53,9 @@ config.resolver.resolveRequest = (context, moduleName, platform) => {
   }
   if (moduleName === '@nini/creative') {
     return { type: 'sourceFile', filePath: path.join(creativeSrc, 'index.ts') };
+  }
+  if (moduleName === '@nini/classic-games') {
+    return { type: 'sourceFile', filePath: path.join(classicGamesSrc, 'index.ts') };
   }
   if (moduleName === '@nini/game-runtime') {
     return { type: 'sourceFile', filePath: path.join(gameRuntimeSrc, 'index.ts') };

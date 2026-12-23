@@ -80,7 +80,8 @@ const hostFile = path.join(outDir, 'apps/web/src/lib/classic/host.js');
 const pkgEmit = path.join(outDir, 'packages/nini-classic-games/src/index.js');
 writeFileSync(
   hostFile,
-  readFileSync(hostFile, 'utf8').replace('"@nini/classic-games"', JSON.stringify(pkgEmit)),
+  // C100-011: host.ts imports *and* re-exports the package emit.
+  readFileSync(hostFile, 'utf8').replaceAll('"@nini/classic-games"', JSON.stringify(pkgEmit)),
 );
 
 const require = createRequire(import.meta.url);

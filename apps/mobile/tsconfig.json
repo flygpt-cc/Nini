@@ -1,6 +1,9 @@
 {
   "extends": ["expo/tsconfig.base", "../../tsconfig.base.json"],
   "compilerOptions": {
+    // `packages/nini-classic-games` imports its own files as `./x.ts`
+    // (apps/web sets this too); Metro resolves it, tsc only needs the flag.
+    "allowImportingTsExtensions": true,
     "paths": {
       "@nini/sdk-ts": ["../../packages/nini-sdk-ts/src/index.ts"],
       "@nini/client-data": ["../../packages/nini-client-data/src/index.ts"],
@@ -8,6 +11,7 @@
         "../../packages/nini-client-data/src/entries/sqlite-core.ts"
       ],
       "@nini/creative": ["../../packages/nini-creative/src/index.ts"],
+      "@nini/classic-games": ["../../packages/nini-classic-games/src/index.ts"],
       "@nini/game-runtime": ["../../packages/nini-game-runtime/src/index.ts"],
       "@nini/game-runtime/packs": ["../../packages/nini-game-runtime/src/packs/index.ts"]
     }

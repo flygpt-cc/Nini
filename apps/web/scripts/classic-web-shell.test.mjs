@@ -73,7 +73,9 @@ const hostSource = readFileSync(hostEmit, 'utf8');
 assert.ok(hostSource.includes('"@nini/classic-games"'), 'host emit must import the kernel package');
 writeFileSync(
   hostEmit,
-  hostSource.replace(
+  // C100-011: host.ts now both imports the package's helpers and re-exports
+  // them (`require` + `__exportStar(require(...))`), so replace every hit.
+  hostSource.replaceAll(
     '"@nini/classic-games"',
     JSON.stringify(path.join(outDir, 'packages/nini-classic-games/src/index.js')),
   ),
