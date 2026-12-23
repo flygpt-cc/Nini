@@ -14,6 +14,7 @@ export * from './kernel/ticker.ts';
 export * from './ports/index.ts';
 export * from './storage/index.ts';
 export * from './kernel/rng.ts';
+export * from './ai/index.ts';
 export * from './catalog.ts';
 export * from './achievements.ts';
 export * from './wordbank/index.ts';
