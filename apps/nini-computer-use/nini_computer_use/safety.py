@@ -5,10 +5,13 @@ Two categories, both deliberately narrow and explainable:
 * **Protected apps** — Security panels and the keychain UI. An agent that can
   type into ``System Settings`` can grant itself Accessibility; one that can
   type into ``Keychain Access`` can exfiltrate saved passwords. The check uses
-  the *frontmost application name/bundle id* reported by the helper, so it is a
-  heuristic: a renamed copy of the same UI would slip through. It stops the
-  realistic accident (an agent wandering into a settings window), not a targeted
-  attacker who already runs code as the user.
+  the app name/bundle id reported by the helper, so it is a heuristic: a renamed
+  copy of the same UI would slip through. Which app it asks about depends on the
+  tool: keyboard tools act on the *frontmost* app, coordinate tools (``click`` /
+  ``double_click`` / ``drag`` / ``scroll``) act on the *window under the point*
+  (a System Settings window sitting behind Terminal is still clickable). It stops
+  the realistic accident (an agent wandering into a settings window), not a
+  targeted attacker who already runs code as the user.
 * **Denied shortcuts** — combos whose only effect is to disturb the human
   (locking the screen). Pure "keyboard shortcuts that do work" are not denied:
   approval + the audit log are the control there.
@@ -45,8 +48,11 @@ PROTECTED_BUNDLE_IDS = frozenset(
     }
 )
 
-# Tools whose effect is "act on whatever window is in front".
-FRONT_GUARDED_TOOLS = frozenset({"type_text", "key", "click", "double_click", "drag"})
+# Tools that must not land on a protected app. Keyboard tools check the
+# frontmost app; coordinate tools check the window under the point they hit.
+FRONT_GUARDED_TOOLS = frozenset(
+    {"type_text", "key", "click", "double_click", "drag", "scroll", "ax_action", "window_action"}
+)
 
 # ...except these shortcuts, which are how an agent *leaves* a protected window.
 # Refusing them would trap the agent inside the very window we do not want it to
@@ -109,7 +115,8 @@ def guard_frontmost(
         "(Security settings / Keychain UI)",
         data={"tool": tool, "app": app, "bundle_id": bundle},
         hint=(
-            "bring another app to the front (e.g. click its window) and retry; "
+            "target a different window (click somewhere else / move the pointer "
+            "off that window) and retry; "
             f"set {ALLOW_ENV}=1 only if you really intend to drive that window"
         ),
     )

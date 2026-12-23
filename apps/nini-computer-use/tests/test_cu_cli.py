@@ -18,7 +18,7 @@ def test_info_is_machine_readable_and_lists_tools(capsys, service, fake_helper) 
     assert main(["--info"]) == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["server"]["name"] == "nini-computer-use"
-    assert len(payload["tools"]) == 9
+    assert len(payload["tools"]) == 17
     assert payload["helper"]["mock"] is True
     assert payload["permissions"]["granted"] is True
 

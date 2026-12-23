@@ -163,6 +163,9 @@ FILE_TOOLS = frozenset({"write", "edit"})
 #: is skipped and the text is still sent.
 MAX_IMAGES_PER_MESSAGE = 4
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
+#: Tool results may bring their own images (an MCP screenshot). Same limit as
+#: a user message, and only the newest turn's tool images are re-sent.
+MAX_TOOL_IMAGES = 4
 
 #: MIME -> stored extension, matching the upload route's table exactly.
 IMAGE_MIME_EXT: dict[str, str] = {
@@ -4025,6 +4028,68 @@ class Agent:
             return self._image_url_from_base64(data, mime)
         return None
 
+    async def _store_tool_images(self, images: Any) -> list[dict[str, Any]]:
+        """Persist tool-returned images under ``uploads_dir``; return small refs.
+
+        Content-addressed by sha256 (``<sha>.<ext>``, the same layout as user
+        attachments) so a tool part only stores a reference, and a repeated
+        screenshot of an unchanged screen is a no-op on disk.
+        """
+        refs: list[dict[str, Any]] = []
+        if not isinstance(images, list):
+            return refs
+        for image in images:
+            if len(refs) >= MAX_TOOL_IMAGES:
+                break
+            if not isinstance(image, dict):
+                continue
+            mime = str(image.get("mime") or "").strip().lower()
+            ext = IMAGE_MIME_EXT.get(mime)
+            if ext is None:
+                log.warning("skipping tool image: unsupported mime %r", mime)
+                continue
+            try:
+                payload = base64.b64decode(
+                    "".join(str(image.get("data") or "").split()), validate=True
+                )
+            except (binascii.Error, ValueError):
+                log.warning("skipping tool image: invalid base64 payload")
+                continue
+            if not payload or len(payload) > MAX_IMAGE_BYTES:
+                log.warning(
+                    "skipping tool image: %d bytes (limit %d)", len(payload), MAX_IMAGE_BYTES
+                )
+                continue
+            sha = hashlib.sha256(payload).hexdigest()
+            path = Path(self.uploads_dir) / f"{sha}.{ext}"
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                if not path.exists():
+                    path.write_bytes(payload)
+                    path.chmod(0o600)
+            except OSError:
+                log.warning("could not store tool image", exc_info=True)
+                continue
+            refs.append({"sha256": sha, "mime": mime})
+        return refs
+
+    def _tool_image_urls(self, state: dict[str, Any]) -> list[str]:
+        """``data:`` URLs for the images a tool part persisted, or ``[]``."""
+        refs = state.get("images")
+        if not isinstance(refs, list):
+            return []
+        urls: list[str] = []
+        for ref in refs[:MAX_TOOL_IMAGES]:
+            if not isinstance(ref, dict):
+                continue
+            mime = str(ref.get("mime") or "").strip().lower()
+            if mime not in IMAGE_MIME_EXT:
+                continue
+            url = self._image_url_from_file({"sha256": ref.get("sha256")}, mime)
+            if url is not None:
+                urls.append(url)
+        return urls
+
     def _user_content_with_images(self, row: dict[str, Any], text: str) -> Any:
         """The newest user message as a content-part list, or *text* unchanged.
 
@@ -4391,6 +4456,10 @@ class Agent:
             and (rows[index].get("data") or {}).get("attachments")
         ]
         latest_user_with_images_index = with_images[-1] if with_images else newest_visible
+        # Tool-returned images are replayed only inside the newest turn, the same
+        # "vision is billable" rule as user attachments: older screenshots stay
+        # on disk and in the UI, but are not re-sent on every request.
+        last_visible_group: str | None = None
         units: list[TranscriptUnit] = []
         for index, row in enumerate(rows):
             role = row.get("role") or "user"
@@ -4413,6 +4482,7 @@ class Agent:
                 )
                 wire = [{"role": "user", "content": content}]
                 unit_turn_key, unit_steer_of = _row_turn_key(row)
+                last_visible_group = unit_turn_key
             else:
                 unit_steer_of = None
                 unit_turn_key = None
@@ -4463,6 +4533,23 @@ class Agent:
                                 hint = self._as_text(state.get("hint"))
                                 if hint:
                                     content = f"{content}\nHint: {hint}"
+                            urls = (
+                                self._tool_image_urls(state)
+                                if last_visible_group is not None
+                                and last_visible_group == group_key
+                                else []
+                            )
+                            content: Any = (
+                                [
+                                    {"type": "text", "text": content},
+                                    *(
+                                        {"type": "image_url", "image_url": {"url": url}}
+                                        for url in urls
+                                    ),
+                                ]
+                                if urls
+                                else content
+                            )
                             wire.append(
                                 {
                                     "role": "tool",
@@ -5544,6 +5631,12 @@ class Agent:
             "output": result.output,
             "error": result.error,
         }
+        # P0-1: a tool that returns images (MCP `screenshot`) hands them to the
+        # model. Only small sha references are stored on the part; the bytes
+        # live in `uploads_dir` like any other attachment.
+        tool_images = await self._store_tool_images(result.images)
+        if tool_images:
+            state["images"] = tool_images
         # A tool that stopped because the operation was refused is not the same
         # as a tool that failed: `external_path_denied` means a human said no.
         # Recording it as a plain `error` would let the model report "the read

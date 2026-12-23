@@ -74,3 +74,50 @@ def test_dangerous_target_is_written_to_the_audit_log(service, nini_home, monkey
     assert record["code"] == "dangerous_target"
     # The payload itself must not be copied into the audit log in full.
     assert record["args"]["text"]["text"] == "secret"
+
+
+def test_click_over_a_protected_window_behind_terminal_is_refused(
+    service, fake_helper, monkeypatch
+) -> None:
+    # Frontmost is Terminal, but the window under the click point is System Settings.
+    monkeypatch.setenv("FAKE_HELPER_FRONT_APP", "Terminal")
+    monkeypatch.setenv("FAKE_HELPER_WINDOW_APP", "System Settings")
+    monkeypatch.setenv("FAKE_HELPER_WINDOW_BUNDLE", "com.apple.systempreferences")
+    error = error_of(service.call_tool("click", {"x": 10, "y": 10}))
+    assert error["code"] == "dangerous_target"
+    assert error["data"]["app"] == "System Settings"
+    assert "click" not in fake_helper.commands()
+
+
+def test_drag_whose_endpoint_lands_on_a_protected_window_is_refused(
+    service, fake_helper, monkeypatch
+) -> None:
+    monkeypatch.setenv("FAKE_HELPER_FRONT_APP", "Terminal")
+    monkeypatch.setenv("FAKE_HELPER_WINDOW_APP", "Keychain Access")
+    error = error_of(
+        service.call_tool("drag", {"from": {"x": 1, "y": 1}, "to": {"x": 400, "y": 300}})
+    )
+    assert error["code"] == "dangerous_target"
+    assert "drag" not in fake_helper.commands()
+
+
+def test_scroll_over_a_protected_window_is_refused(service, fake_helper, monkeypatch) -> None:
+    monkeypatch.setenv("FAKE_HELPER_FRONT_APP", "Terminal")
+    monkeypatch.setenv("FAKE_HELPER_WINDOW_APP", "System Settings")
+    error = error_of(service.call_tool("scroll", {"dy": -300}))
+    assert error["code"] == "dangerous_target"
+    assert "scroll" not in fake_helper.commands()
+
+
+def test_scroll_over_a_normal_window_is_allowed(service, fake_helper) -> None:
+    assert service.call_tool("scroll", {"dy": -300})["isError"] is False
+    assert "scroll" in fake_helper.commands()
+
+
+def test_click_falls_back_to_frontmost_when_no_window_is_reported(
+    service, fake_helper, monkeypatch
+) -> None:
+    monkeypatch.setenv("FAKE_HELPER_FRONT_APP", "System Settings")
+    monkeypatch.setenv("FAKE_HELPER_WINDOW_NONE", "1")
+    assert error_of(service.call_tool("click", {"x": 10, "y": 10}))["code"] == "dangerous_target"
+    assert "click" not in fake_helper.commands()

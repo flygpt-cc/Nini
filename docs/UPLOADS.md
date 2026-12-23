@@ -186,6 +186,24 @@ content parts:
   the gateway). Nini does not drop the image or silently retry; the turn fails
   with that message and the session returns to `idle`.
 
+### Tool-returned images
+
+A tool result can carry images for the model to see (an MCP `screenshot`
+answers with an `image/png` content block):
+
+- `ToolResult.images` (`tools/base.py`) is `[{"mime", "data": "<base64>"}]`; it
+  is not part of `to_dict()` — the v1 wire shape is unchanged. The MCP bridge
+  (`mcp/tools.py`) fills it from `image` blocks and keeps the
+  `[image: <mime>]` placeholder in the text, so text-only readers still see
+  where the image was.
+- The agent stores each image under `uploads_dir/<sha256>.<ext>` (same layout
+  as user attachments) and puts only the sha reference on the tool part's
+  `state.images`. The tool message on the wire becomes a content-part list —
+  the JSON output as the `text` part plus one `image_url` per image.
+- Only images belonging to the **newest turn** are re-sent; older turns keep
+  the plain string. Same cap as a user message (4 images, 10 MiB each), and the
+  character budget charges each image `IMAGE_PART_COST`.
+
 
 ## Privacy
 

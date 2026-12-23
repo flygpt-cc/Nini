@@ -147,6 +147,11 @@ class ToolResult:
     #: Optional actionable hint for a failed call (see :data:`ERROR_HINTS`).
     #: Additive: existing fields and the v1 wire shape are unchanged.
     hint: str | None = None
+    #: Images the tool returned for the model to *see*: ``[{"mime": "image/png",
+    #: "data": "<base64>"}]``. Not part of ``to_dict`` (the v1 wire shape is
+    #: unchanged); the agent persists them under ``uploads_dir`` and replays
+    #: them as ``image_url`` parts on the tool message.
+    images: list[dict[str, str]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         payload: dict[str, Any] = {

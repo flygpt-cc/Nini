@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+from pathlib import Path
 
 import pytest
 from cu_helpers import assert_private_file, png_size
@@ -23,9 +24,13 @@ def test_screenshot_returns_image_content_saves_last_png_and_reports_size(
     assert result["isError"] is False
     meta = result["structuredContent"]
     last = nini_home / "computer-use" / "last.png"
-    assert meta["path"] == str(last)
+    shot = nini_home / "computer-use" / "shots"
+    path = Path(meta["path"])
+    assert path.parent == shot and path.is_file()
+    assert meta["last_path"] == str(last)
     assert last.is_file()
-    data = last.read_bytes()
+    assert last.read_bytes() == path.read_bytes()
+    data = path.read_bytes()
     assert data[:8] == b"\x89PNG\r\n\x1a\n"
     assert png_size(data) == (320, 200)
     assert meta["width"] == 320 and meta["height"] == 200
@@ -152,3 +157,18 @@ def test_scroll_forwards_both_axes(service, fake_helper) -> None:
 def test_screenshot_creates_private_state_directory(service, nini_home) -> None:
     service.call_tool("screenshot", {})
     assert_private_file(nini_home / "computer-use" / "audit.jsonl")
+
+
+def test_two_screenshots_do_not_overwrite_each_other(service, nini_home) -> None:
+    first = payload_of(service.call_tool("screenshot", {}))
+    second = payload_of(service.call_tool("screenshot", {}))
+    assert first["path"] != second["path"]
+    assert Path(first["path"]).is_file() and Path(second["path"]).is_file()
+    last = nini_home / "computer-use" / "last.png"
+    assert last.read_bytes() == Path(second["path"]).read_bytes()
+
+
+def test_screenshot_asks_helper_to_downscale_instead_of_failing(service, fake_helper) -> None:
+    service.call_tool("screenshot", {})
+    argv = fake_helper.argv_for("screenshot")
+    assert int(argv[argv.index("--max-bytes") + 1]) == 5 * 1024 * 1024
