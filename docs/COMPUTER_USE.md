@@ -34,17 +34,27 @@ Python 侧不依赖任何第三方包（标准库 + `swiftc`），与仓库其�
 
 | 工具 | 参数 | 权限 | 只读 | 说明 |
 | --- | --- | --- | --- | --- |
-| `screenshot` | `display?=0`, `region?={x,y,w,h}` | 屏幕录制 | ✅ | 返回 MCP `image/png`（base64），每次写 `~/.nini/computer-use/shots/<stamp>-<rand>.png` 并刷新 `last.png` 指针；超过 5 MiB 自动降采样（`downscaled:true`） |
-| `list_windows` | — | 屏幕录制（标题） | ✅ | 可见窗口：app / title / bounds / pid，前台 app 排第一 |
+| `screenshot` | `display?=0`, `region?={x,y,w,h}`, 或 `window?`（id 来自 `list_windows`） | 屏幕录制 | ✅ | 返回 MCP `image/png`（base64），每次写 `~/.nini/computer-use/shots/<stamp>-<rand>.png` 并刷新 `last.png` 指针；超过 5 MiB 自动降采样（`downscaled:true`）。`window` 与 `display`/`region` 互斥 |
+| `list_windows` | — | 屏幕录制（标题） | ✅ | 可见窗口：id / app / title / bounds / pid，前台 app 排第一 |
 | `mouse_move` | `x`, `y` | 辅助功能 | — | 绝对屏幕坐标（point），返回实际落点 |
-| `click` | `x`, `y`, `button?=left\|right` | 辅助功能 | ❌ | 单击；受保护 app 拒绝 |
-| `double_click` | `x`, `y`, `button?` | 辅助功能 | ❌ | 双击（`clickState=2`） |
+| `click` | `x`, `y` **或** `ref`（来自 `read_ui`）, `button?=left\|right` | 辅助功能 | ❌ | 单击；`ref` 自动取元素中心；受保护 app 拒绝 |
+| `double_click` | `x`, `y` **或** `ref`, `button?` | 辅助功能 | ❌ | 双击（`clickState=2`） |
 | `drag` | `from{x,y}`, `to{x,y}`, `button?`, `duration_ms?=250` | 辅助功能 | ❌ | 按下 → 插值移动 → 抬起 |
 | `type_text` | `text`（≤4000 字符） | 辅助功能 | ❌ | 纯 ASCII 走 unicode 键盘事件；含中文等走「剪贴板 + Cmd+V」并还原文本剪贴板 |
 | `key` | `combo`（`cmd+shift+4` / `enter` / `esc`） | 辅助功能 | ❌ | 修饰键：`cmd` `ctrl` `alt/option` `shift` `fn` |
 | `scroll` | `dx?`, `dy?` | 辅助功能 | ❌ | 像素单位滚动，`dy>0` 内容上移；请求串行处理，慢调用会排队 |
+| `read_ui` | `app?` 或 `pid?`（默认前台 app）, `max_nodes?=200`, `max_depth?=8`, `include_offscreen?` | 辅助功能 | ✅ | AX 树扁平列表：每节点 `ref`（`<pid>:<path>`）/ role / title / value / bounds / actions / enabled |
+| `ax_action` | `ref`, `action?=press\|confirm\|show_menu\|cancel\|raise\|focus` | 辅助功能 | ❌ | 对 `read_ui` 的 `ref` 执行 AX 动作；受保护 app 拒绝 |
+| `window_action` | `action=focus\|minimize\|restore`, `window?`（id）或 `app?` | 辅助功能 | ❌ | 单个窗口置前 / 最小化 / 恢复；受保护 app 拒绝 |
+| `ocr` | `display?=0` 或 `window?`, `region?`, `languages?=["zh-Hans","en-US"]` | 屏幕录制 | ✅ | macOS Vision OCR：每行 `text` / `confidence` / `bounds`（屏幕 point），上限 60s |
+| `clipboard_get` | — | — | ✅ | 通用剪贴板文本（最多 100000 字符，超出标 `truncated`）+ `types` / `has_image` |
+| `clipboard_set` | `text`（≤100000 字符） | — | ❌ | 覆盖剪贴板文本（非文本内容被清空） |
+| `wait` | `for?=sleep\|frontmost\|window\|element`, `ms?`, `app?`, `text?`, `role?`, `timeout_ms?=5000`, `interval_ms?=200` | 视条件（frontmost 无需权限，window 需屏幕录制，element 需辅助功能） | ✅ | 轮询到条件满足或超时；返回 `satisfied` / `attempts` / `waited_ms`，**超时不算错误**（模型自行决定重试或放弃） |
+| `act` | `steps=[{tool, args?}]`（≤20 步） | 各步各自校验 | ❌ | 一次请求里顺序执行多步（如 click → type_text → key）；遇错即停，结果带 `failed:{index,tool,error}`；`act` 自身与 `screenshot` 不可入列 |
 
-共 **9 个**工具（原始需求把 `click` / `double_click` 记作一条，实际拆成两个名字，便于模型直选）。
+共 **17 个**工具（原始需求把 `click` / `double_click` 记作一条，实际拆成两个名字，便于模型直选）。
+其中 P1-5 新增 8 个：`read_ui` `ax_action` `window_action` `ocr` `clipboard_get` `clipboard_set` `wait` `act`，
+并给 `screenshot` 加了 `window`、给 `click` / `double_click` 加了 `ref` 寻址。
 每个工具都带 `annotations`（`readOnlyHint` / `destructiveHint`），连接器市场据此给「只读工具自动放行」。
 
 结果形状：
@@ -78,7 +88,7 @@ Python 侧不依赖任何第三方包（标准库 + `swiftc`），与仓库其�
 ```bash
 nini mcp add computer-use --command uv --args="run,nini-computer-use"
 nini mcp test computer-use          # start → tools/list → stop，打印耗时
-nini mcp tools computer-use         # 应列出 9 个工具
+nini mcp tools computer-use         # 应列出 17 个工具
 ```
 
 ### 3.3 自检
@@ -191,13 +201,13 @@ uv run nini-computer-use --info     # 机器可读 JSON：权限、工具、最�
 | 首次调用延迟 | 首次需 `swiftc -O` 编译（本机实测 68s）；server 启动时后台预编译，通常赶在第一次调用前完成 |
 | 权限探测误报 | 见 §5.4，必要时用 `NINI_CU_SKIP_PERMISSION_PRECHECK=1` 让 OS 决定 |
 | 平台 | 仅 macOS。Linux（含 Wayland，输入注入模型完全不同）与 Windows 未实现 |
-| 能力缺口 | 无 OCR、无元素级定位（没有 AX 树查询）、无窗口聚焦/最小化、无剪贴板读写工具 |
+| 能力缺口 | 无 AX 设值（只能对元素做 press 等动作，不能在文本域里直接写值）、无按 `ref` 拖拽、无录屏、无双指手势（pinch/rotate）；OCR/AX 树/窗口聚焦最小化/剪贴板已由 `ocr` `read_ui` `window_action` `clipboard_get` `clipboard_set` 覆盖 |
 | 安全边界 | 受保护 app 检查是启发式；`NINI_CU_ALLOW_PROTECTED_APPS=1` 可关闭 |
 
 ## 7. 测试与验收证据
 
 ```bash
-uv run pytest apps/nini-computer-use -q      # 114 passed
+uv run pytest apps/nini-computer-use -q      # 171 passed
 uv run ruff check apps/nini-computer-use     # All checks passed
 uv run python apps/nini-computer-use/scripts/smoke.py        # 真机
 uv run python apps/nini-computer-use/scripts/agent_probe.py  # 用 core 的真实 MCP 客户端
