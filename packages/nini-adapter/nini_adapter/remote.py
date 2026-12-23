@@ -40,6 +40,7 @@ from .errors import (
     AdapterSessionMissing,
     AdapterTimeout,
     AdapterUnavailable,
+    ConsoleLogUnsupported,
     CwdUnsupported,
     DeliveryUnsupported,
     ModelSwitchUnsupported,
@@ -336,6 +337,11 @@ OPTIONAL_CAPABILITIES: dict[str, tuple[str, str]] = {
     "list_questions": ("questions", "_list_questions"),
     "question_row": ("questions", "_question_row"),
     "resolve_question": ("questions", "_resolve_question"),
+    # T1375: `/consolelog` history over the adapter seam. Only an agent that
+    # overrides `console_log_page` declares the bit and exposes the hook; a
+    # stock adapter keeps it absent so `/api/info` never advertises a window
+    # that can only answer 501.
+    "console_log_page": ("console.log", "_console_log_page"),
 }
 
 
@@ -405,6 +411,7 @@ class RemoteRuntime:
     list_questions = _CapabilityHook("questions", "_list_questions")
     question_row = _CapabilityHook("questions", "_question_row")
     resolve_question = _CapabilityHook("questions", "_resolve_question")
+    console_log_page = _CapabilityHook("console.log", "_console_log_page")
 
     def __init__(
         self,
@@ -1050,6 +1057,7 @@ class RemoteRuntime:
             "sessions.rename": RenameUnsupported,
             "sessions.cwd": CwdUnsupported,
             "sessions.model": ModelSwitchUnsupported,
+            "console.log": ConsoleLogUnsupported,
             "prompt.delivery": DeliveryUnsupported,
             "prompt.queue": DeliveryUnsupported,
         }
@@ -1689,6 +1697,27 @@ class RemoteRuntime:
             # `unknown` is not an attribution: it says the agent could not tell.
             "attributed": bool(kind) and kind != "unknown",
         }
+
+    async def _console_log_page(
+        self, session_id: str, *, limit: int = 50, before: str | None = None
+    ) -> dict[str, Any]:
+        """One page of `/consolelog` history from the agent (``console.log``).
+
+        T1375: opencode keeps its calls in its own sqlite mirror; the adapter
+        answers the same page shape the core engine's history does. The page is
+        forwarded verbatim so the route never invents `has_more`/`next_before`.
+        An agent that did not declare the capability is refused with the typed
+        ``501 console_log_unsupported``, never an ``AttributeError`` 500.
+        """
+        self._require("console.log")
+        size = max(1, min(int(limit), 200))
+        params: dict[str, Any] = {"session": session_id, "limit": size}
+        if before not in (None, ""):
+            params["before"] = before
+        payload = await self._rpc("console.log", params)
+        if not isinstance(payload, Mapping):
+            raise AdapterProtocolError("console.log result must be an object")
+        return dict(payload)
 
     async def _list_questions(self, session_id: str | None = None) -> list[dict[str, Any]]:
         """T1361: pending decision cards from the agent's ``questions.list`` RPC."""

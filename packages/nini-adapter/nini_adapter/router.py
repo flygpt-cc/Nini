@@ -1388,10 +1388,12 @@ class AgentRouter:
         return False
 
     def console_log_supported(self) -> bool:
-        """True when a **connected** agent keeps the `/consolelog` per-call ring.
+        """True when a **connected** agent can answer `/consolelog` reads.
 
-        Probed like :meth:`subagents_supported`: a core profile always exposes
-        ``console_log``; an ACP bridge / stock adapter proxy has no such hook, so
+        A core profile exposes ``console_log``/``console_log_page``; an adapter
+        proxy binds ``console_log_page`` only after declaring ``console.log``
+        (T1375: opencode's sqlite mirror), and an agent may state the bit
+        without a visible hook. An ACP bridge / stock adapter declares none, so
         it must not make the daemon advertise a window that would answer 501.
         No cold-start guess — with nothing up the answer is ``False``.
         """
@@ -1401,6 +1403,10 @@ class AgentRouter:
             except Exception:  # noqa: BLE001 - reaped between list and lookup
                 continue
             if callable(getattr(runtime, "console_log", None)):
+                return True
+            if callable(getattr(runtime, "console_log_page", None)):
+                return True
+            if _declares(runtime, "console.log"):
                 return True
         return False
 
@@ -1488,11 +1494,13 @@ class AgentRouter:
     async def console_log_page(
         self, session_id: str, limit: int = 50, before: str | None = None
     ) -> dict[str, Any]:
-        """Paged `/consolelog` history from the owning agent (v9).
+        """Paged `/consolelog` history from the owning agent (v9 + T1375).
 
-        Same probe as :meth:`console_log`: only a core profile keeps the ring and
-        the sqlite history; an ACP agent gets the typed 501. The page shape is
-        forwarded verbatim so the route never invents `has_more`/`next_before`.
+        Same probe as :meth:`console_log`: a core profile keeps the ring and the
+        sqlite history; an adapter that declared ``console.log`` (opencode's
+        sqlite mirror) exposes ``console_log_page``; an agent with neither gets
+        the typed 501. The page shape is forwarded verbatim so the route never
+        invents `has_more`/`next_before`.
         """
         async with self._use(session_id) as runtime:
             hook = getattr(runtime, "console_log_page", None)

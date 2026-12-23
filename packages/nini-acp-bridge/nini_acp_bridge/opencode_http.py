@@ -20,9 +20,12 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import bisect
 import contextlib
 import json
 import logging
+import math
+import sqlite3
 import time
 from collections.abc import Mapping
 from datetime import UTC, datetime
@@ -54,6 +57,7 @@ from .live import (
     EventStream,
     Service,
     basic_auth,
+    db_path,
     discover,
     latest_user_message,
     sessions_with_messages,
@@ -103,6 +107,295 @@ def _ms(value: Any) -> datetime:
 def _iso_z(moment: datetime) -> str:
     """A UTC instant rendered the way the wire expects (``…Z``, ms precision)."""
     return moment.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def _number(value: Any) -> float | None:
+    """A finite int/float, or ``None`` (bools are not numbers here)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value) if math.isfinite(value) else None
+
+
+def _json_object(raw: Any) -> dict[str, Any]:
+    """Parse one sqlite JSON column; corrupt/None data reads as ``{}``."""
+    if not isinstance(raw, (str, bytes)):
+        return {}
+    try:
+        loaded = json.loads(raw)
+    except (TypeError, ValueError):
+        return {}
+    return dict(loaded) if isinstance(loaded, Mapping) else {}
+
+
+def _readonly_db(target: Path) -> sqlite3.Connection | None:
+    """Read-only sqlite handle for opencode's mirror; ``None`` when unreadable."""
+    try:
+        return sqlite3.connect(f"file:{target}?mode=ro", uri=True, timeout=1.0)
+    except sqlite3.Error as exc:
+        log.debug("opencode sqlite unavailable at %s: %s", target, exc)
+        return None
+
+
+def _token_count(value: Any) -> int:
+    number = _number(value)
+    return max(0, int(number)) if number is not None else 0
+
+
+def _console_usage(data: Mapping[str, Any]) -> dict[str, int]:
+    """opencode ``tokens`` → Nini's `/consolelog` usage dict.
+
+    Nini's ``usage.input`` is the provider's **total** input (cache included),
+    and ``cache_hit_rate = cached / input``. opencode splits the prompt into
+    ``tokens.input`` (non-cached) plus ``tokens.cache.read`` / ``write``, so the
+    console total is their sum; ``cached`` is the read half only (what the
+    provider served from cache).
+    """
+    tokens = data.get("tokens") if isinstance(data.get("tokens"), Mapping) else {}
+    cache = tokens.get("cache") if isinstance(tokens.get("cache"), Mapping) else {}
+    non_cached = _token_count(tokens.get("input"))
+    cache_read = _token_count(cache.get("read"))
+    cache_write = _token_count(cache.get("write"))
+    return {
+        "input": non_cached + cache_read + cache_write,
+        "output": _token_count(tokens.get("output")),
+        "cached": cache_read,
+        "reasoning": _token_count(tokens.get("reasoning")),
+    }
+
+
+def _content_counts(data: Mapping[str, Any]) -> tuple[int, int]:
+    """Text chars and tool calls from an inline ``content`` list (pre-parts DBs)."""
+    text_chars = 0
+    tool_calls = 0
+    content = data.get("content")
+    if not isinstance(content, list):
+        return 0, 0
+    for part in content:
+        if not isinstance(part, Mapping):
+            continue
+        if part.get("type") == "text":
+            text = part.get("text")
+            if isinstance(text, str):
+                text_chars += len(text)
+        elif part.get("type") == "tool":
+            tool_calls += 1
+    return text_chars, tool_calls
+
+
+def _part_counts(
+    connection: sqlite3.Connection, session_id: str, message_ids: list[str]
+) -> dict[str, tuple[int, int, bool]]:
+    """``message_id → (text_chars, tool_calls, has_rows)`` from `session_part`."""
+    mutable: dict[str, list[Any]] = {mid: [0, 0, False] for mid in message_ids}
+    if not message_ids:
+        return {}
+    placeholders = ",".join("?" for _ in message_ids)
+    rows = connection.execute(
+        "select message_id, type, data from session_part"
+        f" where session_id = ? and message_id in ({placeholders})",
+        [session_id, *message_ids],
+    ).fetchall()
+    for message_id, part_type, raw in rows:
+        entry = mutable.get(str(message_id))
+        if entry is None:
+            continue
+        entry[2] = True
+        if part_type == "text":
+            text = _json_object(raw).get("text")
+            if isinstance(text, str):
+                entry[0] += len(text)
+        elif part_type == "tool":
+            entry[1] += 1
+    return {mid: (entry[0], entry[1], entry[2]) for mid, entry in mutable.items()}
+
+
+def console_log_page_from_db(
+    session_id: str,
+    *,
+    limit: int = 50,
+    before: str | None = None,
+    path: Path | None = None,
+) -> dict[str, Any]:
+    """One page of opencode's model-call history, newest first (T1375).
+
+    Reads the same sqlite mirror the adapter already uses for history
+    (``session_message`` + ``session_part``), read-only. Every assistant row
+    with a ``time.completed`` becomes one `/consolelog` record; a row still
+    running (or left behind by a crash without ``completed``) is skipped so the
+    window never shows a zombie ``running`` call. Pages are keyset-paged on
+    ``seq DESC``: ``before`` is the last record ``id`` (message id), resolved
+    to its ``seq`` and exclusive. An unknown anchor answers an empty page
+    instead of silently restarting from the newest row. Any sqlite failure
+    degrades to an empty page — a read model must never turn into a 500.
+    """
+    size = max(1, min(int(limit), 200))
+    empty: dict[str, Any] = {
+        "items": [],
+        "has_more": False,
+        "next_before": None,
+        "source": "db",
+    }
+    target = path or db_path()
+    connection = _readonly_db(target)
+    if connection is None:
+        return empty
+    try:
+        anchor_seq: int | None = None
+        if before:
+            anchor = connection.execute(
+                "select seq from session_message"
+                " where session_id = ? and id = ? and type = 'assistant'",
+                (session_id, before),
+            ).fetchone()
+            if anchor is None:
+                return empty
+            anchor_seq = int(anchor[0])
+        query = (
+            "select id, seq, time_created, data from session_message"
+            " where session_id = ? and type = 'assistant'"
+        )
+        args: list[Any] = [session_id]
+        if anchor_seq is not None:
+            query += " and seq < ?"
+            args.append(anchor_seq)
+        query += " order by seq desc"
+        collected: list[tuple[str, int, int, dict[str, Any]]] = []
+        has_more = False
+        for message_id, seq, time_created, raw in connection.execute(query, args):
+            data = _json_object(raw)
+            time_block = data.get("time") if isinstance(data.get("time"), Mapping) else {}
+            if _number(time_block.get("completed")) is None:
+                continue  # running / crashed row: no completed call to show
+            if len(collected) >= size:
+                has_more = True
+                break
+            collected.append((str(message_id), int(seq), int(time_created), data))
+        if not collected:
+            return empty
+        users = connection.execute(
+            "select id, seq from session_message"
+            " where session_id = ? and type = 'user' order by seq asc",
+            (session_id,),
+        ).fetchall()
+        user_ids = [str(row[0]) for row in users]
+        user_seqs = [int(row[1]) for row in users]
+        counts = _part_counts(connection, session_id, [item[0] for item in collected])
+    except sqlite3.Error:
+        log.warning("opencode console log read failed for %s", session_id, exc_info=True)
+        return empty
+    finally:
+        connection.close()
+
+    items: list[dict[str, Any]] = []
+    for message_id, seq, time_created, data in collected:
+        time_block = data.get("time") if isinstance(data.get("time"), Mapping) else {}
+        created = _number(time_block.get("created"))
+        if created is None:
+            created = _number(time_created)
+        completed = _number(time_block.get("completed"))
+        if created is None or completed is None:  # pragma: no cover - filtered above
+            continue
+        started_at = _iso_z(_ms(created))
+        finished_at = _iso_z(_ms(completed))
+        index = bisect.bisect_left(user_seqs, seq) - 1
+        turn = user_ids[index] if index >= 0 else ""
+        text_chars, tool_calls, has_parts = counts.get(message_id, (0, 0, False))
+        if not has_parts:
+            text_chars, tool_calls = _content_counts(data)
+        usage = _console_usage(data)
+        raw_model = data.get("model")
+        model = _model_id(raw_model)
+        if model is None and isinstance(raw_model, str):
+            model = raw_model
+        items.append(
+            {
+                "id": message_id,
+                "at": started_at,
+                "started_at": started_at,
+                "finished_at": finished_at,
+                "turn": turn,
+                "model": model or "",
+                "status": "done",
+                "source": "db",
+                "request": {"messages": 0, "chars": 0, "tools": 0, "roles": {}},
+                "prefix": {
+                    "system_hash": "",
+                    "tools_hash": "",
+                    "message_ids": [],
+                    "message_hashes": [],
+                    "common_prefix": None,
+                    "diverged_at": None,
+                    "reason": "none",
+                },
+                "response": {"text_chars": text_chars, "tool_calls": tool_calls},
+                "usage": usage,
+                "cache_hit_rate": (usage["cached"] / usage["input"] if usage["input"] else None),
+                "duration_ms": max(0, int(completed - created)),
+            }
+        )
+    return {
+        "items": items,
+        "has_more": has_more,
+        "next_before": collected[-1][0] if has_more else None,
+        "source": "db",
+    }
+
+
+def message_turns_from_db(session_id: str, *, path: Path | None = None) -> dict[str, str] | None:
+    """``assistant message id → nearest preceding user message id`` by ``seq``.
+
+    The same join key the `/consolelog` records carry, so the transcript text
+    is found by `turn` on reload. Returns ``None`` when the sqlite mirror cannot
+    be read (the caller falls back to the item order).
+    """
+    target = path or db_path()
+    connection = _readonly_db(target)
+    if connection is None:
+        return None
+    try:
+        rows = connection.execute(
+            "select id, type, seq from session_message where session_id = ? order by seq asc",
+            (session_id,),
+        ).fetchall()
+    except sqlite3.Error:
+        log.debug("opencode sqlite turn lookup failed for %s", session_id, exc_info=True)
+        return None
+    finally:
+        connection.close()
+    turns: dict[str, str] = {}
+    last_user = ""
+    for message_id, kind, _seq in rows:
+        if kind == "user":
+            last_user = str(message_id)
+        elif kind == "assistant" and last_user:
+            turns[str(message_id)] = last_user
+    return turns
+
+
+def _item_turns(items: list[Any], db_turns: Mapping[str, str] | None) -> dict[str, str]:
+    """Turn map for one HTTP message list, filling gaps from chronological order."""
+    turns = dict(db_turns or {})
+    ordered: list[tuple[float, int, int, Mapping[str, Any]]] = []
+    for index, item in enumerate(items):
+        if not isinstance(item, Mapping):
+            continue
+        message_id = item.get("id")
+        if not isinstance(message_id, str) or not message_id:
+            continue
+        time_block = item.get("time") if isinstance(item.get("time"), Mapping) else {}
+        created = _number(time_block.get("created")) or 0.0
+        # A user prompt at the same millisecond precedes its response.
+        rank = 0 if item.get("type") == "user" else 1
+        ordered.append((created, rank, index, item))
+    ordered.sort(key=lambda row: (row[0], row[1], row[2]))
+    last_user = ""
+    for _created, _rank, _index, item in ordered:
+        message_id = str(item["id"])
+        if item.get("type") == "user":
+            last_user = message_id
+        elif item.get("type") == "assistant" and last_user and message_id not in turns:
+            turns[message_id] = last_user
+    return turns
 
 
 def _tool_ref(name: str, call_id: str | None) -> str | dict[str, Any]:
@@ -408,8 +701,14 @@ def _tool_status(content: Mapping[str, Any]) -> str:
     return "done"
 
 
-def message_of(raw: Any, session_id: str) -> Message | None:
-    """One opencode message → a Nini `Message` (user / assistant only)."""
+def message_of(raw: Any, session_id: str, *, turn: str | None = None) -> Message | None:
+    """One opencode message → a Nini `Message` (user / assistant only).
+
+    ``turn`` is the preceding user message id (T1375): the same join key the
+    `/consolelog` records carry, so `transcriptTextByTurn` can attach the
+    response text to its call record. Optional and defaulted so existing pure
+    callers keep their exact shape.
+    """
     if not isinstance(raw, Mapping):
         return None
     message_id = raw.get("id")
@@ -473,7 +772,12 @@ def message_of(raw: Any, session_id: str) -> Message | None:
                 )
             )
     return Message(
-        id=message_id, session=session_id, role="assistant", created_at=created, parts=parts
+        id=message_id,
+        session=session_id,
+        role="assistant",
+        created_at=created,
+        parts=parts,
+        turn=turn,
     )
 
 
@@ -686,8 +990,21 @@ class OpenCodeHttpAdapter(AdapterServer):
     ) -> dict[str, Any]:
         raw = await self._request("GET", f"/api/session/{session_id}/message")
         items = raw.get("data") if isinstance(raw, Mapping) else raw
+        raw_items = [item for item in (items or []) if isinstance(item, Mapping)]
+        turns = _item_turns(raw_items, message_turns_from_db(session_id, path=self.opencode_db))
         messages = [
-            m for m in (message_of(item, session_id) for item in (items or [])) if m is not None
+            m
+            for item in raw_items
+            if (
+                m := message_of(
+                    item,
+                    session_id,
+                    turn=turns.get(str(item.get("id")))
+                    if isinstance(item.get("id"), str)
+                    else None,
+                )
+            )
+            is not None
         ]
         messages.sort(key=lambda m: m.created_at)
         endpoint = len(messages)
@@ -708,6 +1025,18 @@ class OpenCodeHttpAdapter(AdapterServer):
             "has_more": start > 0,
             "oldest_seq": start + 1 if page else None,
         }
+
+    async def console_log_page(
+        self, session_id: str, *, limit: int = 50, before: str | None = None
+    ) -> dict[str, Any]:
+        """One page of opencode's model-call history from its sqlite mirror.
+
+        T1375: read-only, newest first, paginated by message id. A missing or
+        unreadable DB answers an empty `source: "db"` page (never a 500).
+        """
+        return console_log_page_from_db(
+            session_id, limit=limit, before=before, path=self.opencode_db
+        )
 
     async def prompt(
         self,

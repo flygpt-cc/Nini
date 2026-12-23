@@ -884,14 +884,15 @@ def _supports_compact(runtime: Any) -> bool:
 
 
 def _supports_console_log(runtime: Any) -> bool:
-    """True when the live runtime keeps the `/consolelog` per-call ring.
+    """True when the live runtime can answer `/consolelog` reads.
 
     Mirrors :func:`_supports_subagents`: the multi-agent router answers
     ``console_log_supported`` from its connected agents (the router always owns
     the delegate, so a ``hasattr`` on it would lie); only without such a hook
-    does a callable ``console_log`` count, which is how the single-core runtime
-    advertises the bit. A stub / pure-ACP daemon must not offer a window that
-    answers 501 on open.
+    does a callable ``console_log`` / ``console_log_page`` count, which is how
+    the single-core runtime (both hooks) and a single opencode adapter (T1375,
+    paged history only) advertise the bit. A stub / pure-ACP daemon must not
+    offer a window that answers 501 on open.
     """
     probe = getattr(runtime, "console_log_supported", None)
     if probe is not None:
@@ -899,7 +900,9 @@ def _supports_console_log(runtime: Any) -> bool:
             return bool(probe() if callable(probe) else probe)
         except Exception:  # noqa: BLE001 - a capability probe must never 500
             return False
-    return callable(getattr(runtime, "console_log", None))
+    return callable(getattr(runtime, "console_log", None)) or callable(
+        getattr(runtime, "console_log_page", None)
+    )
 
 
 def _supports_subagents(runtime: Any) -> bool:
@@ -3296,8 +3299,8 @@ async def console_log(
     ``limit`` defaults to 50 and is capped at 200. ``before`` is the opaque
     ``call_id`` of the last row the client already has (exclusive, keyset on
     ``(started_at, rowid)`` so same-millisecond calls cannot be skipped).
-    A runtime with no such hook (an ACP agent behind the router) answers
-    ``501 console_log_unsupported``.
+    A runtime with no such hook (an agent that keeps no model-call history)
+    answers ``501 console_log_unsupported``.
     """
     runtime = runtime_of(request)
     await _session_or_404(request, session_id)
