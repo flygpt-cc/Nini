@@ -26,18 +26,22 @@ def _autocompact_off_unless_opted_in(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture(autouse=True)
 def _project_archive_home(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
-    """Keep T809's project archive out of the developer's real ``~/.nini``.
+    """Keep every ``NINI_HOME`` read inside ``tmp_path``: archive, skills, state.
 
     The archive is written on every ledger change (``_persist_workstate``), so a
     test that merely exercises a ``note`` would otherwise create
     ``~/.nini/project-state/<hash>/workstate.json`` on the machine running pytest.
-    Redirecting ``NINI_HOME`` per test keeps every archive inside ``tmp_path``
-    and makes the "different cwd never inherits" assertions hermetic. A test
-    that needs its own home still overrides the variable itself.
+
+    The isolation is **unconditional** (2026-12-23): a developer shell spawned by
+    the daemon carries ``NINI_HOME=~/.nini/workspaces/default``, and the old
+    ``if "NINI_HOME" not in os.environ`` guard then skipped the redirect — the
+    real ``<home>/skills`` was scanned and its index rendered into the system
+    prompt, so five "system prompt is exactly this" tests failed on that machine
+    and passed in CI (where ``NINI_HOME`` is unset). A test that needs its own
+    home still overrides the variable itself with ``monkeypatch.setenv``.
     """
 
-    if "NINI_HOME" not in os.environ:
-        monkeypatch.setenv("NINI_HOME", str(tmp_path / "nini-home"))
+    monkeypatch.setenv("NINI_HOME", str(tmp_path / "nini-home"))
 
 
 def pytest_terminal_summary(terminalreporter, exitstatus, config) -> None:

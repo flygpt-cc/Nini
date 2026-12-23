@@ -48,6 +48,7 @@ from ._version import __version__
 from .authors import GUEST, author_fields, author_view
 from .autocompact import (
     AUTO_COMPACT_DEBOUNCE_SECONDS,
+    COMPACT_MAX_DROPPED_CHARS,
     COMPACT_MAX_UNITS_PER_CALL,
     COMPACTION_PROMPT_VERSION,
     SKIP_ALREADY_RUNNING,
@@ -55,6 +56,7 @@ from .autocompact import (
     SKIP_FAILED,
     SKIP_TOO_SMALL,
     SUMMARY_SYSTEM,
+    fit_summary,
     merge_summary,
     render_protected_sections,
     resolve_autocompact,
@@ -212,6 +214,25 @@ def _clamp_keep(keep: Any) -> int:
     except (TypeError, ValueError):
         return COMPACT_KEEP_DEFAULT
     return max(COMPACT_KEEP_MIN, min(COMPACT_KEEP_MAX, value))
+
+
+def _take_units_by_chars(units: list[TranscriptUnit], max_chars: int) -> list[TranscriptUnit]:
+    """The oldest prefix of *units* whose rendered chars reach *max_chars*.
+
+    Always at least one unit, so a single huge unit still gets compacted; the
+    window is measured with :func:`unit_chars`, the same number the demand
+    estimate uses. This is what makes one background step shrink the request:
+    the dropped segment is bigger than the summary ceiling
+    (:data:`COMPACT_SUMMARY_MAX_CHARS`), so ``after_chars < before_chars``.
+    """
+    taken: list[TranscriptUnit] = []
+    total = 0
+    for unit in units:
+        taken.append(unit)
+        total += unit_chars(unit)
+        if total >= max_chars:
+            break
+    return taken
 
 
 #: P0-2b: stored `messages.role` of a harness-authored `<system-update>` row. It
@@ -4889,6 +4910,7 @@ class Agent:
                     session_id,
                     _clamp_keep(keep),
                     max_units=COMPACT_MAX_UNITS_PER_CALL,
+                    max_chars=COMPACT_MAX_DROPPED_CHARS,
                     mode="auto",
                 )
                 return {"status": "compacted", **result}
@@ -5008,15 +5030,18 @@ class Agent:
         keep: int,
         *,
         max_units: int | None = None,
+        max_chars: int | None = None,
         mode: str = "manual",
     ) -> dict[str, Any]:
         """The body of :meth:`compact` / :meth:`auto_compact_once`; under the lock.
 
-        ``max_units`` bounds one background step (T808): fold at most that many
-        units after the previous floor and leave the floor at the first unit not
-        folded, so the next turn boundary continues from there. Manual
-        ``/compact`` passes ``None`` (fold everything outside ``keep``), which is
-        the pre-T808 behaviour.
+        ``max_units`` / ``max_chars`` bound one background step (T808): fold at
+        most that many units / characters after the previous floor and leave the
+        floor at the first unit not folded, so the next turn boundary continues
+        from there. ``max_chars`` is the real budget — 12 short messages could be
+        ~4k chars, smaller than the merged note, and the step then grew the
+        request instead of shrinking it. Manual ``/compact`` passes ``None``
+        (fold everything outside ``keep``), which is the pre-T808 behaviour.
         """
         row = await self.store.get_session(session_id)
         if row is None:
@@ -5036,6 +5061,8 @@ class Agent:
         window = units[:cut]
         if max_units is not None:
             window = window[: max(int(max_units), 0)]
+        if max_chars is not None and window:
+            window = _take_units_by_chars(window, int(max_chars))
         if len(window) < COMPACT_MIN_DROPPED:
             raise NothingToCompact(
                 f"only {len(window)} unit(s) would be summarised;"
@@ -5073,6 +5100,11 @@ class Agent:
             raise CompactFailed(f"compaction summary merge failed: {exc}") from exc
         if not summary:
             raise CompactFailed("the merged summary is empty")
+        # 2026-12-23: the section-wise union has no ceiling of its own, so a
+        # long session grew the note to 87k chars and *every* request carried
+        # it. Clip to the ceiling here — after the merge, so the newest items
+        # and the ledger facts win, and the oldest `已完成` / `相关文件` go first.
+        summary = fit_summary(summary)
 
         kept_chars = len(self._render_units_text(remaining)[0])
         before_chars = len(self._render_units_text(dropped)[0]) + kept_chars
