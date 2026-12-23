@@ -15,7 +15,8 @@
  *   3. 打开面板：两段标题带数量（`子代理 (2)` / `后台任务 (1)`），能力位缺失的一半不读；
  *   4. 结束子代理：先弹确认，取消不发请求；确认只发一次 `POST …/abort`，行消失；
  *   5. 结束后台任务：一次 `DELETE /api/shell/jobs/{id}`，行消失；
- *   6. 面板可见时每 2s 刷新，关闭后停（假时钟断言，且旧回调不会再读）；
+ *   6. 控制器 2s 轮询按钮开/关不影响；T1381 起会话挂载期间一直轮询（面板关闭也
+ *      刷新），切会话 / dispose 才停（假时钟断言，且旧回调不会再读）；
  *   7. 点子代理 → 拉 `snapshot?limit=50`，更早一页走 `messages?before=`；Esc 关闭；
  *   8. 空态文案是「当前没有未结束的任务」（中英各一份）。
  *
@@ -345,7 +346,7 @@ test('ending a background job is one click and exactly one DELETE', async () => 
 
 /* --------------------------------------------------------------- 6. polling */
 
-test('the panel polls every 2s while open and stops once closed', async () => {
+test('T1381: the controller polls every 2s while mounted; panel open/close never stops it', async () => {
   const clock = fakeClock();
   const fake = fakeSources({
     children: [child('c1', 'running')],
@@ -390,6 +391,43 @@ test('the panel polls every 2s while open and stops once closed', async () => {
   await controller.startPolling();
   assert.equal(clock.intervals().length, 1);
   controller.stopPolling();
+
+  // T1381: the component owns the lifetime — it starts the poll when the
+  // session mounts and stops only on dispose (session switch / unmount); the
+  // panel `open` state must not gate the timer, or the floating badge freezes
+  // while the panel is closed. `dispose()` is what clears it.
+  assert.match(componentSource, /void ctrl\.startPolling\(\);/);
+  assert.match(componentSource, /ctrl\.dispose\(\);/);
+  assert.doesNotMatch(
+    componentSource,
+    /if \(open\) void controller\.startPolling\(\)/,
+    'opening the panel must not be the thing that starts polling',
+  );
+  assert.doesNotMatch(
+    componentSource,
+    /else controller\.stopPolling\(\)/,
+    'closing the panel must not stop polling',
+  );
+
+  // Dispose (unmount / session switch) stops the timer through the controller.
+  const disposedClock = fakeClock();
+  const disposedFake = fakeSources({ children: [child('c1', 'running')], jobs: [] });
+  const disposed = new RunningPanelController({
+    sources: disposedFake.sources,
+    subagents: true,
+    jobs: true,
+    setTimer: disposedClock.setTimer,
+    clearTimer: disposedClock.clearTimer,
+  });
+  await disposed.startPolling();
+  assert.equal(disposedClock.intervals().length, 1);
+  disposed.dispose();
+  assert.equal(disposedClock.intervals().length, 0, 'dispose clears the mounted-session poll');
+  assert.equal(disposed.getSnapshot().polling, false);
+  const before = disposedFake.calls.children;
+  disposedClock.tick();
+  await flush();
+  assert.equal(disposedFake.calls.children, before, 'a disposed controller never reads again');
 });
 
 /* ----------------------------------------------------------- 7. transcript */

@@ -59,3 +59,28 @@ export interface TurnRunningInput {
 export function turnIsRunning(input: TurnRunningInput): boolean {
   return input.pendingTurn === true || input.sending === true || input.status === 'running';
 }
+
+/**
+ * T1381 — a snapshot read *before* the events we already applied must not knock
+ * a live turn back to idle.
+ *
+ * The snapshot is still the server's truth whenever it is at least as new as
+ * our cursor (`snapshotSeq >= appliedSeq`), and it always wins on `running`
+ * (the local row may have missed `turn.started`). The one case that is not a
+ * correction is a **stale** snapshot (`snapshotSeq < appliedSeq`) whose row
+ * still says `idle` while a later live event already put this session into
+ * `running` — e.g. the reconnect / foreground read raced the turn, or opencode
+ * had only just started. Keep the local `running`; the next `turn.finished` /
+ * `session.updated{idle}` still clears it normally.
+ */
+export function preserveRunningOnStaleSnapshot<T extends { status?: string | null }>(
+  row: T,
+  local: { status?: string | null } | undefined,
+  snapshotSeq: number | undefined,
+  appliedSeq: number,
+): T {
+  if (row.status !== 'idle' || local?.status !== 'running') return row;
+  if (typeof snapshotSeq !== 'number' || !Number.isFinite(snapshotSeq)) return row;
+  if (snapshotSeq >= appliedSeq) return row;
+  return { ...row, status: 'running' };
+}

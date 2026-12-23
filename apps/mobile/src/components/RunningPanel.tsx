@@ -73,6 +73,8 @@ export interface RunningPanelProps {
   jobsSupported?: boolean;
   /** 后台任务行来自 store（`state.jobs`），与尾部 `background` 行同一份数据。 */
   jobs: readonly ShellJobLike[];
+  /** T1381：会话挂载期间轮询拉到的实时子代理行（与 summary 合并前的全量）。 */
+  liveChildren?: readonly SubagentChild[];
   /** 触发 store 的 `loadJobs`（它自己按能力位与在飞去重）。 */
   onRefreshJobs(): void;
   onClose(): void;
@@ -88,6 +90,7 @@ export function RunningPanel({
   subagentsSupported,
   jobsSupported,
   jobs,
+  liveChildren,
   onRefreshJobs,
   onClose,
   onOpenChild,
@@ -135,11 +138,18 @@ export function RunningPanel({
   const refreshRef = useRef(refresh);
   refreshRef.current = refresh;
 
+  // T1381: the parent session already polls `/children` while mounted; paint
+  // those rows immediately (the panel's own refresh still updates them after
+  // an abort / session switch).
+  useEffect(() => {
+    if (liveChildren !== undefined) setChildren([...liveChildren]);
+  }, [liveChildren]);
+
   useEffect(() => {
     if (!visible) return;
-    // A fresh open starts from "loading" — the previous session's rows must not
-    // paint under the new title.
-    setChildren([]);
+    // A fresh open starts from the live rows we already have (the previous
+    // session's rows must not paint under the new title).
+    setChildren(liveChildren !== undefined ? [...liveChildren] : []);
     setError(null);
     setActionError(null);
     setLoaded(false);

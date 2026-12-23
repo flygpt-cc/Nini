@@ -236,7 +236,11 @@ import {
   type CompactResult,
 } from '../lib/compact';
 import type { PromptAttachment } from '../lib/upload';
-import { opensTurn, PENDING_TURN_TIMEOUT_MS } from '../lib/pendingTurn';
+import {
+  opensTurn,
+  PENDING_TURN_TIMEOUT_MS,
+  preserveRunningOnStaleSnapshot,
+} from '../lib/pendingTurn';
 import { buildPromptBody, type Delivery } from '../lib/steer';
 import type {
   ConnState,
@@ -3449,10 +3453,19 @@ export const useStore = create<WebStore>()((set, get) => {
         // truth, while the local row may have missed the `turn.started` frame
         // (stream gap / daemon restart) and would otherwise sit on 空闲 forever.
         // The other columns keep the newer local copy (optimistic rename/pin).
-        const row =
+        // T1381: unless the snapshot raced events we already applied
+        // (`snapshot.last_seq < lastSeq`) and a later live event marked the
+        // session running — `preserveRunningOnStaleSnapshot` keeps that.
+        const picked =
           local && local.updated_at > snapshot.session.updated_at
             ? { ...local, status: snapshot.session.status }
             : snapshot.session;
+        const row = preserveRunningOnStaleSnapshot(
+          picked,
+          local,
+          snapshot.last_seq,
+          current.lastSeq,
+        );
         return {
           ...mergeHistory(current, id, snapshot.messages, snapshot.parts),
           sessions: { ...current.sessions, [snapshot.session.id]: row },
@@ -3683,13 +3696,21 @@ export const useStore = create<WebStore>()((set, get) => {
       };
       if (page.snapshot.truncated === true) row.truncated = true;
       else delete row.truncated;
+      // T1381: do not drop a live local `running` because this snapshot raced
+      // the events already applied (a fresh snapshot still wins).
+      const merged = preserveRunningOnStaleSnapshot(
+        row,
+        get().sessions[page.snapshot.session.id],
+        page.snapshot.last_seq,
+        get().lastSeq,
+      );
       return {
         ...mergeHistory(get(), id, page.snapshot.messages, page.snapshot.parts),
         sessions: {
           ...get().sessions,
           // A snapshot row has no `compaction` (the list/detail do); keep the
           // one the row already carries so `/compact`'s divider survives.
-          [page.snapshot.session.id]: row,
+          [page.snapshot.session.id]: merged,
         },
         historyLoaded: { ...get().historyLoaded, [id]: true },
         history: { ...get().history, [id]: page.history },
@@ -3986,9 +4007,11 @@ export const useStore = create<WebStore>()((set, get) => {
             // divider would vanish the moment the console connects.
             sessions: {
               ...state.sessions,
-              [snapshot.session.id]: preserveCompaction(
-                snapshot.session,
+              [snapshot.session.id]: preserveRunningOnStaleSnapshot(
+                preserveCompaction(snapshot.session, state.sessions[snapshot.session.id]),
                 state.sessions[snapshot.session.id],
+                snapshot.last_seq,
+                state.lastSeq,
               ),
             },
             lastSeq: snapshot.last_seq,
@@ -6773,10 +6796,16 @@ export const useStore = create<WebStore>()((set, get) => {
         // reloaded — never turn `count` (compaction runs) into a message count.
         const dropped = options?.droppedMessages ?? 0;
         const compaction = parseCompaction(next.compaction);
-        const session =
+        const base =
           compaction && dropped > 0
             ? { ...next, compaction: { ...compaction, dropped_messages: dropped } }
             : next;
+        const session = preserveRunningOnStaleSnapshot(
+          base,
+          get().sessions[sessionId],
+          snapshot.last_seq,
+          get().lastSeq,
+        );
         set({
           ...mergeHistory(get(), sessionId, snapshot.messages, snapshot.parts),
           sessions: { ...get().sessions, [session.id]: session },

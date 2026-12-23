@@ -269,6 +269,7 @@ class StubDaemon {
     this.emit('session.updated', {
       session: { ...this.session, status: 'running', updated_at: now },
     });
+    this.emit('turn.started', { message_id: `msg_u${n}` });
     this.emit('message.created', {
       message: { id: `msg_u${n}`, session: SESSION_ID, role: 'user', created_at: now },
     });
@@ -295,6 +296,7 @@ class StubDaemon {
     });
     this.status = 'idle';
     this.emit('session.updated', { session: { ...this.session, status: 'idle', updated_at: now } });
+    this.emit('turn.finished', { message_id: `msg_a${n}`, reason: 'completed' });
   }
 
   envelope(type, data, seq) {

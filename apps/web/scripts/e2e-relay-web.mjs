@@ -344,6 +344,7 @@ class FakeService {
     this.emit('session.updated', {
       session: { ...this.session, status: 'running', updated_at: now },
     });
+    this.emit('turn.started', { message_id: 'msg_u' });
     this.emit('message.created', {
       message: { id: 'msg_u', session: SESSION_ID, role: 'user', created_at: now },
     });
@@ -392,6 +393,8 @@ class FakeService {
     this.emit('session.updated', {
       session: { ...this.session, status: 'idle', updated_at: new Date().toISOString() },
     });
+    // T1381 / §29: turn end is `turn.finished`, not `message.completed`.
+    this.emit('turn.finished', { message_id: 'msg_a', reason: 'completed' });
   }
 
   emitPtyData(ptyId, text) {

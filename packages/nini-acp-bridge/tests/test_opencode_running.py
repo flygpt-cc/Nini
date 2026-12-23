@@ -106,7 +106,9 @@ def _job(
 
 def _seed(path: Path) -> None:
     connection = _db(path)
-    _session(connection, "ses_child_run", parent="ses_parent", busy=1_100, idle=None)
+    # T1381: a live run has **both** timestamps (busy > idle); a one-sided busy
+    # row is a crashed run's leftover and must not count as running.
+    _session(connection, "ses_child_run", parent="ses_parent", busy=1_100, idle=1_000)
     _session(connection, "ses_child_idle", parent="ses_parent", created=900, updated=1_500)
     _session(
         connection,
@@ -114,7 +116,7 @@ def _seed(path: Path) -> None:
         parent="ses_child_run",
         agent="review",
         busy=1_100,
-        idle=None,
+        idle=1_000,
     )
     _session(
         connection,
@@ -164,7 +166,7 @@ def test_sqlite_subagent_summaries_and_jobs(tmp_path: Path) -> None:
     parent = summaries["ses_parent"]
     assert parent["total"] == 3
     assert parent["descendants"] == 3
-    assert parent["running"] == 1  # busy > coalesce(idle, 0)
+    assert parent["running"] == 1  # busy > idle (both sides present)
     by_id = {child["id"]: child for child in parent["children"]}
     assert by_id["ses_child_run"]["status"] == "running"
     assert by_id["ses_child_run"]["finished_at"] is None
@@ -360,3 +362,104 @@ def test_opencode_declares_subagents_and_session_jobs() -> None:
     caps = adapter.capabilities_for_wire()
     assert caps.get("sessions.subagents") is True
     assert caps.get("sessions.jobs") is True
+    # T1381 / §29: the adapter publishes turn.started / turn.finished itself.
+    assert caps.get("turn.events") is True
+
+
+def test_dirty_busy_without_idle_is_not_running(tmp_path: Path) -> None:
+    """T1381: busy set + idle NULL is a crashed run, not a live one."""
+    from nini_acp_bridge.opencode_http import session_of
+    from nini_protocol import SessionStatus
+
+    db = tmp_path / "opencode.db"
+    connection = _db(db)
+    _session(connection, "ses_dirty", parent="ses_parent", busy=1_100, idle=None)
+    _session(connection, "ses_live", parent="ses_parent", busy=1_100, idle=1_000)
+    connection.commit()
+    connection.close()
+
+    summaries = subagent_summaries_from_db(["ses_parent"], path=db)
+    by_id = {child["id"]: child for child in summaries["ses_parent"]["children"]}
+    assert by_id["ses_dirty"]["status"] != "running"
+    assert by_id["ses_live"]["status"] == "running"
+    assert summaries["ses_parent"]["running"] == 1
+
+    # Pure mapper: same rule, and an explicit `running` override still wins.
+    dirty = {"id": "ses_dirty", "time": {"created": 1, "updated": 2, "busy": 10}}
+    assert session_of(dirty).status is SessionStatus.IDLE
+    assert session_of(dirty, running=True).status is SessionStatus.RUNNING
+    assert (
+        session_of({"id": "ses_live", "time": {"busy": 20, "idle": 10}}).status
+        is SessionStatus.RUNNING
+    )
+
+
+def test_list_sessions_and_get_session_prefer_the_active_map(tmp_path: Path) -> None:
+    """T1381: `/api/session/active` decides running; dirty busy rows are idle."""
+    from nini_protocol import SessionStatus
+
+    dirty = {
+        "id": "ses_dirty",
+        "title": "dirty",
+        "time": {"created": 1, "updated": 2, "busy": 10, "idle": None},
+    }
+    live = {
+        "id": "ses_live",
+        "title": "live",
+        "time": {"created": 1, "updated": 2, "busy": None, "idle": None},
+    }
+    quiet = {
+        "id": "ses_quiet",
+        "title": "quiet",
+        "time": {"created": 1, "updated": 2, "busy": 20, "idle": 20},
+    }
+
+    def handler(method: str, path: str, _body: Any) -> Any:
+        if method == "GET" and path == "/api/session/active":
+            return {"data": {"ses_live": {"type": "running"}}}
+        if method == "GET" and path.startswith("/api/session?limit="):
+            return {"data": [dirty, live, quiet], "cursor": None}
+        if method == "GET" and path == "/api/session/ses_dirty":
+            return {"data": dirty}
+        if method == "GET" and path == "/api/session/ses_live":
+            return {"data": live}
+        raise AssertionError(f"unexpected {method} {path}")
+
+    adapter = _http_adapter(handler, db=tmp_path / "missing.db")
+    sessions = asyncio.run(adapter.list_sessions(50))
+    status = {session.id: session.status for session in sessions}
+    assert status == {
+        "ses_dirty": SessionStatus.IDLE,
+        "ses_live": SessionStatus.RUNNING,
+        "ses_quiet": SessionStatus.IDLE,
+    }
+    # get_session uses the same active map, not the row's dirty timestamps.
+    assert asyncio.run(adapter.get_session("ses_dirty")).status is SessionStatus.IDLE
+    assert asyncio.run(adapter.get_session("ses_live")).status is SessionStatus.RUNNING
+
+
+def test_list_sessions_falls_back_to_timestamps_when_active_probe_fails(
+    tmp_path: Path,
+) -> None:
+    """T1381: no active map → busy > idle (both present); one-sided busy is idle."""
+    from nini_protocol import SessionStatus
+
+    rows = [
+        {"id": "ses_run", "time": {"created": 1, "updated": 2, "busy": 20, "idle": 10}},
+        {"id": "ses_dirty", "time": {"created": 1, "updated": 2, "busy": 20}},
+    ]
+
+    def handler(method: str, path: str, _body: Any) -> Any:
+        if method == "GET" and path == "/api/session/active":
+            raise RuntimeError("active probe down")
+        if method == "GET" and path.startswith("/api/session?limit="):
+            return {"data": rows, "cursor": None}
+        raise AssertionError(f"unexpected {method} {path}")
+
+    adapter = _http_adapter(handler, db=tmp_path / "missing.db")
+    sessions = asyncio.run(adapter.list_sessions(50))
+    status = {session.id: session.status for session in sessions}
+    assert status == {
+        "ses_run": SessionStatus.RUNNING,
+        "ses_dirty": SessionStatus.IDLE,
+    }

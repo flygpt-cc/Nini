@@ -8,8 +8,9 @@
  *
  *   1. 计数：子代理只算 `status ∈ (running, streaming)`，后台任务只算
  *      `status === 'running'`；都为 0 时入口整体不渲染（没有「⇉ 0」）；
- *   2. 读取：面板可见时每 {@link RUNNING_POLL_MS} 刷新一次，关闭即停（定时器
- *      用注入的 `setTimer` / `clearTimer`，node 测试可以用假时钟断言）；
+ *   2. 读取：会话挂载期间每 {@link RUNNING_POLL_MS} 刷新一次（T1381：面板关闭
+ *      也轮询，浮标计数才能实时变化）；切会话 / dispose 即停（定时器用注入的
+ *      `setTimer` / `clearTimer`，node 测试可以用假时钟断言）；
  *   3. 结束子代理是**两步**（`requestAbort` → `confirmAbort`）：这会丢掉它做到
  *      一半的东西，所以必须经过一次确认；
  *   4. 结束后台任务是**一步**（`endJob`）：job 随时可以重跑，代价只是重跑一次；
@@ -67,7 +68,7 @@ export function runningCapsForSession(
   return { subagents, jobs };
 }
 
-/** 面板可见时的刷新间隔（用户要求：每 2s 一次）。 */
+/** 会话挂载期间的刷新间隔（用户要求：每 2s 一次；面板打开/关闭不影响）。 */
 export const RUNNING_POLL_MS = 2_000;
 /** 计数从有到无时按钮淡出的时长（用户要求：150ms 淡入淡出，不跳变）。 */
 export const RUNNING_BADGE_FADE_MS = 150;
@@ -552,7 +553,7 @@ export class RunningPanelController {
     return this.refresh();
   }
 
-  /** Stop the poll and drop its handle — closing the panel clears the interval. */
+  /** Stop the poll and drop its handle — switching sessions / dispose clears the interval. */
   stopPolling(): void {
     if (this.timer !== null) {
       this.clearTimer(this.timer);

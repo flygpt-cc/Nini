@@ -312,6 +312,22 @@ function upsertSession(state: ChatState, session: Session): ChatState {
 }
 
 /**
+ * T1381: keep one session row's `status` in step with turn activity without
+ * touching the rest of the row. A no-op when the row is unknown or already in
+ * the requested status, so callers can use it freely on hot event paths.
+ */
+function withSessionStatus(
+  state: ChatState,
+  sessionId: string | undefined,
+  status: SessionStatus,
+): ChatState {
+  if (!sessionId) return state;
+  const session = state.sessions[sessionId];
+  if (!session || session.status === status) return state;
+  return { ...state, sessions: { ...state.sessions, [sessionId]: { ...session, status } } };
+}
+
+/**
  * Remove a session and everything derived from it.
  *
  * Used by the `session.deleted` event (another client / the service) and by the
@@ -515,7 +531,12 @@ function withToolState(
   }
   const next = list.slice();
   next[located.index] = { ...message, parts };
-  return writeMessage(state, located.sessionId, next);
+  const written = writeMessage(state, located.sessionId, next);
+  // T1381: an active tool part (running / pending = waiting for approval) is
+  // live proof of a running turn — keep the session row running.
+  return patch.status === 'running'
+    ? withSessionStatus(written, located.sessionId, 'running')
+    : written;
 }
 
 /* -------------------------------------------------------------- event apply */
@@ -659,10 +680,16 @@ export function applyEvent(state: ChatState, event: EventEnvelope): ChatState {
       const message = (event.data as MessagePayload).message;
       if (!message || !message.id || !message.session) return base;
       const next = withMessage(base, message);
+      // T1381: an assistant message still `streaming` is a live turn; keep the
+      // session row running even if `turn.started` was missed.
+      const live =
+        message.status === 'streaming'
+          ? withSessionStatus(next, message.session, 'running')
+          : next;
       // ADR-0007: a steer row carries `data.steer_of` — it becomes a chip on
       // the turn's opening message, not a turn of its own.
-      const merged = next.messages[message.session]?.find((item) => item.id === message.id);
-      const withChips = merged ? syncSteerChips(next, message.session, [merged]) : next;
+      const merged = live.messages[message.session]?.find((item) => item.id === message.id);
+      const withChips = merged ? syncSteerChips(live, message.session, [merged]) : live;
       // A new user message opens a turn: policy counts start over under its id.
       if (message.role !== 'user') return withChips;
       // A steer row is delivered *inside* the running turn: it must not move
@@ -683,7 +710,18 @@ export function applyEvent(state: ChatState, event: EventEnvelope): ChatState {
       if (!data.part || !data.part.id) return base;
       const messageId = data.message_id ?? data.part.message_id;
       if (!messageId) return base;
-      return withPart(base, messageId, data.part);
+      const next = withPart(base, messageId, data.part);
+      const part = data.part;
+      // T1381: a tool part that is running / waiting for approval means the
+      // turn is live; mirror the web reducer so nini/opencode agree.
+      if (
+        part.type === 'tool' &&
+        (part.state?.status === 'running' || part.state?.status === 'pending')
+      ) {
+        const located = findMessage(base, messageId);
+        return withSessionStatus(next, located?.sessionId, 'running');
+      }
+      return next;
     }
     // v1.1 §13: `message.part.delta` was a typo in §1, tolerated by clients.
     case 'part.delta':
@@ -692,7 +730,10 @@ export function applyEvent(state: ChatState, event: EventEnvelope): ChatState {
       if (!data.part_id || typeof data.delta !== 'string') return base;
       const messageId = data.message_id;
       if (!messageId) return base;
-      return appendDelta(base, messageId, data.part_id, data.delta);
+      const next = appendDelta(base, messageId, data.part_id, data.delta);
+      // A live delta is proof the model is still generating.
+      const located = findMessage(base, messageId);
+      return withSessionStatus(next, located?.sessionId, 'running');
     }
     case 'tool.call': {
       const data = event.data as ToolCallPayload;
@@ -873,12 +914,16 @@ export function applyEvent(state: ChatState, event: EventEnvelope): ChatState {
       // 2026-12-08：回合态交接 —— 回合宣布开始 / 结束时 `pendingTurn` 收工。两层
       // 来源（pending 与 status）在这里重叠一帧，按钮不会闪：`turn.started` 同时把
       // 会话标成 running，`pendingTurn` 退场时 `status` 已经接手。
+      // T1381: `turn.finished` 也要把会话置回 idle —— opencode 的回合终态是
+      // `turn.finished`（没有 `session.updated{idle}`），此前只清 pendingTurn，
+      // 会话会一直停在 running。
       const pendingTurn = { ...(base.pendingTurn ?? {}) };
       delete pendingTurn[sessionId];
       const session = base.sessions[sessionId];
+      const nextStatus = event.type === 'turn.started' ? 'running' : 'idle';
       const sessions =
-        session && event.type === 'turn.started'
-          ? { ...base.sessions, [sessionId]: { ...session, status: 'running' as const } }
+        session && session.status !== nextStatus
+          ? { ...base.sessions, [sessionId]: { ...session, status: nextStatus as SessionStatus } }
           : base.sessions;
       return { ...base, sessions, checkpointExhausted, steerEvicted, pendingTurn };
     }

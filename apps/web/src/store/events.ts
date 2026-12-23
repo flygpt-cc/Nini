@@ -65,6 +65,7 @@ import type {
   SteerMeta,
   TextPart,
   ToolState,
+  TurnNotice,
 } from '../lib/types';
 import type { SteerState, TurnPhase } from '../lib/steer';
 import type { ShellJobLike } from '../lib/transcript';
@@ -707,6 +708,27 @@ function patchSession(
   const session = state.sessions[sessionId];
   if (!session) return {};
   return { sessions: { ...state.sessions, [sessionId]: { ...session, ...patch } } };
+}
+
+/**
+ * T1381: keep the session row in step with the **turn**, not just the first
+ * `turn.started` frame. A live delta / streaming message / running tool part is
+ * proof the turn is still going even when `session.status` dropped to idle
+ * (missed frame, reconnect gap, opencode's quiet per-step completion).
+ *
+ * Idle remains the server's call: only `turn.finished` / `session.updated{idle}`
+ * / `error` clear it, so a tool round ending (`tool.result`) never flips the
+ * header, stop button and list dot off mid-turn.
+ */
+function withRunning(
+  state: DataState,
+  sessionId: string | undefined,
+  patch: Partial<DataState>,
+): Partial<DataState> {
+  if (!sessionId) return patch;
+  const session = state.sessions[sessionId];
+  if (!session || session.status === 'running') return patch;
+  return { ...patch, ...patchSession(state, sessionId, { status: 'running' }) };
 }
 
 /** Envelope `ts` in epoch ms; `Date.now()` for a frame with no usable stamp. */
@@ -1389,17 +1411,22 @@ export function applyEvent(
       // `message.updated` must never resurrect a chip this tab already dropped.
       if (state.steerRetracted?.[message.id]) return null;
       const patch = upsertMessage(state, message);
+      // T1381: an assistant message in `streaming` state is a live turn; keep
+      // the session row running even when `turn.started` was missed (the same
+      // proof the header's own streaming fallback reads).
+      const live =
+        message.status === 'streaming' ? withRunning(state, message.session, patch) : patch;
       // A new user message opens a turn: the approval counter starts at 1 and
       // policy approvals are bucketed under this message id from now on. A
       // steer row is *not* a turn opener (§4.3), so it must not steal the key.
       if (message.role === 'user' && !message.data?.steer_of) {
         return {
-          ...patch,
+          ...live,
           turnPermissionCount: { ...state.turnPermissionCount, [message.session]: 0 },
           turnKey: { ...state.turnKey, [message.session]: message.id },
         };
       }
-      return patch;
+      return live;
     }
 
     case 'message.completed': {
@@ -1422,32 +1449,38 @@ export function applyEvent(
       const detail = typeof data.detail === 'string' ? data.detail : '';
       const providerId = typeof data.provider_id === 'string' ? data.provider_id : '';
       const model = typeof data.model === 'string' ? data.model : '';
-      const messageData = failure
-        ? {
-            ...(message.data ?? {}),
-            error: failure,
-            ...(detail ? { detail } : {}),
-            ...(providerId ? { provider_id: providerId } : {}),
-            ...(model ? { model } : {}),
-          }
-        : message.data;
-      const patch: Partial<DataState> = {
-        ...upsertMessage(state, {
-          ...message,
-          status: 'completed',
-          usage: usageValue,
-          ...(messageData ? { data: messageData } : {}),
-        }),
-        sending: { ...state.sending, [message.session]: false },
-      };
-      Object.assign(
-        patch,
-        patchSession(state, message.session, {
-          status: 'idle',
-          updated_at: new Date().toISOString(),
-        }),
-      );
-      return patch;
+      // Contract §29: an engine-generated notice (empty response / tool-only
+      // turn / budget exhausted) arrives on the step's completion frame. Keep it
+      // on the message like the snapshot does (whitelisted closed set), or the
+      // row reads blank until the page is reloaded.
+      const noticeRaw = str(data.notice) as TurnNotice;
+      const notice: TurnNotice | '' =
+        noticeRaw === 'empty' || noticeRaw === 'tools_only' || noticeRaw === 'max_iterations'
+          ? noticeRaw
+          : '';
+      const messageData =
+        failure || notice
+          ? {
+              ...(message.data ?? {}),
+              ...(failure ? { error: failure } : {}),
+              ...(detail ? { detail } : {}),
+              ...(providerId ? { provider_id: providerId } : {}),
+              ...(model ? { model } : {}),
+              ...(notice ? { notice } : {}),
+            }
+          : message.data;
+      // T1381: `message.completed` fires once per **model step** (nini core
+      // publishes it after every tool-calling round), so it is NOT the end of
+      // the turn. It must only settle this message; the session row and the
+      // request flag are owned by `turn.finished` / `session.updated{idle}` /
+      // `error`. Flipping the session to idle here made multi-step tool turns
+      // drop to 「空闲」 between steps (stop button + list dot disappeared).
+      return upsertMessage(state, {
+        ...message,
+        status: 'completed',
+        usage: usageValue,
+        ...(messageData ? { data: messageData } : {}),
+      });
     }
 
     case 'prompt.queued': {
@@ -1513,7 +1546,17 @@ export function applyEvent(
         !parsed.state.approved
           ? { ...parsed, state: { ...parsed.state, approved: existing.state.approved } }
           : parsed;
-      return upsertPart(state, part);
+      const patch = upsertPart(state, part);
+      // T1381: a running / pending tool part (pending = waiting for approval) is
+      // live proof of an active turn; keep the session row running so the
+      // header, stop button and list dot agree even if `turn.started` was lost.
+      const activeTool =
+        part.type === 'tool' &&
+        (part.state?.status === 'running' || part.state?.status === 'pending');
+      if (!activeTool) return patch;
+      const owner =
+        sessionId ?? (parsed.message_id ? state.messageById[parsed.message_id]?.session : '');
+      return withRunning(state, owner, patch);
     }
 
     case 'part.delta':
@@ -1542,14 +1585,18 @@ export function applyEvent(
         const part: TextPart = { id: partId, message_id: messageId, type: 'text', text: delta };
         return withConsoleDelta(
           state,
-          withPhase(state, sessionId, 'generating', {
-            ...deltaSeqPatch,
-            partById: { ...state.partById, [part.id]: part },
-            parts: {
-              ...state.parts,
-              [messageId]: [...(state.parts[messageId] ?? []), part.id],
-            },
-          }),
+          withRunning(
+            state,
+            sessionId,
+            withPhase(state, sessionId, 'generating', {
+              ...deltaSeqPatch,
+              partById: { ...state.partById, [part.id]: part },
+              parts: {
+                ...state.parts,
+                [messageId]: [...(state.parts[messageId] ?? []), part.id],
+              },
+            }),
+          ),
           sessionId,
           delta,
         );
@@ -1570,7 +1617,11 @@ export function applyEvent(
       };
       return withConsoleDelta(
         state,
-        existing.type === 'text' ? withPhase(state, sessionId, 'generating', patch) : patch,
+        withRunning(
+          state,
+          sessionId ?? state.messageById[messageId]?.session,
+          existing.type === 'text' ? withPhase(state, sessionId, 'generating', patch) : patch,
+        ),
         sessionId,
         delta,
       );
@@ -1604,7 +1655,11 @@ export function applyEvent(
         ...(callId ? { call_id: callId } : {}),
         state: nextState,
       };
-      return withPhase(state, sessionId, 'tools', upsertPart(state, part));
+      return withRunning(
+        state,
+        sessionId ?? state.messageById[messageId]?.session,
+        withPhase(state, sessionId, 'tools', upsertPart(state, part)),
+      );
     }
 
     case 'tool.result': {

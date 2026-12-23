@@ -87,6 +87,11 @@ CAPABILITIES: dict[str, Any] = {
     # says so in the handshake — the daemon never has to guess for it.
     "prompt.delivery": True,
     "prompt.queue": True,
+    # T1381 / §29: this adapter publishes `turn.started` (prompt / external
+    # execution start) and `turn.finished` (execution settled / idle) itself.
+    # Without the bit the daemon treated opencode turns as event-less and the
+    # client's turn state relied on per-step `message.completed` frames.
+    "turn.events": True,
 }
 
 REQUEST_TIMEOUT = 30.0
@@ -669,13 +674,20 @@ def _tokens_total(tokens: Any) -> int:
 
 
 def _session_is_running(raw: Mapping[str, Any]) -> bool:
-    """Fallback running test from opencode's ``time.busy`` / ``time.idle`` pair."""
+    """Fallback running test from opencode's ``time.busy`` / ``time.idle`` pair.
+
+    T1381: only a **completed** pair can prove a live turn. opencode writes
+    ``time.idle`` when a run settles, so a row with ``busy`` set and ``idle``
+    missing/None is a crashed run's leftover (live case: ses_d62a… stayed
+    "running" forever). The live truth is ``GET /api/session/active``; this
+    fallback is used only when that read fails (and for the sqlite mirror).
+    """
     time_block = raw.get("time") if isinstance(raw.get("time"), Mapping) else {}
     busy = _number(time_block.get("busy"))
-    if busy is None:
-        return False
     idle = _number(time_block.get("idle"))
-    return idle is None or busy > idle
+    if busy is None or idle is None:
+        return False
+    return busy > idle
 
 
 def _subagent_info_from_session(raw: Mapping[str, Any], *, running: bool) -> dict[str, Any]:
@@ -727,9 +739,10 @@ def subagent_summaries_from_db(
 
     Read-only over ``session_v2`` (``parent_id`` is the child link). Used when
     the opencode HTTP service is unreachable (``service.json`` absent / down),
-    so the running panel still sees children. Running is the ``time_busy >
-    coalesce(time_idle, 0)`` pair opencode itself writes; a missing table or DB
-    degrades to ``{}`` (a read model must never raise).
+    so the running panel still sees children. Running falls back to the
+    ``time_busy > time_idle`` pair opencode itself writes (both sides must be
+    present: a one-sided busy row is a crashed run, not a live one); a missing
+    table or DB degrades to ``{}`` (a read model must never raise).
     """
     ids = [str(value) for value in parent_ids if isinstance(value, str) and value]
     if not ids:
@@ -882,8 +895,13 @@ def list_jobs_from_db(session_id: str, *, path: Path | None = None) -> list[dict
     return jobs
 
 
-def session_of(raw: Any) -> Session | None:
-    """One opencode `SessionInfo` → a Nini `Session`."""
+def session_of(raw: Any, *, running: bool | None = None) -> Session | None:
+    """One opencode `SessionInfo` → a Nini `Session`.
+
+    ``running`` overrides the ``time.busy`` / ``time.idle`` fallback with the
+    authoritative ``/api/session/active`` map (T1381: dirty rows with a busy
+    timestamp and no idle one used to report running forever).
+    """
     if not isinstance(raw, Mapping):
         return None
     session_id = raw.get("id")
@@ -892,10 +910,7 @@ def session_of(raw: Any) -> Session | None:
     location = raw.get("location")
     directory = location.get("directory") if isinstance(location, Mapping) else None
     time = raw.get("time") if isinstance(raw.get("time"), Mapping) else {}
-    busy, idle = time.get("busy"), time.get("idle")
-    running = isinstance(busy, (int, float)) and not isinstance(busy, bool)
-    if running and isinstance(idle, (int, float)) and not isinstance(idle, bool):
-        running = busy > idle
+    is_running = _session_is_running(raw) if running is None else bool(running)
     parent = raw.get("parentID")
     title = raw.get("title")
     return Session(
@@ -903,7 +918,7 @@ def session_of(raw: Any) -> Session | None:
         title=title if isinstance(title, str) and title.strip() else "New session",
         cwd=directory if isinstance(directory, str) and directory else None,
         model=_model_id(raw.get("model")),
-        status=SessionStatus.RUNNING if running else SessionStatus.IDLE,
+        status=SessionStatus.RUNNING if is_running else SessionStatus.IDLE,
         created_at=_ms(time.get("created")),
         updated_at=_ms(time.get("updated")),
         parent_id=parent if isinstance(parent, str) and parent else None,
@@ -1163,7 +1178,18 @@ class OpenCodeHttpAdapter(AdapterServer):
         # over the whole list. opencode pages at 200; follow `cursor.next` to the
         # end (returning only the first page looked like "missing sessions").
         items = await self._fetch_all_sessions()
-        sessions = [s for s in (session_of(item) for item in items) if s is not None]
+        # T1381: `/api/session/active` is the only authoritative "running right
+        # now" source; the list also carries old rows with `time.busy` set and
+        # `time.idle` missing, so `time.busy > time.idle` alone reports a
+        # crashed run as running forever. Fall back only when the probe fails.
+        active = await self._active_session_ids()
+        sessions: list[Session] = []
+        for item in items:
+            raw_id = item.get("id")
+            running = (str(raw_id) in active) if active is not None else None
+            session = session_of(item, running=running)
+            if session is not None:
+                sessions.append(session)
         if parent_id:
             sessions = [s for s in sessions if s.parent_id == parent_id]
         elif not include_all:
@@ -1210,7 +1236,11 @@ class OpenCodeHttpAdapter(AdapterServer):
             if isinstance(raw, Mapping) and isinstance(raw.get("data"), Mapping)
             else raw
         )
-        session = session_of(payload)
+        # T1381: prefer the live active map for "running"; a dirty session row
+        # (busy set, idle missing) must not stay running forever.
+        active = await self._active_session_ids()
+        running = (session_id in active) if active is not None else None
+        session = session_of(payload, running=running)
         if session is None:
             raise self.not_found(session_id)
         return session

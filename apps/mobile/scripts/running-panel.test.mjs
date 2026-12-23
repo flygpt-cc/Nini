@@ -50,6 +50,7 @@ const {
   jobElapsedMs,
   jobEndPath,
   jobTitle,
+  mergeSubagentSummary,
   panelData,
   runningChildren,
   runningCounts,
@@ -359,9 +360,9 @@ test('5. 结束任务：一次 DELETE /api/shell/jobs/{id}', async () => {
   assert.doesNotMatch(fn, /Alert/);
 });
 
-/* --------------------------------------- 6. 2 s refresh while panel is open */
+/* --------------------------------------- 6. 2 s refresh (panel + session) */
 
-test('6. 面板可见时每 2 s 刷新，关闭即停', async () => {
+test('6. 面板/会话 2 s 轮询：假时钟驱动，会话轮询不受面板开关影响', async () => {
   assert.equal(RUNNING_PANEL_REFRESH_MS, 2000);
 
   const clock = fakeClock();
@@ -407,6 +408,78 @@ test('6. 面板可见时每 2 s 刷新，关闭即停', async () => {
   assert.match(panel, /poller\.start\(\)/);
   assert.match(panel, /return \(\) => poller\.stop\(\);/);
   assert.match(panel, /onRefreshJobs\(\)/);
+
+  // T1381: the *session* also polls while it is open — `ChatScreen` refreshes
+  // jobs (`loadJobs`) and pulls `/children` every 2 s, independent of the
+  // panel's `visible` state, and stops on unmount / session switch. This is
+  // what keeps the bottom-left RunningPill live for opencode (no push) and for
+  // a shell job started mid-turn.
+  const chat = await source(CHAT);
+  assert.match(chat, /const poller = createRunningPoller\(\{/);
+  assert.match(chat, /if \(canPollJobs\) void loadJobs\(sessionId\);/);
+  assert.match(chat, /void fetchRunningChildren\(api, sessionId\)\.then\(/);
+  assert.match(chat, /poller\.start\(\);/);
+  assert.match(chat, /alive = false;\s*\n\s*poller\.stop\(\);/);
+  assert.match(chat, /const canPollSubagents =\s*\n?\s*!readOnly && agentSupportsSubagents && hasSubagentsCapability\(capabilities\)/);
+  assert.match(chat, /const canPollJobs = !readOnly && agentSupportsJobs;/);
+  // Session switch / unmount cleanup is keyed on `sessionId` in the same effect.
+  assert.match(chat, /\[api, canPollJobs, canPollSubagents, loadJobs, sessionId\]/);
+  // Capability gates: zero requests when the agent/daemon bit is absent.
+  assert.doesNotMatch(
+    chat,
+    /if \(loading && canPollSubagents\)/,
+    'polling must not be tied to a loading/panel flag',
+  );
+});
+
+test('6b. T1381: mergeSubagentSummary — nini push wins, opencode pulled rows fill in', () => {
+  const pushed = parseSubagentSummary({
+    total: 2,
+    running: 1,
+    descendants: 2,
+    children: [child('pushed', 'running'), child('done', 'done')],
+  });
+  const pulled = [child('fetched', 'running'), child('other', 'done')];
+
+  // nini: the pushed summary is authoritative, even when pulled rows differ.
+  const fromPush = mergeSubagentSummary(pushed, pulled);
+  assert.equal(fromPush.total, 2);
+  assert.equal(fromPush.running, 1);
+  assert.deepEqual(
+    fromPush.children.map((row) => row.id),
+    ['pushed', 'done'],
+  );
+
+  // A pushed summary with an empty sample still keeps its counts, using the
+  // pulled rows as the sample.
+  const emptySample = mergeSubagentSummary(parseSubagentSummary({ total: 1, running: 1 }), pulled);
+  assert.equal(emptySample.total, 1);
+  assert.equal(emptySample.running, 1);
+  assert.deepEqual(
+    emptySample.children.map((row) => row.id),
+    ['fetched', 'other'],
+  );
+
+  // opencode: no pushed summary → synthesize one from `/children`.
+  const fromPull = mergeSubagentSummary(null, pulled);
+  assert.equal(fromPull.total, 2);
+  assert.equal(fromPull.running, 1, 'running/streaming are the only live statuses');
+  assert.equal(fromPull.descendants, 2);
+  assert.deepEqual(
+    fromPull.children.map((row) => row.id),
+    ['fetched', 'other'],
+  );
+  // Both sides empty → nothing to render (`countsForSummary(null)` is zero).
+  assert.equal(mergeSubagentSummary(null, []), null);
+  assert.equal(countsForSummary(mergeSubagentSummary(null, pulled), []).subagents, 1);
+
+  // The chat screen consumes the merged summary for the pill and passes the
+  // live pulled rows to RunningPanel.
+  return source(CHAT).then((chat) => {
+    assert.match(chat, /mergeSubagentSummary\(subagentSummaryOf\(session\), fetchedChildren\)/);
+    assert.match(chat, /countsForSummary\(liveSummary, jobs\)/);
+    assert.match(chat, /liveChildren=\{fetchedChildren\}/);
+  });
 });
 
 /* ------------------------- 7. subagent row opens modal + pulls the snapshot */
