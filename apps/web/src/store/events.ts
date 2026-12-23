@@ -1042,6 +1042,32 @@ function sessionAdmittedBy(scope: SessionListScope | undefined, row: Session): b
   return sessionInScope(row, scope);
 }
 
+/**
+ * T1371 — a `session.updated` frame that omits the scope fields must not erase
+ * the facts we already know about the row.
+ *
+ * The core store has no `agent` column and an adapter's row never carries the
+ * router's binding, so a frame whose `agent` was left off `data.session` (the
+ * router now stamps it, older daemons do not) used to overwrite the known row
+ * with `agent: undefined`. The next scope fold (`sessionInScope`) then read a
+ * perfectly valid row as foreign: a pinned row was filtered out of `pinnedIds`,
+ * a page pruned it from `sessionOrder` / `sessions`, and the sidebar's running
+ * dot vanished. A missing field is "not stated", never "cleared" — only an
+ * explicit new value replaces what the store holds.
+ */
+function preserveKnownSessionFields(next: Session, previous: Session | undefined): Session {
+  if (!previous) return next;
+  const merged = { ...next };
+  if (merged.agent === undefined && previous.agent !== undefined) merged.agent = previous.agent;
+  if (merged.project_id === undefined && previous.project_id !== undefined) {
+    merged.project_id = previous.project_id;
+  }
+  if (merged.engine === undefined && previous.engine !== undefined) {
+    merged.engine = previous.engine;
+  }
+  return merged;
+}
+
 export function applyEvent(
   state: DataState,
   event: NiniEvent,
@@ -1091,8 +1117,22 @@ export function applyEvent(
     case 'session.updated': {
       const parsed = parseSession(data.session, sessionId ?? '');
       if (!parsed) return null;
+      // T1371: the envelope's `agent` names the event's owner even when an
+      // older router left it off `data.session` (`agent` is the router's
+      // binding, not an agent-side field). Recover it so the agent-filtered
+      // scope admits the row; a row carrying its own agent already wins.
+      const eventAgent =
+        typeof event.agent === 'string' && event.agent ? event.agent : undefined;
+      const identified =
+        parsed.agent || !eventAgent ? parsed : { ...parsed, agent: eventAgent };
       // `session.updated` may not carry `compaction`; keep the known one.
-      const session = preserveCompaction(parsed, state.sessions[parsed.id]);
+      // Likewise a frame that omits `agent` / `project_id` / `engine` keeps the
+      // row's known values (`preserveKnownSessionFields`): losing `agent` made
+      // a known row look foreign to the current scope.
+      const session = preserveKnownSessionFields(
+        preserveCompaction(identified, state.sessions[parsed.id]),
+        state.sessions[parsed.id],
+      );
       // T767 — an event must not decide "this row is mine to draw" by itself.
       // On a multi-agent daemon another agent's `session.created` used to land
       // straight in `sessions` + `sessionOrder`, so a foreign row showed up in
