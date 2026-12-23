@@ -93,6 +93,19 @@ export const VISUAL_CARDS: readonly VisualGameCard[] = [
     entry: 'play',
     orientation: 'portrait',
   },
+  {
+    id: 'nge:com.nini.game.copper-bay',
+    packId: 'com.nini.game.copper-bay',
+    kind: 'visual',
+    title: 'Copper Bay · 铜湾坦克战',
+    oneLiner: '5v5 团队死斗 · 3D 坦克大战',
+    gameFormat: 'nge.pack/1',
+    version: '1.0.0',
+    platforms: ['pico', 'desktop', 'web', 'ios', 'android'],
+    packHash: 'e61ff7bfe5da6bbf67030462ef3a0c575c36d66e61f6d0047317d9f4450d18b2',
+    entry: 'play',
+    orientation: 'landscape',
+  },
 ];
 
 const PACK_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
@@ -111,6 +124,7 @@ export const NGE_SHARE_BASE = 'https://nini.flygpt.cc/game';
 export const VISUAL_SHARE_PAGES: Readonly<Record<string, string>> = {
   'com.nini.demo.blocks': 'blocks.html',
   'com.nini.game.zhaoyun-rescue': 'zhaoyun.html',
+  'com.nini.game.copper-bay': 'tank.html',
 };
 
 /**

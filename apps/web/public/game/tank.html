@@ -1,0 +1,366 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover"
+    />
+    <meta name="color-scheme" content="dark" />
+    <meta name="theme-color" content="#000000" />
+    <title>Copper Bay · 铜湾坦克战</title>
+    <meta name="description" content="5v5 团队死斗 · 3D 坦克大战" />
+    <link rel="canonical" href="https://nini.flygpt.cc/game/tank.html" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Nini" />
+    <meta property="og:locale" content="zh_CN" />
+    <meta property="og:title" content="Copper Bay · 铜湾坦克战" />
+    <meta property="og:description" content="5v5 团队死斗 · 3D 坦克大战" />
+    <meta property="og:url" content="https://nini.flygpt.cc/game/tank.html" />
+    <meta
+      property="og:image"
+      content="https://nini.flygpt.cc/brand/og-image-1200x630.png"
+    />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:type" content="image/png" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Copper Bay · 铜湾坦克战" />
+    <meta name="twitter:description" content="5v5 团队死斗 · 3D 坦克大战" />
+    <meta
+      name="twitter:image"
+      content="https://nini.flygpt.cc/brand/og-image-1200x630.png"
+    />
+    <script defer src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{"token": "a90a214e0bc64ffe84a59f7c7497dccf"}'></script>
+    <script>
+      // WeChat only: pin the chat / moments card to this page's title,
+      // description and og:image via the JS-SDK. Any failure stays silent.
+      (function () {
+        if (!/MicroMessenger/i.test(navigator.userAgent)) return;
+        var link = location.href.split('#')[0];
+        function meta(name) {
+          var el = document.querySelector(
+            'meta[property="' + name + '"],meta[name="' + name + '"]',
+          );
+          return el ? el.getAttribute('content') || '' : '';
+        }
+        var s = document.createElement('script');
+        s.src = 'https://res.wx.qq.com/open/js/jweixin-1.6.0.js';
+        s.onload = function () {
+          fetch('/wx/jsconfig?url=' + encodeURIComponent(link), { cache: 'no-store' })
+            .then(function (r) {
+              return r.ok ? r.json() : null;
+            })
+            .then(function (cfg) {
+              if (!cfg || !cfg.signature || typeof wx === 'undefined') return;
+              wx.config({
+                debug: false,
+                appId: cfg.appId,
+                timestamp: cfg.timestamp,
+                nonceStr: cfg.nonceStr,
+                signature: cfg.signature,
+                jsApiList: ['updateAppMessageShareData', 'updateTimelineShareData'],
+              });
+              wx.ready(function () {
+                var card = {
+                  title: document.title,
+                  desc: meta('description'),
+                  link: link,
+                  imgUrl: meta('og:image'),
+                };
+                if (wx.updateAppMessageShareData) wx.updateAppMessageShareData(card);
+                if (wx.updateTimelineShareData) {
+                  wx.updateTimelineShareData({
+                    title: card.title,
+                    link: card.link,
+                    imgUrl: card.imgUrl,
+                  });
+                }
+              });
+            })
+            .catch(function () {});
+        };
+        document.head.appendChild(s);
+      })();
+    </script>
+    <style>
+      html,
+      body {
+        margin: 0;
+        width: 100%;
+        height: 100%;
+        background: #000;
+        overflow: hidden;
+        overscroll-behavior: none;
+      }
+      body {
+        position: fixed;
+        inset: 0;
+        color: #fff;
+        font-family:
+          -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Noto Sans SC', 'Segoe UI', Roboto,
+          'Helvetica Neue', Arial, sans-serif;
+        -webkit-user-select: none;
+        user-select: none;
+        -webkit-tap-highlight-color: transparent;
+      }
+      #game {
+        position: fixed;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        border: 0;
+        background: #000;
+        display: block;
+      }
+      .bar {
+        position: fixed;
+        top: 4px;
+        left: 8px;
+        right: 8px;
+        z-index: 10;
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        min-height: 44px;
+        padding: 0 8px;
+        box-sizing: border-box;
+        border-radius: 999px;
+        border: 1px solid rgba(255, 255, 255, 0.28);
+        background: rgba(0, 0, 0, 0.55);
+      }
+      .bar[hidden] {
+        display: none;
+      }
+      .bar button {
+        min-height: 44px;
+        min-width: 44px;
+        padding: 0 8px;
+        border: 0;
+        background: transparent;
+        color: #fff;
+        font: inherit;
+        font-size: 13px;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      .bar .title {
+        flex: 1;
+        min-width: 0;
+        text-align: center;
+        font-size: 13px;
+        font-weight: 600;
+        color: rgba(255, 255, 255, 0.92);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .reveal {
+        position: fixed;
+        top: calc(env(safe-area-inset-top, 0px) + 4px);
+        left: 50%;
+        width: 120px;
+        height: 44px;
+        margin-left: -60px;
+        z-index: 11;
+        padding: 0;
+        border: 0;
+        background: transparent;
+        display: flex;
+        align-items: flex-start;
+        justify-content: center;
+      }
+      .reveal[hidden] {
+        display: none;
+      }
+      .reveal-dots {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 4px;
+        width: 48px;
+        height: 22px;
+        border-radius: 999px;
+        border: 1px solid rgba(255, 255, 255, 0.28);
+        background: rgba(0, 0, 0, 0.55);
+      }
+      .reveal-dots span {
+        width: 4px;
+        height: 4px;
+        border-radius: 50%;
+        background: rgba(255, 255, 255, 0.85);
+      }
+      .toast {
+        position: fixed;
+        left: 50%;
+        bottom: 24px;
+        transform: translateX(-50%);
+        z-index: 12;
+        padding: 8px 14px;
+        border-radius: 999px;
+        border: 1px solid rgba(255, 255, 255, 0.18);
+        background: rgba(10, 12, 20, 0.86);
+        color: #fff;
+        font-size: 13px;
+        white-space: nowrap;
+        opacity: 0;
+        pointer-events: none;
+        transition: opacity 0.15s ease;
+      }
+      .toast.show {
+        opacity: 1;
+      }
+      .noscript {
+        position: fixed;
+        inset: 0;
+        z-index: 20;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background: #000;
+      }
+      .noscript a {
+        padding: 12px 24px;
+        border-radius: 999px;
+        border: 1px solid rgba(255, 255, 255, 0.28);
+        background: rgba(255, 255, 255, 0.12);
+        color: #fff;
+        font-size: 15px;
+        font-weight: 600;
+        text-decoration: none;
+      }
+    </style>
+  </head>
+  <body>
+    <iframe
+      id="game"
+      src="/games/nge/web/index.html?pack=com.nini.game.copper-bay&mode=play"
+      title="Copper Bay · 铜湾坦克战"
+      allow="autoplay; fullscreen"
+      allowfullscreen
+      style="position: fixed; inset: 0; width: 100%; height: 100%; border: 0; background: #000"
+    ></iframe>
+    <header id="bar" class="bar">
+      <button id="exit" type="button" aria-label="退出">退出</button>
+      <span class="title">Copper Bay · 铜湾坦克战</span>
+      <button id="share" type="button" aria-label="分享">分享</button>
+    </header>
+    <button id="reveal" class="reveal" type="button" aria-label="显示控制栏" hidden><span class="reveal-dots" aria-hidden="true"><span></span><span></span><span></span></span></button>
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+    <noscript>
+      <div class="noscript">
+        <a href="/games/nge/web/index.html?pack=com.nini.game.copper-bay&mode=play">开始游戏</a>
+      </div>
+    </noscript>
+    <script>
+      (function () {
+        var bar = document.getElementById('bar');
+        var reveal = document.getElementById('reveal');
+        var toast = document.getElementById('toast');
+        var frame = document.getElementById('game');
+        var descEl = document.querySelector('meta[name="description"]');
+        var description = descEl ? descEl.getAttribute('content') || '' : '';
+        var hideTimer = null;
+        var toastTimer = null;
+        var barVisible = true;
+
+        function scheduleHide() {
+          if (hideTimer) clearTimeout(hideTimer);
+          hideTimer = setTimeout(function () {
+            if (document.visibilityState === 'hidden') return;
+            hideBar();
+          }, 5000);
+        }
+        function showBar() {
+          barVisible = true;
+          bar.hidden = false;
+          reveal.hidden = true;
+          scheduleHide();
+        }
+        function hideBar() {
+          if (!barVisible) return;
+          barVisible = false;
+          bar.hidden = true;
+          reveal.hidden = false;
+          if (hideTimer) {
+            clearTimeout(hideTimer);
+            hideTimer = null;
+          }
+        }
+        function showToast(text) {
+          toast.textContent = text;
+          toast.className = 'toast show';
+          if (toastTimer) clearTimeout(toastTimer);
+          toastTimer = setTimeout(function () {
+            toast.className = 'toast';
+          }, 2600);
+        }
+        function bindFrame() {
+          try {
+            var doc = frame.contentDocument;
+            if (!doc || doc.__niniShareBarBound) return;
+            doc.__niniShareBarBound = true;
+            doc.addEventListener('pointerdown', hideBar, true);
+            doc.addEventListener('touchstart', hideBar, true);
+            doc.addEventListener('keydown', hideBar, true);
+          } catch (error) {
+            // Cross-origin frame: ignore; the top-5s timer still hides the bar.
+          }
+        }
+
+        document.getElementById('exit').addEventListener('click', function () {
+          if (history.length > 1) history.back();
+          else location.href = '/';
+        });
+
+        function copyLink() {
+          var link = location.href;
+          function fallbackCopy() {
+            try {
+              var input = document.createElement('textarea');
+              input.value = link;
+              input.setAttribute('readonly', '');
+              input.style.position = 'fixed';
+              input.style.opacity = '0';
+              document.body.appendChild(input);
+              input.select();
+              document.execCommand('copy');
+              document.body.removeChild(input);
+              showToast('已复制分享链接');
+            } catch (error) {
+              // Nothing else can copy on this platform.
+            }
+          }
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(link).then(function () {
+              showToast('已复制分享链接');
+            }, fallbackCopy);
+          } else {
+            fallbackCopy();
+          }
+        }
+
+        document.getElementById('share').addEventListener('click', function () {
+          if (navigator.share) {
+            navigator
+              .share({ title: document.title, text: description, url: location.href })
+              .catch(function (error) {
+                if (error && error.name === 'AbortError') return;
+                copyLink();
+              });
+          } else {
+            copyLink();
+          }
+        });
+
+        reveal.addEventListener('click', showBar);
+        frame.addEventListener('load', function () {
+          bindFrame();
+          showBar();
+        });
+        bindFrame();
+        showBar();
+      })();
+    </script>
+  </body>
+</html>

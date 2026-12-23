@@ -217,10 +217,14 @@ static func load_scene(root: Node3D, scene: Dictionary, platform: String, allow_
 			player = node
 	var rules_variant: Variant = scene.get("rules", {})
 	var rules: Dictionary = rules_variant if typeof(rules_variant) == TYPE_DICTIONARY else {}
-	var gameplay: NgeActionGame = null
+	var gameplay: Variant = null
 	var gameplay_raw: Variant = scene.get("gameplay", null)
-	if typeof(gameplay_raw) == TYPE_DICTIONARY and str(gameplay_raw.get("kind", "")) == "action_zhaoyun":
-		gameplay = _build_gameplay(root, gameplay_raw, rules, pack_dir)
+	if typeof(gameplay_raw) == TYPE_DICTIONARY:
+		var kind := str((gameplay_raw as Dictionary).get("kind", ""))
+		if kind == "action_zhaoyun":
+			gameplay = _build_gameplay(root, gameplay_raw, rules, pack_dir)
+		elif kind == "action_tank":
+			gameplay = _build_tank_gameplay(root, gameplay_raw, rules, platform, allow_shadow)
 	return {
 		"ok": true,
 		"issues": [],
@@ -250,4 +254,31 @@ static func _build_gameplay(root: Node3D, gameplay: Dictionary, rules: Dictionar
 	if not font_rel.is_empty() and not pack_dir.is_empty():
 		font_path = pack_dir.path_join(font_rel)
 	game.setup(gameplay, seed_value, font_path)
+	return game
+
+## Add the 3D tank layer (`NgeTankGame` Node3D) for a scene that declares
+## `gameplay.kind == "action_tank"`. The tank pack builds its own 3D world
+## (environment, sun, chase camera, procedural castle/houses/tanks) plus a HUD
+## CanvasLayer; the generic `NgeWorld` layer built from `entities` is retired
+## (hidden, its environment detached, its camera off) so two cameras and two
+## environments never compete for the viewport. Still data only: every number
+## lives in the pack's `gameplay` JSON.
+static func _build_tank_gameplay(root: Node3D, gameplay: Dictionary, rules: Dictionary, platform: String, allow_shadow: bool) -> NgeTankGame:
+	var generic := root.get_node_or_null("NgeWorld")
+	if generic != null and generic is Node3D:
+		(generic as Node3D).visible = false
+		for child in generic.get_children():
+			if child is WorldEnvironment:
+				(child as WorldEnvironment).environment = null
+			elif child is Camera3D:
+				(child as Camera3D).current = false
+			elif child is DirectionalLight3D:
+				(child as DirectionalLight3D).visible = false
+			elif child is CanvasLayer:
+				child.visible = false
+	var game := NgeTankGame.new()
+	game.name = "NgeTankGame"
+	root.add_child(game)
+	var seed_value := int(rules.get("seed", 1373))
+	game.setup(gameplay, seed_value, platform, allow_shadow, true)
 	return game

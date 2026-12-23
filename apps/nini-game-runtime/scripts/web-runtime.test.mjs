@@ -124,6 +124,7 @@ test('build-web-runtime.sh is executable, syntax-valid and exports the Web prese
     'index.pck',
     'builtin_packs',
     'com.nini.game.zhaoyun-rescue',
+    'com.nini.game.copper-bay',
     'fonts/NotoSansSC-Zhaoyun.bin',
     // T1354: post-process the exported index.html for edge-to-edge fullscreen.
     'viewport-fit=cover',
@@ -228,6 +229,46 @@ test('T1354 action game fills tall viewports edge-to-edge (metrics + safe-area +
     game.includes('Rect2(0, 0, _logical.x, _view_h)'),
     'overlays cover the full dynamic view height',
   );
+});
+
+test('T1373 tank game is landscape 1280x720, procedural 3D + HUD in one shared transform', () => {
+  const game = read('src/nge/tank_game.gd');
+  for (const marker of [
+    'class_name NgeTankGame',
+    'func _view_metrics_for(vp: Vector2) -> Dictionary:',
+    'var natural_w := vp.x / scale_factor',
+    'if natural_w > _logical.x:',
+    '"view_w": natural_w',
+    'draw_set_transform(_view_offset, 0.0, Vector2(_view_scale, _view_scale))',
+    'return (pos - _view_offset) / _view_scale',
+    'NgeTankArt.build_world(',
+    'NgeTankArt.build_tank(',
+    'Camera3D.new()',
+    'DirectionalLight3D.new()',
+    'WorldEnvironment.new()',
+    'nge_shadow_allowed',
+    'CanvasLayer.new()',
+    'func _draw_garage(canvas: Control) -> void:',
+    'func _draw_playing(canvas: Control) -> void:',
+    'func _draw_paused(canvas: Control) -> void:',
+    'func _draw_result(canvas: Control) -> void:',
+    'func _handle_pointer_down(viewport_pos: Vector2, index: int) -> void:',
+    'func _handle_pointer_move(viewport_pos: Vector2, index: int) -> void:',
+    'func _handle_pointer_up(index: int) -> void:',
+    'func _handle_key(keycode: int) -> void:',
+  ]) {
+    assert.ok(game.includes(marker), `tank_game.gd missing T1373 marker ${marker}`);
+  }
+  // scene loader mounts the tank interpreter for action_tank only
+  const loader = read('src/nge/scene_loader.gd');
+  assert.ok(loader.includes('kind == "action_tank"'));
+  assert.ok(loader.includes('_build_tank_gameplay'));
+  assert.ok(loader.includes('NgeTankGame.new()'));
+  // README documents the pack + query param
+  const readme = read('README.md');
+  for (const marker of ['com.nini.game.copper-bay', 'NgeTankGame', 'action_tank']) {
+    assert.ok(readme.includes(marker), `README.md missing ${marker}`);
+  }
 });
 
 test('build output is gitignored and README documents Web build / embed / deploy', () => {

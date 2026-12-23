@@ -32,6 +32,7 @@ export const NGE_PACK_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 export const NGE_SHARE_PAGE_PATHS: Readonly<Record<string, string>> = {
   'com.nini.demo.blocks': 'blocks.html',
   'com.nini.game.zhaoyun-rescue': 'zhaoyun.html',
+  'com.nini.game.copper-bay': 'tank.html',
 };
 const NGE_SHARE_FALLBACK_ORIGIN = 'https://nini.flygpt.cc';
 

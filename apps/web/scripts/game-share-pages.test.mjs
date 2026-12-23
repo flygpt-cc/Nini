@@ -66,6 +66,12 @@ const PAGES = [
     title: '方块演示（2D）',
     description: 'NGE 2D 数据驱动演示包',
   },
+  {
+    slug: 'tank.html',
+    packId: 'com.nini.game.copper-bay',
+    title: 'Copper Bay · 铜湾坦克战',
+    description: '5v5 团队死斗 · 3D 坦克大战',
+  },
 ];
 
 function loadPage(page) {
