@@ -46,6 +46,7 @@ execFileSync(
   TSC,
   [
     path.join(webDir, 'src/store/events.ts'),
+    path.join(webDir, 'src/lib/pendingTurn.ts'),
     '--outDir',
     outDir,
     '--module',
@@ -67,6 +68,9 @@ execFileSync(
 
 const { applyEvents } = await import(
   pathToFileURL(path.join(outDir, 'apps/web/src/store/events.js')).href
+);
+const { turnIsRunning } = await import(
+  pathToFileURL(path.join(outDir, 'apps/web/src/lib/pendingTurn.js')).href
 );
 
 test.after(() => rmSync(outDir, { recursive: true, force: true }));
@@ -245,4 +249,145 @@ test('④ an unfiltered scope keeps the old behaviour byte-for-byte (single-agen
   // The pre-T767 two-argument call: no scope argument at all.
   const legacy = apply(baseState(), [envelope('session.created', { session: row('ses_legacy') })]);
   assert.deepEqual(legacy.sessionOrder, ['ses_legacy']);
+});
+
+test('⑤ T1371: an agent-less session.updated keeps the known agent, pin block, order and running state', () => {
+  const pinned = row('ses_pin', {
+    title: 'Auto-app',
+    status: 'idle',
+    project_id: 'proj_a',
+    agent: 'agent_a',
+    engine: 'nini',
+    pinned_at: '2026-12-22T07:48:04.722Z',
+    updated_at: '2026-12-22T07:47:49.884Z',
+  });
+  const start = {
+    ...baseState(),
+    sessions: { ses_pin: pinned },
+    sessionOrder: [],
+    pinnedIds: ['ses_pin'],
+    activeSessionId: 'ses_pin',
+  };
+  // The core daemon's real session.updated: status=running, no `agent` field
+  // (the router used to leave it off `data.session`; only the envelope had it).
+  const next = apply(
+    start,
+    [
+      envelope('session.updated', {
+        session: row('ses_pin', {
+          title: 'Auto-app',
+          status: 'running',
+          project_id: 'proj_a',
+          engine: 'nini',
+          pinned_at: '2026-12-22T07:48:04.722Z',
+          updated_at: '2026-12-23T03:08:13.581Z',
+        }),
+      }),
+    ],
+    SCOPE_A,
+  );
+
+  const updated = next.sessions.ses_pin;
+  assert.equal(updated?.agent, 'agent_a', 'a missing agent must not wipe the known binding');
+  assert.deepEqual(next.pinnedIds, ['ses_pin'], 'the pinned row must stay in the pin block');
+  assert.equal(updated?.status, 'running', 'the running state must survive the scope fold');
+  assert.equal(`dot-${updated?.status}`, 'dot-running', 'the list row dot is lit as running');
+  assert.equal(
+    turnIsRunning({ status: updated?.status }),
+    true,
+    'the header stop button state is on',
+  );
+});
+
+test('⑤b T1371: an unpinned running row stays in sessionOrder and keeps its agent', () => {
+  const plain = row('ses_plain', {
+    status: 'idle',
+    project_id: 'proj_a',
+    agent: 'agent_a',
+    engine: 'nini',
+  });
+  const start = {
+    ...baseState(),
+    sessions: { ses_plain: plain },
+    sessionOrder: ['ses_plain'],
+  };
+  const next = apply(
+    start,
+    [
+      envelope('session.updated', {
+        session: row('ses_plain', {
+          status: 'running',
+          project_id: 'proj_a',
+          engine: 'nini',
+          updated_at: '2026-12-23T03:08:13.581Z',
+        }),
+      }),
+    ],
+    SCOPE_A,
+  );
+  assert.equal(next.sessions.ses_plain?.agent, 'agent_a');
+  assert.ok(
+    next.sessionOrder.includes('ses_plain'),
+    `the running row must stay in the timeline, got ${JSON.stringify(next.sessionOrder)}`,
+  );
+  assert.equal(next.sessions.ses_plain?.status, 'running');
+  assert.equal(`dot-${next.sessions.ses_plain?.status}`, 'dot-running');
+  assert.equal(turnIsRunning({ status: next.sessions.ses_plain?.status }), true);
+});
+
+test('⑥ T1371: an event whose envelope names the agent is admitted under the agent scope', () => {
+  // The daemon envelope always carried `agent`; an older router left it off
+  // `data.session`. The reducer recovers the identity from the envelope so a
+  // new session still joins the filtered list with its running state.
+  const createdEnvelope = {
+    ...envelope('session.created', {
+      session: row('ses_new', {
+        status: 'running',
+        project_id: 'proj_a',
+        engine: 'nini',
+        updated_at: '2026-12-23T03:08:13.581Z',
+      }),
+    }),
+    agent: 'agent_a',
+  };
+  let state = apply(baseState(), [createdEnvelope], SCOPE_A);
+  assert.equal(state.sessions.ses_new?.agent, 'agent_a');
+  assert.deepEqual(state.sessionOrder, ['ses_new']);
+  assert.equal(`dot-${state.sessions.ses_new?.status}`, 'dot-running');
+
+  const updatedEnvelope = {
+    ...envelope('session.updated', {
+      session: row('ses_new', {
+        status: 'running',
+        project_id: 'proj_a',
+        engine: 'nini',
+        updated_at: '2026-12-23T03:08:20.000Z',
+      }),
+    }),
+    agent: 'agent_a',
+  };
+  state = apply(state, [updatedEnvelope], SCOPE_A);
+  assert.equal(state.sessions.ses_new?.status, 'running');
+  assert.ok(state.sessionOrder.includes('ses_new'));
+  assert.equal(turnIsRunning({ status: state.sessions.ses_new?.status }), true);
+
+  // Another agent's row stays out of this scope, even when the envelope says
+  // whose it is (the T767 rule still holds).
+  const foreign = {
+    ...envelope('session.created', {
+      session: row('ses_foreign', {
+        status: 'running',
+        project_id: 'proj_a',
+        engine: 'agent_b',
+        updated_at: '2026-12-23T03:09:00.000Z',
+      }),
+    }),
+    agent: 'agent_b',
+  };
+  state = apply(state, [foreign], SCOPE_A);
+  assert.equal(state.sessions.ses_foreign?.agent, 'agent_b');
+  assert.ok(
+    !state.sessionOrder.includes('ses_foreign'),
+    'a foreign agent row must not join this scoped timeline',
+  );
 });

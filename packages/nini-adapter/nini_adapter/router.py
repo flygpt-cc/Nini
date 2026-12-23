@@ -462,7 +462,26 @@ class AgentRouter:
                 # snap the row back to the agent's title.
                 with contextlib.suppress(Exception):
                     data = dict(data)
-                    data["session"] = session_to_wire(self._overlay(session_from_wire(dict(raw))))
+                    # T1371: the pushed row must name the agent it is bound to,
+                    # exactly like the envelope and the `/api/sessions` rows.
+                    # Core's store has no `agent` column and an adapter's own
+                    # row never carries the router's binding, so a client
+                    # filtering its list with `?agent=` read the row as out of
+                    # scope and dropped its pin / order / running state until
+                    # the next page. `_claim` is the binding authority: a
+                    # colliding emitter keeps the first owner's tag.
+                    session = self._claim(session_from_wire(dict(raw)), agent_id=agent_id)
+                    if session is None:
+                        # The id is bound to another agent: publish the row
+                        # under that owner's tag rather than the emitter's.
+                        session_id = str(raw.get("id") or "")
+                        owner = self.bindings.get(session_id) or self.sessions_cache.agent_of(
+                            session_id
+                        )
+                        session = session_from_wire(dict(raw))
+                        if owner:
+                            session.agent = owner
+                    data["session"] = session_to_wire(self._overlay(session))
         payload = {
             "v": 1,
             "seq": self._reserve(),
