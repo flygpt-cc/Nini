@@ -130,6 +130,11 @@ class Settings:
     # Subdirectories of the workspace the watcher may watch when workspace == $HOME
     # (`NINI_WATCH_SUBDIRS=src,packages`). Empty = do not watch $HOME at all.
     watch_subdirs: tuple[str, ...] = ()
+    # How often the routine scheduler asks "is there a slot since last run?"
+    # (`docs/ROUTINES.md`). A schedule's finest grain is one minute, so 20 s
+    # only bounds the delay between a slot and its firing. `<= 0` turns the
+    # loop off (the routes and `POST …/run` still work).
+    routines_tick_s: float = 20.0
     name: str = "nini-service"
     # §17: `required` (default) seals every relay channel; `off` is test-only.
     e2e: str = "required"
@@ -222,6 +227,16 @@ class Settings:
         the list, and the list is what two clients share across devices.
         """
         return self.home / "favorites.db"
+
+    @property
+    def routines_path(self) -> Path:
+        """Routines (`docs/ROUTINES.md`) — their own file, like favourites.
+
+        `last_fired_at` lives here, so the scheduler's "did I already run this
+        slot?" answer survives a restart and a session purge cannot cause a
+        re-run.
+        """
+        return self.home / "routines.db"
 
     @property
     def token_path(self) -> Path:

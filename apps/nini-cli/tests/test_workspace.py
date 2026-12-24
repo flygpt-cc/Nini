@@ -254,6 +254,45 @@ def test_identity_edit_runs_editor_and_keeps_mode_600(
     assert mode_of(path) == 0o600
 
 
+def test_identity_compact_reports_then_writes_only_with_flag(tmp_path: Path) -> None:
+    assert invoke(tmp_path, ["workspace", "new", "alpha"]).exit_code == 0
+    assert invoke(tmp_path, ["workspace", "use", "alpha"]).exit_code == 0
+    path = tmp_path / "workspaces" / "alpha" / "MEMORY.md"
+    body = "## 结论\n\n- 一条结论 (2026-12-01)\n- 一条结论 (2026-12-01)\n- 另一条\n"
+    path.write_text(body, encoding="utf-8")
+
+    dry = invoke(tmp_path, ["identity", "compact"])
+    assert dry.exit_code == 0, dry.stdout + dry.stderr
+    assert "1 duplicate group(s)" in dry.stdout
+    assert "would remove 1 duplicate item(s)" in dry.stdout
+    # A dry run never touches the file.
+    assert path.read_text(encoding="utf-8") == body
+
+    written = invoke(tmp_path, ["identity", "compact", "--write"])
+    assert written.exit_code == 0, written.stdout + written.stderr
+    assert "removed 1 duplicate item(s)" in written.stdout
+    after = path.read_text(encoding="utf-8")
+    assert after.count("一条结论") == 1
+    assert "另一条" in after
+    assert mode_of(path) == 0o600
+
+    again = invoke(tmp_path, ["identity", "compact"])
+    assert "no exact duplicates to remove" in again.stdout
+
+
+def test_identity_compact_warns_when_over_the_prompt_cap(tmp_path: Path) -> None:
+    assert invoke(tmp_path, ["workspace", "new", "alpha"]).exit_code == 0
+    assert invoke(tmp_path, ["workspace", "use", "alpha"]).exit_code == 0
+    path = tmp_path / "workspaces" / "alpha" / "MEMORY.md"
+    path.write_text("- 结论\n" + "x" * 9000 + "\n", encoding="utf-8")
+
+    result = invoke(tmp_path, ["identity", "compact"])
+    assert result.exit_code == 0, result.stdout + result.stderr
+    out = result.stdout + result.stderr
+    assert "over the 8192-byte prompt cap" in out
+    assert "truncated" in out
+
+
 # ------------------------------------------------------- migration / safety
 
 

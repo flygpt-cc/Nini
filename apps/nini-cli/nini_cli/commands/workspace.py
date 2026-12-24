@@ -24,6 +24,7 @@ from urllib.parse import urlsplit
 import httpx
 import typer
 from nini_client import NiniClientError, NiniConnectionError, NiniHTTPError
+from nini_core.identity_memory import compact_memory, report_memory
 
 from nini_cli import ui
 from nini_cli.cli_util import client_for
@@ -431,6 +432,54 @@ def identity_edit(
         except OSError:
             continue
         ui.ok(f"saved {path} (mode 600)")
+
+
+@identity_app.command("compact")
+def identity_compact(
+    apply: Annotated[
+        bool,
+        typer.Option("--write", help="Write the compacted file (default: report only)."),
+    ] = False,
+    workspace: Annotated[
+        str | None, typer.Option("--workspace", "-w", help="Workspace (default: active).")
+    ] = None,
+) -> None:
+    """Report MEMORY.md size and drop exact duplicate entries (--write)."""
+    store = _store()
+    try:
+        body = store.read_identity(workspace, "MEMORY.md")
+    except (WorkspaceError, OSError) as exc:
+        raise _fail(exc) from exc
+    report = report_memory(body)
+    if report.bytes == 0:
+        ui.line("(MEMORY.md is empty)", style="dim")
+        return
+    duplicates = len(report.duplicate_groups)
+    ui.line(
+        f"MEMORY.md: {report.bytes} / {report.limit} bytes, "
+        f"{len(report.entries)} entries, {duplicates} duplicate group(s)"
+    )
+    if report.over_limit:
+        ui.warn(
+            f"over the {report.limit}-byte prompt cap by {report.bytes - report.limit} bytes; "
+            "the tail is truncated in the system prompt"
+        )
+    if duplicates == 0:
+        ui.ok("no exact duplicates to remove")
+        return
+    compacted, removed = compact_memory(body)
+    after = report_memory(compacted)
+    if not apply:
+        ui.line(
+            f"would remove {removed} duplicate item(s): "
+            f"{report.bytes} -> {after.bytes} bytes (re-run with --write)"
+        )
+        return
+    try:
+        store.write_identity(workspace, "MEMORY.md", compacted)
+    except (WorkspaceError, OSError) as exc:
+        raise _fail(exc) from exc
+    ui.ok(f"removed {removed} duplicate item(s): {report.bytes} -> {after.bytes} bytes")
 
 
 # ----------------------------------------------------------------- restarting
