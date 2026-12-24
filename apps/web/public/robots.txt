@@ -7,72 +7,89 @@
 #   /console  登录后的控制台 SPA，没有公开内容；抓到的只是空壳
 #   /s/       用户分享出去的只读页面（响应头已带 X-Robots-Tag: noindex, nofollow）
 #
+# 多语言页面：16 种语言的官网页面（/、/en/、/fr/ … /pt-br/ …）与每页配套的
+# /llms.txt、/<locale>/llms.txt 都开放抓取，由 `Allow: /` 与下面显式的
+# `Allow: /llms.txt` 覆盖；多语言入口列在 Sitemap 里。
+#
 # 说明：AI 爬虫若只看自己的 User-agent 段，会落到下面「User-agent: *」的规则；
 # 单独列出名字只为让各家爬虫的文档可自查，规则与 * 段一致。
 
 User-agent: *
 Allow: /
+Allow: /llms.txt
 Disallow: /console
 Disallow: /s/
 
 # --- 生成式引擎 / AI 助手 ---
 User-agent: GPTBot
 Allow: /
+Allow: /llms.txt
 Disallow: /console
 Disallow: /s/
 
 User-agent: OAI-SearchBot
 Allow: /
+Allow: /llms.txt
 Disallow: /console
 Disallow: /s/
 
 User-agent: ChatGPT-User
 Allow: /
+Allow: /llms.txt
 Disallow: /console
 Disallow: /s/
 
 User-agent: ClaudeBot
 Allow: /
+Allow: /llms.txt
 Disallow: /console
 Disallow: /s/
 
 User-agent: Claude-SearchBot
 Allow: /
+Allow: /llms.txt
 Disallow: /console
 Disallow: /s/
 
 User-agent: Claude-User
 Allow: /
+Allow: /llms.txt
 Disallow: /console
 Disallow: /s/
 
 User-agent: PerplexityBot
 Allow: /
+Allow: /llms.txt
 Disallow: /console
 Disallow: /s/
 
 User-agent: Perplexity-User
 Allow: /
+Allow: /llms.txt
 Disallow: /console
 Disallow: /s/
 
 User-agent: Google-Extended
 Allow: /
+Allow: /llms.txt
 Disallow: /console
 Disallow: /s/
 
 User-agent: Applebot-Extended
 Allow: /
+Allow: /llms.txt
 Disallow: /console
 Disallow: /s/
 
 User-agent: CCBot
 Allow: /
+Allow: /llms.txt
 Disallow: /console
 Disallow: /s/
 
 User-agent: Amazonbot
 Allow: /
+Allow: /llms.txt
 Disallow: /console
 Disallow: /s/
 

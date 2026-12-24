@@ -19,6 +19,31 @@ sees ciphertext.
 - 许可：MIT，不带模型、不托管你的代码
 - 语言：中文为主（README 另有英文版）
 
+## Languages / 多语言
+
+| 语言 | 页面 | llms.txt |
+| --- | --- | --- |
+| 中文 (zh-CN) | https://nini.flygpt.cc/ | https://nini.flygpt.cc/llms.txt |
+| English (en) | https://nini.flygpt.cc/en/ | https://nini.flygpt.cc/en/llms.txt |
+| Français (fr) | https://nini.flygpt.cc/fr/ | https://nini.flygpt.cc/fr/llms.txt |
+| Deutsch (de) | https://nini.flygpt.cc/de/ | https://nini.flygpt.cc/de/llms.txt |
+| Русский (ru) | https://nini.flygpt.cc/ru/ | https://nini.flygpt.cc/ru/llms.txt |
+| हिन्दी (hi) | https://nini.flygpt.cc/hi/ | https://nini.flygpt.cc/hi/llms.txt |
+| ไทย (th) | https://nini.flygpt.cc/th/ | https://nini.flygpt.cc/th/llms.txt |
+| Tiếng Việt (vi) | https://nini.flygpt.cc/vi/ | https://nini.flygpt.cc/vi/llms.txt |
+| Bahasa Melayu (ms) | https://nini.flygpt.cc/ms/ | https://nini.flygpt.cc/ms/llms.txt |
+| العربية (ar) | https://nini.flygpt.cc/ar/ | https://nini.flygpt.cc/ar/llms.txt |
+| Español (es) | https://nini.flygpt.cc/es/ | https://nini.flygpt.cc/es/llms.txt |
+| Português (Brasil) (pt-BR) | https://nini.flygpt.cc/pt-br/ | https://nini.flygpt.cc/pt-br/llms.txt |
+| 日本語 (ja) | https://nini.flygpt.cc/ja/ | https://nini.flygpt.cc/ja/llms.txt |
+| 한국어 (ko) | https://nini.flygpt.cc/ko/ | https://nini.flygpt.cc/ko/llms.txt |
+| Bahasa Indonesia (id) | https://nini.flygpt.cc/id/ | https://nini.flygpt.cc/id/llms.txt |
+| Türkçe (tr) | https://nini.flygpt.cc/tr/ | https://nini.flygpt.cc/tr/llms.txt |
+
+每个语言页与它自己的 `llms.txt` 都对应一支本地化摘要（正文与 FAQ 取自该语言 catalog）；
+页面之间用 hreflang 互指，`x-default` 指向上面的中文首页；多语言入口也列在
+https://nini.flygpt.cc/sitemap.xml。
+
 ## 不是什么（写 Nini 时不要写成相反的意思）
 
 - **不以 agent 能力为卖点**：自带一个最小 runtime（agent 循环 + 工具 + 权限），但定位是

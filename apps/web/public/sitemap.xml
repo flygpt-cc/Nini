@@ -1,9 +1,371 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">
   <url>
     <loc>https://nini.flygpt.cc/</loc>
-    <lastmod>2026-12-24</lastmod>
+    <lastmod>2026-12-25</lastmod>
     <changefreq>weekly</changefreq>
     <priority>1.0</priority>
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://nini.flygpt.cc/"/>
+    <xhtml:link rel="alternate" hreflang="en" href="https://nini.flygpt.cc/en/"/>
+    <xhtml:link rel="alternate" hreflang="fr" href="https://nini.flygpt.cc/fr/"/>
+    <xhtml:link rel="alternate" hreflang="de" href="https://nini.flygpt.cc/de/"/>
+    <xhtml:link rel="alternate" hreflang="ru" href="https://nini.flygpt.cc/ru/"/>
+    <xhtml:link rel="alternate" hreflang="hi" href="https://nini.flygpt.cc/hi/"/>
+    <xhtml:link rel="alternate" hreflang="th" href="https://nini.flygpt.cc/th/"/>
+    <xhtml:link rel="alternate" hreflang="vi" href="https://nini.flygpt.cc/vi/"/>
+    <xhtml:link rel="alternate" hreflang="ms" href="https://nini.flygpt.cc/ms/"/>
+    <xhtml:link rel="alternate" hreflang="ar" href="https://nini.flygpt.cc/ar/"/>
+    <xhtml:link rel="alternate" hreflang="es" href="https://nini.flygpt.cc/es/"/>
+    <xhtml:link rel="alternate" hreflang="pt-BR" href="https://nini.flygpt.cc/pt-br/"/>
+    <xhtml:link rel="alternate" hreflang="ja" href="https://nini.flygpt.cc/ja/"/>
+    <xhtml:link rel="alternate" hreflang="ko" href="https://nini.flygpt.cc/ko/"/>
+    <xhtml:link rel="alternate" hreflang="id" href="https://nini.flygpt.cc/id/"/>
+    <xhtml:link rel="alternate" hreflang="tr" href="https://nini.flygpt.cc/tr/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://nini.flygpt.cc/"/>
+  </url>
+  <url>
+    <loc>https://nini.flygpt.cc/en/</loc>
+    <lastmod>2026-12-25</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.8</priority>
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://nini.flygpt.cc/"/>
+    <xhtml:link rel="alternate" hreflang="en" href="https://nini.flygpt.cc/en/"/>
+    <xhtml:link rel="alternate" hreflang="fr" href="https://nini.flygpt.cc/fr/"/>
+    <xhtml:link rel="alternate" hreflang="de" href="https://nini.flygpt.cc/de/"/>
+    <xhtml:link rel="alternate" hreflang="ru" href="https://nini.flygpt.cc/ru/"/>
+    <xhtml:link rel="alternate" hreflang="hi" href="https://nini.flygpt.cc/hi/"/>
+    <xhtml:link rel="alternate" hreflang="th" href="https://nini.flygpt.cc/th/"/>
+    <xhtml:link rel="alternate" hreflang="vi" href="https://nini.flygpt.cc/vi/"/>
+    <xhtml:link rel="alternate" hreflang="ms" href="https://nini.flygpt.cc/ms/"/>
+    <xhtml:link rel="alternate" hreflang="ar" href="https://nini.flygpt.cc/ar/"/>
+    <xhtml:link rel="alternate" hreflang="es" href="https://nini.flygpt.cc/es/"/>
+    <xhtml:link rel="alternate" hreflang="pt-BR" href="https://nini.flygpt.cc/pt-br/"/>
+    <xhtml:link rel="alternate" hreflang="ja" href="https://nini.flygpt.cc/ja/"/>
+    <xhtml:link rel="alternate" hreflang="ko" href="https://nini.flygpt.cc/ko/"/>
+    <xhtml:link rel="alternate" hreflang="id" href="https://nini.flygpt.cc/id/"/>
+    <xhtml:link rel="alternate" hreflang="tr" href="https://nini.flygpt.cc/tr/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://nini.flygpt.cc/"/>
+  </url>
+  <url>
+    <loc>https://nini.flygpt.cc/fr/</loc>
+    <lastmod>2026-12-25</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.8</priority>
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://nini.flygpt.cc/"/>
+    <xhtml:link rel="alternate" hreflang="en" href="https://nini.flygpt.cc/en/"/>
+    <xhtml:link rel="alternate" hreflang="fr" href="https://nini.flygpt.cc/fr/"/>
+    <xhtml:link rel="alternate" hreflang="de" href="https://nini.flygpt.cc/de/"/>
+    <xhtml:link rel="alternate" hreflang="ru" href="https://nini.flygpt.cc/ru/"/>
+    <xhtml:link rel="alternate" hreflang="hi" href="https://nini.flygpt.cc/hi/"/>
+    <xhtml:link rel="alternate" hreflang="th" href="https://nini.flygpt.cc/th/"/>
+    <xhtml:link rel="alternate" hreflang="vi" href="https://nini.flygpt.cc/vi/"/>
+    <xhtml:link rel="alternate" hreflang="ms" href="https://nini.flygpt.cc/ms/"/>
+    <xhtml:link rel="alternate" hreflang="ar" href="https://nini.flygpt.cc/ar/"/>
+    <xhtml:link rel="alternate" hreflang="es" href="https://nini.flygpt.cc/es/"/>
+    <xhtml:link rel="alternate" hreflang="pt-BR" href="https://nini.flygpt.cc/pt-br/"/>
+    <xhtml:link rel="alternate" hreflang="ja" href="https://nini.flygpt.cc/ja/"/>
+    <xhtml:link rel="alternate" hreflang="ko" href="https://nini.flygpt.cc/ko/"/>
+    <xhtml:link rel="alternate" hreflang="id" href="https://nini.flygpt.cc/id/"/>
+    <xhtml:link rel="alternate" hreflang="tr" href="https://nini.flygpt.cc/tr/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://nini.flygpt.cc/"/>
+  </url>
+  <url>
+    <loc>https://nini.flygpt.cc/de/</loc>
+    <lastmod>2026-12-25</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.8</priority>
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://nini.flygpt.cc/"/>
+    <xhtml:link rel="alternate" hreflang="en" href="https://nini.flygpt.cc/en/"/>
+    <xhtml:link rel="alternate" hreflang="fr" href="https://nini.flygpt.cc/fr/"/>
+    <xhtml:link rel="alternate" hreflang="de" href="https://nini.flygpt.cc/de/"/>
+    <xhtml:link rel="alternate" hreflang="ru" href="https://nini.flygpt.cc/ru/"/>
+    <xhtml:link rel="alternate" hreflang="hi" href="https://nini.flygpt.cc/hi/"/>
+    <xhtml:link rel="alternate" hreflang="th" href="https://nini.flygpt.cc/th/"/>
+    <xhtml:link rel="alternate" hreflang="vi" href="https://nini.flygpt.cc/vi/"/>
+    <xhtml:link rel="alternate" hreflang="ms" href="https://nini.flygpt.cc/ms/"/>
+    <xhtml:link rel="alternate" hreflang="ar" href="https://nini.flygpt.cc/ar/"/>
+    <xhtml:link rel="alternate" hreflang="es" href="https://nini.flygpt.cc/es/"/>
+    <xhtml:link rel="alternate" hreflang="pt-BR" href="https://nini.flygpt.cc/pt-br/"/>
+    <xhtml:link rel="alternate" hreflang="ja" href="https://nini.flygpt.cc/ja/"/>
+    <xhtml:link rel="alternate" hreflang="ko" href="https://nini.flygpt.cc/ko/"/>
+    <xhtml:link rel="alternate" hreflang="id" href="https://nini.flygpt.cc/id/"/>
+    <xhtml:link rel="alternate" hreflang="tr" href="https://nini.flygpt.cc/tr/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://nini.flygpt.cc/"/>
+  </url>
+  <url>
+    <loc>https://nini.flygpt.cc/ru/</loc>
+    <lastmod>2026-12-25</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.8</priority>
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://nini.flygpt.cc/"/>
+    <xhtml:link rel="alternate" hreflang="en" href="https://nini.flygpt.cc/en/"/>
+    <xhtml:link rel="alternate" hreflang="fr" href="https://nini.flygpt.cc/fr/"/>
+    <xhtml:link rel="alternate" hreflang="de" href="https://nini.flygpt.cc/de/"/>
+    <xhtml:link rel="alternate" hreflang="ru" href="https://nini.flygpt.cc/ru/"/>
+    <xhtml:link rel="alternate" hreflang="hi" href="https://nini.flygpt.cc/hi/"/>
+    <xhtml:link rel="alternate" hreflang="th" href="https://nini.flygpt.cc/th/"/>
+    <xhtml:link rel="alternate" hreflang="vi" href="https://nini.flygpt.cc/vi/"/>
+    <xhtml:link rel="alternate" hreflang="ms" href="https://nini.flygpt.cc/ms/"/>
+    <xhtml:link rel="alternate" hreflang="ar" href="https://nini.flygpt.cc/ar/"/>
+    <xhtml:link rel="alternate" hreflang="es" href="https://nini.flygpt.cc/es/"/>
+    <xhtml:link rel="alternate" hreflang="pt-BR" href="https://nini.flygpt.cc/pt-br/"/>
+    <xhtml:link rel="alternate" hreflang="ja" href="https://nini.flygpt.cc/ja/"/>
+    <xhtml:link rel="alternate" hreflang="ko" href="https://nini.flygpt.cc/ko/"/>
+    <xhtml:link rel="alternate" hreflang="id" href="https://nini.flygpt.cc/id/"/>
+    <xhtml:link rel="alternate" hreflang="tr" href="https://nini.flygpt.cc/tr/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://nini.flygpt.cc/"/>
+  </url>
+  <url>
+    <loc>https://nini.flygpt.cc/hi/</loc>
+    <lastmod>2026-12-25</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.8</priority>
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://nini.flygpt.cc/"/>
+    <xhtml:link rel="alternate" hreflang="en" href="https://nini.flygpt.cc/en/"/>
+    <xhtml:link rel="alternate" hreflang="fr" href="https://nini.flygpt.cc/fr/"/>
+    <xhtml:link rel="alternate" hreflang="de" href="https://nini.flygpt.cc/de/"/>
+    <xhtml:link rel="alternate" hreflang="ru" href="https://nini.flygpt.cc/ru/"/>
+    <xhtml:link rel="alternate" hreflang="hi" href="https://nini.flygpt.cc/hi/"/>
+    <xhtml:link rel="alternate" hreflang="th" href="https://nini.flygpt.cc/th/"/>
+    <xhtml:link rel="alternate" hreflang="vi" href="https://nini.flygpt.cc/vi/"/>
+    <xhtml:link rel="alternate" hreflang="ms" href="https://nini.flygpt.cc/ms/"/>
+    <xhtml:link rel="alternate" hreflang="ar" href="https://nini.flygpt.cc/ar/"/>
+    <xhtml:link rel="alternate" hreflang="es" href="https://nini.flygpt.cc/es/"/>
+    <xhtml:link rel="alternate" hreflang="pt-BR" href="https://nini.flygpt.cc/pt-br/"/>
+    <xhtml:link rel="alternate" hreflang="ja" href="https://nini.flygpt.cc/ja/"/>
+    <xhtml:link rel="alternate" hreflang="ko" href="https://nini.flygpt.cc/ko/"/>
+    <xhtml:link rel="alternate" hreflang="id" href="https://nini.flygpt.cc/id/"/>
+    <xhtml:link rel="alternate" hreflang="tr" href="https://nini.flygpt.cc/tr/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://nini.flygpt.cc/"/>
+  </url>
+  <url>
+    <loc>https://nini.flygpt.cc/th/</loc>
+    <lastmod>2026-12-25</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.8</priority>
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://nini.flygpt.cc/"/>
+    <xhtml:link rel="alternate" hreflang="en" href="https://nini.flygpt.cc/en/"/>
+    <xhtml:link rel="alternate" hreflang="fr" href="https://nini.flygpt.cc/fr/"/>
+    <xhtml:link rel="alternate" hreflang="de" href="https://nini.flygpt.cc/de/"/>
+    <xhtml:link rel="alternate" hreflang="ru" href="https://nini.flygpt.cc/ru/"/>
+    <xhtml:link rel="alternate" hreflang="hi" href="https://nini.flygpt.cc/hi/"/>
+    <xhtml:link rel="alternate" hreflang="th" href="https://nini.flygpt.cc/th/"/>
+    <xhtml:link rel="alternate" hreflang="vi" href="https://nini.flygpt.cc/vi/"/>
+    <xhtml:link rel="alternate" hreflang="ms" href="https://nini.flygpt.cc/ms/"/>
+    <xhtml:link rel="alternate" hreflang="ar" href="https://nini.flygpt.cc/ar/"/>
+    <xhtml:link rel="alternate" hreflang="es" href="https://nini.flygpt.cc/es/"/>
+    <xhtml:link rel="alternate" hreflang="pt-BR" href="https://nini.flygpt.cc/pt-br/"/>
+    <xhtml:link rel="alternate" hreflang="ja" href="https://nini.flygpt.cc/ja/"/>
+    <xhtml:link rel="alternate" hreflang="ko" href="https://nini.flygpt.cc/ko/"/>
+    <xhtml:link rel="alternate" hreflang="id" href="https://nini.flygpt.cc/id/"/>
+    <xhtml:link rel="alternate" hreflang="tr" href="https://nini.flygpt.cc/tr/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://nini.flygpt.cc/"/>
+  </url>
+  <url>
+    <loc>https://nini.flygpt.cc/vi/</loc>
+    <lastmod>2026-12-25</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.8</priority>
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://nini.flygpt.cc/"/>
+    <xhtml:link rel="alternate" hreflang="en" href="https://nini.flygpt.cc/en/"/>
+    <xhtml:link rel="alternate" hreflang="fr" href="https://nini.flygpt.cc/fr/"/>
+    <xhtml:link rel="alternate" hreflang="de" href="https://nini.flygpt.cc/de/"/>
+    <xhtml:link rel="alternate" hreflang="ru" href="https://nini.flygpt.cc/ru/"/>
+    <xhtml:link rel="alternate" hreflang="hi" href="https://nini.flygpt.cc/hi/"/>
+    <xhtml:link rel="alternate" hreflang="th" href="https://nini.flygpt.cc/th/"/>
+    <xhtml:link rel="alternate" hreflang="vi" href="https://nini.flygpt.cc/vi/"/>
+    <xhtml:link rel="alternate" hreflang="ms" href="https://nini.flygpt.cc/ms/"/>
+    <xhtml:link rel="alternate" hreflang="ar" href="https://nini.flygpt.cc/ar/"/>
+    <xhtml:link rel="alternate" hreflang="es" href="https://nini.flygpt.cc/es/"/>
+    <xhtml:link rel="alternate" hreflang="pt-BR" href="https://nini.flygpt.cc/pt-br/"/>
+    <xhtml:link rel="alternate" hreflang="ja" href="https://nini.flygpt.cc/ja/"/>
+    <xhtml:link rel="alternate" hreflang="ko" href="https://nini.flygpt.cc/ko/"/>
+    <xhtml:link rel="alternate" hreflang="id" href="https://nini.flygpt.cc/id/"/>
+    <xhtml:link rel="alternate" hreflang="tr" href="https://nini.flygpt.cc/tr/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://nini.flygpt.cc/"/>
+  </url>
+  <url>
+    <loc>https://nini.flygpt.cc/ms/</loc>
+    <lastmod>2026-12-25</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.8</priority>
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://nini.flygpt.cc/"/>
+    <xhtml:link rel="alternate" hreflang="en" href="https://nini.flygpt.cc/en/"/>
+    <xhtml:link rel="alternate" hreflang="fr" href="https://nini.flygpt.cc/fr/"/>
+    <xhtml:link rel="alternate" hreflang="de" href="https://nini.flygpt.cc/de/"/>
+    <xhtml:link rel="alternate" hreflang="ru" href="https://nini.flygpt.cc/ru/"/>
+    <xhtml:link rel="alternate" hreflang="hi" href="https://nini.flygpt.cc/hi/"/>
+    <xhtml:link rel="alternate" hreflang="th" href="https://nini.flygpt.cc/th/"/>
+    <xhtml:link rel="alternate" hreflang="vi" href="https://nini.flygpt.cc/vi/"/>
+    <xhtml:link rel="alternate" hreflang="ms" href="https://nini.flygpt.cc/ms/"/>
+    <xhtml:link rel="alternate" hreflang="ar" href="https://nini.flygpt.cc/ar/"/>
+    <xhtml:link rel="alternate" hreflang="es" href="https://nini.flygpt.cc/es/"/>
+    <xhtml:link rel="alternate" hreflang="pt-BR" href="https://nini.flygpt.cc/pt-br/"/>
+    <xhtml:link rel="alternate" hreflang="ja" href="https://nini.flygpt.cc/ja/"/>
+    <xhtml:link rel="alternate" hreflang="ko" href="https://nini.flygpt.cc/ko/"/>
+    <xhtml:link rel="alternate" hreflang="id" href="https://nini.flygpt.cc/id/"/>
+    <xhtml:link rel="alternate" hreflang="tr" href="https://nini.flygpt.cc/tr/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://nini.flygpt.cc/"/>
+  </url>
+  <url>
+    <loc>https://nini.flygpt.cc/ar/</loc>
+    <lastmod>2026-12-25</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.8</priority>
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://nini.flygpt.cc/"/>
+    <xhtml:link rel="alternate" hreflang="en" href="https://nini.flygpt.cc/en/"/>
+    <xhtml:link rel="alternate" hreflang="fr" href="https://nini.flygpt.cc/fr/"/>
+    <xhtml:link rel="alternate" hreflang="de" href="https://nini.flygpt.cc/de/"/>
+    <xhtml:link rel="alternate" hreflang="ru" href="https://nini.flygpt.cc/ru/"/>
+    <xhtml:link rel="alternate" hreflang="hi" href="https://nini.flygpt.cc/hi/"/>
+    <xhtml:link rel="alternate" hreflang="th" href="https://nini.flygpt.cc/th/"/>
+    <xhtml:link rel="alternate" hreflang="vi" href="https://nini.flygpt.cc/vi/"/>
+    <xhtml:link rel="alternate" hreflang="ms" href="https://nini.flygpt.cc/ms/"/>
+    <xhtml:link rel="alternate" hreflang="ar" href="https://nini.flygpt.cc/ar/"/>
+    <xhtml:link rel="alternate" hreflang="es" href="https://nini.flygpt.cc/es/"/>
+    <xhtml:link rel="alternate" hreflang="pt-BR" href="https://nini.flygpt.cc/pt-br/"/>
+    <xhtml:link rel="alternate" hreflang="ja" href="https://nini.flygpt.cc/ja/"/>
+    <xhtml:link rel="alternate" hreflang="ko" href="https://nini.flygpt.cc/ko/"/>
+    <xhtml:link rel="alternate" hreflang="id" href="https://nini.flygpt.cc/id/"/>
+    <xhtml:link rel="alternate" hreflang="tr" href="https://nini.flygpt.cc/tr/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://nini.flygpt.cc/"/>
+  </url>
+  <url>
+    <loc>https://nini.flygpt.cc/es/</loc>
+    <lastmod>2026-12-25</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.8</priority>
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://nini.flygpt.cc/"/>
+    <xhtml:link rel="alternate" hreflang="en" href="https://nini.flygpt.cc/en/"/>
+    <xhtml:link rel="alternate" hreflang="fr" href="https://nini.flygpt.cc/fr/"/>
+    <xhtml:link rel="alternate" hreflang="de" href="https://nini.flygpt.cc/de/"/>
+    <xhtml:link rel="alternate" hreflang="ru" href="https://nini.flygpt.cc/ru/"/>
+    <xhtml:link rel="alternate" hreflang="hi" href="https://nini.flygpt.cc/hi/"/>
+    <xhtml:link rel="alternate" hreflang="th" href="https://nini.flygpt.cc/th/"/>
+    <xhtml:link rel="alternate" hreflang="vi" href="https://nini.flygpt.cc/vi/"/>
+    <xhtml:link rel="alternate" hreflang="ms" href="https://nini.flygpt.cc/ms/"/>
+    <xhtml:link rel="alternate" hreflang="ar" href="https://nini.flygpt.cc/ar/"/>
+    <xhtml:link rel="alternate" hreflang="es" href="https://nini.flygpt.cc/es/"/>
+    <xhtml:link rel="alternate" hreflang="pt-BR" href="https://nini.flygpt.cc/pt-br/"/>
+    <xhtml:link rel="alternate" hreflang="ja" href="https://nini.flygpt.cc/ja/"/>
+    <xhtml:link rel="alternate" hreflang="ko" href="https://nini.flygpt.cc/ko/"/>
+    <xhtml:link rel="alternate" hreflang="id" href="https://nini.flygpt.cc/id/"/>
+    <xhtml:link rel="alternate" hreflang="tr" href="https://nini.flygpt.cc/tr/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://nini.flygpt.cc/"/>
+  </url>
+  <url>
+    <loc>https://nini.flygpt.cc/pt-br/</loc>
+    <lastmod>2026-12-25</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.8</priority>
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://nini.flygpt.cc/"/>
+    <xhtml:link rel="alternate" hreflang="en" href="https://nini.flygpt.cc/en/"/>
+    <xhtml:link rel="alternate" hreflang="fr" href="https://nini.flygpt.cc/fr/"/>
+    <xhtml:link rel="alternate" hreflang="de" href="https://nini.flygpt.cc/de/"/>
+    <xhtml:link rel="alternate" hreflang="ru" href="https://nini.flygpt.cc/ru/"/>
+    <xhtml:link rel="alternate" hreflang="hi" href="https://nini.flygpt.cc/hi/"/>
+    <xhtml:link rel="alternate" hreflang="th" href="https://nini.flygpt.cc/th/"/>
+    <xhtml:link rel="alternate" hreflang="vi" href="https://nini.flygpt.cc/vi/"/>
+    <xhtml:link rel="alternate" hreflang="ms" href="https://nini.flygpt.cc/ms/"/>
+    <xhtml:link rel="alternate" hreflang="ar" href="https://nini.flygpt.cc/ar/"/>
+    <xhtml:link rel="alternate" hreflang="es" href="https://nini.flygpt.cc/es/"/>
+    <xhtml:link rel="alternate" hreflang="pt-BR" href="https://nini.flygpt.cc/pt-br/"/>
+    <xhtml:link rel="alternate" hreflang="ja" href="https://nini.flygpt.cc/ja/"/>
+    <xhtml:link rel="alternate" hreflang="ko" href="https://nini.flygpt.cc/ko/"/>
+    <xhtml:link rel="alternate" hreflang="id" href="https://nini.flygpt.cc/id/"/>
+    <xhtml:link rel="alternate" hreflang="tr" href="https://nini.flygpt.cc/tr/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://nini.flygpt.cc/"/>
+  </url>
+  <url>
+    <loc>https://nini.flygpt.cc/ja/</loc>
+    <lastmod>2026-12-25</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.8</priority>
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://nini.flygpt.cc/"/>
+    <xhtml:link rel="alternate" hreflang="en" href="https://nini.flygpt.cc/en/"/>
+    <xhtml:link rel="alternate" hreflang="fr" href="https://nini.flygpt.cc/fr/"/>
+    <xhtml:link rel="alternate" hreflang="de" href="https://nini.flygpt.cc/de/"/>
+    <xhtml:link rel="alternate" hreflang="ru" href="https://nini.flygpt.cc/ru/"/>
+    <xhtml:link rel="alternate" hreflang="hi" href="https://nini.flygpt.cc/hi/"/>
+    <xhtml:link rel="alternate" hreflang="th" href="https://nini.flygpt.cc/th/"/>
+    <xhtml:link rel="alternate" hreflang="vi" href="https://nini.flygpt.cc/vi/"/>
+    <xhtml:link rel="alternate" hreflang="ms" href="https://nini.flygpt.cc/ms/"/>
+    <xhtml:link rel="alternate" hreflang="ar" href="https://nini.flygpt.cc/ar/"/>
+    <xhtml:link rel="alternate" hreflang="es" href="https://nini.flygpt.cc/es/"/>
+    <xhtml:link rel="alternate" hreflang="pt-BR" href="https://nini.flygpt.cc/pt-br/"/>
+    <xhtml:link rel="alternate" hreflang="ja" href="https://nini.flygpt.cc/ja/"/>
+    <xhtml:link rel="alternate" hreflang="ko" href="https://nini.flygpt.cc/ko/"/>
+    <xhtml:link rel="alternate" hreflang="id" href="https://nini.flygpt.cc/id/"/>
+    <xhtml:link rel="alternate" hreflang="tr" href="https://nini.flygpt.cc/tr/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://nini.flygpt.cc/"/>
+  </url>
+  <url>
+    <loc>https://nini.flygpt.cc/ko/</loc>
+    <lastmod>2026-12-25</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.8</priority>
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://nini.flygpt.cc/"/>
+    <xhtml:link rel="alternate" hreflang="en" href="https://nini.flygpt.cc/en/"/>
+    <xhtml:link rel="alternate" hreflang="fr" href="https://nini.flygpt.cc/fr/"/>
+    <xhtml:link rel="alternate" hreflang="de" href="https://nini.flygpt.cc/de/"/>
+    <xhtml:link rel="alternate" hreflang="ru" href="https://nini.flygpt.cc/ru/"/>
+    <xhtml:link rel="alternate" hreflang="hi" href="https://nini.flygpt.cc/hi/"/>
+    <xhtml:link rel="alternate" hreflang="th" href="https://nini.flygpt.cc/th/"/>
+    <xhtml:link rel="alternate" hreflang="vi" href="https://nini.flygpt.cc/vi/"/>
+    <xhtml:link rel="alternate" hreflang="ms" href="https://nini.flygpt.cc/ms/"/>
+    <xhtml:link rel="alternate" hreflang="ar" href="https://nini.flygpt.cc/ar/"/>
+    <xhtml:link rel="alternate" hreflang="es" href="https://nini.flygpt.cc/es/"/>
+    <xhtml:link rel="alternate" hreflang="pt-BR" href="https://nini.flygpt.cc/pt-br/"/>
+    <xhtml:link rel="alternate" hreflang="ja" href="https://nini.flygpt.cc/ja/"/>
+    <xhtml:link rel="alternate" hreflang="ko" href="https://nini.flygpt.cc/ko/"/>
+    <xhtml:link rel="alternate" hreflang="id" href="https://nini.flygpt.cc/id/"/>
+    <xhtml:link rel="alternate" hreflang="tr" href="https://nini.flygpt.cc/tr/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://nini.flygpt.cc/"/>
+  </url>
+  <url>
+    <loc>https://nini.flygpt.cc/id/</loc>
+    <lastmod>2026-12-25</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.8</priority>
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://nini.flygpt.cc/"/>
+    <xhtml:link rel="alternate" hreflang="en" href="https://nini.flygpt.cc/en/"/>
+    <xhtml:link rel="alternate" hreflang="fr" href="https://nini.flygpt.cc/fr/"/>
+    <xhtml:link rel="alternate" hreflang="de" href="https://nini.flygpt.cc/de/"/>
+    <xhtml:link rel="alternate" hreflang="ru" href="https://nini.flygpt.cc/ru/"/>
+    <xhtml:link rel="alternate" hreflang="hi" href="https://nini.flygpt.cc/hi/"/>
+    <xhtml:link rel="alternate" hreflang="th" href="https://nini.flygpt.cc/th/"/>
+    <xhtml:link rel="alternate" hreflang="vi" href="https://nini.flygpt.cc/vi/"/>
+    <xhtml:link rel="alternate" hreflang="ms" href="https://nini.flygpt.cc/ms/"/>
+    <xhtml:link rel="alternate" hreflang="ar" href="https://nini.flygpt.cc/ar/"/>
+    <xhtml:link rel="alternate" hreflang="es" href="https://nini.flygpt.cc/es/"/>
+    <xhtml:link rel="alternate" hreflang="pt-BR" href="https://nini.flygpt.cc/pt-br/"/>
+    <xhtml:link rel="alternate" hreflang="ja" href="https://nini.flygpt.cc/ja/"/>
+    <xhtml:link rel="alternate" hreflang="ko" href="https://nini.flygpt.cc/ko/"/>
+    <xhtml:link rel="alternate" hreflang="id" href="https://nini.flygpt.cc/id/"/>
+    <xhtml:link rel="alternate" hreflang="tr" href="https://nini.flygpt.cc/tr/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://nini.flygpt.cc/"/>
+  </url>
+  <url>
+    <loc>https://nini.flygpt.cc/tr/</loc>
+    <lastmod>2026-12-25</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.8</priority>
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://nini.flygpt.cc/"/>
+    <xhtml:link rel="alternate" hreflang="en" href="https://nini.flygpt.cc/en/"/>
+    <xhtml:link rel="alternate" hreflang="fr" href="https://nini.flygpt.cc/fr/"/>
+    <xhtml:link rel="alternate" hreflang="de" href="https://nini.flygpt.cc/de/"/>
+    <xhtml:link rel="alternate" hreflang="ru" href="https://nini.flygpt.cc/ru/"/>
+    <xhtml:link rel="alternate" hreflang="hi" href="https://nini.flygpt.cc/hi/"/>
+    <xhtml:link rel="alternate" hreflang="th" href="https://nini.flygpt.cc/th/"/>
+    <xhtml:link rel="alternate" hreflang="vi" href="https://nini.flygpt.cc/vi/"/>
+    <xhtml:link rel="alternate" hreflang="ms" href="https://nini.flygpt.cc/ms/"/>
+    <xhtml:link rel="alternate" hreflang="ar" href="https://nini.flygpt.cc/ar/"/>
+    <xhtml:link rel="alternate" hreflang="es" href="https://nini.flygpt.cc/es/"/>
+    <xhtml:link rel="alternate" hreflang="pt-BR" href="https://nini.flygpt.cc/pt-br/"/>
+    <xhtml:link rel="alternate" hreflang="ja" href="https://nini.flygpt.cc/ja/"/>
+    <xhtml:link rel="alternate" hreflang="ko" href="https://nini.flygpt.cc/ko/"/>
+    <xhtml:link rel="alternate" hreflang="id" href="https://nini.flygpt.cc/id/"/>
+    <xhtml:link rel="alternate" hreflang="tr" href="https://nini.flygpt.cc/tr/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://nini.flygpt.cc/"/>
   </url>
 </urlset>
