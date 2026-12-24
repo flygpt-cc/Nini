@@ -2497,49 +2497,65 @@ GET /api/files/raw?path=assets/cover.png&mt=<media token>
   `wrong_route` —— 「有人拿媒体令牌敲别的路由」正是最该被看见的那一条。
 
 
-## 42. 自动压缩（`context.autocompact`，增量，向后兼容）
+## 42. 自动压缩（`context.autocompact`，请求前同步，向后兼容）
 
 `/compact` 只是人工的一次性全局操作。撞上字符预算时，`assemble_context` 会静默丢掉最老的
-请求 unit（`TRIM_TARGET_RATIO=0.7`），模型随后会重读文件、重跑命令。§42 在**回合边界**用
-水位线触发**增量后台压缩**，让 turn 永远不等待。
+请求 unit（`TRIM_TARGET_RATIO=0.7`），模型随后会重读文件、重跑命令。§42 在**每次发起
+provider 请求之前**用水位线检查下一请求的估算大小，超过阈值时**同步**压缩到阈值以下并
+留出本回合增长的 headroom；低于阈值时不做任何事，摘要、floor 与请求前缀逐字节不变。
+这样前缀只在真正的压缩边界改变一次，而不是每个回合甚至每一步都失效。
 
-### 42.1 触发（水位线）
+### 42.1 触发（请求前水位线）
 
-- 每个 turn **完全结束后**估算「下一轮请求字符数」：已提交 floor 之后所有请求 unit 的
-  `unit_chars` 之和 + 有效 system prompt 长度。**不**复用已经修剪过的
-  `assemble_context.stats.chars`（那个数已经回到预算以内，掩盖了真实需求）。
-- 估算**复用该 turn 已经构建好的 units**（`_transcript` 在请求前本来就要读一次），
-  turn 边界不再为估算重读历史；只有 turn 在第一次请求前就失败时，才用
-  `(last_message_id, history_chars, units)` 缓存 + 一页 `list_messages` 的增量尾读补差，
-  缓存里找不到 last id 就跳过本次水位线（绝不整段重扫）。
-- 估算值 `>` `budget.chars * NINI_COMPACT_TRIGGER_RATIO`（默认 `0.5`）时排一个后台任务；
-  否则什么也不做（水位线以下不是失败，不发事件）。
+- 每个 turn 的每一步在构造请求之前（`Agent._compact_before_request`，位于 `_run`
+  循环顶部、`_transcript` 之前）估算「下一请求 wire chars」：有效 system prompt 长度 +
+  **已提交 compaction floor 之后所有请求 unit 的 wire 字符数**（`request_estimate_chars`
+  / `wire_unit_chars`：先按 `tool_output_chars` / `tool_arguments_chars` 截断，再计字符，
+  不是原始入库载荷）。**不**复用已经修剪过的 `assemble_context.stats.chars`（那个数已经
+  回到预算以内，掩盖了真实需求）。
+- 估算先走廉价增量路径：复用上一请求留下的 `(last_id, history_chars, units)` 估算，只读
+  一页 `list_messages` 补齐新增行；锚点不在尾页时回退一次全量估算。真正超过阈值前会用
+  新鲜的全量估算复核一次，避免锚点陈旧导致白花一次摘要调用。
+- 估算值 `>` `budget.chars * NINI_COMPACT_TRIGGER_RATIO`（默认 `0.5`）时在请求前同步
+  压缩；否则什么也不做（水位线以下不是失败，不发事件、不调用摘要、不改写 summary/floor）。
+- 压缩目标 `compact_target_chars = threshold - 0.20 * budget.chars`（阈值 100k / 预算
+  200k 时目标 60k），给本回合后续增长留 headroom；触发比例很低时回退为阈值的 80%，
+  目标最小为 1。
 - `NINI_COMPACT_TRIGGER_RATIO` 必须是 `(0, 1]` 的浮点；非法值回退 `0.5` 并打 warning。
-- 少于 `keep + 2` 个 unit（没有可压缩段）时不排任务。
-- 后台任务有一个 `AUTO_COMPACT_DEBOUNCE_SECONDS=0.25` 的合并窗口：连续 turn（队列连续
-  排空）不会每个都买一次摘要调用；turn 本身不等待这个窗口。
+- 少于 `keep + COMPACT_MIN_DROPPED`（6 + 2）个 unit 时没有可压缩段，每个 turn 最多发布
+  一次 `context.compact_skipped(reason=too_small)`，不调用摘要。
+- 旧的 `auto_compact_once` / `auto_compact_due` / `AUTO_COMPACT_DEBOUNCE_SECONDS` 入口与
+  `COMPACT_MAX_DROPPED_CHARS=24000` 的增量步长保留给手动/测试/兼容调用；**回合生命周期
+  不再在回合结束时自动调度后台压缩**，也没有 0.25s 合并窗口等待。
 
-### 42.2 turn 不等待
+### 42.2 同步压缩与回合快照
 
-- 后台任务**不是 turn**：不占 `_tasks` / `_scopes`，`session.status` 始终可以让新 turn 立即
-  启动。
-- turn 开始时把「已提交的 floor + summary」冻结成该 turn 的快照；`_effective_system` 与
-  `_apply_compaction_floor` 只读快照。后台压缩在 turn 进行中提交新状态时：
-  - 数据库/缓存可以更新；
-  - **当前 turn 仍用旧快照**（system prompt 与请求前缀逐字节不变）；
-  - 下一个 turn 启动时重新加载新状态。
-- turn 开始**从不**获取压缩锁、从不等待后台任务。
+- 同步压缩在请求发出的同一任务里进行，受 session 压缩锁保护；若同一 session 已有压缩
+  持锁（手动 `/compact` 或在途调用），请求前检查**不等待**：发布一次
+  `context.compact_skipped(reason=already_running)`，本回合按当前快照继续。
+- 同步压缩成功提交时，立即更新当前 turn 的快照（`_turn_compaction`）与
+  `turn.history_floor` 到新的 summary/floor，下一步请求即使用新摘要与新 floor。这是
+  **规划内的一次压缩边界**：前缀在该步改变一次，之后保持逐字节稳定，直到下一次触发。
+- 后台/手动压缩（非同步路径）提交时仍只更新数据库与缓存，**不**改写正在运行 turn 的
+  快照；下一个 turn 启动时才加载新状态。
+- 低于阈值时回合不获取压缩锁、不调用摘要模型，也不改变任何前缀字节。
 
-### 42.3 增量（有界步进）
+### 42.3 一次性压到目标（有界折叠）
 
-- 只压「上一版 floor 之后、已经滑出 keep 窗口（默认 `COMPACT_KEEP_DEFAULT=6`）」的那段。
-- 单次后台调用折叠的 transcript 不超过 `COMPACT_MAX_DROPPED_CHARS = 24000` 字符
-  （`unit_chars` 口径），另有 `COMPACT_MAX_UNITS_PER_CALL = 200` 个 unit 的安全上限。
-  新的 floor 指向本次没有折叠的第一个 unit；下一次 turn 边界从这里继续。
-  （2026-12-23 之前只有 `COMPACT_MAX_UNITS_PER_CALL = 12` 个 unit 的上限：12 条短消息
-  约 4k 字符，比合并后的摘要还小，压缩反而把数组变大。）
-- 因此一个巨大 backlog 会在多个回合边界上分步压完，**禁止**一次把整段历史塞进一个请求。
-- 压缩输入本身仍受 60k 字符上限（§42.4），但该上限只裁 transcript 行，不裁 §42.5 的账本段。
+- 同步路径第一次折叠只在新 floor 之后保留最新 `COMPACT_KEEP_DEFAULT=6` 个 unit，把
+  其余部分一次压成摘要；摘要输入仍受 `COMPACT_MAX_INPUT_CHARS=60000` 渲染字符上限约束
+  （丢弃顺序见 §42.4）。
+- 若第一次折叠后的估算目标仍未达成（例如 system prompt / 保留尾部本身很大），允许再做
+  一次更窄的折叠，保留 `COMPACT_KEEP_MIN=2` 个 unit；单次请求前同步压缩最多
+  `COMPACT_MAX_SYNC_FOLDS=2` 折。仍超过阈值时停止重试（本回合标记
+  `pre_compact_exhausted`），由 §42.4 的 char-trim 安全阀兜底。
+- 每一折都是 all-or-nothing：只有非空摘要 + 成功合并后才推进 `floor`、写
+  `sessions.metadata.compaction` 与 `sessions.metadata.context.floor`；失败时两者逐字节
+  不变。`floor` = 本次没有折叠的第一个 unit，下一次压缩从这里继续。
+- 旧的 `auto_compact_once` 增量路径仍按 `COMPACT_MAX_DROPPED_CHARS = 24000` 字符
+  （另有 `COMPACT_MAX_UNITS_PER_CALL = 200` unit）分步折叠，但这不是回合生命周期路径。
+- 压缩用的模型调用 usage 单独记录在结果/事件里，**不计入回合 token 预算**（与手动
+  `/compact` 同一口径）。
 
 ### 42.4 丢弃优先级（与账本共享）
 
@@ -2556,13 +2572,16 @@ GET /api/files/raw?path=assets/cover.png&mt=<media token>
 
 ### 42.5 结构化摘要模板
 
-模型固定输出六个二级标题（顺序固定）：
+模型固定输出九个二级标题（顺序固定）：
 
 ```
 ## 目标
+## 需求
 ## 已完成
 ## 关键事实
+## 决策
 ## 死路
+## 相关文件
 ## 未决
 ## 下一步
 ```
@@ -2572,9 +2591,10 @@ GET /api/files/raw?path=assets/cover.png&mt=<media token>
 - `已完成` 每条要带证据（文件:行、命令、数值）。
 
 第二段压缩按小节合并旧摘要：`关键事实` 与 `死路` 取并集去重（facts 以账本为准，
-模型新写的、账本里没有的 fact 行被丢弃）；`已完成` 只保留最近 20 条；`目标` / `未决` /
-`下一步` 取新摘要、空则回退旧摘要。**不许整篇重写**。模型若返回没有固定标题的自由文本
-（老模型/旧摘要），按 T808 之前的行为整篇替换。
+模型新写的、账本里没有的 fact 行被丢弃）；`已完成` 只保留最近 20 条；`相关文件` 取
+并集去重；`目标` / `需求` / `决策` / `未决` / `下一步` 取新摘要、空则回退旧摘要。
+**不许整篇重写**。模型若返回没有固定标题的自由文本（老模型/旧摘要），按 T808 之前的
+行为整篇替换。
 
 合并后的摘要再经 `fit_summary` 裁到 `COMPACT_SUMMARY_MAX_CHARS = 8000` 字符（2026-12-23）：
 超限时按「`已完成` → `相关文件` → `关键事实` → `死路`」逐条丢**最旧**条目，四张列表都空了
@@ -2582,7 +2602,7 @@ GET /api/files/raw?path=assets/cover.png&mt=<media token>
 138 次真实自动压缩里 125 次 `after_chars > before_chars`，最大摘要 87,075 字符，且它每轮
 都躺在 system prompt 里。
 
-### 42.6 事件
+### 42.6 事件、floor 与失败退化
 
 压缩完成：
 
@@ -2598,6 +2618,13 @@ GET /api/files/raw?path=assets/cover.png&mt=<media token>
 `kept_units` / `dropped_units` 是请求 unit；`kept_messages` / `dropped_messages` 是同一个数的
 旧字段（向后兼容）。`mode` 为 `auto` 或 `manual`。
 
+- 压缩提交时推进 `sessions.metadata.context.floor` 到新的 compaction floor，**不再清空**
+  它；`Agent._pin_history_floor` 在存在 compaction floor 时与之对齐，因此连续回合的
+  system prompt 摘要与首条 kept unit 保持稳定，直到下一次真正触发压缩。
+- `context.py` 的 char-trim 安全阀（v1.3 steer 路径与 legacy 路径一致）只在请求真正超过
+  硬 `budget.chars` 时触发，并一次降到 `TRIM_TARGET_RATIO=0.7`（留 30% headroom），不再
+  在 70%–100% 区间每步丢 1–5 个 unit 滑动前缀；单个超大工具输出仍按常规截断规则处理。
+
 跳过 / 失败**从不静默**，发布：
 
 ```json
@@ -2606,13 +2633,18 @@ GET /api/files/raw?path=assets/cover.png&mt=<media token>
   "detail":"one line, optional","mode":"auto"}}
 ```
 
-- `too_small`：可压缩段不足 2 个 unit；
+- `too_small`：请求前同步触发时可用 unit 少于 `COMPACT_KEEP_DEFAULT + COMPACT_MIN_DROPPED`
+  （6 + 2，同一回合最多发布一次），或实际可折叠窗口不足 2 个 unit；
 - `disabled`：`NINI_AUTOCOMPACT=0`（或旧别名 `NINI_AUTOCONTEXT=0` 且未设 `NINI_AUTOCOMPACT`）；
-- `already_running`：同 session 已有压缩（后台任务或手动 `/compact`）持锁；
-- `failed`：模型调用失败 / 空摘要 / 合并失败 / session 正在删除。
+- `already_running`：同 session 已有压缩（请求前同步/后台任务或手动 `/compact`）持锁；
+  请求前同步路径不等待，发布一次后按当前快照继续；
+- `failed`：模型调用失败 / 超时 / 空摘要 / 合并失败 / session 正在删除。请求前同步路径
+  保留原 summary/floor 与全部库内消息，在本回合标记 `pre_compact_blocked`，后续步骤不再
+  反复重试，由 char-trim 安全阀兜底。
 
-压缩是 all-or-nothing：只有非空摘要 + 成功合并后才写 floor/summary，失败时
-`sessions.metadata.compaction` 与缓存逐字节不变，不写半截 floor。
+压缩是 all-or-nothing（每一折）：只有非空摘要 + 成功合并后才写 floor/summary，失败时
+`sessions.metadata.compaction`、`sessions.metadata.context.floor` 与缓存逐字节不变，
+不写半截 floor。
 
 ### 42.7 开关与能力位
 
@@ -2632,7 +2664,7 @@ GET /api/files/raw?path=assets/cover.png&mt=<media token>
 | 新客户端 + 新 daemon | 收到 `context.compacted` 可画分隔线；忽略 `context.compact_skipped` 也不影响会话 |
 | 老客户端 + 新 daemon | 不认识两个事件 → 按 §7 忽略；手动 `/compact`、摘要注入照旧 |
 | 新客户端 + 老 daemon | `/api/info` 没有 `context.autocompact` → 不展示自动压缩状态；不调用任何新接口 |
-| `NINI_AUTOCOMPACT=0`（或单独设 `NINI_AUTOCONTEXT=0` 的旧别名） | 后台自动压缩关闭；手动 `/compact`、摘要注入、账本注入全部照旧 |
+| `NINI_AUTOCOMPACT=0`（或单独设 `NINI_AUTOCONTEXT=0` 的旧别名） | 请求前同步自动压缩关闭；手动 `/compact`、摘要注入、账本注入全部照旧 |
 
 ## 43. 访客身份与能力位策略（`guest-policy`，增量，向后兼容）
 

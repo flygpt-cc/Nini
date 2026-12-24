@@ -285,8 +285,9 @@ node packages/nini-sdk-ts/scripts/test.mjs
   就是 207）。只要历史比窗口长它就一直 `> 0`，哪怕窗口在整个回合里被钉死、前缀一个字节
   都没变。它**不参与** `trigger` 判定。
 * `window_moved` 是**前缀信号**——这一步实际发出的第一条消息 id 与上一步是否不同。
-  每个会话记住上一步的第一条消息 id（跨回合保留：窗口只允许在回合边界滑一次）；第一次
-  请求没有上一步，记 `false`。只有它为 `true` 才可能打断 provider 的前缀缓存。
+  每个会话记住上一步的第一条消息 id（跨回合保留；存在 compaction floor 时与之对齐，
+  直到下一次真正触发压缩）；第一次请求没有上一步，记 `false`。只有它为 `true` 才可能
+  打断 provider 的前缀缓存。
 
 上下文健康埋点（都来自 `_transcript` 的真实执行路径）：
 
@@ -303,9 +304,11 @@ node packages/nini-sdk-ts/scripts/test.mjs
 
 **裁剪推进地板**：当 `dropped_by_chars > 0`（字符预算真的裁了东西）时，本回合的
 `history_floor` 会推进到这一步**第一个被保留的单元**；下一步从新地板取数，不会把刚裁掉
-的那 40k 又从老地板重建回来。因此一次超预算通常只产生 1 次 char trim（会持续增长的长回合
-最多 2 次），`trigger` 在裁剪步是 `char_count`（若同时移动了前缀则 `both`），之后回到
-`none`，而不是每步都裁同一批消息。
+的那 40k 又从老地板重建回来。char-trim 安全阀只在请求真正超过硬 `budget.chars` 时触发，
+并一次降到 `TRIM_TARGET_RATIO=0.7` 留 30% headroom（v1.3 steer 路径与 legacy 路径一致）；
+正常回合的自动压缩在**每次 provider 请求前**按水位线同步完成（§42），低于阈值时前缀逐字节
+不变。因此 `trigger` 在裁剪步是 `char_count`（若同时移动了前缀则 `both`），之后回到
+`none`，而不是每步都裁同一批消息或每步滑 1–5 个 unit。
 
 `trigger` 判定（`nini_core/context.py::resolve_trigger`，由 `window_moved` +
 `dropped_by_chars` 决定）：
@@ -2455,6 +2458,9 @@ ALTER TABLE console_calls ADD COLUMN provider      TEXT;      -- provider id；N
 用户随时还能往上翻（`GET …/messages` 一条不少）。压缩本身**不占回合 token 预算**，
 用量单独在响应和事件里上报。
 
+请求前自动压缩（§42）在**每次 provider 请求之前**按水位线同步触发，不占用回合 token
+预算；低于阈值时不调用摘要、不改写 summary/floor，也不在回合结束时调度后台压缩。
+
 ### 24.1 能力位
 
 `GET /api/info` 的 `capabilities` 里有 `context.compact` 才画输入框/命令面板里的入口。
@@ -2484,16 +2490,20 @@ curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/
   `kept = units[-keep:]`；`len(dropped) < 2` → `400 nothing_to_compact`。
 - `floor` = `kept[0]` 的 message id。之后构造请求时，`floor` 之前的单元全部不进请求
   （`floor` 那条保留）；它与每回合的条数窗口（`turn.history_floor`）**各自独立**，
-  两者取更靠后的那个。
+  两者取更靠后的那个。T1385 起压缩提交时会把 `sessions.metadata.context.floor` 推进到
+  新的 compaction floor（不再清空），`_pin_history_floor` 在存在 compaction floor 时与之
+  对齐，因此连续回合的首条 kept unit 保持稳定，直到下一次真正触发压缩。
 - 摘要调用：`provider.stream([{system: 固定提示词}, {user: 渲染段}], tools=[], model=<会话模型>)`。
-  提示词固定五段式：目标 / 已做决定 / 改动过的文件 / 未解决的问题 / 下一步，
-  并要求「不超过 1200 tokens，不要客套」。
+  提示词固定九段式：目标 / 需求 / 已完成 / 关键事实 / 决策 / 死路 / 相关文件 / 未决 /
+  下一步，并要求「不超过 1200 tokens，不要客套」。
 - 渲染规则（同一份日志两次压缩得到同一份输入）：用户/assistant 文本取前 800 字；工具调用
   只写 `[tool] name(参数前 120 字)`；工具结果只写 `[tool result] ok|error: 前 200 字`。
   渲染后总长超过 60k 字符时**从最旧**开始丢（引擎日志记 `compaction input … dropped
   the N oldest rendered line(s)`）。
 - **第二次压缩**的 user 内容 = `## 已有摘要` + 旧摘要 + `## 新增对话` + 新的一段；
-  新摘要**替换**旧摘要，`count += 1`。
+  摘要按小节合并（`关键事实`/`死路`/`相关文件` 取并集，`已完成` 保留最近 20 条，
+  `目标`/`需求`/`决策`/`未决`/`下一步` 新摘要优先、空则回退旧摘要；详见
+  `docs/protocol/contract-v1.md` §42.5），`count += 1`。
 - 全有或全无：只有拿到非空摘要才写 `metadata` 和事件；失败时库里的状态一点没变。
 
 ### 24.3 摘要怎么进请求
