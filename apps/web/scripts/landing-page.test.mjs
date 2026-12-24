@@ -41,6 +41,7 @@ const html = existsSync(homePath) ? readFileSync(homePath, 'utf8') : '';
 /** Visible copy with tags stripped — used for wording/hook assertions. */
 const text = html
   .replace(/<style>[\s\S]*?<\/style>/g, ' ')
+  .replace(/<script[\s\S]*?<\/script>/g, ' ')
   .replace(/<[^>]+>/g, ' ')
   .replace(/\s+/g, ' ');
 
@@ -135,6 +136,7 @@ test('navigation follows the product story and ends with the console CTA', () =>
     '#experiences',
     '#model',
     '#security',
+    '#faq',
     '#start',
     '/console',
   ]);
@@ -302,7 +304,7 @@ test('quick-start keeps steps, install commands and CTAs to console, mock, insta
 });
 
 test('sections run as one story and the old fragmented sections are gone', () => {
-  const order = ['hero', 'product', 'experiences', 'model', 'security', 'start'];
+  const order = ['hero', 'product', 'experiences', 'model', 'security', 'start', 'faq'];
   let cursor = -1;
   for (const id of order) {
     const at = html.indexOf(`id="${id}"`);
@@ -345,17 +347,43 @@ test('main copy avoids engineering internals and test numbers (product language 
   }
 });
 
-test('the only script is the deferred Cloudflare Web Analytics beacon', () => {
+test('the only executable script is the deferred Cloudflare Web Analytics beacon', () => {
   // Analytics contract: one external, deferred beacon carrying the shared
   // nini.flygpt.cc site token — no inline scripts, no other CDN, no trackers.
-  const scripts = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)];
-  assert.equal(scripts.length, 1, 'landing page ships exactly one <script>');
+  // `<script type="application/ld+json">` is a JSON data block (never executed);
+  // it is asserted separately below.
+  const scripts = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)].filter(
+    (m) => !/type="application\/ld\+json"/.test(m[1]),
+  );
+  assert.equal(scripts.length, 1, 'landing page ships exactly one executable <script>');
   const [attrs, body] = scripts[0].slice(1);
   assert.equal(body.trim(), '', 'beacon must be an external script, no inline code');
   assert.match(attrs, /\bdefer\b/, 'beacon must not block rendering');
   assert.match(attrs, /\bsrc="https:\/\/static\.cloudflareinsights\.com\/beacon\.min\.js"/);
   assert.match(attrs, /\bdata-cf-beacon='\{"token": "a90a214e0bc64ffe84a59f7c7497dccf"\}'/);
   assert.ok(html.indexOf('<script') < html.indexOf('</head>'), 'beacon lives in <head>');
+});
+
+test('JSON-LD describes only what the page visibly says (WebSite / SoftwareApplication / FAQPage)', () => {
+  const blocks = [...html.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/gi)];
+  assert.equal(blocks.length, 1, 'exactly one JSON-LD data block');
+  const data = JSON.parse(blocks[0][1]);
+  const graph = data['@graph'] ?? [];
+  const types = graph.map((node) => node['@type']);
+  assert.deepEqual(types, ['WebSite', 'SoftwareApplication', 'FAQPage']);
+  const site = graph.find((node) => node['@type'] === 'WebSite');
+  assert.equal(site.url, 'https://nini.flygpt.cc/');
+  const app = graph.find((node) => node['@type'] === 'SoftwareApplication');
+  assert.equal(app.license, 'https://github.com/flygpt-cc/Nini/blob/main/LICENSE');
+  // Structured-data FAQ must match the visible FAQ: same count, same questions.
+  // (Marking up questions the page does not show is a search-engine violation.)
+  const faqNode = graph.find((node) => node['@type'] === 'FAQPage');
+  const visible = [...html.matchAll(/<details class="faq-item">\s*<summary>([\s\S]*?)<\/summary>/g)].map(
+    (m) => m[1].replace(/<[^>]+>/g, '').trim(),
+  );
+  const marked = faqNode.mainEntity.map((q) => q.name);
+  assert.ok(visible.length >= 5, 'visible FAQ rendered');
+  assert.deepEqual(marked, visible, 'FAQPage questions must equal the visible FAQ');
 });
 
 test('no external http(s) resource is loaded (hyperlinks and the beacon excepted)', () => {
@@ -378,9 +406,12 @@ test('no external http(s) resource is loaded (hyperlinks and the beacon excepted
   }
 
   // Resource-bearing attributes must be root-relative (or data:), never http(s).
+  // `<link rel="canonical">` / `rel="alternate"` carry absolute URLs by spec and
+  // load nothing — asserted explicitly instead of whitelisted silently.
   const resourceTags = html.match(/<(?:link|img|source|video|audio|embed|object)\b[^>]*>/gi) ?? [];
   assert.ok(resourceTags.length > 0, 'expected brand imagery');
   for (const tag of resourceTags) {
+    if (/rel="(?:canonical|alternate)"/.test(tag)) continue;
     for (const match of tag.matchAll(/(?:src|href)="([^"]+)"/gi)) {
       const value = match[1];
       assert.ok(
@@ -389,6 +420,13 @@ test('no external http(s) resource is loaded (hyperlinks and the beacon excepted
       );
     }
   }
+  const canonicals = [...html.matchAll(/<link\b[^>]*rel="canonical"[^>]*>/gi)];
+  assert.equal(canonicals.length, 1, 'exactly one canonical link');
+  assert.match(canonicals[0][0], /href="https:\/\/nini\.flygpt\.cc\/"/);
+  const alternates = [...html.matchAll(/<link\b[^>]*rel="alternate"[^>]*>/gi)];
+  assert.equal(alternates.length, 1, 'exactly one alternate link (llms.txt)');
+  assert.match(alternates[0][0], /type="text\/plain"/);
+  assert.match(alternates[0][0], /href="\/llms\.txt"/);
 });
 
 test('every referenced /brand/... file exists in apps/web/public', () => {
