@@ -44,7 +44,10 @@ class Echo(AdapterServer):
         self.rows = {}
 
     async def list_sessions(self, limit=50, *, include_all=False, parent_id=None):
-        return list(self.rows.values())[:limit]
+        rows = sorted(
+            self.rows.values(), key=lambda row: (row.updated_at, row.id), reverse=True
+        )
+        return rows[:limit]
 
     async def create_session(self, *, title=None, cwd=None, model=None):
         row = Session(id=f"ses_{LABEL}_{len(self.rows)}", title=title or LABEL)
@@ -267,12 +270,11 @@ def test_without_agent_the_payload_is_byte_identical_to_today(multi_agent) -> No
 
 
 def test_agent_filter_keeps_a_full_page_when_the_other_agent_is_newer(multi_agent) -> None:
-    """The merged union is widened before filtering, so a page is not emptied.
+    """The router asks `?agent=`'s own runtime directly, so a page is not emptied.
 
-    The router's union has no cursor: it merges each agent's newest rows and
-    truncates. Filtering that window *after* it was cut to `limit` would return
-    an empty page whenever another agent's rows are newer — the bug the widened
-    window (`AGENT_FILTER_WINDOW`) exists to prevent.
+    It used to widen the merged union and filter afterwards; the router now
+    routes a single-agent read straight to that agent (limit/before forwarded),
+    so another agent's newer rows can never crowd this agent out of the page.
     """
     server = multi_agent
     workspace = Path(server.app.state.settings.workspace)
@@ -292,5 +294,114 @@ def test_agent_filter_keeps_a_full_page_when_the_other_agent_is_newer(multi_agen
             body = page.json()
             assert _ids(body) == [core_id]
             assert body["has_more"] is False  # the union has no cursor to resume
+
+    asyncio.run(scenario())
+
+
+def test_agent_filter_never_lists_the_other_agent(
+    multi_agent, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`?agent=nini` asks core only: the other running agent is never listed.
+
+    This is the performance half of the fix: before it, every `?agent=` read
+    ran the full union (and the widened 200 window), so opencode's whole store
+    was fetched only to be filtered out afterwards.
+    """
+    server = multi_agent
+    workspace = Path(server.app.state.settings.workspace)
+
+    async def scenario() -> None:
+        async with httpx.AsyncClient(
+            base_url=server.http, headers=server.headers, timeout=30
+        ) as api:
+            core_id, _acp_id = await _seed(api, workspace)
+            router = server.app.state.runtime
+            acp_runtime = router.registry.runtime("acp")
+            calls: list[str] = []
+            original = acp_runtime.list_sessions
+
+            async def spy(*args: Any, **kwargs: Any) -> Any:
+                calls.append("list_sessions")
+                return await original(*args, **kwargs)
+
+            monkeypatch.setattr(acp_runtime, "list_sessions", spy)
+            monkeypatch.setattr(
+                acp_runtime,
+                "page_sessions",
+                lambda *a, **k: calls.append("page_sessions"),
+                raising=False,
+            )
+
+            body = (await api.get("/api/sessions", params={"agent": "nini"})).json()
+            assert _ids(body) == [core_id]
+            assert calls == []
+
+    asyncio.run(scenario())
+
+
+def test_union_pages_with_has_more_and_a_real_cursor(multi_agent) -> None:
+    """No filter: the union obeys `limit` and pages with `next_before`.
+
+    Before the fix the union returned every live row and `has_more=False`; the
+    sidebar showed the whole machine list in one response (359 rows / 413KB).
+    """
+    server = multi_agent
+    workspace = Path(server.app.state.settings.workspace)
+
+    async def scenario() -> None:
+        async with httpx.AsyncClient(
+            base_url=server.http, headers=server.headers, timeout=30
+        ) as api:
+            await _seed(api, workspace)
+            for index in range(4):
+                created = await api.post(
+                    "/api/sessions",
+                    json={"title": f"core extra {index}", "agent": "nini", "cwd": str(workspace)},
+                )
+                assert created.status_code == 201, created.text
+            for index in range(4):
+                created = await api.post(
+                    "/api/sessions", json={"title": f"acp extra {index}", "agent": "acp"}
+                )
+                assert created.status_code == 201, created.text
+
+            everything = (await api.get("/api/sessions", params={"limit": 200})).json()
+            expected = _ids(everything)
+            assert len(expected) == 10
+
+            seen: list[str] = []
+            pages: list[int] = []
+            before: str | None = None
+            for _ in range(20):
+                params: dict[str, Any] = {"limit": 3}
+                if before is not None:
+                    params["before"] = before
+                response = await api.get("/api/sessions", params=params)
+                assert response.status_code == 200, response.text
+                body = response.json()
+                assert len(body["items"]) <= 3
+                pages.append(len(body["items"]))
+                seen += _ids(body)
+                if not body["has_more"]:
+                    assert body["next_before"] is None
+                    break
+                assert isinstance(body["next_before"], str) and body["next_before"]
+                before = body["next_before"]
+            assert pages == [3, 3, 3, 1]
+            assert seen == expected
+            assert len(set(seen)) == len(expected)
+
+            # `?agent=` keeps its own cursor and pages inside the filter too.
+            first = (await api.get("/api/sessions", params={"agent": "nini", "limit": 3})).json()
+            assert len(first["items"]) == 3 and first["has_more"] is True
+            second = (
+                await api.get(
+                    "/api/sessions",
+                    params={"agent": "nini", "limit": 3, "before": first["next_before"]},
+                )
+            ).json()
+            assert not set(_ids(first)) & set(_ids(second))
+            combined = await api.get("/api/sessions", params={"agent": "nini", "limit": 200})
+            assert _ids(first) + _ids(second) == _ids(combined.json())
 
     asyncio.run(scenario())

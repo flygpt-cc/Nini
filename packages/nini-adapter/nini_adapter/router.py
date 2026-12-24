@@ -33,7 +33,7 @@ import logging
 import os
 from collections import deque
 from collections.abc import AsyncIterator, Mapping, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -48,7 +48,6 @@ from .errors import (
     EchoUnsupported,
     LoopUnsupported,
     ModelSwitchUnsupported,
-    PagingUnsupported,
     SessionJobsUnsupported,
     SubagentsUnsupported,
 )
@@ -72,6 +71,15 @@ ECHO_ENGINE = "echo"
 #: Contract §32: at most this many pins form the `pinned` block; the rest stay
 #: in `items`. Same value as `nini_adapter.server.PINNED_LIMIT`.
 _PINNED_LIMIT = 50
+
+#: How many keyset pages one agent read will walk while dropping rows that are
+#: not eligible (imported mirrors / pinned rows). A healthy agent needs one
+#: round; the cap keeps a misbehaving cursor from looping forever.
+_AGENT_PAGE_MAX_ROUNDS = 100
+
+#: Upper bound on the `list_sessions(limit=…)` window a list-only runtime (no
+#: keyset cursor of its own) is asked for while collecting one page.
+_LIST_SCAN_MAX = 10_000
 
 
 #: Contract §35 title bound (same value as ``nini_adapter.server.SESSION_TITLE_MAX``).
@@ -115,6 +123,104 @@ def _instant(value: Any) -> str | None:
     if moment.tzinfo is None:
         moment = moment.replace(tzinfo=UTC)
     return moment.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+#: Sort key fallback for a row that somehow has no usable `updated_at`.
+_EPOCH_UTC = datetime(1970, 1, 1, tzinfo=UTC)
+
+
+def _as_utc(value: Any) -> datetime | None:
+    """Parse a stored/wire timestamp into an aware UTC ``datetime``, or ``None``."""
+    if isinstance(value, datetime):
+        moment = value
+    elif isinstance(value, str) and value.strip():
+        try:
+            moment = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    else:
+        return None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=UTC)
+    return moment.astimezone(UTC)
+
+
+def _session_key(session: Any) -> tuple[datetime, str]:
+    """Total order key of a session row: ``(updated_at, id)`` (newest first)."""
+    moment = _as_utc(getattr(session, "updated_at", None)) or _EPOCH_UTC
+    return moment, str(getattr(session, "id", ""))
+
+
+def _cursor_pair(session: Any) -> tuple[str, str]:
+    """The raw ``(updated_at, id)`` cursor pair the service encodes."""
+    moment, session_id = _session_key(session)
+    return moment.isoformat(), session_id
+
+
+def _is_cursor_pair(value: Any) -> bool:
+    return isinstance(value, (tuple, list)) and len(value) == 2 and bool(value[0])
+
+
+def _cursor_eq(left: Any, right: Any) -> bool:
+    if left is None or right is None:
+        return left is right
+    if _is_cursor_pair(left) and _is_cursor_pair(right):
+        return str(left[0]) == str(right[0]) and str(left[1]) == str(right[1])
+    return left == right
+
+
+def _boundary_of(before: Any) -> tuple[str, Any] | None:
+    """Normalise a ``before`` argument to a comparable boundary.
+
+    ``("instant", datetime)`` is the legacy ``?before=<updated_at>`` form (the
+    whole instant is excluded); ``("keyset", (datetime, id))`` is the exact
+    pair; ``None`` means no bound.
+    """
+    if before is None:
+        return None
+    if isinstance(before, datetime):
+        moment = _as_utc(before)
+        return ("instant", moment) if moment is not None else None
+    if _is_cursor_pair(before):
+        moment = _as_utc(before[0])
+        if moment is not None:
+            return ("keyset", (moment, str(before[1])))
+        return None
+    if isinstance(before, str):
+        moment = _as_utc(before)
+        return ("instant", moment) if moment is not None else None
+    return None
+
+
+def _passes_before(session: Any, boundary: tuple[str, Any] | None) -> bool:
+    """Whether *session* sorts strictly after *boundary* (``before`` paging)."""
+    if boundary is None:
+        return True
+    kind, value = boundary
+    if kind == "instant":
+        return _session_key(session)[0] < value
+    return _session_key(session) < value
+
+
+def _same_row(cur: Any, session: Any) -> bool:
+    """Does the runtime cursor *cur* name the same row as *session*?"""
+    return _is_cursor_pair(cur) and str(cur[1]) == str(getattr(session, "id", ""))
+
+
+def _loose_hook_before(before: Any, boundary: tuple[str, Any] | None) -> Any:
+    """A superset bound for a runtime whose keyset compares stored timestamps.
+
+    A row's wire ``updated_at`` is truncated to milliseconds while a store may
+    keep microseconds (core does). Passing the wire cursor straight to that
+    store's SQL would exclude rows in the cursor's own millisecond that sort
+    after it on the wire (a skipped row). One millisecond of slack lets the
+    store return the whole millisecond; the caller then applies the exact
+    ``(updated_at, id)`` boundary locally.
+    """
+    if boundary is None or boundary[0] != "keyset":
+        return before
+    moment, _session_id = boundary[1]
+    return ((moment + timedelta(milliseconds=1)).isoformat(), "")
 
 
 def _declares(runtime: Any, bit: str) -> bool:
@@ -983,6 +1089,439 @@ class AgentRouter:
                     rows[claimed.id] = self._overlay(claimed)
         return rows, listed
 
+    # ----------------------------------------------------- paged agent reads
+    @staticmethod
+    def _as_session(raw: Any) -> WireSession:
+        return raw if isinstance(raw, WireSession) else session_from_wire(raw)
+
+    def _running_runtime(self, agent_id: str) -> RemoteRuntime | None:
+        """The live runtime for an explicit agent read, or ``None``.
+
+        Listing never cold-starts an agent; the service's explicit `?agent=`
+        door (`ensure_agent`) is what wakes a sleeping profile first.
+        """
+        try:
+            if agent_id not in self.registry.running():
+                return None
+            return self.registry.runtime(agent_id)
+        except Exception as exc:  # noqa: BLE001 - an absent agent is an empty page
+            log.warning("agent %s is not available for an explicit list: %s", agent_id, exc)
+            return None
+
+    def _pinned_candidate_ids(self) -> set[str]:
+        """Ids the first ``_PINNED_LIMIT`` pins would lift out of `items`."""
+        return {meta.id for meta in self.sessions_cache.pinned(_PINNED_LIMIT)}
+
+    async def _eligible_rows(
+        self,
+        runtime: RemoteRuntime,
+        agent_id: str,
+        raws: Sequence[Any],
+        *,
+        exclude_pinned: set[str] | None = None,
+    ) -> list[WireSession]:
+        """Rows this agent may show as its own, claimed and UI-overlaid.
+
+        Same three rules as :meth:`_live_rows` (ownership, first-binding-wins,
+        UI metadata), plus the §32 pin exclusion so a pinned row is never also
+        in `items`.
+        """
+        sessions = [self._as_session(raw) for raw in raws]
+        if not sessions:
+            return []
+        owned = await self._owned_ids(runtime, [session.id for session in sessions])
+        out: list[WireSession] = []
+        for session in sessions:
+            if owned is not None and session.id not in owned:
+                continue
+            claimed = self._claim(session, agent_id=agent_id)
+            if claimed is None:
+                continue
+            if exclude_pinned is not None and claimed.id in exclude_pinned:
+                continue
+            out.append(self._overlay(claimed))
+        return out
+
+    @staticmethod
+    async def _call_page(
+        hook: Any,
+        limit: int,
+        before: Any,
+        *,
+        include_all: bool,
+        parent_id: str | None,
+        project_id: str | None,
+    ) -> tuple[list[Any], bool, Any]:
+        """Call a runtime's ``page_sessions`` with only the kwargs it accepts."""
+        kwargs: dict[str, Any] = {}
+        if can_pass(hook, "include_all"):
+            kwargs["include_all"] = include_all
+        if can_pass(hook, "parent_id"):
+            kwargs["parent_id"] = parent_id
+        if can_pass(hook, "project_id"):
+            kwargs["project_id"] = project_id
+        result = await hook(limit, before, **kwargs)
+        if isinstance(result, tuple) and len(result) == 3:
+            page, has_more, cursor = result
+        else:  # pragma: no cover - malformed hook; treat as a final page
+            page, has_more, cursor = result, False, None
+        return list(page or []), bool(has_more), cursor
+
+    @staticmethod
+    async def _call_list(
+        lister: Any,
+        limit: int,
+        *,
+        include_all: bool,
+        parent_id: str | None,
+    ) -> list[Any]:
+        """Call a list-only runtime's ``list_sessions`` with accepted kwargs."""
+        kwargs: dict[str, Any] = {}
+        if can_pass(lister, "include_all"):
+            kwargs["include_all"] = include_all
+        if can_pass(lister, "parent_id"):
+            kwargs["parent_id"] = parent_id
+        rows = await lister(limit, **kwargs)
+        return list(rows or [])
+
+    async def _agent_rows_via_hook(
+        self,
+        agent_id: str,
+        runtime: RemoteRuntime,
+        hook: Any,
+        *,
+        target: int,
+        limit: int,
+        before: Any,
+        include_all: bool,
+        parent_id: str | None,
+        exclude_pinned: set[str],
+        boundary: tuple[str, Any] | None,
+    ) -> list[WireSession]:
+        """Up to *target* eligible rows from a keyset-capable agent, newest first."""
+        eligible: list[WireSession] = []
+        seen: set[str] = set()
+        cursor_in = _loose_hook_before(before, boundary)
+        rounds = 0
+        while True:
+            page, more, raw_cursor = await self._call_page(
+                hook,
+                limit,
+                cursor_in,
+                include_all=include_all,
+                parent_id=parent_id,
+                project_id=None,
+            )
+            normalized = [self._as_session(raw) for raw in page]
+            normalized = [row for row in normalized if _passes_before(row, boundary)]
+            normalized.sort(key=_session_key, reverse=True)
+            fresh = [row for row in normalized if row.id not in seen]
+            seen.update(row.id for row in fresh)
+            eligible.extend(
+                await self._eligible_rows(runtime, agent_id, fresh, exclude_pinned=exclude_pinned)
+            )
+            if len(eligible) >= target or not more:
+                break
+            rounds += 1
+            if rounds >= _AGENT_PAGE_MAX_ROUNDS:
+                break
+            last_fetched = normalized[-1] if normalized else None
+            next_cursor = (
+                raw_cursor
+                if _is_cursor_pair(raw_cursor)
+                else (_cursor_pair(last_fetched) if last_fetched is not None else None)
+            )
+            if next_cursor is None or _cursor_eq(next_cursor, cursor_in):
+                break
+            cursor_in = next_cursor
+        eligible.sort(key=_session_key, reverse=True)
+        return eligible[:target]
+
+    async def _agent_rows_via_list(
+        self,
+        agent_id: str,
+        runtime: RemoteRuntime,
+        lister: Any,
+        *,
+        target: int,
+        initial_limit: int,
+        before: Any,
+        include_all: bool,
+        parent_id: str | None,
+        exclude_pinned: set[str],
+        boundary: tuple[str, Any] | None,
+    ) -> tuple[list[WireSession], bool, WireSession | None]:
+        """Up to *target* eligible rows from a list-only agent, newest first.
+
+        A list-only runtime has no cross-call cursor, so a `before` page filters
+        its (possibly truncated) list locally and widens the requested window
+        until it holds enough older rows or the agent runs out. The boolean
+        says the list was provably exhausted (a shorter/oversized reply); the
+        last row is the oldest raw candidate seen, for an advancing cursor.
+        """
+        asked = max(int(initial_limit), 1)
+        while True:
+            page = await self._call_list(
+                lister, asked, include_all=include_all, parent_id=parent_id
+            )
+            returned = len(page)
+            raw = [self._as_session(item) for item in page]
+            raw = [row for row in raw if _passes_before(row, boundary)]
+            raw.sort(key=_session_key, reverse=True)
+            eligible = await self._eligible_rows(
+                runtime, agent_id, raw, exclude_pinned=exclude_pinned
+            )
+            eligible.sort(key=_session_key, reverse=True)
+            exhausted = returned != asked
+            if len(eligible) >= target or exhausted or asked >= _LIST_SCAN_MAX:
+                last_raw = raw[-1] if raw else None
+                return eligible[:target], exhausted, last_raw
+            asked = min(asked * 2, _LIST_SCAN_MAX)
+
+    async def _single_agent_page(
+        self,
+        agent_id: str,
+        size: int,
+        before: Any,
+        *,
+        include_all: bool,
+        parent_id: str | None,
+        project_id: str | None = None,
+    ) -> tuple[list[WireSession], bool, Any]:
+        """One agent's own page: ask that runtime directly, never the union."""
+        runtime = self._running_runtime(agent_id)
+        if runtime is None:
+            return [], False, None
+        exclude_pinned = self._pinned_candidate_ids()
+        boundary = _boundary_of(before)
+        hook = getattr(runtime, "page_sessions", None)
+        try:
+            if callable(hook):
+                return await self._single_agent_page_via_hook(
+                    agent_id,
+                    runtime,
+                    hook,
+                    size,
+                    before,
+                    include_all=include_all,
+                    parent_id=parent_id,
+                    project_id=project_id,
+                    exclude_pinned=exclude_pinned,
+                    boundary=boundary,
+                )
+            lister = getattr(runtime, "list_sessions", None)
+            if not callable(lister):
+                return [], False, None
+            if parent_id is not None and not can_pass(lister, "parent_id"):
+                raise SubagentsUnsupported("the agent cannot list subagents by `parent_id`")
+            return await self._single_agent_page_via_list(
+                agent_id,
+                runtime,
+                lister,
+                size,
+                before,
+                include_all=include_all,
+                parent_id=parent_id,
+                exclude_pinned=exclude_pinned,
+                boundary=boundary,
+            )
+        except SubagentsUnsupported:
+            raise
+        except Exception as exc:  # one broken agent must not blind an explicit read
+            log.warning("agent %s did not list sessions: %s", agent_id, exc)
+            return [], False, None
+
+    async def _single_agent_page_via_hook(
+        self,
+        agent_id: str,
+        runtime: RemoteRuntime,
+        hook: Any,
+        size: int,
+        before: Any,
+        *,
+        include_all: bool,
+        parent_id: str | None,
+        project_id: str | None,
+        exclude_pinned: set[str],
+        boundary: tuple[str, Any] | None,
+    ) -> tuple[list[WireSession], bool, Any]:
+        eligible: list[WireSession] = []
+        seen: set[str] = set()
+        cursor_in = before
+        rounds = 0
+        more = False
+        raw_cursor: Any = None
+        last_fetched: WireSession | None = None
+        last_page_oldest: WireSession | None = None
+        stalled = False
+        while True:
+            page, more, raw_cursor = await self._call_page(
+                hook,
+                size,
+                cursor_in,
+                include_all=include_all,
+                parent_id=parent_id,
+                project_id=project_id,
+            )
+            normalized = [self._as_session(raw) for raw in page]
+            normalized = [row for row in normalized if _passes_before(row, boundary)]
+            normalized.sort(key=_session_key, reverse=True)
+            if normalized:
+                last_fetched = normalized[-1]
+                last_page_oldest = normalized[-1]
+            fresh = [row for row in normalized if row.id not in seen]
+            seen.update(row.id for row in fresh)
+            eligible.extend(
+                await self._eligible_rows(runtime, agent_id, fresh, exclude_pinned=exclude_pinned)
+            )
+            if len(eligible) >= size or not more:
+                break
+            rounds += 1
+            if rounds >= _AGENT_PAGE_MAX_ROUNDS:
+                break
+            next_cursor = (
+                raw_cursor
+                if _is_cursor_pair(raw_cursor)
+                else (_cursor_pair(last_fetched) if last_fetched is not None else None)
+            )
+            if next_cursor is None or _cursor_eq(next_cursor, cursor_in):
+                stalled = True
+                break
+            cursor_in = next_cursor
+        eligible.sort(key=_session_key, reverse=True)
+        if len(eligible) > size:
+            items = eligible[:size]
+            return items, True, _cursor_pair(items[-1])
+        if more and not stalled:
+            items = eligible
+            if _same_row(raw_cursor, last_page_oldest) and _is_cursor_pair(raw_cursor):
+                cursor = raw_cursor
+            elif last_fetched is not None:
+                cursor = _cursor_pair(last_fetched)
+            elif items:
+                cursor = _cursor_pair(items[-1])
+            else:
+                cursor = None
+            if cursor is None:
+                return items, False, None
+            return items, True, cursor
+        return eligible, False, None
+
+    async def _single_agent_page_via_list(
+        self,
+        agent_id: str,
+        runtime: RemoteRuntime,
+        lister: Any,
+        size: int,
+        before: Any,
+        *,
+        include_all: bool,
+        parent_id: str | None,
+        exclude_pinned: set[str],
+        boundary: tuple[str, Any] | None,
+    ) -> tuple[list[WireSession], bool, Any]:
+        target = size + 1
+        initial = min(max(target + len(exclude_pinned), 1), _LIST_SCAN_MAX)
+        eligible, exhausted, last_raw = await self._agent_rows_via_list(
+            agent_id,
+            runtime,
+            lister,
+            target=target,
+            initial_limit=initial,
+            before=before,
+            include_all=include_all,
+            parent_id=parent_id,
+            exclude_pinned=exclude_pinned,
+            boundary=boundary,
+        )
+        if len(eligible) > size:
+            items = eligible[:size]
+            return items, True, _cursor_pair(items[-1])
+        items = eligible
+        if exhausted:
+            return items, False, None
+        # Truncated at the scan cap with a short page: advance past the last
+        # raw row consumed so a later request can continue (never replay).
+        if last_raw is not None:
+            return items, True, _cursor_pair(last_raw)
+        if items:
+            return items, True, _cursor_pair(items[-1])
+        return items, False, None
+
+    async def _union_page(
+        self,
+        size: int,
+        before: Any,
+        *,
+        include_all: bool,
+        parent_id: str | None,
+    ) -> tuple[list[WireSession], bool, Any]:
+        """One keyset page of the union across the agents that are up.
+
+        Each agent is asked for its own newest `size + 1` eligible rows (plus
+        room for the pinned block), then the windows are merged on the total
+        order ``updated_at DESC, id DESC``. A row past rank `size + 1` inside
+        one agent cannot be in the global top `size + 1`, so per-agent windows
+        are exact; `before` is forwarded as the runtime's own cursor when it has
+        one, or applied locally to its list when it does not.
+        """
+        boundary = _boundary_of(before)
+        exclude_pinned = self._pinned_candidate_ids()
+        pin_allowance = len(exclude_pinned)
+        want = size + 1
+        raw_limit = want + pin_allowance
+        merged: dict[str, WireSession] = {}
+        listed: set[str] = set()
+        for agent_id in list(self.registry.running()):
+            try:
+                runtime = self.registry.runtime(agent_id)
+                hook = getattr(runtime, "page_sessions", None)
+                if callable(hook):
+                    rows = await self._agent_rows_via_hook(
+                        agent_id,
+                        runtime,
+                        hook,
+                        target=want,
+                        limit=raw_limit,
+                        before=before,
+                        include_all=include_all,
+                        parent_id=parent_id,
+                        exclude_pinned=exclude_pinned,
+                        boundary=boundary,
+                    )
+                else:
+                    lister = getattr(runtime, "list_sessions", None)
+                    if not callable(lister):
+                        listed.add(agent_id)
+                        continue
+                    rows, _exhausted, _last_raw = await self._agent_rows_via_list(
+                        agent_id,
+                        runtime,
+                        lister,
+                        target=want,
+                        initial_limit=raw_limit,
+                        before=before,
+                        include_all=include_all,
+                        parent_id=parent_id,
+                        exclude_pinned=exclude_pinned,
+                        boundary=boundary,
+                    )
+            except Exception as exc:  # one broken agent must not blind the list
+                log.warning("agent %s did not list sessions: %s", agent_id, exc)
+                continue
+            listed.add(agent_id)
+            for row in rows:
+                merged[row.id] = row
+        ordered = sorted(merged.values(), key=_session_key, reverse=True)
+        rows_by_id = {row.id: row for row in ordered}
+        pinned = await self._pins_from(rows_by_id, listed, _PINNED_LIMIT)
+        pinned_ids = {row.id for row in pinned}
+        eligible = [row for row in ordered if row.id not in pinned_ids]
+        page = eligible[:size]
+        has_more = len(eligible) > size
+        next_cursor = _cursor_pair(page[-1]) if has_more and page else None
+        return page, has_more, next_cursor
+
     async def _fetch_pinned_row(self, session_id: str, listed: set[str]) -> WireSession | None:
         """A pinned row that fell outside the list window, read from its agent.
 
@@ -1028,22 +1567,24 @@ class AgentRouter:
         :mod:`nini_adapter.session_cache`), never the row itself: an agent that
         is down contributes no sessions, because a stale snapshot pretending its
         history still exists is exactly what this mode removes.
+
+        The list obeys *limit* and the total order ``updated_at DESC, id DESC``
+        (the same order the paged read uses): each agent contributes at most its
+        newest rows and the merged result is truncated to *limit*, never the
+        whole union.
         """
         size = max(int(limit), 1)
-        rows, listed = await self._live_rows(size)
-        # §32: the first PINNED_LIMIT pins belong to the `pinned` block, never to
-        # `items`; pinned rows beyond the window stay in `items` with `pinned_at`
-        # intact, exactly like the single-runtime list.
-        pinned = await self._pins_from(rows, listed, _PINNED_LIMIT)
-        pinned_ids = {row.id for row in pinned}
-        ordered = sorted(rows.values(), key=lambda row: row.updated_at, reverse=True)
-        # No slice: the union has no cross-agent cursor, so truncating here made
-        # every session past the first page unreachable (the sidebar showed 30 of
-        # 167). Each agent returns its full list; the client renders it.
-        return [row for row in ordered if row.id not in pinned_ids]
+        rows, _has_more, _cursor = await self._union_page(
+            size, None, include_all=False, parent_id=None
+        )
+        return rows
 
     async def list_pinned_sessions(
-        self, limit: int = 50, *, project_id: str | None = None
+        self,
+        limit: int = 50,
+        *,
+        project_id: str | None = None,
+        agent_id: str | None = None,
     ) -> list[WireSession]:
         """Contract §32: cached pins intersected with the live list.
 
@@ -1055,13 +1596,33 @@ class AgentRouter:
 
         ``project_id`` narrows the block to one project, which only the core
         profile can answer: a project is a core concept and an ACP session
-        belongs to none.
+        belongs to none. ``agent_id`` narrows it to one agent's live rows without
+        listing the other agents (the explicit `?agent=` read).
         """
         size = max(int(limit), 1)
         if project_id is not None:
-            return await self._project_pins(size, project_id)
+            pins = await self._project_pins(size, project_id)
+            if agent_id is not None:
+                pins = [row for row in pins if row.agent == agent_id]
+            return pins
+        if agent_id is not None:
+            return await self._agent_pins(size, agent_id)
         rows, listed = await self._live_rows(max(size, _PINNED_LIMIT))
         return await self._pins_from(rows, listed, size)
+
+    async def _agent_pins(self, size: int, agent_id: str) -> list[WireSession]:
+        """One agent's pin block: cached pins ∩ that agent's live rows only."""
+        runtime = self._running_runtime(agent_id)
+        if runtime is None:
+            return []
+        window = max(int(size), _PINNED_LIMIT)
+        try:
+            live = await runtime.list_sessions(window)
+        except Exception as exc:  # noqa: BLE001 - an absent agent yields no rows
+            log.warning("agent %s did not list sessions: %s", agent_id, exc)
+            return []
+        rows = await self._eligible_rows(runtime, agent_id, live)
+        return await self._pins_from({row.id: row for row in rows}, {agent_id}, size)
 
     async def _project_pins(self, size: int, project_id: str) -> list[WireSession]:
         """One project's pin block: cached pins ∩ the core profile's live rows.
@@ -1220,34 +1781,43 @@ class AgentRouter:
         include_all: bool = False,
         parent_id: str | None = None,
         project_id: str | None = None,
+        agent_id: str | None = None,
     ) -> tuple[list[WireSession], bool, Any]:
-        """One page of sessions: core-only when filtered by project, union otherwise.
+        """One page of sessions, with keyset paging over every shape.
 
         * ``project_id`` given → **only** the core profile is asked, because a
           project belongs to the core store and an ACP session belongs to none.
           Mixing the union into a project view would show sessions the project
           never held. ``has_more`` / the cursor are core's own, so they resume
-          inside the filter.
-        * no ``project_id`` → exactly the pre-existing behaviour: the union from
-          :meth:`list_sessions`, ``has_more=False`` and no cursor. That is the
-          payload the service produced when this method did not exist
-          (``items`` byte-for-byte the same, ``next_before`` still ``None``).
-        * a cursor or a ``parent_id`` filter without a project stays the typed
-          501 it always was: the union has no cross-agent cursor and no notion
-          of one agent's subagent tree, and replaying page one under a
-          "resume" request is the bug this refusal exists to prevent.
+          inside the filter. An explicit ``agent_id`` narrows the same rows to
+          that profile (an intersection, like the REST filter).
+        * ``agent_id`` given (without a project) → that agent's runtime is asked
+          directly: its own ``page_sessions(limit, before, …)`` when it has one,
+          else its ``list_sessions`` filtered and trimmed with an honest
+          ``has_more`` / cursor. The other agents are never listed, so an
+          explicit filter does not pay for their stores.
+        * neither filter → the union across the live agents is paged on the
+          total order ``updated_at DESC, id DESC``: each agent contributes its
+          newest rows, the merge is cut to *limit*, and ``next_cursor`` is the
+          raw ``(updated_at, id)`` pair the service encodes as ``next_before``.
+          A ``before`` cursor is forwarded to agents that can page and applied
+          locally to agents that only list; the legacy ``datetime`` form is
+          accepted the same way.
+        * a ``parent_id`` filter on the union stays the typed 501 it always
+          was: the union has no per-agent subagent tree.
         """
         size = max(int(limit), 1)
         if project_id is not None:
             acquired = await self._core_runtime()
             if acquired is None:
                 return [], False, None
-            agent_id, runtime = acquired
+            core_id, runtime = acquired
             try:
                 hook = getattr(runtime, "page_sessions", None)
                 if not callable(hook):
                     return [], False, None
-                page, has_more, cursor = await hook(
+                page, has_more, cursor = await self._call_page(
+                    hook,
                     size,
                     before,
                     include_all=include_all,
@@ -1267,22 +1837,28 @@ class AgentRouter:
                 for session in page:
                     if owned is not None and session.id not in owned:
                         continue
-                    claimed = self._claim(session, agent_id=agent_id)
-                    tagged.append(self._overlay(claimed if claimed is not None else session))
+                    claimed = self._claim(session, agent_id=core_id)
+                    row = self._overlay(claimed if claimed is not None else session)
+                    if agent_id is not None and row.agent != agent_id:
+                        continue
+                    tagged.append(row)
                 return tagged, has_more, cursor
             finally:
-                self.registry.release(agent_id)
-        if before is not None:
-            raise PagingUnsupported(
-                "the multi-agent router cannot page the merged session list "
-                "(no cross-agent cursor); filter by project to use `before`"
+                self.registry.release(core_id)
+        if agent_id is not None:
+            return await self._single_agent_page(
+                agent_id,
+                size,
+                before,
+                include_all=include_all,
+                parent_id=parent_id,
             )
         if parent_id is not None:
             raise SubagentsUnsupported(
                 "the multi-agent router cannot list subagents by `parent_id` "
                 "(the union has no per-agent subagent tree)"
             )
-        return await self.list_sessions(size), False, None
+        return await self._union_page(size, before, include_all=include_all, parent_id=parent_id)
 
     # ------------------------------------------------- agent history (optional)
     def history_supported(self) -> bool:
