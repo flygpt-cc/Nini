@@ -273,6 +273,8 @@ export interface LocalBootResult {
 interface LocalRuntime {
   layer: LocalWebLayer;
   accountKey: string;
+  /** The `server_id` this layer was opened for (`null` for an account override). */
+  serverId: string | null;
   anchorSeq: number;
   /** Which `StoragePort` the layer opened — diagnostics, never a branch. */
   storage: LocalStorageKind;
@@ -573,6 +575,7 @@ export async function startLocal(deps: LocalBootDeps = {}): Promise<LocalBootRes
     running = {
       layer,
       accountKey,
+      serverId,
       anchorSeq,
       storage: storageKind,
       searchCapability: searchCapabilityOf(usedStorage),
@@ -636,6 +639,27 @@ export function localLayer(): LocalWebLayer | null {
   return running?.layer ?? null;
 }
 
+/**
+ * Which server/account the running layer was opened for, or `null` when off.
+ *
+ * P1 cold start: a layer opened early from a cached `server_id` can be checked
+ * against the real `/api/info` answer before the console trusts it — a mismatch
+ * (switched host) means `stopLocal()` + `startLocal()` for the real id, never
+ * writing into the wrong account.
+ */
+export function localBootIdentity(): {
+  serverId: string | null;
+  accountKey: string;
+  databaseName: string;
+} | null {
+  if (!running) return null;
+  return {
+    serverId: running.serverId,
+    accountKey: running.accountKey,
+    databaseName: running.layer.databaseName,
+  };
+}
+
 /** Resolves once every frame handed to `feed()` has settled (tests, teardown). */
 export function localIdle(): Promise<void> {
   return running?.chain ?? Promise.resolve();
@@ -683,7 +707,7 @@ export function localBootStats(): {
 function readSeam(layer: LocalWebLayer): LocalReadProvider {
   return {
     readSessions: () => layer.readSessions(),
-    readSession: (sessionId) => layer.readSession(sessionId),
+    readSession: (sessionId, options) => layer.readSession(sessionId, options),
     writeSession: (bundle) => layer.writeSession(bundle),
     // T654: the summary half of the read path. Guarded for an older package
     // that has no policy surface — the console then behaves exactly as before.
@@ -749,8 +773,18 @@ function readSeam(layer: LocalWebLayer): LocalReadProvider {
       return layer.syncPolicy;
     },
     get status() {
-      const status = layer.status;
-      return { open: status.open, database_name: status.database_name };
+      const status = layer.status as {
+        open?: boolean;
+        database_name?: string;
+        persisted_seq?: number;
+      };
+      return {
+        open: status.open,
+        database_name: status.database_name,
+        ...(typeof status.persisted_seq === 'number'
+          ? { persisted_seq: status.persisted_seq }
+          : {}),
+      };
     },
   };
 }

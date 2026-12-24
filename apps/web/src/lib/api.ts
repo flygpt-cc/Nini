@@ -146,6 +146,7 @@ export {
   RELAY_CODE_LENGTH,
   clearClientToken,
   clearConnection,
+  connectionScope,
   createClient,
   fileTooLargeHint,
   formatRelayCode,

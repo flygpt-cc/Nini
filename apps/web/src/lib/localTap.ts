@@ -88,6 +88,12 @@ export interface LocalBundleLike {
   session?: Record<string, unknown>;
   messages: Array<Record<string, unknown>>;
   parts: Array<Record<string, unknown>>;
+  /**
+   * P1 cold start — the local page is the newest N messages, `true` when older
+   * messages exist outside this page (same meaning as `SessionPageResult.has_more`).
+   * Optional so a fake / older layer keeps working (missing ⇒ `false`).
+   */
+  has_more?: boolean;
 }
 
 /** The bundle the store hands back after a network read (back-fill only). */
@@ -105,7 +111,15 @@ export interface LocalWriteBundle {
  */
 export interface LocalReadProvider {
   readSessions(): Promise<ReadonlyArray<Record<string, unknown>>>;
-  readSession(sessionId: string): Promise<LocalBundleLike | undefined>;
+  /**
+   * P1 cold start: `options.limit` asks for a bounded page (the package's
+   * `readSession(id, { limit })`, default 100 = Web `INITIAL_PAGE`). Optional so
+   * a fake / older layer keeps its two-argument-free shape.
+   */
+  readSession(
+    sessionId: string,
+    options?: { limit?: number },
+  ): Promise<LocalBundleLike | undefined>;
   writeSession(bundle: LocalWriteBundle): Promise<unknown>;
   /**
    * T654 — list-page summaries only (no transcript). Optional so a fake /
@@ -154,7 +168,12 @@ export interface LocalReadProvider {
   /** The policy the layer runs (diagnostics / settings read-back). */
   readonly syncPolicy?: LocalSyncPolicyLike;
   /** Diagnostics only (`database_name` is asserted by the node test). */
-  readonly status?: { open?: boolean; database_name?: string };
+  readonly status?: {
+    open?: boolean;
+    database_name?: string;
+    /** P1 cold start — the layer's durable stream cursor (stream `since`). */
+    persisted_seq?: number;
+  };
 }
 
 /** The subset of the package's `LocalSyncStats` the console reads. */
@@ -363,6 +382,40 @@ export function localRead(): LocalReadProvider | null {
 /** Install (or, with `null`, remove) the read seam. */
 export function setLocalReadProvider(next: LocalReadProvider | null): void {
   provider = next;
+}
+
+/* -------------------------------------------- P1 cold start: boot control */
+
+/**
+ * The boot control seam (`./localColdStart` registers it at module load).
+ *
+ * It exists for the same reason the read/write seams do: `store/useStore.ts`
+ * must be able to *wait for* an early local boot, reconcile a cached server id
+ * with the real `/api/info` answer and align the local cursor — without
+ * importing `./localBoot` (whose type-only `@nini/client-data` imports the
+ * minimal store test tsconfigs cannot resolve). `null` (a store-only test, or
+ * a build that never loaded the cold-start module) means every hook is a no-op
+ * and the store keeps the pre-P1 behaviour.
+ */
+export interface LocalBootControl {
+  /** The early boot (or an identity re-sync) currently in flight, if any. */
+  pending(): Promise<unknown> | null;
+  /** Align a running layer with the confirmed `/api/info` `server_id`. */
+  syncIdentity(serverId: string): Promise<void>;
+  /** Move a running layer's cursor forward to the console's attach seq. */
+  alignCursor(seq: number): Promise<void>;
+}
+
+let bootControl: LocalBootControl | null = null;
+
+/** Install (or, with `null`, remove) the cold-start control seam. */
+export function setLocalBootControl(next: LocalBootControl | null): void {
+  bootControl = next;
+}
+
+/** The cold-start control seam, `null` when no cold-start module is loaded. */
+export function localBootControl(): LocalBootControl | null {
+  return bootControl;
 }
 
 /** The write seam: `null` whenever the local layer is off or degraded. */

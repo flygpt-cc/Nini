@@ -5,12 +5,12 @@ import { AppLayout } from './components/AppLayout';
 import { BrandMark } from './components/BrandMark';
 import { ConnectPage } from './components/ConnectPage';
 import { HostSetup } from './components/HostSetup';
-import { loadConnection } from './lib/api';
+import { connectionScope, loadConnection } from './lib/api';
 import { toAgentClasses } from './lib/agentClasses';
 import { consoleBasename } from './lib/consoleBase';
 import { desktopBoot } from './lib/desktop';
 import { t } from './lib/i18n';
-import { startLocal } from './lib/localBoot';
+import { confirmLocalBoot, earlyLocalBoot } from './lib/localColdStart';
 // T677: `syncPolicyInput` assembles retention + cache cap in one parse. The
 // local alias keeps the historical call-site name (pinned by the retention
 // regression); the value is the same function object.
@@ -74,7 +74,19 @@ function Shell({ view }: { view: 'chat' | 'insights' | 'settings' | 'search' }) 
     const current = useStore.getState();
     if (current.status !== 'idle' || current.transport) return;
     if (mock) void connectMock();
-    else if (config) void connectLive(config);
+    else if (config) {
+      // P1 cold start: with a cached `server_id` for this connection scope the
+      // local database opens **before** `/api/info` is sent, so its import /
+      // wasm boot overlays the network round trip instead of following it. No
+      // cache / kill switch `off` → `earlyLocalBoot` is a synchronous no-op and
+      // the layer starts after `/api/info` like before.
+      void earlyLocalBoot({
+        scope: connectionScope(config),
+        syncPolicy: retentionPolicyInput(),
+        agentClasses: () => toAgentClasses(useStore.getState().agents),
+      });
+      void connectLive(config);
+    }
   }, [needsProject, mock, config, status, transport, connectLive, connectMock]);
 
   // §11.1 P0 影子数据层（片 6）：连接成功、拿到 server_id 之后启动一次。
@@ -106,7 +118,8 @@ function Shell({ view }: { view: 'chat' | 'insights' | 'settings' | 'search' }) 
   useEffect(() => {
     if (mock || status !== 'connected') return;
     const state = useStore.getState();
-    void startLocal({
+    void confirmLocalBoot({
+      scope: state.scope ?? (config ? connectionScope(config) : ''),
       serverId: state.server?.server_id ?? null,
       anchorSeq: state.lastSeq,
       // T655/T677: the user's local retention **and cache size cap** ride into
@@ -121,7 +134,7 @@ function Shell({ view }: { view: 'chat' | 'insights' | 'settings' | 'search' }) 
       // rebuild instead of tombstoning an offline agent's sessions).
       agentClasses: () => toAgentClasses(useStore.getState().agents),
     }).then((result) => {
-      if (result.status !== 'running') return;
+      if (!result || result.status !== 'running') return;
       // T656: the list painted before the database opened (memory snapshot /
       // skeleton). Reconcile with the database now — merge local rows by
       // `updated_at`, then re-save the snapshot. Local read only, no request.
