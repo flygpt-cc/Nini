@@ -16,6 +16,8 @@ import { twentyFour } from './cards/twenty-four.ts';
 import { minesweeper } from './puzzle/minesweeper.ts';
 import { g2048 } from './puzzle/2048.ts';
 import { sudoku } from './puzzle/sudoku.ts';
+import { sokoban } from './puzzle/sokoban.ts';
+import { snake } from './arcade/snake.ts';
 
 export { ticTacToe } from './board/tic-tac-toe.ts';
 export type { TttAction, TttMark, TttState } from './board/tic-tac-toe.ts';
@@ -137,6 +139,53 @@ export {
   suValidGrid,
 } from './puzzle/sudoku.ts';
 
+export { sokoban } from './puzzle/sokoban.ts';
+export type { SkAction, SkDir, SkHistoryEntry, SkLevel, SkParsed, SkState } from './puzzle/sokoban.ts';
+export {
+  SK_BANDS,
+  SK_DIRS,
+  SK_DIR_ORDER,
+  SK_LEVELS,
+  SK_META,
+  SK_SOLUTIONS,
+  skAdvance,
+  skFromLevel,
+  skHint,
+  skLevelFor,
+  skOnGoal,
+  skParse,
+  skReplay,
+  skSolved,
+  skView,
+} from './puzzle/sokoban.ts';
+
+export { snake } from './arcade/snake.ts';
+export type { SnAction, SnDir, SnState } from './arcade/snake.ts';
+export {
+  SN_COLS,
+  SN_DIRS,
+  SN_DIR_ORDER,
+  SN_FOOD_SCORE,
+  SN_META,
+  SN_OPPOSITE,
+  SN_ROWS,
+  SN_START_LEN,
+  SN_TICK_MS,
+  snCreate,
+  snFreeCells,
+  snHeading,
+  snHint,
+  snLegalTurns,
+  snNextRng,
+  snOutcome,
+  snPlaceFood,
+  snReduce,
+  snReplay,
+  snSafeTurns,
+  snStep,
+  snView,
+} from './arcade/snake.ts';
+
 export const GAMES: readonly AnyGameSpec[] = [
   ticTacToe as unknown as AnyGameSpec,
   gomoku as unknown as AnyGameSpec,
@@ -147,4 +196,6 @@ export const GAMES: readonly AnyGameSpec[] = [
   minesweeper as unknown as AnyGameSpec,
   g2048 as unknown as AnyGameSpec,
   sudoku as unknown as AnyGameSpec,
+  sokoban as unknown as AnyGameSpec,
+  snake as unknown as AnyGameSpec,
 ];
