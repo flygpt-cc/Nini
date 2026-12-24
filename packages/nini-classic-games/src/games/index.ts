@@ -18,6 +18,7 @@ import { g2048 } from './puzzle/2048.ts';
 import { sudoku } from './puzzle/sudoku.ts';
 import { sokoban } from './puzzle/sokoban.ts';
 import { snake } from './arcade/snake.ts';
+import { tileFall } from './arcade/tile-fall.ts';
 
 export { ticTacToe } from './board/tic-tac-toe.ts';
 export type { TttAction, TttMark, TttState } from './board/tic-tac-toe.ts';
@@ -186,6 +187,46 @@ export {
   snView,
 } from './arcade/snake.ts';
 
+export {
+  tileFall,
+  TF_META,
+  TF_BASE,
+  TF_BASE_TICK_MS,
+  TF_BOX,
+  TF_COLORS,
+  TF_COLS,
+  TF_HARD_DROP_SCORE,
+  TF_HINT_ACTIONS,
+  TF_KICKS,
+  TF_LINES_PER_LEVEL,
+  TF_LINE_SCORES,
+  TF_MAX_LEVEL,
+  TF_MIN_TICK_MS,
+  TF_ROTS,
+  TF_ROWS,
+  TF_SHAPES,
+  TF_SOFT_DROP_SCORE,
+  TF_STEP_MS,
+  tfCreate,
+  tfDrawBag,
+  tfFits,
+  tfHint,
+  tfLandBoard,
+  tfLock,
+  tfNextRng,
+  tfOutcome,
+  tfPieceCells,
+  tfReduce,
+  tfReplay,
+  tfRoughness,
+  tfSpawnPiece,
+  tfSpawn,
+  tfTickMs,
+  tfView,
+} from './arcade/tile-fall.ts';
+
+export type { TfAction, TfPiece, TfShape, TfState } from './arcade/tile-fall.ts';
+
 export const GAMES: readonly AnyGameSpec[] = [
   ticTacToe as unknown as AnyGameSpec,
   gomoku as unknown as AnyGameSpec,
@@ -198,4 +239,5 @@ export const GAMES: readonly AnyGameSpec[] = [
   sudoku as unknown as AnyGameSpec,
   sokoban as unknown as AnyGameSpec,
   snake as unknown as AnyGameSpec,
+  tileFall as unknown as AnyGameSpec,
 ];
