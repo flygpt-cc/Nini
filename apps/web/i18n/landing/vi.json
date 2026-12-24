@@ -1,290 +1,272 @@
 {
   "meta": {
-    "title": "Nini — Agent 留在你的机器上，会话跟着你走",
-    "description": "Nini 把你的个人 PC 变成私有智能体底座：对话、创作、娱乐都在你自己的机器上发生。code agent 打底，build / game agent 围绕个人 PC 持续创作作品与内容；对话、作品与资产都归你所有。MIT 开源，端到端加密。",
-    "ogTitle": "Nini — Agent 留在你的机器上，会话跟着你走",
-    "ogDescription": "你的个人 PC，就是你的私有化数字资产服务器：智能体留在本机，会话跟着你走，作品与内容归你所有。MIT 开源。",
-    "twitterTitle": "Nini — Agent 留在你的机器上，会话跟着你走",
-    "twitterDescription": "把个人 PC 变成私有智能体底座：对话、创作、娱乐都在自己的机器上发生。Agent 留在你的机器上，会话跟着你走。MIT 开源。",
-    "llmsLinkTitle": "Nini 给 AI 助手的说明（llms.txt）"
+    "title": "Nini — Agent ở lại trên máy của bạn, phiên làm việc đi theo bạn",
+    "description": "Nini biến PC cá nhân của bạn thành nền tảng agent riêng tư: trò chuyện, sáng tạo và giải trí đều diễn ra trên chính máy của bạn. code agent là nền tảng kỹ thuật, còn build / game agent liên tục tạo ra tác phẩm và nội dung quanh PC cá nhân; mọi cuộc trò chuyện, tác phẩm và tài sản đều thuộc về bạn. Mã nguồn mở MIT, mã hóa đầu cuối.",
+    "ogTitle": "Nini — Agent ở lại trên máy của bạn, phiên làm việc đi theo bạn",
+    "ogDescription": "PC cá nhân của bạn chính là máy chủ tài sản số riêng tư: agent ở lại trên máy, phiên làm việc đi theo bạn, tác phẩm và nội dung thuộc về bạn. Mã nguồn mở MIT.",
+    "twitterTitle": "Nini — Agent ở lại trên máy của bạn, phiên làm việc đi theo bạn",
+    "twitterDescription": "Biến PC cá nhân thành nền tảng agent riêng tư: trò chuyện, sáng tạo và giải trí diễn ra trên chính máy của bạn. Agent ở lại trên máy của bạn, phiên làm việc đi theo bạn. Mã nguồn mở MIT.",
+    "llmsLinkTitle": "Mô tả Nini dành cho trợ lý AI (llms.txt)"
   },
   "jsonLd": {
-    "websiteDescription": "Agent 留在你的机器上，会话跟着你走。",
+    "websiteDescription": "Agent ở lại trên máy của bạn, phiên làm việc đi theo bạn.",
     "inLanguage": ["vi"],
-    "appDescription": "coding agent 的远程控制面：会话、文件与审批状态留在你的机器上，CLI、网页、手机与 macOS 桌面只是客户端。MIT 开源，模型 key 自带。"
+    "appDescription": "Mặt phẳng điều khiển từ xa cho coding agent: trạng thái phiên, tệp và phê duyệt ở lại trên máy của bạn, còn CLI, web, điện thoại và ứng dụng macOS chỉ là client. Mã nguồn mở MIT, dùng key mô hình của riêng bạn."
   },
   "a11y": {
-    "skipToMain": "跳到正文",
-    "home": "Nini 首页",
-    "mainNav": "主导航",
-    "languageSwitch": "切换语言",
-    "heroTrust": "核心特性",
-    "heroStage": "产品示意：桌面窗口里同一场会话正在运行测试并等待批准，手机上的 Nini 弹出同一条审批，可以允许这次、本轮都允许或选择更多授权。",
-    "productFlow": "Nini 的三层结构：本地底座、智能体体验、资产归属",
-    "clients": "五端可用性",
-    "footerLinks": "页脚链接"
+    "skipToMain": "Bỏ qua đến nội dung chính",
+    "home": "Trang chủ Nini",
+    "mainNav": "Điều hướng chính",
+    "languageSwitch": "Chuyển ngôn ngữ",
+    "heroTrust": "Tính năng chính",
+    "heroStage": "Hình minh họa sản phẩm: trong cửa sổ máy tính, chính phiên đó đang chạy kiểm thử và chờ phê duyệt; trên điện thoại, Nini hiện cùng yêu cầu phê duyệt, có thể cho phép lần này, cho phép cả lượt này hoặc chọn thêm quyền.",
+    "productFlow": "Ba lớp của Nini: nền tảng cục bộ, trải nghiệm agent, quyền sở hữu tài sản",
+    "clients": "Khả dụng trên năm client",
+    "footerLinks": "Liên kết chân trang"
   },
   "nav": {
-    "product": "是什么",
-    "experiences": "三种体验",
-    "model": "新模式",
-    "security": "安全",
-    "faq": "常见问题",
-    "start": "快速开始",
-    "console": "进入控制台"
+    "product": "Là gì",
+    "experiences": "Ba trải nghiệm",
+    "model": "Mô hình mới",
+    "security": "Bảo mật",
+    "faq": "Câu hỏi thường gặp",
+    "start": "Bắt đầu nhanh",
+    "console": "Mở bảng điều khiển"
   },
   "hero": {
-    "eyebrow": "私有化数字资产服务 · 从你的个人 PC 出发",
-    "h1Line1": "Agent 留在你的机器上，",
-    "h1Line2": "会话跟着你走。",
-    "lead": "Nini 把你的个人 PC 变成私有智能体底座：随时对话、审批、接管；让 build / game agent 在同一块底座上持续创作作品与内容；所有对话与资产都归你所有。不用守着电脑，也不用把代码搬到云端。",
-    "ctaConsole": "进入控制台",
-    "ctaInstall": "一条命令安装",
-    "ctaMock": "先看 Mock 演示",
-    "trust": ["MIT 开源", "代码留在本机", "中继只看密文", "模型 key 自带"],
+    "eyebrow": "Dịch vụ tài sản số riêng tư · bắt đầu từ PC cá nhân của bạn",
+    "h1Line1": "Agent ở lại trên máy của bạn,",
+    "h1Line2": "phiên làm việc đi theo bạn.",
+    "lead": "Nini biến PC cá nhân của bạn thành nền tảng agent riêng tư: trò chuyện, phê duyệt, tiếp quản bất cứ lúc nào; để build / game agent liên tục tạo ra tác phẩm và nội dung trên cùng nền tảng đó; mọi cuộc trò chuyện và tài sản đều thuộc về bạn. Không cần ngồi canh máy tính, cũng không cần đưa mã lên đám mây.",
+    "ctaConsole": "Mở bảng điều khiển",
+    "ctaInstall": "Cài đặt bằng một lệnh",
+    "ctaMock": "Xem bản Mock trước",
+    "trust": ["Mã nguồn mở MIT", "Mã nguồn ở lại trên máy", "Relay chỉ thấy bản mã", "Dùng key mô hình của riêng bạn"],
     "mock": {
-      "winTitle": "会话 · 整理登录页报错文案",
-      "live": "运行中",
-      "whoUser": "你 · 10:42",
-      "userText": "把登录页的报错文案统一一下，再跑一遍测试。",
-      "whoBot": "Nini · 正在处理",
-      "botText": "已更新 2 个文件，正在运行测试…",
-      "waitApproval": "等待批准",
-      "steps": ["读取文件", "修改 2 个文件", "运行测试", "汇报结果"],
-      "phoneHead": "需要你的批准",
-      "phonePending": "1 条待处理",
-      "permLabel": "想执行命令",
-      "permAllow": "允许",
-      "permAllowTurn": "本轮都允许",
-      "permMore": "更多授权",
-      "phoneFoot": "同一场会话 · 进度同步"
+      "winTitle": "Phiên · Thống nhất văn bản lỗi trang đăng nhập",
+      "live": "Đang chạy",
+      "whoUser": "Bạn · 10:42",
+      "userText": "Thống nhất văn bản lỗi trên trang đăng nhập rồi chạy lại kiểm thử.",
+      "whoBot": "Nini · Đang xử lý",
+      "botText": "Đã cập nhật 2 tệp, đang chạy kiểm thử…",
+      "waitApproval": "Chờ phê duyệt",
+      "steps": ["Đọc tệp", "Sửa 2 tệp", "Chạy kiểm thử", "Báo cáo kết quả"],
+      "phoneHead": "Cần bạn phê duyệt",
+      "phonePending": "1 mục chờ xử lý",
+      "permLabel": "Muốn thực thi lệnh",
+      "permAllow": "Cho phép",
+      "permAllowTurn": "Cho phép cả lượt này",
+      "permMore": "Thêm quyền",
+      "phoneFoot": "Cùng một phiên · đồng bộ tiến độ"
     }
   },
   "product": {
-    "eyebrow": "Nini 是什么",
-    "title": "从一台个人 PC，长出你的私有化数字资产服务",
-    "lead": "娱乐、创作、智能体对话，都从你自己的电脑出发：code agent 是技术底座，build agent、game agent 等智能体围绕个人 PC，带来无限生产力与独家内容体验。Nini 正在构建的，是一个私有化数字资产服务，也是新的互联网模式。",
+    "eyebrow": "Nini là gì",
+    "title": "Từ một PC cá nhân, mọc lên dịch vụ tài sản số riêng tư của bạn",
+    "lead": "Giải trí, sáng tạo, trò chuyện với agent đều bắt đầu từ chính máy tính của bạn: code agent là nền tảng kỹ thuật, còn build agent, game agent và các agent khác quanh PC cá nhân mang đến năng suất không giới hạn và trải nghiệm nội dung độc quyền. Nini đang xây dựng một dịch vụ tài sản số riêng tư, và cũng là một mô hình internet mới.",
     "flow": {
       "base": {
-        "kicker": "01 · 本地底座",
-        "title": "个人 PC · 智能体底座",
-        "body": "code agent 是技术底座：会话、工具、执行环境、权限审批都在你自己的电脑上，所有智能体共用这一套本机能力。",
-        "chips": ["code agent 技术底座", "个人 PC"]
+        "kicker": "01 · Nền tảng cục bộ",
+        "title": "PC cá nhân · nền tảng agent",
+        "body": "code agent là nền tảng kỹ thuật: phiên, công cụ, môi trường thực thi và phê duyệt quyền đều trên chính máy tính của bạn, mọi agent dùng chung bộ năng lực cục bộ này.",
+        "chips": ["code agent nền tảng kỹ thuật", "PC cá nhân"]
       },
       "experiences": {
-        "kicker": "02 · 智能体体验",
-        "title": "对话 · 创作 · 娱乐",
-        "body": "围绕这台个人 PC，code agent、build agent、game agent 各司其职：聊天与干活、把想法做成作品、带来可玩的内容。",
-        "chips": ["对话", "创作", "娱乐"]
+        "kicker": "02 · Trải nghiệm agent",
+        "title": "Trò chuyện · Sáng tạo · Giải trí",
+        "body": "Quanh PC cá nhân này, code agent, build agent và game agent mỗi bên một việc: trò chuyện và làm việc, biến ý tưởng thành tác phẩm, mang lại nội dung chơi được.",
+        "chips": ["Trò chuyện", "Sáng tạo", "Giải trí"]
       },
       "assets": {
-        "kicker": "03 · 资产归属",
-        "title": "你的私有数字资产",
-        "body": "对话、作品、游戏、素材、配置与进度都沉淀在你的机器上，归你所有：随时可带走、可离线、可自建。",
-        "chips": ["归你所有", "可带走", "可离线"]
+        "kicker": "03 · Quyền sở hữu tài sản",
+        "title": "Tài sản số riêng tư của bạn",
+        "body": "Cuộc trò chuyện, tác phẩm, trò chơi, tư liệu, cấu hình và tiến độ đều lắng lại trên máy của bạn và thuộc về bạn: có thể mang đi bất cứ lúc nào, dùng ngoại tuyến, tự dựng.",
+        "chips": ["Thuộc về bạn", "Mang đi được", "Dùng ngoại tuyến được"]
       }
     },
-    "clientsLabel": "多端随行，同一场会话：",
+    "clientsLabel": "Nhiều client, cùng một phiên:",
     "clients": [
-      {
-        "name": "命令行",
-        "status": "可用"
-      },
-      {
-        "name": "网页控制台",
-        "status": "从源码可用"
-      },
-      {
-        "name": "iPhone",
-        "status": "开发构建 · 暂无商店包"
-      },
-      {
-        "name": "Android",
-        "status": "开发构建 · 暂无商店包"
-      },
-      {
-        "name": "macOS 桌面",
-        "status": "调试构建 · 未签名"
-      }
+      { "name": "Dòng lệnh", "status": "Khả dụng" },
+      { "name": "Bảng điều khiển web", "status": "Khả dụng từ mã nguồn" },
+      { "name": "iPhone", "status": "Bản dựng phát triển · chưa có trên store" },
+      { "name": "Android", "status": "Bản dựng phát triển · chưa có trên store" },
+      { "name": "Ứng dụng macOS", "status": "Bản dựng gỡ lỗi · chưa ký" }
     ],
-    "clientsNote": "Windows 暂未支持；移动端暂无应用商店包与系统推送。当前是早期版本，可用状态与限制也写在页脚边界说明里。"
+    "clientsNote": "Windows chưa được hỗ trợ; bản di động chưa có gói trên store và chưa có thông báo đẩy hệ thống. Đây là phiên bản đầu, tình trạng khả dụng và giới hạn cũng được ghi trong phần giới hạn ở chân trang."
   },
   "experiences": {
-    "eyebrow": "三种日常",
-    "title": "同一块底座上，对话、创作、娱乐",
-    "lead": "不是三套产品拼在一起，而是同一台个人 PC 上的三类智能体体验。哪些今天就能用，哪些还在构建，都如实标出。",
+    "eyebrow": "Ba nhu cầu hằng ngày",
+    "title": "Trên cùng một nền tảng: trò chuyện, sáng tạo, giải trí",
+    "lead": "Không phải ba sản phẩm ghép lại, mà là ba kiểu trải nghiệm agent trên cùng một PC cá nhân. Cái nào dùng được hôm nay, cái nào còn đang xây, đều được ghi rõ.",
     "conversation": {
-      "tag": "体验 01 · 智能体对话",
-      "status": "已可用",
-      "title": "人走了，任务还在跑",
-      "body": "长任务在个人 PC 上继续跑；网页、手机、桌面随时看进度、回消息、批权限。断线回来，接着同一场会话说——任务不用交到云端，代码留在本机，审批直接弹到你手边。",
-      "chips": ["电脑继续运行", "手机同一进度", "断线接着聊"],
+      "tag": "Trải nghiệm 01 · Trò chuyện với agent",
+      "status": "Đã khả dụng",
+      "title": "Bạn rời đi, công việc vẫn chạy",
+      "body": "Tác vụ dài tiếp tục chạy trên PC cá nhân; web, điện thoại, máy tính luôn xem được tiến độ, trả lời, phê duyệt quyền. Mất kết nối xong quay lại, nói tiếp trong cùng phiên — không cần giao việc lên đám mây, mã ở lại trên máy, yêu cầu phê duyệt bật thẳng tới tay bạn.",
+      "chips": ["Máy tính vẫn chạy tiếp", "Điện thoại cùng tiến độ", "Mất kết nối vẫn nói tiếp"],
       "visual": {
-        "head": "你的个人 PC · 会话运行中",
-        "cmd": "运行测试",
-        "wait": "等待批准",
-        "allow": "允许",
-        "allowTurn": "本轮都允许",
-        "more": "更多授权",
-        "foot": "网页 · 手机 · 桌面 · 命令行，打开都是同一场会话"
+        "head": "PC cá nhân của bạn · phiên đang chạy",
+        "cmd": "Chạy kiểm thử",
+        "wait": "Chờ phê duyệt",
+        "allow": "Cho phép",
+        "allowTurn": "Cho phép cả lượt này",
+        "more": "Thêm quyền",
+        "foot": "Web · điện thoại · máy tính · dòng lệnh, mở đâu cũng là cùng một phiên"
       }
     },
     "creation": {
-      "tag": "体验 02 · 创作",
-      "status": "逐步构建中",
-      "title": "从一个想法，到能交付的作品",
-      "body": "Build Agent 把写代码、搭应用，到把想法做成可交付作品串成一条线，并且和你的本地文件、环境连在一起。网页控制台里的创作入口与创作产线已经打底，build agent 正从这些真实能力出发，逐步构建。",
-      "chips": ["本地文件与环境", "创作产线", "逐步构建中"],
+      "tag": "Trải nghiệm 02 · Sáng tạo",
+      "status": "Đang xây dần",
+      "title": "Từ một ý tưởng, đến tác phẩm bàn giao được",
+      "body": "Build Agent nối viết mã, dựng ứng dụng cho đến biến ý tưởng thành tác phẩm bàn giao được thành một dây chuyền, và gắn với tệp, môi trường cục bộ của bạn. Điểm vào sáng tạo và dây chuyền sản xuất trong bảng điều khiển web đã dựng nền, build agent đang xây dần từ những năng lực thật này.",
+      "chips": ["Tệp và môi trường cục bộ", "Dây chuyền sáng tạo", "Đang xây dần"],
       "visual": {
-        "head": "创作 · 连着你的本地环境",
-        "steps": ["想法", "代码与应用", "可交付作品"],
-        "foot": "创作入口与创作产线已打底 · Build Agent 构建中"
+        "head": "Sáng tạo · gắn với môi trường cục bộ của bạn",
+        "steps": ["Ý tưởng", "Mã và ứng dụng", "Tác phẩm bàn giao được"],
+        "foot": "Điểm vào và dây chuyền sáng tạo đã có nền · Build Agent đang xây"
       }
     },
     "entertainment": {
-      "tag": "体验 03 · 娱乐",
-      "status": "正在构建",
-      "title": "自己的互动娱乐，自己拥有",
-      "body": "Nini 内置 NGE 游戏运行时，《常山赵子龙·单骑救主》等横版游戏已经可以打开就玩；Game Agent 正朝同样的方向构建：让个人也能创作、收藏并拥有自己的互动娱乐内容，带来独家内容体验。",
-      "chips": ["NGE 游戏运行时", "常山赵子龙·单骑救主", "Game Agent 构建中"],
+      "tag": "Trải nghiệm 03 · Giải trí",
+      "status": "Đang xây",
+      "title": "Giải trí tương tác của riêng bạn, do bạn sở hữu",
+      "body": "Nini tích hợp sẵn NGE game runtime; các game màn ngang như “Triệu Tử Long ở Thường Sơn · Một kỵ sĩ cứu chúa” đã mở là chơi được. Game Agent đang xây theo cùng hướng: để mỗi cá nhân cũng có thể sáng tạo, sưu tầm và sở hữu nội dung giải trí tương tác của mình, mang lại trải nghiệm nội dung độc quyền.",
+      "chips": ["NGE game runtime", "Triệu Tử Long ở Thường Sơn · Một kỵ sĩ cứu chúa", "Game Agent đang xây"],
       "visual": {
-        "head": "NGE 游戏运行时 · 横版可玩",
-        "pill": "横版 · 可玩",
-        "gameTitle": "常山赵子龙",
-        "gameSubtitle": "单骑救主",
-        "gameFoot": "内置可玩内容",
-        "foot": "Game Agent 正在构建：创作 · 收藏 · 拥有，都在你自己的机器上"
+        "head": "NGE game runtime · màn ngang chơi được",
+        "pill": "Màn ngang · chơi được",
+        "gameTitle": "Triệu Tử Long",
+        "gameSubtitle": "Một kỵ sĩ cứu chúa",
+        "gameFoot": "Nội dung chơi được tích hợp sẵn",
+        "foot": "Game Agent đang xây: sáng tạo · sưu tầm · sở hữu, tất cả trên máy của bạn"
       }
     }
   },
   "model": {
-    "eyebrow": "为什么不一样",
-    "title": "把个人 PC 从生产工具，变成你的私有化数字资产服务器",
-    "statement": "你不只是在平台上消费内容：你在自己的机器上拥有智能体、生产内容、沉淀资产。个人既是消费者，也是创造者——这是 Nini 想推动的新互联网模式。",
+    "eyebrow": "Vì sao khác",
+    "title": "Biến PC cá nhân từ công cụ sản xuất thành máy chủ tài sản số riêng tư của bạn",
+    "statement": "Bạn không chỉ tiêu thụ nội dung trên nền tảng: trên máy của mình, bạn sở hữu agent, sản xuất nội dung, tích lũy tài sản. Cá nhân vừa là người tiêu dùng vừa là người sáng tạo — đó là mô hình internet mới mà Nini muốn thúc đẩy.",
     "points": [
       {
-        "kicker": "01 · 归属",
-        "title": "资产在你手里",
-        "body": "对话、作品、游戏与进度都留在你的机器上，归你所有——随时可带走、可离线、可自建。"
+        "kicker": "01 · Sở hữu",
+        "title": "Tài sản trong tay bạn",
+        "body": "Cuộc trò chuyện, tác phẩm, trò chơi và tiến độ đều ở lại trên máy của bạn và thuộc về bạn — mang đi bất cứ lúc nào, dùng ngoại tuyến, tự dựng."
       },
       {
-        "kicker": "02 · 生产力",
-        "title": "无限生产力",
-        "body": "code agent 打底，build agent、game agent 在同一块底座上持续工作，把生产力还给个人。"
+        "kicker": "02 · Năng suất",
+        "title": "Năng suất không giới hạn",
+        "body": "code agent làm nền, build agent và game agent làm việc liên tục trên cùng nền tảng, trả năng suất về cho cá nhân."
       },
       {
-        "kicker": "03 · 体验",
-        "title": "独家内容体验",
-        "body": "娱乐、创作、智能体对话都从同一台个人 PC 出发，内容与体验属于你，而不是租来的。"
+        "kicker": "03 · Trải nghiệm",
+        "title": "Trải nghiệm nội dung độc quyền",
+        "body": "Giải trí, sáng tạo và trò chuyện với agent đều bắt đầu từ cùng một PC cá nhân; nội dung và trải nghiệm thuộc về bạn, không phải đi thuê."
       }
     ],
-    "noteStrong": "这是一条正在构建的路线。",
-    "noteBody": "今天的落地基础：CLI、网页控制台、手机与 macOS 桌面（部分仍是开发构建）、NGE 游戏运行时与「常山赵子龙·单骑救主」、创作产线；Build Agent、Game Agent 与更完整的智能体生态仍在路上，会逐步长到同一套本机底座上。"
+    "noteStrong": "Đây là một hướng đi đang được xây dựng.",
+    "noteBody": "Nền tảng hiện có hôm nay: CLI, bảng điều khiển web, điện thoại và ứng dụng macOS (một phần vẫn là bản dựng phát triển), NGE game runtime và “Triệu Tử Long ở Thường Sơn · Một kỵ sĩ cứu chúa”, dây chuyền sáng tạo; Build Agent, Game Agent và hệ sinh thái agent đầy đủ hơn vẫn đang trên đường, sẽ dần lớn lên trên cùng nền tảng cục bộ này."
   },
   "security": {
-    "eyebrow": "少而可信的保障",
-    "title": "代码和密钥留在你手里，边界也写在明面上",
-    "lead": "默认关得比较紧；你能拿到的东西，中继拿不到。",
+    "eyebrow": "Bảo đảm ít nhưng đáng tin",
+    "title": "Mã nguồn và khóa ở trong tay bạn, giới hạn cũng ghi rõ ràng",
+    "lead": "Mặc định đóng khá chặt; thứ bạn lấy được thì relay không lấy được.",
     "points": [
       {
-        "title": "代码与密钥留在你的机器上",
-        "body": "服务默认只监听本机（127.0.0.1），代码、文件与模型 key 不离开你的电脑，由你自己提供。"
+        "title": "Mã nguồn và khóa ở lại trên máy bạn",
+        "body": "Dịch vụ mặc định chỉ lắng nghe cục bộ (127.0.0.1), mã nguồn, tệp và key mô hình không rời khỏi máy tính, do chính bạn cung cấp."
       },
       {
-        "title": "默认不暴露端口",
-        "body": "需要远程时由你的电脑主动连出，不用公网 IP、不用端口映射，也不用在路由器上开口子。"
+        "title": "Mặc định không mở cổng",
+        "body": "Khi cần truy cập từ xa, máy tính của bạn chủ động kết nối ra ngoài — không cần IP công khai, không cần port forwarding, không cần mở lỗ trên router."
       },
       {
-        "title": "中继只见密文",
-        "body": "设备与电脑之间端到端加密；中继只转发密文，不解析对话内容、不保存消息、不记录 IP。"
+        "title": "Relay chỉ thấy bản mã",
+        "body": "Giữa thiết bị và máy tính mã hóa đầu cuối; relay chỉ chuyển tiếp bản mã, không phân tích nội dung trò chuyện, không lưu tin nhắn, không ghi IP."
       },
       {
-        "title": "MIT 开源，可自审、可自建",
-        "body": "客户端与中继代码全部在 GitHub 上，以 MIT 许可发布；想自己审查或自己部署中继都可以。"
+        "title": "Mã nguồn mở MIT, tự kiểm toán, tự dựng",
+        "body": "Toàn bộ mã client và relay đều trên GitHub theo giấy phép MIT; bạn có thể tự kiểm toán hoặc tự triển khai relay."
       }
     ],
-    "boundsSummary": "边界说明（同样重要，点开看）",
+    "boundsSummary": "Giới hạn (cũng quan trọng không kém, bấm để xem)",
     "bounds": [
-      "持有配对码或登录令牌的人就是合法客户端，能接入并解密——请把配对码当密码保管。",
-      "工作区边界约束的是文件操作与工具路径：越界会被拒绝，文件在别处被改过时不会静默覆盖。但它不是操作系统级沙箱，执行命令时以你的用户权限运行。",
-      "连接内没有前向保密（PFS）轮换，密码层没有帧内重放保护；中继可以丢帧、延迟或断开连接。",
-      "端到端加密不防端点失陷（例如设备被恶意软件控制或构建被篡改）。",
-      "网页端读取超过 2 MiB 的文件不渲染，请改用命令行或桌面端查看。",
-      "当前没有团队账号、角色或按用户隔离，也没有云同步：拿到同一令牌或配对码的人权限相同。托管中继尚未开放，客户端与中继都可自建。",
-      "移动端为开发构建，暂无商店包与推送；macOS 应用为调试构建、未签名未公证；Windows 暂未支持。"
+      "Ai có mã ghép nối hoặc token đăng nhập thì người đó là client hợp lệ, có thể kết nối và giải mã — hãy giữ mã ghép nối như mật khẩu.",
+      "Giới hạn workspace ràng buộc thao tác tệp và đường dẫn công cụ: vượt giới hạn sẽ bị từ chối, tệp bị sửa ở nơi khác sẽ không bị ghi đè âm thầm. Nhưng nó không phải sandbox cấp hệ điều hành: lệnh chạy bằng quyền người dùng của bạn.",
+      "Trong kết nối không có luân chuyển forward secrecy (PFS), lớp mật mã không có bảo vệ chống phát lại trong khung; relay có thể làm mất khung, trì hoãn hoặc ngắt kết nối.",
+      "Mã hóa đầu cuối không chống được việc thiết bị đầu cuối bị chiếm (ví dụ thiết bị bị phần mềm độc hại điều khiển hoặc bản dựng bị can thiệp).",
+      "Bản web không hiển thị tệp lớn hơn 2 MiB, hãy xem bằng dòng lệnh hoặc ứng dụng máy tính.",
+      "Hiện chưa có tài khoản nhóm, vai trò hay cách ly theo người dùng, cũng chưa có đồng bộ đám mây: ai có cùng token hoặc mã ghép nối thì quyền như nhau. Relay tự lưu trữ chưa mở, client và relay đều có thể tự dựng.",
+      "Bản di động là bản dựng phát triển, chưa có gói trên store và chưa có thông báo đẩy; ứng dụng macOS là bản dựng gỡ lỗi, chưa ký chưa công chứng; Windows chưa được hỗ trợ."
     ],
-    "foot": "安全是取舍，不是口号。完整威胁模型见仓库 {link}。"
+    "foot": "Bảo mật là sự đánh đổi, không phải khẩu hiệu. Xem mô hình mối đe dọa đầy đủ trong repo tại {link}."
   },
   "quick": {
-    "eyebrow": "快速开始",
-    "title": "今晚就能试，不用先迁移",
-    "lead": "用现有仓库开一场会话，三步就好；想保留 opencode 历史，也能先预览再导入。",
+    "eyebrow": "Bắt đầu nhanh",
+    "title": "Tối nay là thử được, không cần di chuyển trước",
+    "lead": "Mở một phiên trong repo hiện có, chỉ ba bước; muốn giữ lịch sử opencode thì cũng có thể xem trước rồi nhập.",
     "steps": [
       {
-        "title": "装好命令行工具",
-        "body": "一条命令安装 Nini CLI（需要先装好 uv）。"
+        "title": "Cài công cụ dòng lệnh",
+        "body": "Cài Nini CLI bằng một lệnh (cần cài uv trước)."
       },
       {
-        "title": "启动服务并指定工作区",
-        "body": "用 {code}nini status{/code} 确认它在跑；你的代码一直留在本机原处。"
+        "title": "Khởi động dịch vụ và chỉ định workspace",
+        "body": "Dùng {code}nini status{/code} để xác nhận nó đang chạy; mã của bạn luôn ở lại trên máy."
       },
       {
-        "title": "打开控制台或配对手机",
-        "body": "点「进入控制台」在本机或经中继接入；想用手机，运行 {code}nini pair{/code} 生成配对码，默认 5 分钟有效。"
+        "title": "Mở bảng điều khiển hoặc ghép nối điện thoại",
+        "body": "Bấm “Mở bảng điều khiển” để kết nối cục bộ hoặc qua relay; muốn dùng điện thoại, chạy {code}nini pair{/code} để tạo mã ghép nối, mặc định có hiệu lực 5 phút."
       }
     ],
-    "codeCard": {
-      "label": "终端",
-      "duration": "约 1 分钟"
-    },
+    "codeCard": { "label": "Terminal", "duration": "khoảng 1 phút" },
     "commands": "curl -fsSL https://raw.githubusercontent.com/flygpt-cc/Nini/main/scripts/install-cli.sh | bash -s -- --from-git\nnini serve --detach --workspace ~/code/your-project\nnini status\nnini pair",
-    "importStrong": "不换工具，也不要求你搬家。",
-    "importBody": "已有 opencode 会话、MCP 配置和模型 provider 可以导入，重复导入不会产生重复数据；先跑 {code}nini import opencode --dry-run{/code} 预览，再正式导入。想继续用终端里的 opencode 也可以，由 Nini 托管会话与审批。",
-    "ctaGithub": "GitHub 仓库",
-    "fine": "当前版本 0.1.0，早期项目：移动端暂无商店包、macOS 应用未签名、Windows 暂未支持。已知限制见上方边界说明与仓库文档。"
+    "importStrong": "Không đổi công cụ, cũng không bắt bạn chuyển nhà.",
+    "importBody": "Các phiên opencode, cấu hình MCP và provider mô hình đã có đều nhập được, nhập lại không tạo dữ liệu trùng; chạy {code}nini import opencode --dry-run{/code} để xem trước, rồi mới nhập thật. Muốn tiếp tục dùng opencode trong terminal cũng được, Nini sẽ quản lý phiên và phê duyệt.",
+    "ctaGithub": "Repo GitHub",
+    "fine": "Phiên bản hiện tại 0.1.0, dự án giai đoạn đầu: bản di động chưa có gói trên store, ứng dụng macOS chưa ký, Windows chưa được hỗ trợ. Giới hạn đã biết nằm ở phần giới hạn phía trên và tài liệu của repo."
   },
   "faq": {
-    "eyebrow": "常见问题",
-    "title": "先回答最常被问到的六个问题",
-    "lead": "答案与仓库文档同源；完整 17 问见 GitHub 上的 FAQ。",
-    "more": "完整问题列表与依据：{link}。",
+    "eyebrow": "Câu hỏi thường gặp",
+    "title": "Trả lời trước sáu câu hay được hỏi nhất",
+    "lead": "Câu trả lời cùng nguồn với tài liệu của repo; xem đủ 17 câu trong FAQ trên GitHub.",
+    "more": "Danh sách câu hỏi đầy đủ và căn cứ: {link}.",
     "items": [
       {
-        "question": "Nini 是什么？",
-        "answer": "Nini 是你已经在跑的那个 coding agent 的远程控制面。会话状态留在你自己的机器上，CLI、网页、手机与 macOS 桌面都是同一份协议上的客户端；断线后从确切的位置续传。"
+        "question": "Nini là gì?",
+        "answer": "Nini là mặt phẳng điều khiển từ xa cho chính coding agent mà bạn đang chạy. Trạng thái phiên ở lại trên máy của bạn, còn CLI, web, điện thoại và ứng dụng macOS là client trên cùng một giao thức; mất kết nối vẫn tiếp tục từ đúng vị trí đó."
       },
       {
-        "question": "Nini 和 opencode 有什么区别？",
-        "answer": "opencode 是跑在终端里的编码 agent；Nini 是把这台机器上的 agent 暴露给多个端远程控制的那一层。它可以导入 opencode 的模型配置、MCP 连接器与历史会话，重复导入不会产生重复数据，也不要求你迁移。"
+        "question": "Nini khác gì opencode?",
+        "answer": "opencode là agent viết mã chạy trong terminal; Nini là lớp đưa agent trên máy này ra cho nhiều client điều khiển từ xa. Nó nhập được cấu hình mô hình, connector MCP và lịch sử phiên của opencode, nhập lại không tạo dữ liệu trùng, và không bắt bạn di chuyển."
       },
       {
-        "question": "需要公网 IP 吗？",
-        "answer": "不需要。本机或同网段直连即可；在 NAT 后面的机器让本机服务主动向外连中继，客户端连中继，中继只转发不透明密文。只有自建中继才需要一台有公网入口的机器。"
+        "question": "Có cần IP công khai không?",
+        "answer": "Không. Kết nối trực tiếp trong máy hoặc cùng mạng là đủ; máy sau NAT để dịch vụ cục bộ chủ động kết nối ra relay, client kết nối relay, relay chỉ chuyển tiếp bản mã không trong suốt. Chỉ khi tự dựng relay mới cần một máy có đường vào công khai."
       },
       {
-        "question": "中继能看到我的代码和对话吗？",
-        "answer": "设计目标是中继只见密文：端到端加密，中继不落库、不存 IP。边界同样写在明面上：持有配对码或客户端令牌的人能接入并解密；连接内没有前向保密轮换；通道内没有帧内重放保护；中继可丢帧或断连；端到端加密不防端点失陷。"
+        "question": "Relay có thấy mã nguồn và cuộc trò chuyện của tôi không?",
+        "answer": "Mục tiêu thiết kế là relay chỉ thấy bản mã: mã hóa đầu cuối, relay không ghi xuống lưu trữ, không lưu IP. Giới hạn cũng ghi rõ ràng: ai có mã ghép nối hoặc token client có thể kết nối và giải mã; kết nối không có luân chuyển forward secrecy; kênh không có bảo vệ chống phát lại trong khung; relay có thể làm mất khung hoặc ngắt kết nối; mã hóa đầu cuối không chống được thiết bị đầu cuối bị chiếm."
       },
       {
-        "question": "Nini 提供模型吗？",
-        "answer": "不提供。模型 key 自带，走 OpenAI 兼容接口；也没有免费额度。Nini 不托管执行，代码留在你的机器上。"
+        "question": "Nini có cung cấp mô hình không?",
+        "answer": "Không. Key mô hình do bạn tự có, dùng giao diện tương thích OpenAI; cũng không có hạn mức miễn phí. Nini không lưu trữ thực thi, mã ở lại trên máy của bạn."
       },
       {
-        "question": "支持哪些平台？",
-        "answer": "CLI、网页控制台、iOS、Android 与 macOS 桌面可用；iOS 与 Android 目前是开发构建、没有上架商店，macOS 应用未签名未公证；Windows 暂未支持。"
+        "question": "Hỗ trợ những nền tảng nào?",
+        "answer": "CLI, bảng điều khiển web, iOS, Android và ứng dụng macOS đều dùng được; iOS và Android hiện là bản dựng phát triển, chưa lên store, ứng dụng macOS chưa ký chưa công chứng; Windows chưa được hỗ trợ."
       }
     ]
   },
   "footer": {
     "links": {
-      "console": "进入控制台",
-      "mock": "Mock 体验",
-      "install": "安装脚本",
+      "console": "Mở bảng điều khiển",
+      "mock": "Trải nghiệm Mock",
+      "install": "Script cài đặt",
       "github": "GitHub",
-      "license": "MIT 许可",
-      "security": "安全文档",
-      "protocol": "协议文档"
+      "license": "Giấy phép MIT",
+      "security": "Tài liệu bảo mật",
+      "protocol": "Tài liệu giao thức"
     },
-    "disclaimer": "© 2026 Nini · MIT License · ICP 备案号待补充 · 除站点访问统计外，本站不加载外部字体、CDN 或第三方脚本。"
+    "disclaimer": "© 2026 Nini · MIT License · Số ICP đăng ký sẽ bổ sung sau · Ngoài thống kê lượt truy cập trang, trang này không tải font ngoài, CDN hay script bên thứ ba."
   }
 }
