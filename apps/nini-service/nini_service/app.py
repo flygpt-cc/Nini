@@ -54,6 +54,8 @@ from nini_service.relay import RelayClient
 from nini_service.restart_api import router as restart_router
 from nini_service.routes import _pairing_admin_gate
 from nini_service.routes import router as api_router
+from nini_service.routines_api import RoutineScheduler, RoutineStore, publisher_for
+from nini_service.routines_api import router as routines_router
 from nini_service.runtime import DisabledPty, create_runtime, pty_manager_for
 from nini_service.search_api import router as search_router
 from nini_service.security import TokenAuthMiddleware
@@ -130,6 +132,17 @@ def create_app(
     # Contract §38: favourites are daemon state (one list per machine, fanned out
     # as `favorites.changed`), not a per-browser localStorage entry any more.
     app.state.favorites = FavoriteStore(settings.favorites_path)
+    # Routines (`docs/ROUTINES.md`): a prompt plus a cron plan, fired by the
+    # daemon itself in a fresh session. Its own sqlite file, like favourites.
+    app.state.routines = RoutineStore(settings.routines_path)
+    # Built here (not in the lifespan) so a route still works under a test
+    # client that never runs startup hooks; the lifespan starts/stops the loop.
+    app.state.routine_scheduler = RoutineScheduler(
+        app.state.routines,
+        runtime,
+        publish=publisher_for(stream),
+        tick_s=settings.routines_tick_s,
+    )
     # R2.1: `?root=` on `/api/files/*` resolves through the same set; without
     # it (no parameter) the service is the workspace one, exactly as before.
     # Contract §41: the daemon's own home (`$NINI_HOME`, and the default
@@ -268,6 +281,9 @@ def create_app(
     # `GET/POST/DELETE /api/favorites` (§38): the shared favourite list. Path does
     # not collide with anything in `api_router` (no `/api/favorites` there).
     app.include_router(favorites_router)
+    # `GET/POST/PATCH/DELETE /api/routines` + `POST …/run`. Host-only by the
+    # allow-list default (§43): no `ROUTE_RULES` entry, so a guest is denied.
+    app.include_router(routines_router)
     app.include_router(providers_router)
     app.include_router(mcp_router)
     app.include_router(identity_router, dependencies=[Depends(_pairing_admin_gate)])
@@ -308,6 +324,9 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings.ensure_home()
     await stream.start()
     await state.favorites.start()
+    await state.routines.start()
+    if settings.routines_tick_s > 0:
+        await state.routine_scheduler.start()
     state.started_at = time.monotonic()
     with contextlib.suppress(Exception):
         await state.relay.start()
@@ -387,6 +406,10 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
             await state.mcp.stop()
         with contextlib.suppress(Exception):
             await state.runtime.stop()
+        with contextlib.suppress(Exception):
+            await state.routine_scheduler.stop()
+        with contextlib.suppress(Exception):
+            await state.routines.stop()
         with contextlib.suppress(Exception):
             await state.favorites.stop()
         with contextlib.suppress(Exception):
