@@ -1,6 +1,6 @@
 [project]
 name = "nini-game-room"
-version = "0.1.0"
+version = "0.9.0"
 description = "NGE private game room gateway (2–8 players, 6-digit code, host-authoritative relay)"
 readme = "README.md"
 license = { text = "MIT" }
