@@ -28,6 +28,7 @@ import { nineMensMorris } from './board/nine-mens-morris.ts';
 import { dotsAndBoxes } from './board/dots-and-boxes.ts';
 import { nim } from './board/nim.ts';
 import { hex } from './board/hex.ts';
+import { pong } from './arcade/pong.ts';
 
 export { ticTacToe } from './board/tic-tac-toe.ts';
 export type { TttAction, TttMark, TttState } from './board/tic-tac-toe.ts';
@@ -317,6 +318,26 @@ export {
 
 export * from './board/connect-four.ts';
 export * from './board/checkers.ts';
+export { pong } from './arcade/pong.ts';
+export type { PgAction, PgDir, PgState } from './arcade/pong.ts';
+export {
+  PG_AI_EVERY,
+  PG_COLS,
+  PG_META,
+  PG_PAD_LEN,
+  PG_ROWS,
+  PG_TICK_EVERY,
+  PG_WIN,
+  pgCreate,
+  pgHint,
+  pgHitToAction,
+  pgNextRng,
+  pgOutcome,
+  pgReduce,
+  pgReplay,
+  pgView,
+} from './arcade/pong.ts';
+
 export * from './board/nine-mens-morris.ts';
 export * from './board/dots-and-boxes.ts';
 export * from './board/nim.ts';
@@ -344,4 +365,5 @@ export const GAMES: readonly AnyGameSpec[] = [
   dotsAndBoxes as unknown as AnyGameSpec,
   nim as unknown as AnyGameSpec,
   hex as unknown as AnyGameSpec,
+  pong as unknown as AnyGameSpec,
 ];

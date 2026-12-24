@@ -152,6 +152,14 @@ const LOADERS: Record<string, () => Promise<LoadedGame>> = {
         m.brHitToAction(hit, state as Parameters<typeof m.brHitToAction>[1]) as Action | null,
     };
   },
+  pong: async () => {
+    const m = await import('../../games/arcade/pong.ts');
+    return {
+      spec: m.pong as unknown as GameSpec<unknown, Action>,
+      hitToAction: (hit, state) =>
+        m.pgHitToAction(hit, state as Parameters<typeof m.pgHitToAction>[1]) as Action | null,
+    };
+  },
   'word-guess': async () => {
     const m = await import('../../games/word/word-guess.ts');
     return {
