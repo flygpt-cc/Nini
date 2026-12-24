@@ -13,8 +13,9 @@
  *   2. 一圈 1px 边框：idle `--border` / offline `--line`，focus / has-text /
  *      running 都是 `--indigo`（不再只改底边）；
  *   3. 过渡只动 `border-color` 与 `box-shadow`（不再是 border-bottom-color）；
- *   4. running 用**新** keyframe `composer-edge-breathe`（2.4s），且 keyframe 里
- *      只有 `box-shadow` 一条声明 —— 边框颜色恒定，光晕 alpha 0.10 ↔ 0.24；
+ *   4. running 用**新** keyframe `composer-edge-breathe`（2.4s），只动画
+ *      `::before` 伪元素光晕的 `opacity`（0.45 ↔ 1）—— 不再每帧重绘 box-shadow；
+ *      卡片的静态外环 + 阴影留在 `.composer[data-state='running']`；
  *   5. `prefers-reduced-motion: reduce` 里不再引用该动画（只留静态外环）；
  *   6. 新规则只用现有变量，没有硬编码 `#` 色值（深浅两套主题都不写死）。
  *
@@ -123,21 +124,29 @@ test('3. transition animates border-color + box-shadow (never only the bottom ed
 
 /* ------------------------------------------------------- 4. running breathe */
 
-test('4. running breathes a new keyframe that touches box-shadow only', () => {
-  assert.match(
-    css,
-    /\.composer\[data-state='running'\] \{\s*\n\s*animation:\s*composer-edge-breathe 2\.4s ease-in-out infinite/,
-  );
+test('4. running breathes a pseudo-element halo on opacity only (no box-shadow animation)', () => {
+  // 2026-12-24: box-shadow keyframes forced a repaint every frame while idle.
+  // The breath now lives on `::before` and animates `opacity` (compositor-only).
+  const pseudo = rule(".composer[data-state='running']::before");
+  assert.match(pseudo, /content:\s*''/);
+  assert.match(pseudo, /position:\s*absolute/);
+  assert.match(pseudo, /pointer-events:\s*none/);
+  assert.match(pseudo, /animation:\s*composer-edge-breathe 2\.4s ease-in-out infinite/);
+  assert.match(pseudo, /box-shadow:\s*0 0 26px -6px color-mix\(in srgb, var\(--indigo\) 24%/);
   const body = keyframes('composer-edge-breathe');
-  // 每一帧只声明 box-shadow（没有 border-color / opacity / transform）。
+  // 每一帧只声明 opacity（没有 box-shadow / border-color / transform）。
   const declarations = [...body.matchAll(/([a-zA-Z-]+):/g)].map((match) => match[1]);
-  assert.deepEqual(declarations, ['box-shadow', 'box-shadow'], `实际声明：${declarations}`);
-  // alpha 在两帧之间小幅漂移（0.10 ↔ 0.24），两帧都带 dock shadow，也都要带
-  // 外环 —— running 时焦点可能在别处，环只能由 keyframe 自己保证。
-  assert.match(body, /color-mix\(in srgb, var\(--indigo\) 10%, transparent\)/);
-  assert.match(body, /color-mix\(in srgb, var\(--indigo\) 24%, transparent\)/);
-  assert.equal((body.match(/var\(--dock-shadow\)/g) ?? []).length, 2);
-  assert.equal((body.match(/0 0 0 2px var\(--indigo-dim\)/g) ?? []).length, 2);
+  assert.deepEqual(declarations, ['opacity', 'opacity'], `实际声明：${declarations}`);
+  assert.match(body, /opacity:\s*0\.45/);
+  assert.match(body, /opacity:\s*1\b/);
+  assert.doesNotMatch(body, /box-shadow|border|transform|background/);
+  // The card keeps a static ring + dock shadow (focus may be elsewhere, and
+  // reduced motion must still read as running).
+  const running = /\n\.composer\[data-state='running'\] \{\n\s*(box-shadow:[^}]*)\n\}/.exec(css);
+  assert.ok(running, 'missing static running card shadow');
+  assert.doesNotMatch(running[1], /animation:/, 'card itself no longer animates');
+  assert.match(running[1], /0 0 0 2px var\(--indigo-dim\)/);
+  assert.match(running[1], /var\(--dock-shadow\)/);
 });
 
 /* ------------------------------------------------------ 5. reduced motion */
@@ -145,6 +154,7 @@ test('4. running breathes a new keyframe that touches box-shadow only', () => {
 test('5. reduced motion stops the breath but keeps the static edge + ring', () => {
   const reduced = reducedBlock();
   assert.match(reduced, /\.composer\[data-state='running'\] \{\s*\n\s*animation: none/);
+  assert.match(reduced, /\.composer\[data-state='running'\]::before \{\s*\n\s*animation: none/);
   assert.doesNotMatch(reduced, /composer-edge-breathe/);
   assert.match(reduced, /\.composer,[\s\S]*?\.composer-send \{\s*\n\s*transition: none/);
   assert.match(reduced, /0 0 0 2px var\(--indigo-dim\)/, '静态外环必须留着');

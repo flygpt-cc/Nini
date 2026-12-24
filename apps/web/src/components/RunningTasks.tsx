@@ -9,9 +9,10 @@
  *     在输入框上方，不占头部）：两半都为 0 时整体不渲染，计数变化时 150ms
  *     淡入淡出而不是跳变；两半的显示都按 `runningCapsForSession()` 用会话所属
  *     agent 的能力位门控（不只是 daemon 并集）；
- *   - 侧边面板：`子代理 (N)` / `后台任务 (M)` 两段，只列未结束项；打开期间
- *     每 2s 刷新（T1381：会话挂载期间即持续轮询，关闭面板不停，切换会话 /
- *     卸载才停）；子代理的「结束」要二次确认，后台任务一次点击即可；
+ *   - 侧边面板：`子代理 (N)` / `后台任务 (M)` 两段，只列未结束项；会话挂载
+ *     期间持续轮询（T1381：关闭面板不停，切换会话 / 卸载才停；2026-12-24 起
+ *     live / 面板打开 / 有计数时 2s，空闲零计数 20s，页面隐藏暂停）；
+ *     子代理的「结束」要二次确认，后台任务一次点击即可；
  *   - 只读 transcript 模态：点子代理行打开，`snapshot?limit=50` 按需拉取，
  *     可加载更早，没有发送框。
  *
@@ -57,6 +58,8 @@ function useRunningPanel(
   transport: NiniClient | null,
   subagents: boolean,
   jobs: boolean,
+  fastPoll: boolean,
+  visible: boolean,
 ): { state: RunningPanelState; controller: RunningPanelController | null } {
   const [state, setState] = useState<RunningPanelState>(emptyRunningPanelState);
   const [controller, setController] = useState<RunningPanelController | null>(null);
@@ -70,6 +73,8 @@ function useRunningPanel(
     const ctrl = new RunningPanelController({
       subagents,
       jobs,
+      fastPoll,
+      visible,
       sources: {
         listChildren: () => fetchRunningChildren(transport, sessionId),
         listJobs: () => fetchRunningJobs(transport, sessionId),
@@ -88,7 +93,19 @@ function useRunningPanel(
       ctrl.dispose();
       setController(null);
     };
+    // `fastPoll` / `visible` are applied by the effects below without tearing
+    // down the controller (session identity is what owns its lifetime).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionId, transport, subagents, jobs]);
+
+  // 2026-12-24: 2 s polling only while a turn/panel is live; idle+zero falls
+  // back to the controller's slow interval, hidden page pauses the timer.
+  useEffect(() => {
+    controller?.setFastPoll(fastPoll);
+  }, [controller, fastPoll]);
+  useEffect(() => {
+    controller?.setVisible(visible);
+  }, [controller, visible]);
 
   return { state, controller };
 }
@@ -161,15 +178,18 @@ export function RunningTasks({ turnRunning = false }: { turnRunning?: boolean })
     sessionId ? sessionHasActiveTool(sessionId, state) : false,
   );
   const turnLive = turnRunning || streaming || activeTool;
+  // Page visibility (set by the store on `visibilitychange`): hidden pauses polling.
+  const visible = useStore((state) => state.visible);
+  const [open, setOpen] = useState(false);
+  const [transcript, setTranscript] = useState<SubagentChild | null>(null);
   const { state, controller } = useRunningPanel(
     sessionId,
     transport,
     sessionCaps.subagents,
     sessionCaps.jobs,
+    turnLive || open,
+    visible,
   );
-
-  const [open, setOpen] = useState(false);
-  const [transcript, setTranscript] = useState<SubagentChild | null>(null);
   // The badge only paints segments this agent can actually have.
   const counts = {
     subagents: sessionCaps.subagents ? state.counts.subagents : 0,
@@ -188,7 +208,7 @@ export function RunningTasks({ turnRunning = false }: { turnRunning?: boolean })
   // never stops the floating badge from updating.
   useEffect(() => {
     if (!controller || !open) return;
-    void controller.refresh();
+    void controller.refresh(true);
   }, [controller, open]);
 
   // Esc closes the top-most surface first, and never reaches what is below it.
@@ -235,9 +255,7 @@ export function RunningTasks({ turnRunning = false }: { turnRunning?: boolean })
               >
                 {segment.glyph}
               </span>
-              {segment.count > 0 && (
-                <span className="running-badge-count">{segment.count}</span>
-              )}
+              {segment.count > 0 && <span className="running-badge-count">{segment.count}</span>}
             </span>
           ))}
         </button>
@@ -251,7 +269,7 @@ export function RunningTasks({ turnRunning = false }: { turnRunning?: boolean })
           showJobs={sessionCaps.jobs}
           turnRunning={turnLive}
           onClose={() => setOpen(false)}
-          onRetry={() => void controller?.refresh()}
+          onRetry={() => void controller?.refresh(true)}
           onOpenChild={openTranscript}
           onRequestAbort={(id) => controller?.requestAbort(id)}
           onEndJob={(id) => void controller?.endJob(id)}
@@ -313,8 +331,7 @@ function RunningPanel({
   }, []);
 
   const total =
-    (showSubagents ? state.runningChildren.length : 0) +
-    (showJobs ? state.runningJobs.length : 0);
+    (showSubagents ? state.runningChildren.length : 0) + (showJobs ? state.runningJobs.length : 0);
   const showEmpty = !state.loading && total === 0 && !turnRunning;
 
   return (
@@ -360,7 +377,12 @@ function RunningPanel({
           {state.error && (
             <div className="running-panel-error" role="alert">
               <span>{copy.loadFailed}</span>
-              <button type="button" className="btn small ghost" data-testid="running-retry" onClick={onRetry}>
+              <button
+                type="button"
+                className="btn small ghost"
+                data-testid="running-retry"
+                onClick={onRetry}
+              >
                 {copy.retry}
               </button>
             </div>
@@ -382,70 +404,81 @@ function RunningPanel({
               data-testid="running-section-subagents"
               aria-label={copy.sectionSubagents(state.runningChildren.length)}
             >
-            <h3 className="running-section-title">{copy.sectionSubagents(state.runningChildren.length)}</h3>
-            {state.runningChildren.length === 0 ? (
-              <p className="running-panel-note">—</p>
-            ) : (
-              <ul className="running-list">
-                {state.runningChildren.map((child) => (
-                  <li key={child.id} className="running-row" data-testid={`running-child-${child.id}`}>
-                    <button
-                      type="button"
-                      className="running-row-main"
-                      data-testid={`running-child-open-${child.id}`}
-                      onClick={() => onOpenChild(child)}
+              <h3 className="running-section-title">
+                {copy.sectionSubagents(state.runningChildren.length)}
+              </h3>
+              {state.runningChildren.length === 0 ? (
+                <p className="running-panel-note">—</p>
+              ) : (
+                <ul className="running-list">
+                  {state.runningChildren.map((child) => (
+                    <li
+                      key={child.id}
+                      className="running-row"
+                      data-testid={`running-child-${child.id}`}
                     >
-                      <span className={clsx('dot', statusDotClass(child.status))} aria-hidden="true" />
-                      <span className="running-row-label">{child.label}</span>
-                      <span className="running-row-meta">{copy.childMeta(child)}</span>
-                    </button>
-                    <button
-                      type="button"
-                      className="running-row-end"
-                      data-testid={`running-child-end-${child.id}`}
-                      disabled={state.ending.includes(child.id)}
-                      onClick={() => onRequestAbort(child.id)}
-                    >
-                      {state.ending.includes(child.id) ? copy.ending : copy.end}
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )}
+                      <button
+                        type="button"
+                        className="running-row-main"
+                        data-testid={`running-child-open-${child.id}`}
+                        onClick={() => onOpenChild(child)}
+                      >
+                        <span
+                          className={clsx('dot', statusDotClass(child.status))}
+                          aria-hidden="true"
+                        />
+                        <span className="running-row-label">{child.label}</span>
+                        <span className="running-row-meta">{copy.childMeta(child)}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="running-row-end"
+                        data-testid={`running-child-end-${child.id}`}
+                        disabled={state.ending.includes(child.id)}
+                        onClick={() => onRequestAbort(child.id)}
+                      >
+                        {state.ending.includes(child.id) ? copy.ending : copy.end}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
             </section>
           )}
 
           {showJobs && (
-          <section
-            className="running-section"
-            data-testid="running-section-jobs"
-            aria-label={copy.sectionJobs(state.runningJobs.length)}
-          >
-            <h3 className="running-section-title">{copy.sectionJobs(state.runningJobs.length)}</h3>
-            {state.runningJobs.length === 0 ? (
-              <p className="running-panel-note">—</p>
-            ) : (
-              <ul className="running-list">
-                {state.runningJobs.map((job) => (
-                  <li key={job.id} className="running-row" data-testid={`running-job-${job.id}`}>
-                    <span className="running-row-body">
-                      <code className="running-row-command">{job.command ?? job.id}</code>
-                      <span className="running-row-meta">{copy.jobMeta(job)}</span>
-                    </span>
-                    <button
-                      type="button"
-                      className="running-row-end"
-                      data-testid={`running-job-end-${job.id}`}
-                      disabled={state.ending.includes(job.id)}
-                      onClick={() => onEndJob(job.id)}
-                    >
-                      {state.ending.includes(job.id) ? copy.ending : copy.end}
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </section>
+            <section
+              className="running-section"
+              data-testid="running-section-jobs"
+              aria-label={copy.sectionJobs(state.runningJobs.length)}
+            >
+              <h3 className="running-section-title">
+                {copy.sectionJobs(state.runningJobs.length)}
+              </h3>
+              {state.runningJobs.length === 0 ? (
+                <p className="running-panel-note">—</p>
+              ) : (
+                <ul className="running-list">
+                  {state.runningJobs.map((job) => (
+                    <li key={job.id} className="running-row" data-testid={`running-job-${job.id}`}>
+                      <span className="running-row-body">
+                        <code className="running-row-command">{job.command ?? job.id}</code>
+                        <span className="running-row-meta">{copy.jobMeta(job)}</span>
+                      </span>
+                      <button
+                        type="button"
+                        className="running-row-end"
+                        data-testid={`running-job-end-${job.id}`}
+                        disabled={state.ending.includes(job.id)}
+                        onClick={() => onEndJob(job.id)}
+                      >
+                        {state.ending.includes(job.id) ? copy.ending : copy.end}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
           )}
         </div>
       </div>
@@ -567,7 +600,8 @@ function TranscriptModal({
         });
       })
       .catch(() => {
-        if (alive) setState({ loading: false, error: true, messages: [], hasMore: false, cursor: null });
+        if (alive)
+          setState({ loading: false, error: true, messages: [], hasMore: false, cursor: null });
       });
     return () => {
       alive = false;

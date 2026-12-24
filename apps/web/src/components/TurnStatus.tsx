@@ -13,6 +13,7 @@
 import clsx from 'clsx';
 import { memo } from 'react';
 
+import { hasStreamingTailMessage, runningTailMessageIds } from '../lib/runningSignals';
 import { turnStatusView } from '../lib/turnStatus';
 import type { SessionStatus } from '../lib/types';
 import { useLang } from '../lib/useLang';
@@ -20,16 +21,20 @@ import { useStore } from '../store/useStore';
 
 const EMPTY_IDS: string[] = [];
 
-/** A token stream anywhere in the open session means the model is talking. */
+/**
+ * A token stream in the **current turn tail** means the model is talking.
+ *
+ * 2026-12-24: only the tail is scanned (latest non-steer user message onward,
+ * bounded by `RUNNING_TAIL_MESSAGES`). A stale `streaming` flag left in old
+ * history must not keep the running indicator (and its infinite animation)
+ * alive forever, and a 1k-message session must not be walked on every store
+ * write.
+ */
 export function sessionHasStreamingMessage(
   sessionId: string,
   state: ReturnType<typeof useStore.getState>,
 ) {
-  const ids = state.messages[sessionId] ?? EMPTY_IDS;
-  for (const messageId of ids) {
-    if (state.messageById[messageId]?.status === 'streaming') return true;
-  }
-  return false;
+  return hasStreamingTailMessage(sessionId, state);
 }
 
 /**
@@ -39,12 +44,16 @@ export function sessionHasStreamingMessage(
  * `session.status` 依赖 `turn.started`，一条事件丢掉就会停在 idle；而工具卡片
  * 自己的状态来自它的事件，仍然准确。所以工具在 `running` / `pending`（等待审批）
  * 时把头部也按运行态画，不靠会话行碰运气。
+ *
+ * 2026-12-24: scoped to the current turn tail (see `lib/runningSignals.ts`).
+ * T1382 still holds — a genuinely active tool at the tail lights the badge —
+ * but an old interrupted turn's leftover `running` flag is ignored.
  */
 export function sessionHasActiveTool(
   sessionId: string,
   state: ReturnType<typeof useStore.getState>,
 ) {
-  const ids = state.messages[sessionId] ?? EMPTY_IDS;
+  const ids = runningTailMessageIds(sessionId, state);
   for (const messageId of ids) {
     for (const partId of state.parts[messageId] ?? EMPTY_IDS) {
       const part = state.partById[partId];
@@ -74,7 +83,11 @@ export const TurnStatus = memo(function TurnStatus({
   useLang();
   const streamingMessage = useStore((state) => sessionHasStreamingMessage(sessionId, state));
   const activeTool = useStore((state) => sessionHasActiveTool(sessionId, state));
-  const view = turnStatusView({ sessionStatus: status, streamingMessage, running: running || activeTool });
+  const view = turnStatusView({
+    sessionStatus: status,
+    streamingMessage,
+    running: running || activeTool,
+  });
 
   return (
     <span

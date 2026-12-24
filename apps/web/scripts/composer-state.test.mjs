@@ -114,12 +114,14 @@ test('focus adds the ring + halo without eating the dock shadow; draft only reco
   assert.doesNotMatch(css, /\.composer\[data-state='has-text'\] \{[^}]*box-shadow/);
 });
 
-test('running breathes the halo every 2.4s and freezes under reduced motion', () => {
+test('running breathes the pseudo-element halo every 2.4s and freezes under reduced motion', () => {
+  const pseudo = rule(".composer[data-state='running']::before");
+  assert.match(pseudo, /animation:\s*composer-edge-breathe 2\.4s ease-in-out infinite/);
   assert.match(
-    css,
-    /\.composer\[data-state='running'\] \{\s*\n\s*animation:\s*composer-edge-breathe 2\.4s ease-in-out infinite/,
+    pseudo,
+    /box-shadow:\s*0 0 26px -6px color-mix\(in srgb, var\(--indigo\) 24%, transparent\)/,
   );
-  // 新 keyframe：只动 box-shadow（边框颜色恒定），alpha 0.10 ↔ 0.24。
+  // 新 keyframe：只动 opacity（2026-12-24 从 box-shadow 改为合成器友好的 opacity）。
   const at = css.indexOf('@keyframes composer-edge-breathe');
   assert.ok(at > 0, '缺 composer-edge-breathe（必须是新名字，不复用 rail 的）');
   const open = css.indexOf('{', at);
@@ -136,13 +138,19 @@ test('running breathes the halo every 2.4s and freezes under reduced motion', ()
     }
   }
   const body = css.slice(open + 1, end);
-  assert.match(body, /0 0 22px -8px color-mix\(in srgb, var\(--indigo\) 10%, transparent\)/);
-  assert.match(body, /0 0 26px -6px color-mix\(in srgb, var\(--indigo\) 24%, transparent\)/);
-  assert.doesNotMatch(body, /border|opacity|transform|background/, '呼吸只动 box-shadow');
-  assert.match(body, /var\(--dock-shadow\)/, '呼吸不能吃掉卡片阴影');
+  assert.match(body, /opacity:\s*0\.45/);
+  assert.match(body, /opacity:\s*1\b/);
+  assert.doesNotMatch(body, /box-shadow|border|transform|background/, '呼吸只动 opacity');
+  // 卡片本体保留静态外环 + 阴影，不在每帧重绘。
+  const running = /\n\.composer\[data-state='running'\] \{\n\s*(box-shadow:[^}]*)\n\}/.exec(css);
+  assert.ok(running, 'missing static running card shadow');
+  assert.match(running[1], /0 0 0 2px var\(--indigo-dim\)/);
+  assert.match(running[1], /var\(--dock-shadow\)/);
+  assert.doesNotMatch(running[1], /animation:/);
 
   const reduced = css.slice(css.lastIndexOf('@media (prefers-reduced-motion: reduce)'));
   assert.match(reduced, /\.composer\[data-state='running'\] \{\s*animation:\s*none/);
+  assert.match(reduced, /\.composer\[data-state='running'\]::before \{\s*animation:\s*none/);
   assert.doesNotMatch(reduced, /composer-edge-breathe/, 'reduced motion 块里不能再引用该动画');
 });
 

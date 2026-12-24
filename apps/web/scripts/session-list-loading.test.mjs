@@ -362,3 +362,13 @@ test('first paint is a skeleton row (no spinner) and 「加载更多」 is a foo
   const skeleton = /\.session-skeleton-row \{[\s\S]*?\}/.exec(css)?.[0] ?? '';
   assert.match(skeleton, /height:\s*\d+px/, 'skeleton rows have a stable height');
 });
+
+test('2026-12-24: 首屏骨架条是静态占位，不再跑 background-position 动画', () => {
+  const css = readFileSync(path.join(webDir, 'src/index.css'), 'utf8');
+  const skeleton = /\.session-skeleton-row \{[\s\S]*?\}/.exec(css)?.[0] ?? '';
+  assert.match(skeleton, /height:\s*34px/);
+  assert.doesNotMatch(skeleton, /animation:/, 'no infinite shimmer on the session skeleton');
+  assert.doesNotMatch(skeleton, /background-position/, 'no per-frame background repaint');
+  assert.doesNotMatch(css, /session-skeleton-shimmer/, 'the old shimmer keyframes are gone');
+  assert.doesNotMatch(css, /\.file-skeleton-row \{[^}]*animation:/, 'file skeleton is static too');
+});

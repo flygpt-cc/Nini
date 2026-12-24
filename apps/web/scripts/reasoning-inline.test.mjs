@@ -177,6 +177,11 @@ test('4. 展开体渲染完整文本并内部滚动（选择内部滚动，不�
   // 纯函数也不再导出末 N 行截断。
   assert.equal(reasoning.tailLines, undefined);
 
+  // 2026-12-24：收起态不挂整段文本节点（展开或流式时才挂载），避免上千条
+  // 历史 reasoning 的全文 DOM 每帧参与 layout。`aria-hidden={!open}` 仍保留。
+  assert.match(component, /\{open \|\| streaming \? <>\{text\}<\/> : null\}/);
+  assert.match(component, /aria-hidden=\{!open\}/);
+
   assert.match(rule('.reasoning-body'), /white-space:\s*pre-wrap/);
   assert.match(rule('.reasoning-body'), /word-break:\s*break-word/);
 });
