@@ -12,10 +12,11 @@
 //! `PRAGMA key = "x'<64 hex>'"` from a raw 32-byte key and refuses to continue if
 //! `PRAGMA cipher_version` is empty. There is no plaintext mode.
 //!
-//! The key is the macOS Keychain item `cc.flygpt.nini.client-data` / `db-key`
-//! (created on first launch). A pre-T648 **plaintext** store — or a keychain item
+//! The key is the OS-keystore item `cc.flygpt.nini.client-data` / `db-key`
+//! (macOS Keychain, Windows Credential Manager, Linux Secret Service; created on
+//! first launch). A pre-T648 **plaintext** store — or a keystore item
 //! that was deleted/replaced — makes `Db::open` fail with
-//! `EncryptedStoreMismatch`. A keychain item that was replaced keeps that
+//! `EncryptedStoreMismatch`. A keystore item that was replaced keeps that
 //! behaviour (the file is left untouched), but the pre-T648 plaintext file is
 //! **converted in place** before this module opens it: see [`crate::db_migrate`].
 //! The conversion runs once, only for a file whose header is a SQLite 3 header,

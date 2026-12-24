@@ -55,8 +55,9 @@ pub enum Error {
         /// What SQLite said (`file is not a database`, …).
         detail: String,
     },
-    /// No usable database key: the OS keychain could not be read/written, or the
-    /// platform has no keychain implementation yet (non-macOS).
+    /// No usable database key: the OS keystore (macOS Keychain / Windows
+    /// Credential Manager / Linux Secret Service) could not be read or written,
+    /// or the target platform has no keystore binding.
     KeyUnavailable(String),
     /// The supplied key is not a 32-byte hex string (see `key::validate_hex_key`).
     InvalidKey(String),

@@ -32,12 +32,13 @@
 //! [`Db::cipher_version`] returning empty is an error — there is no plaintext
 //! fallback anywhere in this crate.
 //!
-//! The key is a macOS Keychain item (`cc.flygpt.nini.client-data` / `db-key`,
-//! see `src/key.rs`); a platform without a keychain binding fails to open rather
-//! than silently writing an unencrypted file. A pre-T648 plaintext database is
-//! **not** migrated or deleted here: opening it with a key yields
-//! [`Error::EncryptedStoreMismatch`] and leaves the file untouched, so the UI can
-//! ask the user.
+//! The key is a `cc.flygpt.nini.client-data` / `db-key` item in the OS keystore
+//! (macOS Keychain, Windows Credential Manager, Linux Secret Service — see
+//! `src/key.rs`); a platform without a keystore binding, or a keystore that is
+//! unavailable, fails to open rather than silently writing an unencrypted file.
+//! A pre-T648 plaintext database is **not** migrated or deleted here: opening
+//! it with a key yields [`Error::EncryptedStoreMismatch`] and leaves the file
+//! untouched, so the UI can ask the user.
 //!
 //! ## Schema
 //!
@@ -55,7 +56,10 @@
 //! (or a dedicated writer thread + channels) rather than adding an async SQLite
 //! driver — SQLite serialises writers anyway, so the async driver buys nothing.
 
-#![forbid(unsafe_code)]
+// Windows Credential Manager is a Win32 C API. Every `unsafe` call lives in the
+// small `#[allow(unsafe_code)]` module in `src/key.rs`; the rest of the crate
+// stays safe (`forbid` could not be relaxed for that one target).
+#![deny(unsafe_code)]
 #![warn(missing_docs)]
 
 mod b64;
@@ -101,10 +105,12 @@ impl Db {
     /// directories and applying the store pragmas. Does **not** apply the schema
     /// — call [`Db::apply_schema`] once at startup.
     ///
-    /// The key is the macOS Keychain item owned by [`mod@key`]
-    /// (`cc.flygpt.nini.client-data` / `db-key`): created on first launch, read
-    /// on every later one. On a platform with no keychain binding this returns
-    /// [`Error::KeyUnavailable`] — it never falls back to plaintext.
+    /// The key is the OS-keystore item owned by [`mod@key`]
+    /// (`cc.flygpt.nini.client-data` / `db-key`: macOS Keychain, Windows
+    /// Credential Manager, Linux Secret Service): created on first launch, read
+    /// on every later one. When the keystore is missing/unavailable (or the
+    /// target is unsupported) this returns [`Error::KeyUnavailable`] — it never
+    /// falls back to plaintext.
     ///
     /// Fails with [`Error::EncryptedStoreMismatch`] when the file exists but is
     /// not decryptable with that key (a pre-T648 plaintext store, or a keychain
