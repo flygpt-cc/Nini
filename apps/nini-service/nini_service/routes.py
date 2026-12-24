@@ -2174,11 +2174,6 @@ SESSIONS_DEFAULT_LIMIT = 30
 SESSIONS_MAX_LIMIT = 200
 #: Contract §32: how many pinned sessions the `pinned` block may carry.
 PINNED_LIMIT = 50
-#: `?agent=` window for a runtime whose page has no cursor (the router union):
-#: it merges each agent's newest rows and truncates, so filtering that window
-#: afterwards would drop this agent's rows when another agent's are newer. Ask
-#: for the largest page the wire itself allows and filter inside it.
-AGENT_FILTER_WINDOW = SESSIONS_MAX_LIMIT
 
 
 def _queue_len_of(runtime: Any, session_id: Any) -> int:
@@ -2365,10 +2360,10 @@ async def _pinned_block(
     if not callable(lister):
         return []
     try:
-        if project_id is None:
-            sessions = await lister(PINNED_LIMIT)
-        else:
-            sessions = await lister(PINNED_LIMIT, project_id=project_id)
+        kwargs = {} if project_id is None else {"project_id": project_id}
+        if agent_id is not None and can_pass(lister, "agent_id"):
+            kwargs["agent_id"] = agent_id
+        sessions = await lister(PINNED_LIMIT, **kwargs)
         if agent_id is not None:
             sessions = [
                 session for session in sessions if _belongs_to_agent(runtime, session, agent_id)
@@ -2620,27 +2615,15 @@ async def list_sessions(
         else None
     )
     pager = getattr(runtime, "page_sessions", None)
-    widened = False
     if callable(pager):
         kwargs: dict[str, Any] = {"include_all": include_all, "parent_id": parent_filter}
         if project_id is not None:
             kwargs["project_id"] = project_id
-        # The cursor-less union (no `project`, first page) answers with the
-        # newest `limit` merged rows and no way to resume. Filtering that window
-        # after the fact must not hide this agent's older rows behind another
-        # agent's newer ones, so the window is widened to the wire maximum and
-        # the filter then takes a full page out of it. A keyset pager (project /
-        # single runtime) keeps its own page and cursor: it never skips a row,
-        # and its `has_more`/`next_before` stay truthful. Widening is therefore
-        # limited to the router union (`registry` = several agents, no cursor).
-        widened = (
-            agent_filter is not None
-            and project_id is None
-            and bound is None
-            and getattr(runtime, "registry", None) is not None
-        )
-        fetch = AGENT_FILTER_WINDOW if widened else size
-        sessions, has_more, next_cursor = await pager(fetch, bound, **kwargs)
+        if agent_filter is not None and can_pass(pager, "agent_id"):
+            # The router asks *that* agent's runtime directly and returns its
+            # own page/cursor; the other agents are never listed.
+            kwargs["agent_id"] = agent_filter
+        sessions, has_more, next_cursor = await pager(size, bound, **kwargs)
     else:
         # A v1 runtime (adapter/proxy) has no keyset support. The first page still
         # works; asking to resume must fail loudly instead of replaying page one
@@ -2667,14 +2650,12 @@ async def list_sessions(
         sessions = await runtime.list_sessions(limit=size)
         has_more, next_cursor = False, None
     if agent_filter is not None:
-        matches = [
+        # Safety net for runtimes without a direct agent page (and for rows the
+        # engine still reports, e.g. the echo bucket): a page that already
+        # belongs to that agent passes unchanged.
+        sessions = [
             session for session in sessions if _belongs_to_agent(runtime, session, agent_filter)
         ]
-        # The widened (cursor-less) union has no cursor: returning only `size`
-        # would make every older session unreachable, so it returns every match.
-        # A keyset page keeps its own rows and its cursor, which is what makes
-        # paging skip and repeat nothing inside the filter.
-        sessions = matches
     # T803: one scope filter for the page and for the pin block — a guest never
     # sees a session outside the echo bucket or its own. `has_more`/`next_before`
     # keep describing the underlying page (they carry no identifier), so a

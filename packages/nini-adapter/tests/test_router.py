@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -1300,6 +1301,9 @@ class _ProjectCore(_PlainAgent):
                 "project_id": project_id,
             }
         )
+        if project_id is None:
+            rows = await self.list_sessions(limit)
+            return rows, len(rows) > limit, None
         return list(self.page)[:limit], False, None
 
     async def get_project(self, identifier: str) -> dict | None:
@@ -1312,11 +1316,27 @@ class _ProjectCore(_PlainAgent):
 class _NoProjectAgent(_PlainAgent):
     """An ACP-shaped agent: a project is not its concept, so it is never asked."""
 
+    def __init__(self, agent_id: str) -> None:
+        super().__init__(agent_id)
+        self.page_calls: list[dict[str, Any]] = []
+
     async def list_projects(self) -> list[dict]:
         raise AssertionError("an ACP agent must never be asked for projects")
 
-    async def page_sessions(self, *args: Any, **kwargs: Any) -> Any:
-        raise AssertionError("an ACP agent must never page a project")
+    async def page_sessions(
+        self,
+        limit: int = 50,
+        before: Any = None,
+        *,
+        include_all: bool = False,
+        parent_id: str | None = None,
+        project_id: str | None = None,
+    ) -> Any:
+        self.page_calls.append({"limit": limit, "before": before, "project_id": project_id})
+        if project_id is not None:
+            raise AssertionError("an ACP agent must never page a project")
+        rows = await self.list_sessions(limit)
+        return rows, False, None
 
     async def get_project(self, identifier: str) -> dict | None:
         raise AssertionError("an ACP agent must never resolve a project")
@@ -1383,7 +1403,7 @@ async def test_page_sessions_by_project_asks_only_core_and_forwards_kwargs() -> 
 
 @pytest.mark.asyncio
 async def test_page_sessions_without_a_project_is_the_union_it_always_was() -> None:
-    """No `project_id` → the pre-existing union, same rows and flags, no cursor."""
+    """No `project_id` → the union across both agents, limited, no cursor."""
     router, agents = project_router(page=[Session(id="ses_should_not_appear", title="x")])
     try:
         core_session = await router.create_session(agent="nini", title="core")
@@ -1398,8 +1418,9 @@ async def test_page_sessions_without_a_project_is_the_union_it_always_was() -> N
             acp_session.id: "acp",
         }
         assert (has_more, cursor) == (False, None)
-        # The project pager on core was never used for an unfiltered read.
-        assert agents["nini"].page_calls == []
+        # Both agents were asked for their own page (no project id forwarded).
+        assert agents["nini"].page_calls[-1]["project_id"] is None
+        assert agents["acp"].page_calls[-1]["project_id"] is None
     finally:
         await router.stop()
 
@@ -1611,5 +1632,384 @@ async def test_router_info_without_a_core_profile_reports_no_budgets() -> None:
             "auto_continue_on_budget",
         ):
             assert key not in info, f"no core profile must not invent {key}"
+    finally:
+        await router.stop()
+
+
+# ---------------------------------------------------------------------------
+# Paged reads: single-agent direct path + union limit/cursor
+# ---------------------------------------------------------------------------
+
+_PAGE_BASE = datetime(2026, 6, 1, 12, 0, 0, tzinfo=UTC)
+
+
+def _page_row(session_id: str, seconds: float) -> Session:
+    at = _PAGE_BASE + timedelta(seconds=seconds)
+    return Session(id=session_id, title=session_id, created_at=at, updated_at=at)
+
+
+def _page_key(row: Session) -> tuple[datetime, str]:
+    return row.updated_at.astimezone(UTC), row.id
+
+
+def _page_filter(rows: list[Session], before: Any) -> list[Session]:
+    ordered = sorted(rows, key=_page_key, reverse=True)
+    if before is None:
+        return ordered
+    if isinstance(before, datetime):
+        return [row for row in ordered if row.updated_at < before]
+    stamp, session_id = before
+    moment = datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=UTC)
+    boundary = (moment.astimezone(UTC), str(session_id))
+    return [row for row in ordered if _page_key(row) < boundary]
+
+
+class _PagedAgent:
+    """Duck-typed runtime with its own keyset ``page_sessions``."""
+
+    connected = True
+    pid = None
+    runtime_error = None
+    capabilities: dict[str, Any] = {}
+
+    def __init__(self, agent_id: str, rows: list[Session] | None = None) -> None:
+        self.agent_id = agent_id
+        self.rows = list(rows or [])
+        self.page_calls: list[dict[str, Any]] = []
+        self.list_calls: list[int] = []
+
+    async def start(self) -> None:
+        return None
+
+    async def stop(self) -> None:
+        return None
+
+    async def list_sessions(self, limit: int = 50) -> list[Session]:
+        self.list_calls.append(limit)
+        return sorted(self.rows, key=_page_key, reverse=True)[:limit]
+
+    async def page_sessions(
+        self,
+        limit: int = 50,
+        before: Any = None,
+        *,
+        include_all: bool = False,
+        parent_id: str | None = None,
+        project_id: str | None = None,
+    ) -> tuple[list[Session], bool, Any]:
+        self.page_calls.append(
+            {
+                "limit": limit,
+                "before": before,
+                "include_all": include_all,
+                "parent_id": parent_id,
+                "project_id": project_id,
+            }
+        )
+        ordered = _page_filter(self.rows, before)
+        window = ordered[: limit + 1]
+        page = window[:limit]
+        cursor = (page[-1].updated_at.astimezone(UTC).isoformat(), page[-1].id) if page else None
+        return page, len(window) > limit, cursor
+
+    async def get_session(self, session_id: str) -> Session:
+        for row in self.rows:
+            if row.id == session_id:
+                return row
+        raise KeyError(session_id)
+
+
+class _ListOnlyAgent:
+    """Duck-typed runtime with only ``list_sessions`` (no keyset cursor)."""
+
+    connected = True
+    pid = None
+    runtime_error = None
+    capabilities: dict[str, Any] = {}
+
+    def __init__(
+        self, agent_id: str, rows: list[Session] | None = None, *, ignore_limit: bool = False
+    ) -> None:
+        self.agent_id = agent_id
+        self.rows = list(rows or [])
+        self.ignore_limit = ignore_limit
+        self.list_calls: list[tuple[int, Any]] = []
+
+    async def start(self) -> None:
+        return None
+
+    async def stop(self) -> None:
+        return None
+
+    async def list_sessions(self, limit: int = 50, **_: Any) -> list[Session]:
+        self.list_calls.append((limit, _.get("include_all")))
+        ordered = sorted(self.rows, key=_page_key, reverse=True)
+        return ordered if self.ignore_limit else ordered[:limit]
+
+    async def get_session(self, session_id: str) -> Session:
+        for row in self.rows:
+            if row.id == session_id:
+                return row
+        raise KeyError(session_id)
+
+
+def _agent_router(agents: dict[str, Any], *, default: str) -> AgentRouter:
+    specs = [
+        AgentSpec(
+            id=agent_id,
+            command=["true"],
+            default=agent_id == default,
+            restart=False,
+        )
+        for agent_id in agents
+    ]
+    registry = AgentRegistry(specs, factory=lambda spec: agents[spec.id])
+    return AgentRouter(registry, bindings=SessionBindings())
+
+
+async def _wake(router: AgentRouter, *agent_ids: str) -> None:
+    await router.start()
+    for agent_id in agent_ids:
+        await router.ensure_agent(agent_id)
+
+
+@pytest.mark.asyncio
+async def test_paging_one_agent_asks_only_that_agent_and_forwards_limit_before() -> None:
+    """`?agent=` direct: target runtime only, limit/before passed verbatim."""
+    alpha = _PagedAgent(
+        "alpha", [_page_row("ses_a3", 3), _page_row("ses_a2", 2), _page_row("ses_a1", 1)]
+    )
+    beta = _ListOnlyAgent("beta", [_page_row("ses_b1", 9)])
+
+    async def forbidden(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("the other agent must never be listed for ?agent=alpha")
+
+    beta.list_sessions = forbidden  # type: ignore[method-assign]
+    router = _agent_router({"alpha": alpha, "beta": beta}, default="alpha")
+    try:
+        await _wake(router, "beta")
+
+        rows, has_more, cursor = await router.page_sessions(2, agent_id="alpha")
+        assert [row.id for row in rows] == ["ses_a3", "ses_a2"]
+        assert has_more is True
+        assert cursor == (_page_row("ses_a2", 2).updated_at.astimezone(UTC).isoformat(), "ses_a2")
+        assert alpha.page_calls == [
+            {
+                "limit": 2,
+                "before": None,
+                "include_all": False,
+                "parent_id": None,
+                "project_id": None,
+            }
+        ]
+        assert alpha.list_calls == []
+
+        rows2, has_more2, cursor2 = await router.page_sessions(2, cursor, agent_id="alpha")
+        assert [row.id for row in rows2] == ["ses_a1"]
+        assert has_more2 is False and cursor2 is None
+        assert alpha.page_calls[-1] == {
+            "limit": 2,
+            "before": cursor,
+            "include_all": False,
+            "parent_id": None,
+            "project_id": None,
+        }
+        assert beta.list_calls == []
+    finally:
+        await router.stop()
+
+
+@pytest.mark.asyncio
+async def test_paging_one_list_only_agent_truncates_and_returns_a_real_cursor() -> None:
+    alpha = _ListOnlyAgent(
+        "alpha",
+        [_page_row(f"ses_l{i}", i) for i in range(5)],
+        ignore_limit=False,
+    )
+    router = _agent_router({"alpha": alpha}, default="alpha")
+    try:
+        await router.start()
+        seen: list[str] = []
+        before: Any = None
+        pages: list[tuple[int, bool]] = []
+        for _ in range(20):
+            rows, has_more, cursor = await router.page_sessions(2, before, agent_id="alpha")
+            seen += [row.id for row in rows]
+            pages.append((len(rows), has_more))
+            if not has_more:
+                assert cursor is None
+                break
+            assert isinstance(cursor, tuple) and len(cursor) == 2
+            before = cursor
+        assert seen == [f"ses_l{i}" for i in reversed(range(5))]
+        assert len(set(seen)) == 5
+        assert pages == [(2, True), (2, True), (1, False)]
+        assert alpha.list_calls[0][0] >= 3  # asked for limit+1 (target)
+    finally:
+        await router.stop()
+
+
+@pytest.mark.asyncio
+async def test_union_page_obeys_limit_and_pages_without_gaps_or_duplicates() -> None:
+    """Union across a keyset agent and a list-only agent: limit+cursor exact."""
+    shared = _PAGE_BASE + timedelta(seconds=2)
+    alpha_rows = [
+        _page_row("ses_a5", 5),
+        Session(id="ses_a4", title="a4", updated_at=shared, created_at=shared),
+        _page_row("ses_a2", 2),
+        _page_row("ses_a0", 0),
+    ]
+    beta_rows = [
+        _page_row("ses_b6", 6),
+        Session(id="ses_b4", title="b4", updated_at=shared, created_at=shared),
+        _page_row("ses_b3", 3),
+        _page_row("ses_b1", 1),
+    ]
+    alpha = _PagedAgent("alpha", alpha_rows)
+    beta = _ListOnlyAgent("beta", beta_rows)
+    router = _agent_router({"alpha": alpha, "beta": beta}, default="alpha")
+    try:
+        await _wake(router, "beta")
+
+        expected = [row.id for row in sorted(alpha_rows + beta_rows, key=_page_key, reverse=True)]
+        # Same timestamp tie-break is id DESC: ses_b4 before ses_a4.
+        assert expected.index("ses_b4") < expected.index("ses_a4")
+
+        rows, has_more, cursor = await router.page_sessions(3)
+        assert [row.id for row in rows] == expected[:3]
+        assert has_more is True
+        assert cursor == (rows[-1].updated_at.astimezone(UTC).isoformat(), rows[-1].id)
+        # First page asked each agent at least limit+1 (not the whole list).
+        assert alpha.page_calls[0]["limit"] == 4
+        assert beta.list_calls[0][0] == 4
+
+        seen = [row.id for row in rows]
+        before: Any = cursor
+        while has_more:
+            rows, has_more, cursor = await router.page_sessions(3, before)
+            seen += [row.id for row in rows]
+            before = cursor
+        assert seen == expected
+        assert len(set(seen)) == len(expected)
+    finally:
+        await router.stop()
+
+
+@pytest.mark.asyncio
+async def test_union_page_handles_legacy_datetime_before_and_limit_clamp() -> None:
+    alpha = _PagedAgent("alpha", [_page_row(f"ses_a{i}", i) for i in range(4)])
+    router = _agent_router({"alpha": alpha}, default="alpha")
+    try:
+        await router.start()
+        legacy = _PAGE_BASE + timedelta(seconds=2)
+        rows, has_more, cursor = await router.page_sessions(10, legacy)
+        assert [row.id for row in rows] == ["ses_a1", "ses_a0"]
+        assert has_more is False and cursor is None
+        # limit is clamped by the service (200); the router honours big pages too.
+        assert len(await router.list_sessions(2)) == 2
+        rows, has_more, _ = await router.page_sessions(200)
+        assert len(rows) == 4 and has_more is False
+    finally:
+        await router.stop()
+
+
+class _RawClockPagedAgent:
+    """Keyset agent that keeps sub-millisecond raw timestamps (like core).
+
+    The wire `Session` truncates `updated_at` to milliseconds, but the store
+    compares its raw ISO text. A union cursor built from the wire form must not
+    skip rows in the same millisecond.
+    """
+
+    connected = True
+    pid = None
+    runtime_error = None
+    capabilities: dict[str, Any] = {}
+
+    def __init__(self, agent_id: str, raw: list[tuple[str, str]]) -> None:
+        self.agent_id = agent_id
+        self.raw = dict(raw)
+        self.page_calls: list[dict[str, Any]] = []
+
+    async def start(self) -> None:
+        return None
+
+    async def stop(self) -> None:
+        return None
+
+    async def list_sessions(self, limit: int = 50) -> list[Session]:
+        return [self._session(session_id) for session_id, _ in self._ordered()][:limit]
+
+    def _session(self, session_id: str) -> Session:
+        moment = datetime.fromisoformat(self.raw[session_id])
+        return Session(
+            id=session_id,
+            title=session_id,
+            created_at=moment,
+            updated_at=moment,
+        )
+
+    def _ordered(self) -> list[tuple[str, str]]:
+        return sorted(self.raw.items(), key=lambda item: (item[1], item[0]), reverse=True)
+
+    async def page_sessions(
+        self,
+        limit: int = 50,
+        before: Any = None,
+        *,
+        include_all: bool = False,
+        parent_id: str | None = None,
+        project_id: str | None = None,
+    ) -> tuple[list[Session], bool, Any]:
+        self.page_calls.append({"limit": limit, "before": before})
+        ordered = self._ordered()
+        if isinstance(before, datetime):
+            ordered = [item for item in ordered if item[1] < before.isoformat()]
+        elif isinstance(before, tuple):
+            stamp, session_id = before
+            ordered = [
+                item
+                for item in ordered
+                if item[1] < stamp or (item[1] == stamp and item[0] < session_id)
+            ]
+        window = ordered[: limit + 1]
+        page = window[:limit]
+        cursor = (page[-1][1], page[-1][0]) if page else None
+        return [self._session(session_id) for session_id, _ in page], len(window) > limit, cursor
+
+    async def get_session(self, session_id: str) -> Session:
+        return self._session(session_id)
+
+
+@pytest.mark.asyncio
+async def test_union_paging_does_not_skip_rows_in_the_cursors_millisecond() -> None:
+    """A core row with a later sub-ms raw instant must still appear on page 2."""
+    stamp = _PAGE_BASE + timedelta(seconds=5)
+    ms = stamp.replace(microsecond=123000)
+    core = _RawClockPagedAgent(
+        "core",
+        {
+            "ses_a": (ms + timedelta(microseconds=900)).isoformat(),
+            "ses_b": (ms + timedelta(microseconds=100)).isoformat(),
+        },
+    )
+    other = _ListOnlyAgent(
+        "acp", [Session(id="ses_m", title="ses_m", updated_at=ms, created_at=ms)]
+    )
+    router = _agent_router({"core": core, "acp": other}, default="core")
+    try:
+        await _wake(router, "acp")
+        seen: list[str] = []
+        before: Any = None
+        for _ in range(10):
+            rows, has_more, cursor = await router.page_sessions(1, before)
+            seen += [row.id for row in rows]
+            if not has_more:
+                break
+            before = cursor
+        assert seen == ["ses_m", "ses_b", "ses_a"]
+        assert len(set(seen)) == 3
     finally:
         await router.stop()

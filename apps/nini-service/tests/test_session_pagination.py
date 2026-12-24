@@ -428,6 +428,29 @@ def test_limit_is_clamped_not_rejected(client: TestClient) -> None:
     assert len(body["items"]) == 3
 
 
+def test_limit_is_clamped_at_200_and_pages_on(core_live) -> None:
+    """`limit=9999` is clamped to 200 (not rejected), and paging continues."""
+
+    async def scenario() -> None:
+        runtime = core_live.app.state.runtime
+        expected = await seed_sqlite(runtime, 205)
+        async with httpx.AsyncClient(
+            base_url=core_live.http, headers=core_live.headers, timeout=10
+        ) as api:
+            first = (await api.get("/api/sessions?limit=9999")).json()
+            assert len(first["items"]) == 200
+            assert first["has_more"] is True
+            assert ids_of(first) == expected[:200]
+            second = (
+                await api.get(f"/api/sessions?limit=9999&before={first['next_before']}")
+            ).json()
+            assert ids_of(second) == expected[200:]
+            assert second["has_more"] is False
+            assert second["next_before"] is None
+
+    asyncio.run(scenario())
+
+
 def test_first_page_keeps_the_v1_shape_and_order(client: TestClient, app) -> None:
     """No `before`: `items` is still the newest-first array, plus paging hints."""
     created = [
