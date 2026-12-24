@@ -19,6 +19,7 @@ import { sudoku } from './puzzle/sudoku.ts';
 import { sokoban } from './puzzle/sokoban.ts';
 import { snake } from './arcade/snake.ts';
 import { tileFall } from './arcade/tile-fall.ts';
+import { breakout } from './arcade/breakout.ts';
 
 export { ticTacToe } from './board/tic-tac-toe.ts';
 export type { TttAction, TttMark, TttState } from './board/tic-tac-toe.ts';
@@ -227,6 +228,38 @@ export {
 
 export type { TfAction, TfPiece, TfShape, TfState } from './arcade/tile-fall.ts';
 
+export { breakout } from './arcade/breakout.ts';
+export type { BrAction, BrBall, BrState } from './arcade/breakout.ts';
+export {
+  BR_BALL_COLOR,
+  BR_BASE_TICK_MS,
+  BR_BRICK_SCORES,
+  BR_BRICK_W,
+  BR_BRICK_X0,
+  BR_BRICK_Y0,
+  BR_COLORS,
+  BR_COLS,
+  BR_LAYOUTS,
+  BR_LEVEL_STEP_MS,
+  BR_LIVES,
+  BR_META,
+  BR_MIN_TICK_MS,
+  BR_PADDLE_COLOR,
+  BR_PADDLE_W,
+  BR_ROWS,
+  brAttach,
+  brCountBricks,
+  brCreate,
+  brHint,
+  brLandingX,
+  brLoadBricks,
+  brOutcome,
+  brReduce,
+  brReplay,
+  brTickMs,
+  brView,
+} from './arcade/breakout.ts';
+
 export const GAMES: readonly AnyGameSpec[] = [
   ticTacToe as unknown as AnyGameSpec,
   gomoku as unknown as AnyGameSpec,
@@ -240,4 +273,5 @@ export const GAMES: readonly AnyGameSpec[] = [
   sokoban as unknown as AnyGameSpec,
   snake as unknown as AnyGameSpec,
   tileFall as unknown as AnyGameSpec,
+  breakout as unknown as AnyGameSpec,
 ];

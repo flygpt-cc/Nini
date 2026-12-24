@@ -15,6 +15,7 @@ import type {
   GameMeta,
   GameSpec,
   GridCell,
+  GridView,
   Outcome,
   StepResult,
   View,
@@ -422,13 +423,9 @@ export function tfView(state: TfState): View {
       cells.push({ text: locked, state: 'locked', color: TF_COLORS[locked as TfShape] });
     } else cells.push({ text: ' ', state: 'empty' });
   }
-  return {
-    kind: 'grid',
-    cols,
-    rows,
-    cells,
-    cursor: state.piece ? { x: state.piece.x, y: state.piece.y } : null,
-  };
+  const view: GridView = { kind: 'grid', cols, rows, cells };
+  if (state.piece) view.cursor = { x: state.piece.x, y: state.piece.y };
+  return view;
 }
 
 export function tfReplay(
