@@ -65,6 +65,17 @@ COMPACT_MAX_UNITS_PER_CALL = 200
 #: clipped to :data:`COMPACT_SUMMARY_MAX_CHARS`, so a step whose dropped
 #: segment is larger than that is guaranteed to shrink the next request.
 COMPACT_MAX_DROPPED_CHARS = 24_000
+#: T1385: headroom a synchronous pre-request compaction keeps *below* the
+#: trigger line (``budget.chars * trigger_ratio``). 0.20 of the whole budget
+#: gives the new turn room to grow before the next compaction boundary, instead
+#: of landing just under the trigger and re-compacting on the very next turn.
+COMPACT_TARGET_HEADROOM_RATIO = 0.20
+#: T1385: maximum number of folds a single synchronous pre-request pass may
+#: run. The first keeps ``COMPACT_KEEP_DEFAULT`` units; a second may trim the
+#: kept tail to ``COMPACT_KEEP_MIN`` when the first fold could not reach the
+#: target (e.g. a very large system prompt). Bounded so a degenerate session
+#: cannot turn one request into an unbounded chain of summary calls.
+COMPACT_MAX_SYNC_FOLDS = 2
 #: Hard ceiling on the compaction note itself. The summarisation prompt asks
 #: for ≤1200 tokens, but nothing enforced it: the section-wise union in
 #: :func:`merge_summary` grew one real session's note to 87,075 chars (every
@@ -218,6 +229,23 @@ def resolve_autocompact(env: dict[str, str] | None = None) -> bool:
     if legacy is not None:
         return legacy
     return DEFAULT_AUTOCONTEXT
+
+
+def compact_target_chars(budget_chars: int, trigger_ratio: float) -> int:
+    """T1385: the estimate a synchronous pre-request compaction must reach.
+
+    It is the trigger line (``budget_chars * trigger_ratio``) minus
+    :data:`COMPACT_TARGET_HEADROOM_RATIO` of the budget, so a turn starts with
+    enough room to grow instead of crossing the watermark on the next step. A
+    very low trigger ratio falls back to 80 % of the trigger, never a
+    non-positive target.
+    """
+    threshold = int(budget_chars * trigger_ratio)
+    headroom = int(budget_chars * COMPACT_TARGET_HEADROOM_RATIO)
+    target = threshold - headroom
+    if target < 1:
+        target = max(1, int(threshold * 0.8))
+    return target
 
 
 def resolve_trigger_ratio(env: dict[str, str] | None = None) -> float:
@@ -460,7 +488,9 @@ __all__ = [
     "AUTO_COMPACT_DEBOUNCE_SECONDS",
     "COMPACT_MAX_DROPPED_CHARS",
     "COMPACT_MAX_UNITS_PER_CALL",
+    "COMPACT_MAX_SYNC_FOLDS",
     "COMPACT_SUMMARY_MAX_CHARS",
+    "COMPACT_TARGET_HEADROOM_RATIO",
     "COMPACTION_PROMPT_VERSION",
     "COMPLETED_KEEP",
     "DEFAULT_AUTOCONTEXT",
@@ -475,6 +505,7 @@ __all__ = [
     "SKIP_TOO_SMALL",
     "SUMMARY_SECTIONS",
     "SUMMARY_SYSTEM",
+    "compact_target_chars",
     "fit_summary",
     "merge_summary",
     "parse_summary",

@@ -49,6 +49,7 @@ from .authors import GUEST, author_fields, author_view
 from .autocompact import (
     AUTO_COMPACT_DEBOUNCE_SECONDS,
     COMPACT_MAX_DROPPED_CHARS,
+    COMPACT_MAX_SYNC_FOLDS,
     COMPACT_MAX_UNITS_PER_CALL,
     COMPACTION_PROMPT_VERSION,
     SKIP_ALREADY_RUNNING,
@@ -56,6 +57,7 @@ from .autocompact import (
     SKIP_FAILED,
     SKIP_TOO_SMALL,
     SUMMARY_SYSTEM,
+    compact_target_chars,
     fit_summary,
     merge_summary,
     render_protected_sections,
@@ -75,6 +77,7 @@ from .context import (
     context_payload,
     empty_stats,
     message_chars,
+    request_estimate_chars,
     resolve_trigger,
     unit_chars,
 )
@@ -2747,14 +2750,11 @@ class Agent:
             # and (on abort) after the abort cleanup. A failure to publish it must
             # not fail the task; the session is already idle.
             await self._publish_turn_finished(session_id, turn)
-            # T808: the watermark is checked *after* the turn is fully over. The
-            # work runs on an independent task; a new turn never waits for it.
-            try:
-                await self._maybe_schedule_auto_compact(session_id, turn)
-            except asyncio.CancelledError:
-                raise
-            except Exception:  # noqa: BLE001 - scheduling must not fail a turn
-                log.exception("could not schedule auto compaction for %s", session_id)
+            # T1385: automatic compaction moved from this turn boundary to
+            # *before the next request* (`_compact_before_request`). A turn that
+            # ended below the trigger must leave the summary, floor and prefix
+            # byte-identical; a background call here rewrote them after every
+            # turn (the 2026-12-24 ``Nini-main`` cache-miss loop).
 
     def _begin_turn(self, session_id: str, *, stored_model: str | None = None) -> dict[str, Any]:
         # ADR-0014 §2: a child's pinned caps; `None` means "use the engine default".
@@ -2842,6 +2842,21 @@ class Agent:
         except Exception:  # noqa: BLE001 - a floor is an optimisation, not a rule
             log.debug("could not read history for %s; window stays dynamic", session_id)
             return
+        # T1385: when a compaction summary exists, its floor IS the request's
+        # left edge. Align the persisted count floor with it (instead of
+        # re-pinning `rows[-60]` / sliding every 18 rows) so the first kept unit
+        # stays byte-identical across turns until the next real compaction. A
+        # floor outside the tail page is only treated as gone when the page is
+        # the whole session; otherwise `_transcript` refetches it.
+        compaction_state = await self._compaction_state(session_id)
+        compaction_floor = (compaction_state or {}).get("floor")
+        if isinstance(compaction_floor, str) and compaction_floor:
+            found = any(row.get("id") == compaction_floor for row in rows)
+            if found or len(rows) >= max(200, budget + 20):
+                turn["history_floor"] = compaction_floor
+                metadata = _session_metadata(await self._safe_get_session(session_id))
+                await self._persist_history_floor(session_id, metadata, compaction_floor)
+                return
         if len(rows) <= budget:
             # Short history: keep everything. No floor is needed, and a stale
             # persisted floor must not be reused after history shrank.
@@ -3330,6 +3345,15 @@ class Agent:
             # moment a steer may join the wire. `pending -> inflight` happens
             # here (before `_transcript`, so the rebuilt wire carries it).
             await self._take_steers(session_id, turn["id"])
+            # T1385: compact *before* the provider request when the estimated
+            # demand crossed the watermark. Below it this is a pure estimate and
+            # changes nothing (summary, floor, prefix stay byte-identical).
+            try:
+                await self._compact_before_request(session_id, turn)
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - compaction must never fail a turn
+                log.exception("could not check pre-request compaction for %s", session_id)
             transcript, context_stats = await self._transcript(session_id)
             # Design §4.2 write point 1: a model request is about to go out.
             self._phase[session_id] = "streaming"
@@ -4719,7 +4743,11 @@ class Agent:
         # `units` is exactly what `assemble_context` was given (already after
         # the compaction floor), so it is the right "next request" estimate.
         if turn is not None:
-            turn["context_estimate_history_chars"] = sum(unit_chars(unit) for unit in units)
+            # T1385: estimate what the request would *carry* (tool output/args
+            # after truncation), not the raw stored payload.
+            turn["context_estimate_history_chars"] = request_estimate_chars(
+                units, budget=self.budget
+            )
             turn["context_estimate_units"] = len(units)
             turn["context_estimate_last_id"] = units[-1].message_id if units else None
         # `/consolelog` prefix fingerprint: the ids + content hashes of the units
@@ -5258,9 +5286,10 @@ class Agent:
     async def estimate_context_chars(self, session_id: str) -> int:
         """Estimated character cost of the *next* request (before any trim).
 
-        Every request unit after the committed floor (``unit_chars``) plus the
-        effective system prompt. ``assemble_context`` stats are deliberately not
-        reused: they describe the already-trimmed request, which hides the
+        Every request unit after the committed floor (``request_estimate_chars``,
+        i.e. wire chars after the tool-output / argument truncation pass) plus
+        the effective system prompt. ``assemble_context`` stats are deliberately
+        not reused: they describe the already-trimmed request, which hides the
         demand that should trigger compaction.
 
         The cached turn estimate is preferred, so this never re-reads a history
@@ -5271,15 +5300,177 @@ class Agent:
             history = int(cached["history_chars"])
         else:
             units = await self._estimate_units(session_id)
-            history = sum(unit_chars(unit) for unit in units)
+            history = request_estimate_chars(units, budget=self.budget)
         return history + len(self._effective_system(session_id))
+
+    async def _estimate_demand(self, session_id: str) -> tuple[int, int, int, str | None]:
+        """``(history_chars, units_count, demand, last_id)`` for the next request.
+
+        T1385: the demand is the wire-character cost of every unit after the
+        current compaction floor plus the effective system prompt. Used by the
+        synchronous pre-request compaction and its re-checks.
+        """
+        units = await self._estimate_units(session_id)
+        history = request_estimate_chars(units, budget=self.budget)
+        demand = history + len(self._effective_system(session_id))
+        last_id = (units[-1].message_id or units[-1].source_id) if units else None
+        return history, len(units), demand, last_id
+
+    async def _turn_request_demand(
+        self, session_id: str, turn: dict[str, Any]
+    ) -> tuple[int, int, int]:
+        """Cheap incremental demand estimate for the step about to start.
+
+        Falls back to :meth:`_estimate_demand` when no cached turn estimate
+        exists (first step) or the cached anchor fell out of the bounded tail
+        page. Reading only the rows appended since the last request keeps a
+        100-step turn from scanning the whole history on every loop top.
+        """
+        history_base = turn.get("context_estimate_history_chars")
+        units_base = turn.get("context_estimate_units")
+        last_id = turn.get("context_estimate_last_id")
+        if history_base is not None and units_base is not None and isinstance(last_id, str):
+            try:
+                limit = max(64, int(self.budget.messages) + 16)
+                rows = await self.store.list_messages(session_id, limit=limit)
+            except Exception:  # noqa: BLE001 - fall back to the full estimate
+                rows = []
+            ids = [row.get("id") for row in rows]
+            if last_id in ids:
+                new_rows = rows[ids.index(last_id) + 1 :]
+                if not new_rows:
+                    history = int(history_base)
+                    count = int(units_base)
+                else:
+                    new_units = await self._transcript_units(new_rows, turn)
+                    history = int(history_base) + request_estimate_chars(
+                        new_units, budget=self.budget
+                    )
+                    count = int(units_base) + len(new_units)
+                demand = history + len(self._effective_system(session_id))
+                return history, count, demand
+        history, count, demand, _last = await self._estimate_demand(session_id)
+        return history, count, demand
+
+    async def _compact_before_request(self, session_id: str, turn: dict[str, Any]) -> bool:
+        """T1385: synchronously compact *before* a provider request when due.
+
+        The trigger is the same watermark as before — the estimated next request
+        (effective system prompt + every unit after the compaction floor) above
+        ``budget.chars * compact_trigger_ratio`` — but the action now happens
+        here, before the request, and folds enough history in one pass to land
+        **below** the trigger with headroom (:func:`compact_target_chars`).
+
+        Properties pinned by tests:
+
+        * below the threshold nothing happens — no summary call, no floor
+          rewrite, prefix byte-identical;
+        * when due, one bounded fold keeps ``COMPACT_KEEP_DEFAULT`` newest
+          units; a second fold down to ``COMPACT_KEEP_MIN`` is allowed only if
+          the first did not reach the target (``COMPACT_MAX_SYNC_FOLDS``);
+        * the summary call is all-or-nothing per fold: a failure/Timeout keeps
+          the last committed summary + floor, publishes ``context.compact_skipped``
+          and is not retried on every remaining step of this turn (the
+          ``assemble_context`` char-trim remains the safety valve);
+        * if another compaction is already running this never waits for it: the
+          turn proceeds on its start-of-turn snapshot (``already_running``);
+        * the compaction usage is not charged to the turn's token budget
+          (``_summarize`` is separate, same as manual ``/compact``).
+        """
+        if not self.autocompact or session_id in self._closing:
+            return False
+        if turn.get("pre_compact_blocked") or turn.get("pre_compact_exhausted"):
+            return False
+        _history, count, demand = await self._turn_request_demand(session_id, turn)
+        threshold = int(self.budget.chars * self.compact_trigger_ratio)
+        if demand <= threshold:
+            return False
+        # Confirm with a fresh full estimate before paying for a summary call
+        # (the incremental number is anchor-based and could be stale).
+        history, count, demand, _last_id = await self._estimate_demand(session_id)
+        if demand <= threshold:
+            return False
+        target = compact_target_chars(self.budget.chars, self.compact_trigger_ratio)
+        min_units = COMPACT_KEEP_DEFAULT + COMPACT_MIN_DROPPED
+        if count < min_units:
+            if not turn.get("pre_compact_too_small_warned"):
+                turn["pre_compact_too_small_warned"] = True
+                await self._publish_compact_skipped(
+                    session_id,
+                    SKIP_TOO_SMALL,
+                    f"only {count} unit(s) would be summarised; at least {min_units} needed",
+                )
+            return False
+        lock = self._compact_locks.setdefault(session_id, asyncio.Lock())
+        if lock.locked():
+            if not turn.get("pre_compact_already_running_warned"):
+                turn["pre_compact_already_running_warned"] = True
+                await self._publish_compact_skipped(session_id, SKIP_ALREADY_RUNNING)
+            return False
+        async with lock:
+            folds = 0
+            compacted = False
+            # First fold keeps the default verbatim tail; a second (only if the
+            # target was not reached) narrows the tail to the minimum. Two is a
+            # hard bound: after that the char-trim safety valve takes over.
+            keeps = [COMPACT_KEEP_DEFAULT]
+            if COMPACT_KEEP_MIN < COMPACT_KEEP_DEFAULT:
+                keeps.append(COMPACT_KEEP_MIN)
+            for keep in keeps:
+                if folds >= COMPACT_MAX_SYNC_FOLDS:
+                    break
+                if demand <= target:
+                    break
+                if count - keep < COMPACT_MIN_DROPPED:
+                    continue
+                try:
+                    await self._compact_locked(
+                        session_id,
+                        _clamp_keep(keep),
+                        mode="auto",
+                        apply_to_turn=True,
+                    )
+                except NothingToCompact as exc:
+                    await self._publish_compact_skipped(session_id, SKIP_TOO_SMALL, str(exc))
+                    break
+                except SessionNotFound:
+                    turn["pre_compact_blocked"] = True
+                    await self._publish_compact_skipped(
+                        session_id, SKIP_FAILED, "session not found"
+                    )
+                    break
+                except CompactFailed as exc:
+                    turn["pre_compact_blocked"] = True
+                    await self._publish_compact_skipped(
+                        session_id, SKIP_FAILED, str(exc) or getattr(exc, "detail", "")
+                    )
+                    break
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:  # noqa: BLE001 - never fail a turn for compaction
+                    log.warning("pre-request compaction failed for %s: %s", session_id, exc)
+                    turn["pre_compact_blocked"] = True
+                    await self._publish_compact_skipped(
+                        session_id, SKIP_FAILED, _error_summary(exc)
+                    )
+                    break
+                folds += 1
+                compacted = True
+                self._context_estimate.pop(session_id, None)
+                history, count, demand, _last_id = await self._estimate_demand(session_id)
+            if compacted and demand > threshold:
+                # Bounded folds exhausted but the system prompt / kept tail alone
+                # still exceeds the trigger: stop re-attempting inside this turn
+                # and let the configured char budget guard the request.
+                turn["pre_compact_exhausted"] = True
+            return compacted
 
     async def auto_compact_due(self, session_id: str) -> tuple[bool, int]:
         """``(should_compact, estimated_next_request_chars)``.
 
         The estimate is the same shape a request would have: every unit after
-        the committed floor (``unit_chars``, the wire estimate) plus the
-        effective system prompt. It is deliberately *not* the trimmed
+        the committed floor (``request_estimate_chars``, the wire estimate)
+        plus the effective system prompt. It is deliberately *not* the trimmed
         ``assemble_context.stats["chars"]`` — that number is already back under
         the budget, which is exactly the state we are trying to avoid.
 
@@ -5300,7 +5491,7 @@ class Agent:
                 log.debug("could not estimate context for %s", session_id, exc_info=True)
                 return False, 0
             units_count = len(units)
-            history = sum(unit_chars(unit) for unit in units)
+            history = request_estimate_chars(units, budget=self.budget)
         if units_count < COMPACT_KEEP_DEFAULT + COMPACT_MIN_DROPPED:
             return False, 0
         demand = history + len(self._effective_system(session_id))
@@ -5377,7 +5568,9 @@ class Agent:
             return None
         new_rows = rows[ids.index(last_id) + 1 :]
         units = await self._transcript_units(new_rows, None)
-        history = int(cached.get("history_chars") or 0) + sum(unit_chars(unit) for unit in units)
+        history = int(cached.get("history_chars") or 0) + request_estimate_chars(
+            units, budget=self.budget
+        )
         units_count = int(cached.get("units") or 0) + len(units)
         self._context_estimate[session_id] = {
             "last_id": new_rows[-1]["id"] if new_rows else last_id,
@@ -5542,6 +5735,7 @@ class Agent:
         max_units: int | None = None,
         max_chars: int | None = None,
         mode: str = "manual",
+        apply_to_turn: bool = False,
     ) -> dict[str, Any]:
         """The body of :meth:`compact` / :meth:`auto_compact_once`; under the lock.
 
@@ -5552,6 +5746,11 @@ class Agent:
         ~4k chars, smaller than the merged note, and the step then grew the
         request instead of shrinking it. Manual ``/compact`` passes ``None``
         (fold everything outside ``keep``), which is the pre-T808 behaviour.
+
+        T1385: ``apply_to_turn=True`` is the synchronous pre-request path: the
+        new summary/floor must be visible to the current turn's snapshot
+        immediately (the next step of this same turn sends it). A background or
+        manual compaction leaves the running turn's snapshot alone.
         """
         row = await self.store.get_session(session_id)
         if row is None:
@@ -5667,14 +5866,30 @@ class Agent:
         # the next request and on `GET /api/sessions/{id}`.
         metadata = _session_metadata(row)
         metadata["compaction"] = dict(state)
-        # P0-1: compaction rebuilt the transcript, so the persisted count floor
-        # is stale — drop it and let the next turn pin a fresh one.
+        # T1385 / requirement 2: never clear the window floor on compaction.
+        # Clearing it made the next turn re-pin `rows[-60]`, moving the first
+        # sent unit and rewriting the provider prefix for every compaction. The
+        # floor now advances to (and stays aligned with) the summary's floor, so
+        # consecutive turns keep the same kept head until the next compaction.
         context = metadata.get("context")
-        if isinstance(context, dict) and context.get("floor") is not None:
-            metadata["context"] = {**context, "floor": None}
+        context = dict(context) if isinstance(context, dict) else {}
+        context["floor"] = floor
+        metadata["context"] = context
         await self.store.update_session(session_id, metadata=metadata)
         self._compaction[session_id] = dict(state)
         self._compaction_floor_missing.discard(session_id)
+        self._context_estimate.pop(session_id, None)
+        if apply_to_turn:
+            # The synchronous pre-request path: the rest of *this* turn must see
+            # the new summary + floor (a planned compaction boundary), while a
+            # background/manual compaction keeps the running turn's snapshot.
+            if session_id in self._turn_compaction:
+                self._turn_compaction[session_id] = dict(state)
+            active = self._turn_ctx.get(session_id)
+            if active is not None:
+                active["history_floor"] = floor
+                active["history_floor_lost"] = False
+                active["pre_compact_exhausted"] = False
         try:
             await self.bus.publish("context.compacted", session_id, dict(result))
         except Exception:  # noqa: BLE001 - the compaction already happened

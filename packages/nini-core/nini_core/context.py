@@ -250,6 +250,29 @@ def unit_chars(unit: TranscriptUnit) -> int:
     return sum(message_chars(message) for message in unit.messages)
 
 
+def wire_unit_chars(unit: TranscriptUnit, budget: ContextBudget) -> int:
+    """Wire characters of *unit* after the tool-output / argument truncation pass.
+
+    ``unit_chars`` measures the stored payload; a later step of
+    :func:`assemble_context` cuts long tool output and tool-call arguments. The
+    context-demand estimate must use what will actually be sent ("wire chars"),
+    otherwise one 200k-char bash output looks like 200k of context even though
+    the provider only receives 4k of it.
+    """
+    truncated, _ = _truncate_unit(unit, budget)
+    return unit_chars(truncated)
+
+
+def request_estimate_chars(
+    units: list[TranscriptUnit],
+    *,
+    budget: ContextBudget,
+    system_prompt: str = "",
+) -> int:
+    """Estimated wire characters of a request made from *units* (+ system prompt)."""
+    return len(system_prompt) + sum(wire_unit_chars(unit, budget) for unit in units)
+
+
 def _truncate_message(message: dict[str, Any], budget: ContextBudget) -> tuple[dict[str, Any], int]:
     """Return a truncated copy of *message* plus how many characters were removed."""
     copy = dict(message)
@@ -826,21 +849,28 @@ def assemble_context(
         if prepared[index].message_id and prepared[index].steer_of
     ]
 
-    # 3a. Char budget, phase 2a: drop the oldest ordinary unit (never a
-    #     protected one) until the request is under TRIM_TARGET_RATIO of the
-    #     budget — or there is nothing ordinary left to drop.
+    # 3a. Char budget, phase 2a: the safety valve only engages once the request
+    #     is actually over the hard ``budget.chars``. When it engages it drops
+    #     the oldest ordinary units until the request is under
+    #     ``TRIM_TARGET_RATIO`` of the budget (or there is nothing ordinary left
+    #     to drop) — a single pass with 30 % headroom, never a one-unit slide on
+    #     every step. Before T1385 this loop compared against ``trim_target``
+    #     unconditionally, so a request sitting between 70 % and 100 % of the
+    #     budget dropped its oldest unit on every step (the Nini-main
+    #     ``dropped_by_chars`` 1–5 / prefix-moving loop).
     trim_target = int(budget.chars * TRIM_TARGET_RATIO)
     candidates = [
         index
         for index in sorted(kept_set)
         if index not in protected and (newest_user is None or index < newest_user)
     ]
-    for index in candidates:
-        if kept_chars + system_len <= trim_target:
-            break
-        kept_set.discard(index)
-        kept_chars -= unit_chars(prepared[index])
-        dropped_by_chars += 1
+    if kept_chars + system_len > budget.chars:
+        for index in candidates:
+            if kept_chars + system_len <= trim_target:
+                break
+            kept_set.discard(index)
+            kept_chars -= unit_chars(prepared[index])
+            dropped_by_chars += 1
 
     # 3b. Still over the hard budget and only anchors remain: drop the oldest
     #     steer first (never the opening user, never the newest user).
@@ -967,10 +997,12 @@ __all__ = [
     "context_payload",
     "empty_stats",
     "message_chars",
+    "request_estimate_chars",
     "resolve_trigger",
     "trim_trigger",
     "truncate_arguments",
     "truncate_text",
     "truncation_marker",
     "unit_chars",
+    "wire_unit_chars",
 ]

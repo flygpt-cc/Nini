@@ -237,8 +237,15 @@ async def test_watermark_fires_at_half_but_not_just_below(tmp_path):
         await runtime.stop()
 
 
-# ------------------------------------------------------------- turn never waits
+# ------------------------------------------- an in-flight compaction never blocks
 async def test_a_running_compaction_never_blocks_the_next_turn(tmp_path):
+    """T1385: the pre-request compaction is synchronous, but it never *waits*.
+
+    When a compaction is already in flight (its session lock is held), the next
+    turn proceeds immediately on its start-of-turn snapshot and reports
+    ``context.compact_skipped`` (`already_running`) instead of blocking behind
+    the summary call.
+    """
     provider = GatedProvider()
     runtime, _ = await make_runtime(tmp_path, provider, context_chars=3_000)
     try:
@@ -256,7 +263,14 @@ async def test_a_running_compaction_never_blocks_the_next_turn(tmp_path):
                 }
             },
         )
-        await prompt_and_wait(runtime, session.id, "first")
+        task = asyncio.create_task(runtime.agent.auto_compact_once(session.id))
+        runtime.agent._auto_compact_tasks[session.id] = task
+
+        def _done(finished: asyncio.Task) -> None:
+            if runtime.agent._auto_compact_tasks.get(session.id) is finished:
+                runtime.agent._auto_compact_tasks.pop(session.id, None)
+
+        task.add_done_callback(_done)
         await wait_until(provider.summary_started.is_set)
         assert runtime.agent.auto_compact_task(session.id) is not None, "the step is running"
 
@@ -272,12 +286,22 @@ async def test_a_running_compaction_never_blocks_the_next_turn(tmp_path):
         assert COMPACTION_HEADER in system and "OLD-SUMMARY" in system
         assert "NEW-SUMMARY" not in system, "the running turn must use its start-of-turn snapshot"
         assert runtime.agent.auto_compact_task(session.id) is not None, "compaction still running"
+        await wait_until(lambda: not runtime.agent.is_running(session.id))
+        skips = [
+            event for event in await runtime.replay(0) if event["type"] == "context.compact_skipped"
+        ]
+        assert any(event["data"]["reason"] == "already_running" for event in skips)
 
         provider.release.set()
         await wait_until(lambda: runtime.agent.auto_compact_task(session.id) is None)
         row = await runtime.store.get_session(session.id)
         assert "NEW-SUMMARY" in str(row["metadata"])
+        # The window floor is advanced, never cleared, so the next turn stays
+        # on the new prefix instead of re-pinning `rows[-60]`.
+        meta = json.loads(row["metadata"])
+        assert meta["context"]["floor"] is not None
     finally:
+        provider.release.set()
         await runtime.stop()
 
 
