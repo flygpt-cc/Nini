@@ -14,10 +14,30 @@
       "bytes": 5457,
       "gzip": 2445
     },
+    "checkers": {
+      "file": "chunks/checkers-CeTDQ6G3.js",
+      "bytes": 3660,
+      "gzip": 1779
+    },
+    "connect-four": {
+      "file": "chunks/connect-four-CYQOPF_-.js",
+      "bytes": 2607,
+      "gzip": 1311
+    },
+    "dots-and-boxes": {
+      "file": "chunks/dots-and-boxes-DeAXMjr8.js",
+      "bytes": 4103,
+      "gzip": 1815
+    },
     "gomoku": {
       "file": "chunks/gomoku-CCobs6AM.js",
       "bytes": 3755,
       "gzip": 1779
+    },
+    "hex": {
+      "file": "chunks/hex-C8O-jCZT.js",
+      "bytes": 2776,
+      "gzip": 1425
     },
     "klondike": {
       "file": "chunks/klondike-BdmUggKq.js",
@@ -33,6 +53,16 @@
       "file": "chunks/minesweeper-D2sCI00M.js",
       "bytes": 3477,
       "gzip": 1598
+    },
+    "nim": {
+      "file": "chunks/nim-BwwZPhS0.js",
+      "bytes": 2438,
+      "gzip": 1209
+    },
+    "nine-mens-morris": {
+      "file": "chunks/nine-mens-morris-C3tpQMv7.js",
+      "bytes": 5789,
+      "gzip": 2426
     },
     "reversi": {
       "file": "chunks/reversi-DCv3_7Yw.js",
@@ -88,8 +118,8 @@
     },
     {
       "file": "app.js",
-      "bytes": 24365,
-      "gzip": 9404
+      "bytes": 25257,
+      "gzip": 9603
     },
     {
       "file": "chunks/2048-CiVcqkqA.js",
@@ -102,9 +132,29 @@
       "gzip": 2445
     },
     {
+      "file": "chunks/checkers-CeTDQ6G3.js",
+      "bytes": 3660,
+      "gzip": 1779
+    },
+    {
+      "file": "chunks/connect-four-CYQOPF_-.js",
+      "bytes": 2607,
+      "gzip": 1311
+    },
+    {
+      "file": "chunks/dots-and-boxes-DeAXMjr8.js",
+      "bytes": 4103,
+      "gzip": 1815
+    },
+    {
       "file": "chunks/gomoku-CCobs6AM.js",
       "bytes": 3755,
       "gzip": 1779
+    },
+    {
+      "file": "chunks/hex-C8O-jCZT.js",
+      "bytes": 2776,
+      "gzip": 1425
     },
     {
       "file": "chunks/klondike-BdmUggKq.js",
@@ -120,6 +170,16 @@
       "file": "chunks/minesweeper-D2sCI00M.js",
       "bytes": 3477,
       "gzip": 1598
+    },
+    {
+      "file": "chunks/nim-BwwZPhS0.js",
+      "bytes": 2438,
+      "gzip": 1209
+    },
+    {
+      "file": "chunks/nine-mens-morris-C3tpQMv7.js",
+      "bytes": 5789,
+      "gzip": 2426
     },
     {
       "file": "chunks/reversi-DCv3_7Yw.js",
@@ -175,11 +235,6 @@
       "file": "index.html",
       "bytes": 607,
       "gzip": 380
-    },
-    {
-      "file": "manifest.json",
-      "bytes": 3710,
-      "gzip": 716
     }
   ]
 }
