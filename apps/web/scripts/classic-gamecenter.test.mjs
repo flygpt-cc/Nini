@@ -174,16 +174,45 @@ function homeProps(store, overrides = {}) {
 
 const renderHome = (props) => renderToStaticMarkup(createElement(GameCenterHome, props));
 
+// The home-state pins below describe a one-game shelf: with the catalog at 15
+// games the ring / daily / family counts are only exact against [ENTRY].
+const ONE = [ENTRY];
+function oneProps(store, overrides = {}) {
+  const progress = host.readProgress(store, TODAY);
+  const saves = Object.fromEntries(ONE.map((entry) => [entry.id, host.saveFor(store, entry)]));
+  const statuses = Object.fromEntries(
+    ONE.map((entry) => [entry.id, host.gameCardStatus(progress, entry.id, saves[entry.id])]),
+  );
+  return {
+    progress,
+    ring: host.progressRing(progress, ONE),
+    resume: host.resumeTarget(store, ONE),
+    daily: host.dailyChallenge(TODAY, progress, ONE),
+    sections: host.familySections(ONE),
+    catalog: ONE,
+    filtered: ONE,
+    statuses,
+    query: '',
+    onQuery: noop,
+    onPick: noop,
+    onResume: noop,
+    visualCards: [],
+    onPickVisual: noop,
+    ...overrides,
+  };
+}
+
+
 /* ------------------------------------------------------------ 1. empty home */
 
 test('home empty state: 0/100 ring, 0/N daily, no resume, every card new', () => {
   const store = host.createClassicStore(null);
-  const html = renderHome(homeProps(store));
+  const html = renderHome(oneProps(store));
 
   assert.ok(html.includes('data-testid="gamecenter-home"'));
   assert.ok(html.includes('已通关 0/100'), 'ring reads 0/100');
   assert.ok(html.includes('玩过 0/1'), 'ring counts played over the live catalog');
-  const daily = host.dailyChallenge(TODAY, host.readProgress(store, TODAY), CATALOG);
+  const daily = host.dailyChallenge(TODAY, host.readProgress(store, TODAY), ONE);
   assert.ok(daily.entries.length > 0, 'the catalog always yields at least one daily game');
   assert.ok(
     html.includes(`今日 0/${daily.entries.length}`),
@@ -220,7 +249,7 @@ test('home after a finish: 1/100, cleared badge, play row, achievement, daily do
   assert.equal(effect.kind, 'finish');
   assert.equal(effect.applied, true);
 
-  const html = renderHome(homeProps(store));
+  const html = renderHome(oneProps(store));
   assert.ok(html.includes('已通关 1/100'), 'ring reads 1/100 after a win');
   assert.ok(html.includes('玩过 1/1'), 'the ring counts the played game');
   assert.ok(html.includes('今日 1/'), 'the finish counts towards today');

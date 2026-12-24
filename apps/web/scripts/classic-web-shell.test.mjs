@@ -247,7 +247,7 @@ test('end-to-end: launch → save → finish → progress updated once (idempote
 
   const saved = host.handleClassicGameMessage(save(), ORIGINS[0], ORIGINS, ctx);
   assert.equal(saved.kind, 'save');
-  assert.deepEqual(host.saveFor(store, games.CATALOG[0]), SAVE);
+  assert.deepEqual(host.saveFor(store, games.CATALOG.find((e) => e.id === GAME)), SAVE);
 
   const first = host.handleClassicGameMessage(finish(), ORIGINS[0], ORIGINS, ctx);
   assert.equal(first.kind, 'finish');

@@ -198,7 +198,7 @@ test('hydrateClassicStore hydrates nini.classic.* from AsyncStorage and writes t
 test('a fresh install hydrates empty progress and never throws on a corrupt entry', async () => {
   const empty = await classic.hydrateClassicStore(fakeAsyncStorage());
   const ring = classic.progressRing(classic.readProgress(empty, TODAY), classic.CATALOG);
-  assert.deepEqual(ring, { cleared: 0, played: 0, live: 1, total: 100 });
+  assert.deepEqual(ring, { cleared: 0, played: 0, live: classic.CATALOG.length, total: 100 });
 
   const corrupt = await classic.hydrateClassicStore(
     fakeAsyncStorage({ 'nini.classic.progress': '{not json' }),
@@ -218,7 +218,7 @@ test('handleClassicNativeMessage: hello / save / finish / exit, validated and ap
 
   const saveEvent = classic.handleClassicNativeMessage(JSON.stringify(save()), BASE, ORIGINS, ctx);
   assert.equal(saveEvent.kind, 'save');
-  assert.equal(classic.saveFor(store, classic.CATALOG[0]).seed, 42);
+  assert.equal(classic.saveFor(store, classic.CATALOG.find((e) => e.id === GAME)).seed, 42);
   assert.equal(classic.gameCardStatus(classic.readProgress(store, TODAY), GAME, SAVE).state, 'saved');
 
   const first = classic.handleClassicNativeMessage(JSON.stringify(finish()), BASE, ORIGINS, ctx);
@@ -282,7 +282,7 @@ test('handleClassicNativeMessage rejects a wrong page origin / bad JSON / wrong 
   );
   // Nothing above wrote anything.
   assert.equal(classic.readProgress(store, TODAY).revision, 0);
-  assert.equal(classic.saveFor(store, classic.CATALOG[0]), null);
+  assert.equal(classic.saveFor(store, classic.CATALOG.find((e) => e.id === GAME)), null);
 });
 
 /* ------------------------------------------------------- 4. shared read models */
@@ -303,16 +303,17 @@ test('read models come from the shared package: ring, resume, daily, families, s
   assert.equal(daily.done, 0);
 
   const sections = classic.familySections(classic.CATALOG);
-  assert.equal(sections.length, 1, 'only the board family has a live game');
-  assert.equal(sections[0].family, 'board');
-  assert.equal(sections[0].entries[0].id, GAME);
+  const board = sections.find((section) => section.family === 'board');
+  assert.ok(board, 'the board family has live games');
+  assert.ok(board.entries.some((entry) => entry.id === GAME), 'board holds tic-tac-toe');
+  assert.equal(sections.length, new Set(classic.CATALOG.map((entry) => entry.family)).size);
 
   assert.equal(classic.filterCatalog(classic.CATALOG, 'zzz').length, 0);
   assert.equal(classic.filterCatalog(classic.CATALOG, '井字').length, 1);
 
   // Same catalog object the web shell renders.
   assert.equal(classic.CATALOG, games.CATALOG);
-  assert.equal(classic.CATALOG.length, 1);
+  assert.equal(classic.CATALOG.length, 15, 'M1 ships 15 live games');
 });
 
 test('buildLaunchMessage carries the resume envelope; localDateKey formats YYYY-MM-DD', () => {

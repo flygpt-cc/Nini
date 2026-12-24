@@ -4,10 +4,80 @@
   "html": "index.html",
   "css": "app.css",
   "games": {
+    "2048": {
+      "file": "chunks/2048-CiVcqkqA.js",
+      "bytes": 3268,
+      "gzip": 1507
+    },
+    "breakout": {
+      "file": "chunks/breakout-CdbPYQm3.js",
+      "bytes": 5457,
+      "gzip": 2445
+    },
+    "gomoku": {
+      "file": "chunks/gomoku-CCobs6AM.js",
+      "bytes": 3755,
+      "gzip": 1779
+    },
+    "klondike": {
+      "file": "chunks/klondike-BdmUggKq.js",
+      "bytes": 6606,
+      "gzip": 2382
+    },
+    "memory": {
+      "file": "chunks/memory-C0Aktdpe.js",
+      "bytes": 2266,
+      "gzip": 1174
+    },
+    "minesweeper": {
+      "file": "chunks/minesweeper-D2sCI00M.js",
+      "bytes": 3477,
+      "gzip": 1598
+    },
+    "reversi": {
+      "file": "chunks/reversi-DCv3_7Yw.js",
+      "bytes": 4044,
+      "gzip": 1848
+    },
+    "rock-paper-scissors": {
+      "file": "chunks/rock-paper-scissors-DT-AY4RV.js",
+      "bytes": 3329,
+      "gzip": 1567
+    },
+    "snake": {
+      "file": "chunks/snake-D2LbXxgb.js",
+      "bytes": 4653,
+      "gzip": 1991
+    },
+    "sokoban": {
+      "file": "chunks/sokoban-CDJksY0c.js",
+      "bytes": 5827,
+      "gzip": 2421
+    },
+    "sudoku": {
+      "file": "chunks/sudoku-DN5CocFi.js",
+      "bytes": 5165,
+      "gzip": 2196
+    },
     "tic-tac-toe": {
-      "file": "chunks/tic-tac-toe-Dn_vKJht.js",
-      "bytes": 5473,
-      "gzip": 2410
+      "file": "chunks/tic-tac-toe-CiZjBTTq.js",
+      "bytes": 5117,
+      "gzip": 2235
+    },
+    "tile-fall": {
+      "file": "chunks/tile-fall-YyIAGKlS.js",
+      "bytes": 6457,
+      "gzip": 2857
+    },
+    "twenty-four": {
+      "file": "chunks/twenty-four-BEnaB1Sg.js",
+      "bytes": 3394,
+      "gzip": 1605
+    },
+    "word-guess": {
+      "file": "chunks/word-guess-CB6C7UdR.js",
+      "bytes": 3636,
+      "gzip": 1739
     }
   },
   "files": [
@@ -18,18 +88,98 @@
     },
     {
       "file": "app.js",
-      "bytes": 22343,
-      "gzip": 8940
+      "bytes": 24365,
+      "gzip": 9404
     },
     {
-      "file": "chunks/tic-tac-toe-Dn_vKJht.js",
-      "bytes": 5473,
-      "gzip": 2410
+      "file": "chunks/2048-CiVcqkqA.js",
+      "bytes": 3268,
+      "gzip": 1507
+    },
+    {
+      "file": "chunks/breakout-CdbPYQm3.js",
+      "bytes": 5457,
+      "gzip": 2445
+    },
+    {
+      "file": "chunks/gomoku-CCobs6AM.js",
+      "bytes": 3755,
+      "gzip": 1779
+    },
+    {
+      "file": "chunks/klondike-BdmUggKq.js",
+      "bytes": 6606,
+      "gzip": 2382
+    },
+    {
+      "file": "chunks/memory-C0Aktdpe.js",
+      "bytes": 2266,
+      "gzip": 1174
+    },
+    {
+      "file": "chunks/minesweeper-D2sCI00M.js",
+      "bytes": 3477,
+      "gzip": 1598
+    },
+    {
+      "file": "chunks/reversi-DCv3_7Yw.js",
+      "bytes": 4044,
+      "gzip": 1848
+    },
+    {
+      "file": "chunks/rng-CsyBoheP.js",
+      "bytes": 520,
+      "gzip": 330
+    },
+    {
+      "file": "chunks/rock-paper-scissors-DT-AY4RV.js",
+      "bytes": 3329,
+      "gzip": 1567
+    },
+    {
+      "file": "chunks/snake-D2LbXxgb.js",
+      "bytes": 4653,
+      "gzip": 1991
+    },
+    {
+      "file": "chunks/sokoban-CDJksY0c.js",
+      "bytes": 5827,
+      "gzip": 2421
+    },
+    {
+      "file": "chunks/sudoku-DN5CocFi.js",
+      "bytes": 5165,
+      "gzip": 2196
+    },
+    {
+      "file": "chunks/tic-tac-toe-CiZjBTTq.js",
+      "bytes": 5117,
+      "gzip": 2235
+    },
+    {
+      "file": "chunks/tile-fall-YyIAGKlS.js",
+      "bytes": 6457,
+      "gzip": 2857
+    },
+    {
+      "file": "chunks/twenty-four-BEnaB1Sg.js",
+      "bytes": 3394,
+      "gzip": 1605
+    },
+    {
+      "file": "chunks/word-guess-CB6C7UdR.js",
+      "bytes": 3636,
+      "gzip": 1739
     },
     {
       "file": "index.html",
       "bytes": 607,
       "gzip": 380
+    },
+    {
+      "file": "manifest.json",
+      "bytes": 3710,
+      "gzip": 716
     }
   ]
 }
