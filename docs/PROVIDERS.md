@@ -123,6 +123,7 @@ nini model use deepseek-mainland/deepseek-flash   # 写 providers.json 的 defau
 | 智谱 GLM | `https://open.bigmodel.cn/api/paas/v4` | 国内 |
 | 硅基流动 | `https://api.siliconflow.cn/v1` | 有免费模型档 |
 | OpenRouter | `https://openrouter.ai/api/v1` | `:free` 后缀模型有免费额度 |
+| Jojo | `https://jojo.flygpt.cc/model/v1` | 自家网关，`auto` + `jojo:<能力域>` |
 | Ollama | `http://127.0.0.1:11434/v1` | 本地，无 key |
 
 preset 只是填好 baseURL 与模型名建议，**不会替用户申请额度**，也不承诺「免费」。

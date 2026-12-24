@@ -650,7 +650,7 @@ GET /api/providers/presets
    ]}
 ```
 
-内置 6 个：OpenAI / DeepSeek / 智谱 GLM / 硅基流动 / OpenRouter / Ollama。预设只提供
+内置 7 个：OpenAI / DeepSeek / 智谱 GLM / 硅基流动 / OpenRouter / Jojo / Ollama。预设只提供
 `base_url` 与常见模型建议，**不含 key**；用户选定后仍需 `POST /api/providers` 自带 key。
 
 ### 7.7 错误码

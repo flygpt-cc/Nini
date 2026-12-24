@@ -498,7 +498,7 @@ GET    /api/providers/presets    // 内置主流厂商预设（不含 key）
 - 响应与 `GET /api/providers` 同形，**永不返回 key**，只返回 `has_key`。
 - `POST .../test` 返回 `{ok, status, latency_ms, models:[{id}], error?}`，超时 10s。
 - 写入 `~/.nini/providers.json`（0600，原子写）；保存后热更新 runtime（若该 provider 是 default）。
-- 预设（`presets`）：OpenAI、DeepSeek、智谱 GLM、硅基流动、OpenRouter、Ollama（`base_url` + 常见模型建议，不含 key）。
+- 预设（`presets`）：OpenAI、DeepSeek、智谱 GLM、硅基流动、OpenRouter、Jojo、Ollama（`base_url` + 常见模型建议，不含 key）。
 - 错误：`provider_exists` 409、`provider_not_found` 404、`invalid_base_url` 422、`key_required` 422（部分端点必须带 key）。
 
 ## 25. Runtime Adapter 协议（接入任意 Personal Agent）

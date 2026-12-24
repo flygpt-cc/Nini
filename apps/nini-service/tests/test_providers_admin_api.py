@@ -471,7 +471,7 @@ def test_probe_unknown_provider_is_404(admin_client) -> None:
 # --------------------------------------------------------------------------- #
 
 
-def test_presets_cover_the_six_vendors_without_keys(admin_client) -> None:
+def test_presets_cover_the_built_in_vendors_without_keys(admin_client) -> None:
     client, _, _ = admin_client
     response = client.get("/api/providers/presets")
     assert response.status_code == 200
@@ -485,10 +485,13 @@ def test_presets_cover_the_six_vendors_without_keys(admin_client) -> None:
         "zhipu",
         "siliconflow",
         "openrouter",
+        "jojo",
         "ollama",
     ]
     by_id = {preset["id"]: preset for preset in presets}
     assert by_id["zhipu"]["name"] == "智谱 GLM"
+    assert by_id["jojo"]["base_url"] == "https://jojo.flygpt.cc/model/v1"
+    assert by_id["jojo"]["api_key_required"] is True
     assert by_id["ollama"]["api_key_required"] is False
     assert by_id["ollama"]["base_url"] == "http://127.0.0.1:11434/v1"
     for preset in presets:

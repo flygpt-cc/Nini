@@ -158,7 +158,7 @@ scripts/deploy-nge-web.sh --rollback
 | 步骤     | 内容                                                                                             |
 | -------- | ------------------------------------------------------------------------------------------------ |
 | 管理列表 | 已有 provider 的名称、id、Base URL、模型数、默认/启停/密钥徽标；可 编辑 / 删除 / 设为默认 / 启停 |
-| 选择     | 6 个预设卡片（OpenAI / DeepSeek / 智谱 GLM / 硅基流动 / OpenRouter / Ollama）+「自定义端点」     |
+| 选择     | 7 个预设卡片（OpenAI / DeepSeek / 智谱 GLM / 硅基流动 / OpenRouter / Jojo / Ollama）+「自定义端点」 |
 | 填写     | 名称、Base URL、API Key（密码框 + 显示/隐藏）、模型清单、`refresh_models` 开关                   |
 
 - **预设**来自 `GET /api/providers/presets`，只带 `base_url` 与建议模型；点卡片即把名称、

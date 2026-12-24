@@ -119,6 +119,20 @@ PRESETS: tuple[dict[str, Any], ...] = (
         ],
     },
     {
+        "id": "jojo",
+        "name": "Jojo",
+        "base_url": "https://jojo.flygpt.cc/model/v1",
+        "api_key_required": True,
+        "notes": "Jojo 网关：`auto` 由决策路由选模，`jojo:<能力域>` 按域取候选",
+        "models": [
+            {"id": "auto", "name": "Jojo 自动路由"},
+            {"id": "jojo:chat", "name": "Jojo 对话"},
+            {"id": "jojo:code", "name": "Jojo 代码"},
+            {"id": "jojo:reasoning", "name": "Jojo 推理"},
+            {"id": "jojo:vision", "name": "Jojo 视觉"},
+        ],
+    },
+    {
         "id": "ollama",
         "name": "Ollama",
         "base_url": "http://127.0.0.1:11434/v1",

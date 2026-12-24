@@ -486,7 +486,7 @@ def test_slugify_and_validate_provider_id() -> None:
         validate_provider_id("-bad")
 
 
-def test_presets_have_no_keys_and_cover_the_six_vendors() -> None:
+def test_presets_have_no_keys_and_cover_the_built_in_vendors() -> None:
     presets = provider_presets()
     assert [preset["id"] for preset in presets] == [
         "openai",
@@ -494,6 +494,7 @@ def test_presets_have_no_keys_and_cover_the_six_vendors() -> None:
         "zhipu",
         "siliconflow",
         "openrouter",
+        "jojo",
         "ollama",
     ]
     for preset in presets:
