@@ -25,10 +25,14 @@ export type {
   Mutation,
   PartIdentityStats,
   ScanQuery,
+  SessionBodyAggregate,
   SessionBundle,
+  SessionPageQuery,
+  SessionPageResult,
   StoreName,
 } from '../domain/types';
 export {
+  DEFAULT_SESSION_PAGE_LIMIT,
   HOST0,
   HOST_SCOPED_STORES,
   KEY_PATHS,
@@ -226,6 +230,7 @@ export type {
   QueryEngineStats,
   QueryLoadOlderFn,
   QueryPage,
+  QuerySessionPage,
   QueryWriteSink,
   SearchHit,
   SearchInput,

@@ -29,7 +29,7 @@ import { NOW, messageDoc, partDoc, scope } from './contract.mjs';
 installWatchdog();
 
 const outDir = buildPackage();
-const { HOST0, MemoryStorage, QueryEngine, defaultOrderBy } = await loadPackage(outDir);
+const { HOST0, MemoryStorage, QueryEngine, QUERY_HYDRATE_STORES, defaultOrderBy } = await loadPackage(outDir);
 test.after(() => rmSync(outDir, { recursive: true, force: true }));
 
 const SESSION = 'ses_1';
@@ -347,7 +347,7 @@ test('search returns canonical hits only; pending writes are explicitly excluded
   assert.equal(pending.items.length, 1, 'the same pending row is still listable separately');
 });
 
-test('hydrate rebuilds the mirror from a storage scan', async () => {
+test('hydrate rebuilds the small-store mirror and leaves messages/parts on demand', async () => {
   const base = new MemoryStorage();
   await base.open(scope);
   const storage = hostFacade(base, HOST0);
@@ -355,13 +355,185 @@ test('hydrate rebuilds the mirror from a storage scan', async () => {
     [
       { store: 'sessions', key: 'ses_1', op: 'put', doc: { id: 'ses_1', account_id: 'acc_1', rev: 1, server_seq: 1, deleted: 0, updated_at: NOW, title: 'hello' } },
       { store: 'messages', key: 'm1', op: 'put', doc: msg('m1', '2026-01-01T00:00:01.000Z') },
+      {
+        store: 'parts',
+        key: 'p1',
+        op: 'put',
+        doc: partDoc('p1', 'm1', 'hello part', 0, 1, {
+          session_id: SESSION,
+          created_at: '2026-01-01T00:00:01.000Z',
+        }),
+      },
     ],
     1,
   );
 
   const engine = new QueryEngine({ storage });
   await engine.hydrate();
+  assert.equal(QUERY_HYDRATE_STORES.includes('messages'), false, 'messages is on-demand now');
+  assert.equal(QUERY_HYDRATE_STORES.includes('parts'), false, 'parts is on-demand now');
   assert.equal(engine.get('sessions', 'ses_1').title, 'hello');
-  const transcript = engine.select({ store: 'transcript', where: { session_id: SESSION } });
-  assert.deepEqual(transcript.items.map((doc) => doc.id), ['m1']);
+
+  // The P0 guarantee: the two large tables are NOT loaded into the mirror.
+  // Only the one hydrated `sessions` row counts; the message and part stay on disk.
+  assert.equal(engine.stats.documents, 1, 'hydrate only mirrors the small stores');
+  assert.equal(engine.select({ store: 'messages', where: { session_id: SESSION } }).items.length, 0);
+  assert.equal(engine.select({ store: 'parts' }).items.length, 0);
+
+  // …and a session page reads them from storage on demand, in canonical order.
+  const page = await engine.readSessionPage(SESSION);
+  assert.deepEqual(page.messages.map((doc) => doc.id), ['m1']);
+  assert.deepEqual(page.parts.map((doc) => doc.id), ['p1']);
+  assert.equal(page.has_more, false);
+  assert.equal(page.limit, 100);
+  assert.equal(engine.stats.documents, 1, 'a page read does not leak the rows into the mirror');
+});
+
+test('readSessionPage: long session returns only the newest N messages + their parts, in order', async () => {
+  const base = new MemoryStorage();
+  await base.open(scope);
+  const storage = hostFacade(base, HOST0);
+  const mutations = [{ store: 'sessions', key: SESSION, op: 'put', doc: { id: SESSION, account_id: 'acc_1', rev: 1, server_seq: 1, deleted: 0, updated_at: NOW } }];
+  const TOTAL = 130;
+  const ts = (n) => `2026-01-01T${String(Math.floor(n / 60)).padStart(2, '0')}:${String(n % 60).padStart(2, '0')}:00.000Z`;
+  for (let i = 1; i <= TOTAL; i += 1) {
+    const id = `m_${String(i).padStart(3, '0')}`;
+    mutations.push({
+      store: 'messages',
+      key: id,
+      op: 'put',
+      doc: msg(id, ts(i)),
+    });
+    mutations.push({
+      store: 'parts',
+      key: `${id}:1`,
+      op: 'put',
+      doc: partDoc(`${id}:1`, id, `text ${i}`, 0, 1, {
+        session_id: SESSION,
+        created_at: ts(i),
+      }),
+    });
+  }
+  // Another session's rows interleave with the same timestamps — they must not leak in.
+  for (let i = 1; i <= 5; i += 1) {
+    mutations.push({
+      store: 'messages',
+      key: `other_${i}`,
+      op: 'put',
+      doc: msg(`other_${i}`, ts(i), { session_id: 'ses_other' }),
+    });
+    mutations.push({
+      store: 'parts',
+      key: `other_${i}:1`,
+      op: 'put',
+      doc: partDoc(`other_${i}:1`, `other_${i}`, 'other', 0, 1, {
+        session_id: 'ses_other',
+        created_at: ts(i),
+      }),
+    });
+  }
+  await storage.commitEvents(mutations, 1);
+
+  const engine = new QueryEngine({ storage });
+  await engine.hydrate();
+  assert.equal(
+    engine.stats.documents,
+    1,
+    '130 messages + 130 parts + 5 other rows are on disk — the mirror holds only the session row',
+  );
+
+  const page = await engine.readSessionPage(SESSION);
+  assert.equal(page.messages.length, 100, 'default page = 100 (Web INITIAL_PAGE)');
+  assert.deepEqual(
+    page.messages.map((doc) => doc.id),
+    Array.from({ length: 100 }, (_, i) => `m_${String(i + 31).padStart(3, '0')}`),
+    'the newest 100, oldest→newest (created_at, id)',
+  );
+  assert.equal(page.has_more, true, '130 > 100: older messages exist outside the page');
+  assert.equal(page.parts.length, 100, 'only the page messages’ parts');
+  assert.deepEqual(
+    page.parts.map((doc) => doc.message_id).sort(),
+    page.messages.map((doc) => doc.id).sort(),
+    'no older-page message and no other-session part mixed in',
+  );
+  const pageMessageIds = new Set(page.messages.map((doc) => doc.id));
+  assert.equal(
+    page.parts.every((doc) => pageMessageIds.has(doc.message_id)),
+    true,
+    'older-page parts and other-session parts are excluded',
+  );
+
+  const small = await engine.readSessionPage(SESSION, { limit: 10 });
+  assert.deepEqual(
+    small.messages.map((doc) => doc.id),
+    Array.from({ length: 10 }, (_, i) => `m_${String(i + 121).padStart(3, '0')}`),
+  );
+  assert.equal(small.has_more, true);
+  assert.equal(small.parts.length, 10);
+
+  const all = await engine.readSessionPage(SESSION, { limit: 200 });
+  assert.equal(all.messages.length, TOTAL);
+  assert.equal(all.messages[0].id, 'm_001');
+  assert.equal(all.messages[TOTAL - 1].id, `m_${String(TOTAL).padStart(3, '0')}`);
+  assert.equal(all.has_more, false);
+  assert.equal(all.parts.length, TOTAL);
+
+  const none = await engine.readSessionPage(SESSION, { limit: 0 });
+  assert.deepEqual(none.messages, []);
+  assert.deepEqual(none.parts, []);
+  assert.equal(none.has_more, true, 'limit 0 still reports that messages exist');
+});
+
+test('readSessionPage merges unflushed event rows and tombstones from the mirror', async () => {
+  const base = new MemoryStorage();
+  await base.open(scope);
+  const storage = hostFacade(base, HOST0);
+  await storage.commitEvents(
+    [
+      { store: 'sessions', key: SESSION, op: 'put', doc: { id: SESSION, account_id: 'acc_1', rev: 1, server_seq: 1, deleted: 0, updated_at: NOW } },
+      { store: 'messages', key: 'm1', op: 'put', doc: msg('m1', '2026-01-01T00:00:01.000Z') },
+    ],
+    1,
+  );
+  const engine = new QueryEngine({ storage });
+  await engine.hydrate();
+  // An event row that write-behind has not flushed yet (only in the mirror),
+  // plus a tombstone hiding the persisted m1.
+  engine.applyDocs('messages', [
+    msg('m2', '2026-01-01T00:00:02.000Z'),
+    msg('m1', '2026-01-01T00:00:01.000Z', { deleted: 1 }),
+  ]);
+  const page = await engine.readSessionPage(SESSION);
+  assert.deepEqual(page.messages.map((doc) => doc.id), ['m2'], 'mirror tombstone hides storage row, new row is visible');
+});
+
+test('prefetchFrame loads a persisted part before a delta merges into it', async () => {
+  const base = new MemoryStorage();
+  await base.open(scope);
+  const storage = hostFacade(base, HOST0);
+  await storage.commitEvents(
+    [
+      {
+        store: 'parts',
+        key: 'prt_persisted',
+        op: 'put',
+        doc: partDoc('prt_persisted', 'm1', 'hel', 0, 1, {
+          session_id: SESSION,
+          created_at: '2026-01-01T00:00:01.000Z',
+          last_delta_seq: 2,
+        }),
+      },
+    ],
+    2,
+  );
+  const engine = new QueryEngine({ storage });
+  await engine.hydrate();
+  assert.equal(engine.get('parts', 'prt_persisted'), undefined, 'not hydrated');
+  await engine.prefetchFrame({
+    type: 'part.delta',
+    data: { part_id: 'prt_persisted', delta: 'lo' },
+  });
+  const existing = engine.get('parts', 'prt_persisted');
+  assert.ok(existing, 'prefetchFrame loaded the persisted part');
+  assert.equal(existing.text, 'hel');
 });

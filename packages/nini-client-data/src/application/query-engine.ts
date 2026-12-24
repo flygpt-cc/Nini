@@ -1,6 +1,15 @@
 import type { HostStorage } from '../domain/ports';
-import type { Mutation, StoreName } from '../domain/types';
-import { docKey } from '../domain/types';
+import type {
+  Mutation,
+  SessionPageQuery,
+  SessionPageResult,
+  StoreName,
+} from '../domain/types';
+import {
+  DEFAULT_SESSION_PAGE_LIMIT,
+  docKey,
+  isTombstone,
+} from '../domain/types';
 import type {
   OrderBy,
   PendingRow,
@@ -11,8 +20,10 @@ import type {
 } from '../domain/query-model';
 import {
   QUERY_HYDRATE_STORES,
+  QUERY_ON_DEMAND_STORES,
   assertLimit,
   compareByOrder,
+  compareParts,
   compareTranscript,
   defaultComparator,
   defaultOrderBy,
@@ -36,7 +47,10 @@ import { projectPendingRows } from './outbox';
  *   - `apply(mutations)`     the mutations an applied event produced (before
  *                            write-behind persists them — readers see the same
  *                            order the cursor claims);
- *   - `hydrate()`            one scan per store after `storage.open()`;
+ *   - `hydrate()`            one scan per **small** store after `storage.open()`
+ *                            (`messages`/`parts` are read on demand through
+ *                            `readSessionPage()` and only lately touched rows
+ *                            stay in the mirror, bounded by `LARGE_MIRROR_LIMIT`);
  *   - `applyDocs/removeDocs` local writes (outbox rows) via a mirroring
  *                            HostStorage decorator in `composition/web`.
  *
@@ -119,6 +133,25 @@ type Comparator = (a: Doc, b: Doc) => number;
 
 const CACHE_LIMIT = 256;
 
+/** Default transcript page size, re-exported for callers of the engine. */
+export { DEFAULT_SESSION_PAGE_LIMIT };
+
+/**
+ * Upper bound on the mirror of a large store (`messages` / `parts`).
+ *
+ * Those two tables are no longer hydrated (`QUERY_HYDRATE_STORES`); the mirror
+ * only holds rows produced by live events / local writes / `prefetchFrame`, so
+ * it needs a ceiling to stay flat over a long session. Oldest keys are dropped
+ * (Map insertion order) and the read model versions are bumped so a cached
+ * `select` snapshot can never describe evicted rows.
+ */
+const LARGE_MIRROR_LIMIT = 4096;
+
+export interface QuerySessionPage extends SessionPageResult {
+  session_id: string;
+  limit: number;
+}
+
 export class QueryEngine {
   readonly #storage?: HostStorage;
   readonly #loadOlder?: QueryLoadOlderFn;
@@ -160,6 +193,16 @@ export class QueryEngine {
     };
   }
 
+  /**
+   * Monotonic version of one store's mirror. `LocalWebLayer` uses it as the
+   * invalidation key of `syncStats()` so a health frame (or any frame whose
+   * mutations never touch `messages`/`parts`/`sessions`) does not force a
+   * re-aggregation.
+   */
+  versionOf(store: StoreName): number {
+    return this.#versions.get(`store:${store}`) ?? 0;
+  }
+
   /* ------------------------------------------------------------- mirror I/O */
 
   /** Synchronous read for `EventApplier.resolveDoc` and internal projections. */
@@ -168,7 +211,13 @@ export class QueryEngine {
     return this.#store(store).get(key);
   }
 
-  /** Load every hydrated store into the mirror (one scan each, §9.4 step 1). */
+  /**
+   * Load every hydrated store into the mirror (one scan each, §9.4 step 1).
+   *
+   * Default stores are the small ones (`QUERY_HYDRATE_STORES`): `messages` and
+   * `parts` are read on demand (`readSessionPage` / `sessionPage`) and only
+   * recently touched rows are mirrored (bounded by `LARGE_MIRROR_LIMIT`).
+   */
   async hydrate(): Promise<void> {
     if (!this.#storage) throw new Error('query-engine: hydrate() requires a storage port');
     for (const store of this.#hydrateStores) {
@@ -184,6 +233,137 @@ export class QueryEngine {
     }
   }
 
+  /**
+   * Preload the docs a frame's projection resolves by key (`message.completed`,
+   * `message.deleted`, `part.delta`) from storage into the bounded mirror.
+   *
+   * `EventApplier.resolveDoc` is synchronous, and `messages`/`parts` are not
+   * hydrated, so without this a streamed delta arriving after a restart would
+   * merge into `undefined` and overwrite the persisted text. Best-effort: a
+   * storage read failure is left to the normal feed path.
+   */
+  async prefetchFrame(frame: unknown): Promise<void> {
+    const storage = this.#storage;
+    if (!storage) return;
+    for (const ref of frameResolvedDocs(frame)) {
+      if (this.#store(ref.store).has(ref.key)) continue;
+      const doc = await storage.get<Doc>(ref.store, ref.key).catch(() => undefined);
+      if (!doc) continue;
+      const key = docKey(ref.store, doc) ?? ref.key;
+      const map = this.#store(ref.store);
+      map.set(key, doc);
+      this.#bumpDoc(ref.store, doc);
+      this.#bumpStore(ref.store);
+      this.#pruneLargeStore(ref.store);
+    }
+  }
+
+  /**
+   * The newest `limit` (default 100) messages of one session and their parts,
+   * oldest→newest, tombstones filtered — read from storage on demand.
+   *
+   * Storage rows are merged with the engine's bounded mirror so a row an event
+   * just applied (still pending write-behind) overrides the persisted copy,
+   * and a tombstone mirrored by `apply()` hides the row. `has_more` is true
+   * when older messages exist outside the page (`storagePage.has_more` or
+   * extra rows the mirror contributed).
+   */
+  async readSessionPage(
+    sessionId: string,
+    options: SessionPageQuery = {},
+  ): Promise<QuerySessionPage> {
+    const limit = normalisePageLimit(options.limit);
+    const storagePage = await this.#storageSessionPage(sessionId, limit);
+
+    const messages = new Map<string, Doc>();
+    for (const row of storagePage.messages) {
+      const id = text(row.id);
+      if (id !== null) messages.set(id, row);
+    }
+    for (const doc of this.#store('messages').values()) {
+      if (doc.session_id !== sessionId) continue;
+      const id = text(doc.id);
+      if (id === null) continue;
+      if (isTombstone(doc)) messages.delete(id);
+      else messages.set(id, doc);
+    }
+    const visible = [...messages.values()].sort(compareTranscript);
+    const pageMessages = limit === 0 ? [] : visible.slice(-limit);
+    const hasMore = storagePage.has_more || visible.length > pageMessages.length;
+
+    const selectedIds = new Set<string>();
+    for (const row of pageMessages) {
+      const id = text(row.id);
+      if (id !== null) selectedIds.add(id);
+    }
+    const parts = new Map<string, Doc>();
+    for (const row of storagePage.parts) {
+      if (isTombstone(row)) continue;
+      const messageId = text(row.message_id);
+      if (messageId === null || !selectedIds.has(messageId)) continue;
+      const id = text(row.id);
+      if (id !== null) parts.set(id, row);
+    }
+    for (const doc of this.#store('parts').values()) {
+      if (doc.session_id !== sessionId) continue;
+      const messageId = text(doc.message_id);
+      if (messageId === null || !selectedIds.has(messageId)) continue;
+      const id = text(doc.id);
+      if (id === null) continue;
+      if (isTombstone(doc)) parts.delete(id);
+      else parts.set(id, doc);
+    }
+    const pageParts = [...parts.values()].sort(compareParts).filter((row) => !isTombstone(row));
+    return {
+      session_id: sessionId,
+      messages: pageMessages.filter((row) => !isTombstone(row)),
+      parts: pageParts,
+      has_more: hasMore,
+      limit,
+    };
+  }
+
+  async #storageSessionPage(
+    sessionId: string,
+    limit: number,
+  ): Promise<{ messages: Doc[]; parts: Doc[]; has_more: boolean }> {
+    const storage = this.#storage;
+    if (!storage) return { messages: [], parts: [], has_more: false };
+    if (typeof storage.sessionPage === 'function') {
+      const page = await storage.sessionPage(sessionId, { limit });
+      return {
+        messages: [...(page.messages ?? [])],
+        parts: [...(page.parts ?? [])],
+        has_more: page.has_more === true,
+      };
+    }
+    const allMessages = (
+      await storage.scan<Doc>('messages', { equals: { session_id: sessionId } })
+    )
+      .filter((row) => !isTombstone(row))
+      .sort(compareTranscript);
+    const hasMore = allMessages.length > limit;
+    const pageMessages = limit === 0 ? [] : allMessages.slice(-limit);
+    const ids = new Set<string>();
+    for (const row of pageMessages) {
+      const id = text(row.id);
+      if (id !== null) ids.add(id);
+    }
+    let pageParts: Doc[] = [];
+    if (ids.size > 0) {
+      pageParts = (
+        await storage.scan<Doc>('parts', { equals: { session_id: sessionId } })
+      )
+        .filter((row) => !isTombstone(row))
+        .filter((row) => {
+          const messageId = text(row.message_id);
+          return messageId !== null && ids.has(messageId);
+        })
+        .sort(compareParts);
+    }
+    return { messages: pageMessages, parts: pageParts, has_more: hasMore };
+  }
+
   /** Apply the mutations an event produced, in batch (§5.5). */
   apply(mutations: readonly Mutation[]): void {
     if (mutations.length === 0) return;
@@ -197,6 +377,7 @@ export class QueryEngine {
         const doc = mutation.doc as Doc;
         map.set(mutation.key, doc);
         this.#bumpDoc(mutation.store, doc);
+        this.#pruneLargeStore(mutation.store);
       } else {
         map.delete(mutation.key);
         this.#bumpDoc(mutation.store, previous);
@@ -216,6 +397,7 @@ export class QueryEngine {
       map.set(key, doc);
       this.#bumpDoc(store, doc);
     }
+    this.#pruneLargeStore(store);
     this.#bumpStore(store);
     this.#scheduleNotify();
   }
@@ -352,10 +534,14 @@ export class QueryEngine {
   }
 
   /**
-   * Canonical-only search (§4.4). A pending prompt is deliberately **not**
-   * returned here — the UI lists `pending_writes` above the results, unsorted
-   * into them. This is the hardcoded half of the "single list or explicit
-   * exclusion" choice.
+   * Canonical-only search (§4.4) over the mirrored rows. A pending prompt is
+   * deliberately **not** returned here — the UI lists `pending_writes` above the
+   * results, unsorted into them. This is the hardcoded half of the "single list
+   * or explicit exclusion" choice.
+   *
+   * `messages`/`parts` are no longer hydrated, so this only sees rows that are
+   * in the bounded mirror; the production local search is
+   * `LocalWebLayer.search` → storage FTS/scan.
    */
   search(input: SearchInput): QueryResult<SearchHit> {
     assertLimit(input.limit);
@@ -493,6 +679,20 @@ export class QueryEngine {
     if (store === 'outbox') this.#bumpKey('pending');
   }
 
+  /** Keep an on-demand store's mirror bounded (`messages` / `parts`). */
+  #pruneLargeStore(store: StoreName): void {
+    if (!QUERY_ON_DEMAND_STORES.includes(store)) return;
+    const map = this.#mirror.get(store);
+    if (!map || map.size <= LARGE_MIRROR_LIMIT) return;
+    let excess = map.size - LARGE_MIRROR_LIMIT;
+    for (const [key, doc] of map) {
+      map.delete(key);
+      this.#bumpDoc(store, doc);
+      excess -= 1;
+      if (excess <= 0) break;
+    }
+  }
+
   #bumpDoc(store: StoreName, doc: Doc | undefined): void {
     if (!doc) return;
     const sessionId = text(doc.session_id);
@@ -596,4 +796,41 @@ function toSeq(value: unknown): number {
 
 function text(value: unknown): string | null {
   return typeof value === 'string' && value ? value : null;
+}
+
+function normalisePageLimit(limit: number | undefined): number {
+  if (limit === undefined) return DEFAULT_SESSION_PAGE_LIMIT;
+  if (!Number.isInteger(limit) || limit < 0) {
+    throw new Error('SessionPageQuery.limit must be a non-negative integer');
+  }
+  return limit;
+}
+
+/**
+ * The `(store, key)` docs a frame's projection looks up through
+ * `EventApplier.resolveDoc` — the same rules as `projectEvent` in
+ * `application/event-apply.ts` (`message.completed` / `message.deleted` read
+ * `messages`, `part.delta` / `message.part.delta` read `parts`).
+ */
+function frameResolvedDocs(frame: unknown): Array<{ store: 'messages' | 'parts'; key: string }> {
+  if (!frame || typeof frame !== 'object') return [];
+  const raw = frame as Record<string, unknown>;
+  const type = typeof raw.type === 'string' ? raw.type : '';
+  const data =
+    raw.data && typeof raw.data === 'object' && !Array.isArray(raw.data)
+      ? (raw.data as Record<string, unknown>)
+      : {};
+  if (type === 'message.completed' || type === 'message.deleted') {
+    const message =
+      data.message && typeof data.message === 'object'
+        ? (data.message as Record<string, unknown>)
+        : undefined;
+    const id = text(data.message_id) ?? text(message?.id);
+    return id === null ? [] : [{ store: 'messages', key: id }];
+  }
+  if (type === 'part.delta' || type === 'message.part.delta') {
+    const id = text(data.part_id);
+    return id === null ? [] : [{ store: 'parts', key: id }];
+  }
+  return [];
 }

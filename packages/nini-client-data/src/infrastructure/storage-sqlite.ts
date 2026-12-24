@@ -8,10 +8,14 @@ import type {
   HostId,
   Mutation,
   ScanQuery,
+  SessionBodyAggregate,
   SessionBundle,
+  SessionPageQuery,
+  SessionPageResult,
   StoreName,
 } from '../domain/types';
 import {
+  DEFAULT_SESSION_PAGE_LIMIT,
   docKey,
   emptyPartIdentityStats,
   HOST_SCOPED_STORES,
@@ -19,6 +23,7 @@ import {
   RAW_KEY_PATHS,
   STORAGE_KEY_STORES,
   STREAM_ID,
+  isTombstone,
   keyOf,
   partIdentityKey,
   withoutIdentityKey,
@@ -183,6 +188,9 @@ const DERIVED_COLUMNS: ReadonlySet<string> = new Set([
  * its host+session index — and only when a `session_id` equality was pushed.
  */
 const PARTS_SESSION_INDEX = 'parts_host_session';
+
+/** Message ids per `IN (…)` in `#sessionPage` (well inside SQLite's bind limit). */
+const SESSION_PAGE_ID_CHUNK = 400;
 
 /**
  * `hosts` columns the **registry** owns, not the document (§6.2, design §5.1).
@@ -1926,6 +1934,9 @@ export class SqliteStorage implements StoragePort {
       setCursor: (patch: Partial<Omit<CursorDoc, 'stream_id'>>) => this.#setCursor(host, patch),
       loadSession: (sessionId: string) => this.#loadSession(host, sessionId),
       count: (store: StoreName, query?: ScanQuery) => this.#count(host, store, query),
+      sessionPage: (sessionId: string, options?: SessionPageQuery) =>
+        this.#sessionPage(host, sessionId, options),
+      bodyStats: () => this.#bodyStats(host),
       searchCapability: this.#capability,
       minChars: (scope: 'session' | 'all') =>
         scope === 'session' ? 1 : minCharsFor('fts5'),
@@ -5169,6 +5180,163 @@ export class SqliteStorage implements StoragePort {
     };
   }
 
+  /**
+   * P0 local-DB startup — the newest `limit` messages of one session and their
+   * parts without materialising the whole session.
+   *
+   * Messages are read newest-first through `messages_host_session_created`
+   * (the index already covers `(host_id, session_id, created_at, id)`) in
+   * bounded `LIMIT` statements; a keyset cursor only moves when a batch was
+   * entirely tombstones (rare, `message.deleted` is not emitted today). Parts
+   * are one statement per 400 message ids, pinned to `parts_host_session` so
+   * the session range bounds the scan and only the page's parts are hydrated.
+   *
+   * `has_more` is exact: the message read asks for `limit + 1` live rows.
+   */
+  async #sessionPage(
+    host: HostId,
+    sessionId: string,
+    options?: SessionPageQuery,
+  ): Promise<SessionPageResult> {
+    this.#assertOpen();
+    const limit = sessionPageLimit(options?.limit);
+    const live: Doc[] = [];
+    let hasMore = false;
+    let cursor: { createdAt: string | null; id: string } | null = null;
+    for (;;) {
+      const fetchSize = Math.max(limit + 1 - live.length, 1);
+      const clauses = ['host_id = ?', 'session_id = ?'];
+      const params: SqlValue[] = [String(host), sessionId];
+      if (cursor) {
+        if (cursor.createdAt === null) {
+          clauses.push('(created_at IS NULL AND id < ?)');
+          params.push(cursor.id);
+        } else {
+          clauses.push('(created_at IS NULL OR created_at < ? OR (created_at = ? AND id < ?))');
+          params.push(cursor.createdAt, cursor.createdAt, cursor.id);
+        }
+      }
+      params.push(fetchSize);
+      const rows = await this.#exec.all<Doc>(
+        `SELECT doc, created_at, id FROM messages WHERE ${clauses.join(' AND ')} ` +
+          'ORDER BY created_at DESC, id DESC LIMIT ?',
+        params,
+      );
+      if (rows.length === 0) break;
+      for (const row of rows) {
+        const doc = parseDoc(row.doc);
+        if (isTombstone(doc)) continue;
+        if (live.length >= limit) {
+          hasMore = true;
+          break;
+        }
+        live.push(doc);
+      }
+      if (hasMore) break;
+      if (rows.length < fetchSize) break;
+      const last = rows[rows.length - 1];
+      const createdAt =
+        last.created_at === null || last.created_at === undefined
+          ? null
+          : String(last.created_at);
+      const id = last.id === null || last.id === undefined ? '' : String(last.id);
+      if (cursor && cursor.createdAt === createdAt && cursor.id === id) break;
+      cursor = { createdAt, id };
+    }
+
+    const messages = sortMessages(live);
+    const messageIds = [
+      ...new Set(
+        messages
+          .map((row) => (typeof row.id === 'string' ? row.id : ''))
+          .filter((id) => id.length > 0),
+      ),
+    ];
+    const parts: Doc[] = [];
+    for (let at = 0; at < messageIds.length; at += SESSION_PAGE_ID_CHUNK) {
+      const chunk = messageIds.slice(at, at + SESSION_PAGE_ID_CHUNK);
+      const placeholders = chunk.map(() => '?').join(', ');
+      const rows = await this.#exec.all<Doc>(
+        `SELECT ${PART_READ_COLUMNS} FROM parts INDEXED BY ${PARTS_SESSION_INDEX} ` +
+          `WHERE host_id = ? AND session_id = ? AND message_id IN (${placeholders}) ` +
+          'ORDER BY message_id, part_seq IS NULL, part_seq, id',
+        [String(host), sessionId, ...chunk],
+      );
+      for (const row of rows) {
+        const doc = hydratePart(row);
+        if (!isTombstone(doc)) parts.push(doc);
+      }
+    }
+    return { messages, parts: sortParts(parts), has_more: hasMore };
+  }
+
+  /**
+   * P0 local-DB startup — per-session body aggregate in SQL (`GROUP BY` +
+   * `SUM(length(CAST(... AS BLOB)))`), used by `LocalWebLayer.syncStats()` and
+   * the eviction planner instead of serialising every row in JS.
+   *
+   * Tombstones are filtered with `json_extract(doc, '$.deleted')` (both
+   * `messages` and `parts` keep `deleted` in `doc` — it is not a derived
+   * column). The byte unit is the stored UTF-8 size of the document plus the
+   * materialised part columns; non-SQL stores keep the JS `utf8Bytes` fallback.
+   */
+  async #bodyStats(host: HostId): Promise<SessionBodyAggregate[]> {
+    this.#assertOpen();
+    const hostId = String(host);
+    const messageRows = await this.#exec.all<Doc>(
+      `SELECT session_id,
+              COUNT(*) AS n,
+              COALESCE(SUM(length(CAST(doc AS BLOB))), 0) AS bytes,
+              MAX(MAX(COALESCE(created_at, ''),
+                      COALESCE(CAST(json_extract(doc, '$.updated_at') AS TEXT), ''))) AS newest_at
+         FROM messages
+        WHERE host_id = ? AND session_id IS NOT NULL
+          AND COALESCE(json_extract(doc, '$.deleted'), 0) != 1
+        GROUP BY session_id`,
+      [hostId],
+    );
+    const partRows = await this.#exec.all<Doc>(
+      `SELECT session_id,
+              COUNT(*) AS n,
+              COALESCE(SUM(
+                length(CAST(doc AS BLOB))
+                + COALESCE(length(CAST(id AS BLOB)), 0)
+                + COALESCE(length(CAST(text AS BLOB)), 0)
+                + COALESCE(length(CAST(state AS BLOB)), 0)
+                + COALESCE(length(CAST(tool AS BLOB)), 0)
+                + COALESCE(length(CAST(alias_ids AS BLOB)), 0)
+              ), 0) AS bytes,
+              MAX(MAX(COALESCE(CAST(json_extract(doc, '$.created_at') AS TEXT), ''),
+                      COALESCE(CAST(json_extract(doc, '$.updated_at') AS TEXT), ''))) AS newest_at
+         FROM parts
+        WHERE host_id = ? AND session_id IS NOT NULL
+          AND COALESCE(json_extract(doc, '$.deleted'), 0) != 1
+        GROUP BY session_id`,
+      [hostId],
+    );
+
+    const bySession = new Map<string, SessionBodyAggregate>();
+    const merge = (row: Doc, kind: 'messages' | 'parts'): void => {
+      const sessionId = typeof row.session_id === 'string' ? row.session_id : '';
+      if (!sessionId) return;
+      const current =
+        bySession.get(sessionId) ??
+        { session_id: sessionId, messages: 0, parts: 0, bytes: 0, newest_at: null };
+      const count = Number(row.n ?? 0);
+      if (kind === 'messages') current.messages += count;
+      else current.parts += count;
+      current.bytes += Number(row.bytes ?? 0);
+      const newest = typeof row.newest_at === 'string' && row.newest_at ? row.newest_at : null;
+      if (newest !== null && (current.newest_at === null || newest > current.newest_at)) {
+        current.newest_at = newest;
+      }
+      bySession.set(sessionId, current);
+    };
+    for (const row of messageRows) merge(row, 'messages');
+    for (const row of partRows) merge(row, 'parts');
+    return [...bySession.values()];
+  }
+
   async #count(host: HostId, store: StoreName, query?: ScanQuery): Promise<number> {
     this.#assertOpen();
     const physical = this.#query(host, store, query);
@@ -5277,6 +5445,15 @@ function jsonOrNull(value: unknown): string | null {  if (value === undefined ||
 
 function parseDoc(value: unknown): Doc {
   return JSON.parse(String(value)) as Doc;
+}
+
+/** Validate the optional page limit the same way `QuerySpec.limit` is checked. */
+function sessionPageLimit(limit: number | undefined): number {
+  if (limit === undefined) return DEFAULT_SESSION_PAGE_LIMIT;
+  if (!Number.isInteger(limit) || limit < 0) {
+    throw new Error('SessionPageQuery.limit must be a non-negative integer');
+  }
+  return limit;
 }
 
 /** `parts` keeps its key + merge fields in columns, not in `doc`. */

@@ -240,6 +240,48 @@ export interface ScanQuery {
 
 export type CursorMode = 'live' | 'recovering' | 'rebuilding';
 
+/**
+ * Optional session-page pushdown (P0 local-DB startup): the newest `limit`
+ * messages of one session plus their parts, tombstones filtered.
+ *
+ * `HostStorage.sessionPage` is optional so a wrapper/fake that only implements
+ * `scan` keeps working: `QueryEngine.readSessionPage` falls back to two
+ * session-scoped scans when the capability is absent. SQLite implements it as
+ * bounded `ORDER BY … LIMIT`/`IN` statements so a long session is never
+ * materialised in JS whole.
+ */
+/** Default transcript page size (matches Web `INITIAL_PAGE = 100`). */
+export const DEFAULT_SESSION_PAGE_LIMIT = 100;
+
+export interface SessionPageQuery {
+  /** Max messages to return (the newest N). Default: `DEFAULT_SESSION_PAGE_LIMIT`. */
+  limit?: number;
+}
+
+export interface SessionPageResult {
+  /** The newest messages, oldest→newest (canonical `(created_at, id)`). */
+  messages: Array<Record<string, unknown>>;
+  /** Parts of exactly those messages, canonical `compareParts` order. */
+  parts: Array<Record<string, unknown>>;
+  /** `true` when older messages exist outside this page. */
+  has_more: boolean;
+}
+
+/**
+ * Per-session storage aggregate behind `LocalWebLayer.syncStats()` (optional,
+ * SQL implementations). `bytes` is the stored UTF-8 size (document + the
+ * materialised columns), not a JS re-serialisation; non-SQL stores keep the
+ * JS `utf8Bytes` fallback. `newest_at` is the newest ISO timestamp found on the
+ * session's body rows (`null` when they carry none).
+ */
+export interface SessionBodyAggregate {
+  session_id: string;
+  messages: number;
+  parts: number;
+  bytes: number;
+  newest_at: string | null;
+}
+
 /** `stream_cursors.global` (§5.2, §6.3). */
 export interface CursorDoc {
   stream_id: typeof STREAM_ID;
