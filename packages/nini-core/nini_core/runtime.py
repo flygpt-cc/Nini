@@ -2417,10 +2417,10 @@ class RuntimeBase:
         The route contract is unchanged: the window is the newest ``window``
         messages, seq numbering is the same one-scale numbering (`base = 1`
         when the session is longer than the window), and ``truncated`` means
-        "older messages exist that this window cannot reach". What changed is
-        the cost: instead of reading ``window + 1`` rows (1001) and slicing in
-        the route, the store answers a count and the page slice only, and parts
-        / authors are fetched for the page rows alone.
+        "older messages exist that this window cannot reach". The store answers
+        the page from one consistent read (T1396) — count, cursor anchor and
+        page rows come from the same snapshot — and parts / authors are fetched
+        for the page rows alone.
 
         Returns ``{"items", "has_more", "oldest_seq", "truncated"}`` — the same
         page fields the route serves.
@@ -2429,13 +2429,35 @@ class RuntimeBase:
             raise SessionNotFound(session_id)
         window = max(1, int(window))
         limit = max(0, int(limit))
+        reader = getattr(self.store, "messages_window_page", None)
+        if callable(reader):
+            # T1396: count, cursor anchor and page rows come from one store
+            # read, so a concurrent insert cannot leave the width / offset
+            # stale and drop a just-persisted message from the page.
+            page = await reader(session_id, window=window, limit=limit, before=before)
+            total = int(page["total"])
+            if total <= 0:
+                return {"items": [], "has_more": False, "oldest_seq": None, "truncated": False}
+            rows = list(page["rows"])
+            base = int(page["base"])
+            start = int(page["start"])
+            truncated = total > window
+            items = await self._rows_with_parts(session_id, rows)
+            has_more = start > 0 or (truncated and bool(items) and start == 0)
+            oldest_seq = base + start + 1 if items else None
+            return {
+                "items": items,
+                "has_more": has_more,
+                "oldest_seq": oldest_seq,
+                "truncated": truncated,
+            }
+        # Legacy store without the single-statement reader: same contract, but
+        # the count/cursor/slice reads are separate statements.
         total = await self.store.count_messages(session_id)
         if total <= 0:
             return {"items": [], "has_more": False, "oldest_seq": None, "truncated": False}
         width = min(total, window)
         truncated = total > window
-        # A read of `window + 1` rows leaves exactly one row outside a truncated
-        # window, which is why the shared seq scale starts at 2 there.
         base = 1 if truncated else 0
         end = await self._window_cursor(session_id, before, base, width)
         start = max(0, end - limit)
