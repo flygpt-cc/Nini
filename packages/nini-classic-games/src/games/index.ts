@@ -13,6 +13,9 @@ import { reversi } from './board/reversi.ts';
 import { klondike } from './cards/klondike.ts';
 import { memory } from './cards/memory.ts';
 import { twentyFour } from './cards/twenty-four.ts';
+import { minesweeper } from './puzzle/minesweeper.ts';
+import { g2048 } from './puzzle/2048.ts';
+import { sudoku } from './puzzle/sudoku.ts';
 
 export { ticTacToe } from './board/tic-tac-toe.ts';
 export type { TttAction, TttMark, TttState } from './board/tic-tac-toe.ts';
@@ -94,6 +97,46 @@ export {
   memRows,
 } from './cards/memory.ts';
 
+export { minesweeper } from './puzzle/minesweeper.ts';
+export type { MsAction, MsState } from './puzzle/minesweeper.ts';
+export { MS_META, MS_SHAPES, msIndex, msLayout, msNeighbors, msReplay } from './puzzle/minesweeper.ts';
+
+export { g2048 } from './puzzle/2048.ts';
+export type { G2Action, G2State, SlideDir } from './puzzle/2048.ts';
+export {
+  G2_DIRS,
+  G2_META,
+  G2_TARGET,
+  g2CanMove,
+  g2HasTarget,
+  g2HitToAction,
+  g2Hint,
+  g2MergeLine,
+  g2Replay,
+  g2Size,
+  g2Slide,
+  g2Spawn,
+} from './puzzle/2048.ts';
+
+export { sudoku } from './puzzle/sudoku.ts';
+export type { SudokuAction, SudokuState } from './puzzle/sudoku.ts';
+export {
+  SU_BOX,
+  SU_CELLS,
+  SU_MAX_MISTAKES,
+  SU_META,
+  SU_N,
+  suCountSolutions,
+  suDig,
+  suEmptyCells,
+  suFillSolution,
+  suHitToAction,
+  suHoles,
+  suPeers,
+  suReplay,
+  suValidGrid,
+} from './puzzle/sudoku.ts';
+
 export const GAMES: readonly AnyGameSpec[] = [
   ticTacToe as unknown as AnyGameSpec,
   gomoku as unknown as AnyGameSpec,
@@ -101,4 +144,7 @@ export const GAMES: readonly AnyGameSpec[] = [
   klondike as unknown as AnyGameSpec,
   memory as unknown as AnyGameSpec,
   twentyFour as unknown as AnyGameSpec,
+  minesweeper as unknown as AnyGameSpec,
+  g2048 as unknown as AnyGameSpec,
+  sudoku as unknown as AnyGameSpec,
 ];
