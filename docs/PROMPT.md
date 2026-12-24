@@ -42,13 +42,21 @@ set, cwd and files — except layer 5, which is the session's frozen snapshot
 
 ## Prefix stability (R6)
 
-Two invariants keep the *middle* of the request stable too, so a turn only pays
-for the tokens it appends:
+The invariants below keep the *middle* of the request stable too, so a turn only
+pays for the tokens it appends:
 
 - **History floor** (`Agent._pin_history_floor`, `sessions.metadata.context.floor`):
   the count window (`context.messages`, default 60) drops from the front only
   when the kept rows outgrow the budget, and then slides in one 70% chunk. A
-  turn that fits re-sends the same history prefix instead of shifting it.
+  turn that fits re-sends the same history prefix instead of shifting it. When a
+  compaction summary exists, its floor is the request's left edge and the count
+  floor is aligned to it, so consecutive turns keep the same first kept unit
+  until the next compaction.
+- **Pre-request compaction** (`Agent._compact_before_request`, T1385): when the
+  estimated next request crosses the watermark, compaction runs synchronously
+  before the provider call and lands below the trigger with headroom; below the
+  watermark nothing runs, so the summary, floor and prefix bytes stay unchanged
+  between compactions (contract §42).
 - **Synthetic rows instead of system-prompt appends**: the `@skill:` guide is a
   persisted `role="synthetic"` message (`Agent.SYNTHETIC_ROLE`) written right
   after the opener. It replays to the provider as a `user` message at its

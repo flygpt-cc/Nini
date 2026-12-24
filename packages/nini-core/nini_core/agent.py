@@ -1083,10 +1083,10 @@ class Agent:
         self._project_root: dict[str, Path | None] = {}
         self._project_archive: dict[str, dict[str, Any] | None] = {}
         self._project_signature: dict[str, str] = {}
-        # T808/T879: automatic background compaction and cross-session project
-        # inheritance are two independent switches, resolved once at construction
-        # (a shell typo must not flip mid-run). The ledger injection above is
-        # independent of both.
+        # T808/T879/T1385: automatic compaction (pre-request sync) and
+        # cross-session project inheritance are two independent switches,
+        # resolved once at construction (a shell typo must not flip mid-run).
+        # The ledger injection above is independent of both.
         self.autocompact = resolve_autocompact(env)
         self.autocontext = resolve_autocontext(env)
         self.compact_trigger_ratio = resolve_trigger_ratio(env)
@@ -5265,7 +5265,7 @@ class Agent:
                 with anyio.CancelScope(shield=True):
                     await self._persist_workstate(session_id)
 
-    # -- automatic background compaction (T808) -----------------------------
+    # -- automatic compaction (T808 background; T1385 pre-request sync) ------
     async def _estimate_units(self, session_id: str) -> list[TranscriptUnit]:
         """Units after the committed floor for a *demand* estimate.
 
@@ -5475,7 +5475,7 @@ class Agent:
         the budget, which is exactly the state we are trying to avoid.
 
         A session with nothing outside the keep window (fewer than
-        ``keep + COMPACT_MIN_DROPPED`` units) is never "due": a background call
+        ``keep + COMPACT_MIN_DROPPED`` units) is never "due": an automatic call
         there could only answer ``too_small``.
         """
         if not self.autocompact:
@@ -5501,7 +5501,11 @@ class Agent:
     async def _maybe_schedule_auto_compact(
         self, session_id: str, turn: dict[str, Any] | None = None
     ) -> None:
-        """Watermark check at the turn boundary; schedule, never await, the work.
+        """Legacy T808 turn-boundary scheduler; schedule, never await, the work.
+
+        T1385: the turn lifecycle no longer calls this (automatic compaction is
+        now synchronous before each provider request via
+        :meth:`_compact_before_request`). Kept for compatibility and tests.
 
         When the finished turn already ran `_transcript` (the normal case) the
         estimate rides on the turn: **no second history read**. Only a turn that
@@ -5739,13 +5743,14 @@ class Agent:
     ) -> dict[str, Any]:
         """The body of :meth:`compact` / :meth:`auto_compact_once`; under the lock.
 
-        ``max_units`` / ``max_chars`` bound one background step (T808): fold at
-        most that many units / characters after the previous floor and leave the
-        floor at the first unit not folded, so the next turn boundary continues
-        from there. ``max_chars`` is the real budget — 12 short messages could be
-        ~4k chars, smaller than the merged note, and the step then grew the
-        request instead of shrinking it. Manual ``/compact`` passes ``None``
-        (fold everything outside ``keep``), which is the pre-T808 behaviour.
+        ``max_units`` / ``max_chars`` bound one ``auto_compact_once`` step
+        (T808): fold at most that many units / characters after the previous
+        floor and leave the floor at the first unit not folded, so the next
+        bounded step continues from there. ``max_chars`` is the real budget — 12
+        short messages could be ~4k chars, smaller than the merged note, and the
+        step then grew the request instead of shrinking it. Manual ``/compact``
+        passes ``None`` (fold everything outside ``keep``), which is the
+        pre-T808 behaviour.
 
         T1385: ``apply_to_turn=True`` is the synchronous pre-request path: the
         new summary/floor must be visible to the current turn's snapshot

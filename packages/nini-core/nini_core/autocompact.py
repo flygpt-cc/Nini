@@ -1,4 +1,4 @@
-"""Watermark-triggered, incremental background compaction (T808).
+"""Watermark-triggered automatic compaction (T808; pre-request sync since T1385).
 
 Why this exists
 ---------------
@@ -7,17 +7,30 @@ session that crossed the character budget lost its oldest request units
 silently (:mod:`nini_core.context`). The model then re-read files and re-ran
 commands it had already handled.
 
+T1385 changed the schedule: the automatic layer now runs **synchronously before
+each provider request** (``Agent._compact_before_request``). When the estimated
+next request (effective system prompt + wire chars of every unit after the
+committed compaction floor) exceeds ``budget.chars * trigger_ratio``, it folds
+enough history in one bounded pass to land below the trigger with headroom
+(:func:`compact_target_chars`). Below the threshold it does nothing: no summary
+call, no floor/summary rewrite, byte-identical prefix. The old background
+``auto_compact_due`` / ``auto_compact_once`` entry points and the 24k incremental
+budget remain available for manual/test/compat callers, but the turn lifecycle
+no longer schedules compaction after a turn ends.
+
 This module holds the pure parts of the automatic layer:
 
-* the **trigger** knobs — ``NINI_AUTOCOMPACT`` (default on, background
+* the **trigger** knobs — ``NINI_AUTOCOMPACT`` (default on, automatic
   compaction only), ``NINI_AUTOCONTEXT`` (default on, cross-session project
   inheritance only; when set *alone* it remains the legacy alias that turns both
   off, T879), and ``NINI_COMPACT_TRIGGER_RATIO`` (default ``0.5`` of
   ``budget.chars``);
-* the **bounded step** — at most :data:`COMPACT_MAX_DROPPED_CHARS` characters
-  (and at most :data:`COMPACT_MAX_UNITS_PER_CALL` request units) are folded
-  into one summary per background call, so a huge backlog is compacted over
-  several turn boundaries instead of one giant request;
+* the **pre-request target** — ``compact_target_chars`` keeps
+  :data:`COMPACT_TARGET_HEADROOM_RATIO` of the budget below the trigger line,
+  with at most :data:`COMPACT_MAX_SYNC_FOLDS` folds per request;
+* the **legacy bounded step** — :data:`COMPACT_MAX_DROPPED_CHARS` characters
+  (and :data:`COMPACT_MAX_UNITS_PER_CALL` request units) per
+  ``auto_compact_once`` background/incremental call;
 * the **summary ceiling** — :func:`fit_summary` clips the merged note to
   :data:`COMPACT_SUMMARY_MAX_CHARS`, oldest items first, so the note cannot
   outgrow the segment it replaces;
@@ -27,8 +40,9 @@ This module holds the pure parts of the automatic layer:
   whole.
 
 The scheduling, locking and persistence live in :class:`nini_core.agent.Agent`
-(``auto_compact_due`` / ``auto_compact_once``), because only the agent owns the
-transcript, the compaction state and the event bus.
+(``_compact_before_request`` / ``auto_compact_due`` / ``auto_compact_once``),
+because only the agent owns the transcript, the compaction state and the event
+bus.
 """
 
 from __future__ import annotations
@@ -44,8 +58,8 @@ ENV_AUTOCONTEXT = "NINI_AUTOCONTEXT"
 ENV_AUTOCOMPACT = "NINI_AUTOCOMPACT"
 ENV_COMPACT_TRIGGER_RATIO = "NINI_COMPACT_TRIGGER_RATIO"
 
-#: Automatic background compaction is on unless ``NINI_AUTOCOMPACT=0`` (or the
-#: legacy alias ``NINI_AUTOCONTEXT=0`` when ``NINI_AUTOCOMPACT`` is unset). The
+#: Automatic compaction is on unless ``NINI_AUTOCOMPACT=0`` (or the legacy
+#: alias ``NINI_AUTOCONTEXT=0`` when ``NINI_AUTOCOMPACT`` is unset). The
 #: ledger injection (T807) is a separate layer and is *not* affected by this.
 DEFAULT_AUTOCONTEXT = True
 #: Compact once the next request is estimated above this fraction of
@@ -53,17 +67,17 @@ DEFAULT_AUTOCONTEXT = True
 #: gives the trim target (``TRIM_TARGET_RATIO=0.7``) without waiting for the
 #: budget to actually burst.
 DEFAULT_COMPACT_TRIGGER_RATIO = 0.5
-#: One background call folds at most this many request units. The next turn
-#: boundary continues from the new floor — a bounded step, never "the whole
-#: history in one request". It is a *safety cap* on the unit count only: the
-#: real budget is :data:`COMPACT_MAX_DROPPED_CHARS` (2026-12-23), because 12
+#: One legacy ``auto_compact_once`` call folds at most this many request units.
+#: The next call continues from the new floor — a bounded step, never "the
+#: whole history in one request". It is a *safety cap* on the unit count only:
+#: the real budget is :data:`COMPACT_MAX_DROPPED_CHARS` (2026-12-23), because 12
 #: units of short messages were ~4k chars while the merged note could be
 #: larger than the segment — the step then grew the request instead of
-#: shrinking it.
+#: shrinking it. T1385's synchronous pre-request path does not use this cap.
 COMPACT_MAX_UNITS_PER_CALL = 200
-#: Characters of transcript one background step may fold. The summary is
-#: clipped to :data:`COMPACT_SUMMARY_MAX_CHARS`, so a step whose dropped
-#: segment is larger than that is guaranteed to shrink the next request.
+#: Characters of transcript one legacy ``auto_compact_once`` step may fold. The
+#: summary is clipped to :data:`COMPACT_SUMMARY_MAX_CHARS`, so a step whose
+#: dropped segment is larger than that is guaranteed to shrink the next request.
 COMPACT_MAX_DROPPED_CHARS = 24_000
 #: T1385: headroom a synchronous pre-request compaction keeps *below* the
 #: trigger line (``budget.chars * trigger_ratio``). 0.20 of the whole budget
@@ -82,7 +96,8 @@ COMPACT_MAX_SYNC_FOLDS = 2
 #: request then carried it in the system prompt). :func:`fit_summary` clips
 #: the merged note to this ceiling, oldest items first.
 COMPACT_SUMMARY_MAX_CHARS = 8_000
-#: Coalescing window between "turn ended" and "start the summary call".
+#: Coalescing window used by the legacy background worker (kept for
+#: manual/test/compat callers; T1385's pre-request sync path does not sleep).
 #: Back-to-back turns (a drained prompt queue) should not each buy a summary
 #: call, and the turn-finished / queue-drain bookkeeping gets to settle first.
 #: The turn itself never waits for this window.
@@ -203,7 +218,7 @@ def resolve_autocontext(env: dict[str, str] | None = None) -> bool:
     """``NINI_AUTOCONTEXT`` as a bool; unset/invalid means *on*.
 
     T879: this switch now names **cross-session project inheritance** only. The
-    ledger injection is deliberately outside it, and background compaction has
+    ledger injection is deliberately outside it, and automatic compaction has
     its own switch (:func:`resolve_autocompact`).
     """
     source = env if env is not None else _environ()
@@ -214,7 +229,7 @@ def resolve_autocontext(env: dict[str, str] | None = None) -> bool:
 def resolve_autocompact(env: dict[str, str] | None = None) -> bool:
     """``NINI_AUTOCOMPACT`` as a bool; unset/invalid means *on*.
 
-    T879 (A): background compaction has its own switch. For compatibility,
+    T879 (A): automatic compaction has its own switch. For compatibility,
     ``NINI_AUTOCONTEXT`` used to control both compaction and inheritance; when
     the new variable is unset, an explicit old value still drives compaction
     too ("``NINI_AUTOCONTEXT=0`` turns both off"). Set both explicitly to
