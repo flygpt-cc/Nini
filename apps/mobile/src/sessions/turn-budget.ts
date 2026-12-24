@@ -1,0 +1,229 @@
+/**
+ * Contract §34 — the current turn's remaining budget bar (phone).
+ *
+ * Mirrors `apps/web/src/lib/turnBudget.ts` (same arithmetic, same copy shape):
+ * `/api/info` carries `turn_budget_tokens` / `turn_budget_seconds` /
+ * `auto_continue_on_budget`; the phone sums each `message.completed` step's
+ * charge (`max(0, input_tokens - cached_tokens) + output_tokens`) and lets
+ * `turn.checkpoint.tokens_used` / `elapsed_ms` calibrate the whole-turn totals.
+ * A daemon that does not report the §34 block yields `null` and the bar is
+ * hidden (old service → capability degradation, never a made-up number).
+ *
+ * Dependency-free apart from `t()` so `scripts/turn-budget.test.mjs` can import
+ * it with node's type stripping.
+ */
+
+import { t } from '../i18n';
+
+/** Budget numbers as `/api/info` advertises them (all three may be absent). */
+export interface TurnBudget {
+  tokens: number | null;
+  seconds: number | null;
+  autoContinue: boolean | null;
+  maxIterations: number | null;
+  maxAutoContinues: number | null;
+}
+
+function record(value: unknown): Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+}
+
+function positiveNumber(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null;
+}
+
+function integer(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0
+    ? Math.floor(value)
+    : null;
+}
+
+function boolValue(value: unknown): boolean | null {
+  return typeof value === 'boolean' ? value : null;
+}
+
+/** Read the budget block from `/api/info`; `null` when the daemon omits it. */
+export function budgetFromServer(info: unknown): TurnBudget | null {
+  const raw = record(info);
+  const nested = record(raw.turn);
+  const tokens = positiveNumber(raw.turn_budget_tokens ?? nested.budget_tokens);
+  const seconds = positiveNumber(raw.turn_budget_seconds ?? nested.budget_seconds);
+  const autoContinue = boolValue(
+    raw.auto_continue_on_budget ?? nested.auto_continue_on_budget,
+  );
+  const maxIterations = integer(raw.max_iterations ?? nested.steps);
+  const maxAutoContinues = integer(raw.max_auto_continues ?? nested.max_auto_continues);
+  if (tokens === null && seconds === null && autoContinue === null) return null;
+  return { tokens, seconds, autoContinue, maxIterations, maxAutoContinues };
+}
+
+/** Tokens charged to the turn budget by one step's usage. */
+export function turnTokenCharge(usage: unknown): number {
+  const raw = record(usage);
+  const input = typeof raw.input_tokens === 'number' ? raw.input_tokens : 0;
+  const cached = typeof raw.cached_tokens === 'number' ? raw.cached_tokens : 0;
+  const output = typeof raw.output_tokens === 'number' ? raw.output_tokens : 0;
+  return Math.max(0, input - cached) + Math.max(0, output);
+}
+
+interface TurnMessage {
+  id?: string;
+  role?: string;
+  created_at?: string;
+  usage?: unknown;
+  data?: unknown;
+}
+
+function usageOf(message: TurnMessage): unknown {
+  if (message.usage !== undefined) return message.usage;
+  const data = record(message.data);
+  return data.usage;
+}
+
+/** Index of the user message that opened the turn (`turnKey`), else the last user row. */
+export function turnStartIndex(messages: readonly TurnMessage[], turnKey?: string | null): number {
+  if (turnKey) {
+    const index = messages.findIndex((message) => message.id === turnKey);
+    if (index >= 0) return index;
+  }
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    const data = record(message?.data);
+    if (message?.role === 'user' && !data.steer_of) return index;
+  }
+  return -1;
+}
+
+/** Sum of the current turn's persisted usage (opening message excluded). */
+export function currentTurnUsageTokens(
+  messages: readonly TurnMessage[],
+  turnKey?: string | null,
+): number {
+  const start = turnStartIndex(messages, turnKey);
+  if (start < 0) return 0;
+  let total = 0;
+  for (let index = start + 1; index < messages.length; index += 1) {
+    total += turnTokenCharge(usageOf(messages[index] ?? {}));
+  }
+  return total;
+}
+
+/** Epoch ms of the turn's opening user message, or `null` when unknown. */
+export function turnStartedAtMs(
+  messages: readonly TurnMessage[],
+  turnKey?: string | null,
+): number | null {
+  const start = turnStartIndex(messages, turnKey);
+  if (start < 0) return null;
+  const created = messages[start]?.created_at ?? '';
+  const parsed = Date.parse(created);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+export interface Meter {
+  used: number;
+  budget: number;
+  remaining: number;
+  /** Clamped used / budget in `[0, 1]`. */
+  ratio: number;
+}
+
+export interface TurnBudgetSnapshot {
+  tokens: Meter | null;
+  seconds: { usedMs: number; budgetMs: number; remainingMs: number; ratio: number } | null;
+  autoContinue: boolean | null;
+}
+
+function clamp(value: number, low: number, high: number): number {
+  if (!Number.isFinite(value)) return low;
+  return Math.min(high, Math.max(low, value));
+}
+
+/** Merge the local sum with checkpoint calibration and compute remaining budget. */
+export function turnBudgetSnapshot(input: {
+  budget: TurnBudget | null;
+  usageTokens?: number;
+  checkpointTokens?: number | null;
+  checkpointElapsedMs?: number | null;
+  turnStartedMs?: number | null;
+  nowMs?: number | null;
+}): TurnBudgetSnapshot | null {
+  const { budget } = input;
+  if (!budget) return null;
+  let tokens: Meter | null = null;
+  if (budget.tokens !== null) {
+    const used = Math.max(
+      Math.max(0, input.usageTokens ?? 0),
+      Math.max(0, input.checkpointTokens ?? 0),
+    );
+    tokens = {
+      used,
+      budget: budget.tokens,
+      remaining: Math.max(0, budget.tokens - used),
+      ratio: clamp(used / budget.tokens, 0, 1),
+    };
+  }
+  let seconds: TurnBudgetSnapshot['seconds'] = null;
+  if (budget.seconds !== null) {
+    const budgetMs = budget.seconds * 1000;
+    const live =
+      typeof input.turnStartedMs === 'number' && typeof input.nowMs === 'number'
+        ? Math.max(0, input.nowMs - input.turnStartedMs)
+        : 0;
+    const usedMs = Math.max(live, Math.max(0, input.checkpointElapsedMs ?? 0));
+    seconds = {
+      usedMs,
+      budgetMs,
+      remainingMs: Math.max(0, budgetMs - usedMs),
+      ratio: clamp(usedMs / budgetMs, 0, 1),
+    };
+  }
+  if (!tokens && !seconds && budget.autoContinue === null) return null;
+  return { tokens, seconds, autoContinue: budget.autoContinue };
+}
+
+/** `402113` → `402k`; `1_200_000` → `1.2M`. */
+export function compactTokens(value: number): string {
+  const n = Math.max(0, Math.round(value));
+  if (n >= 1_000_000) {
+    const millions = n / 1_000_000;
+    return `${millions >= 10 ? Math.round(millions) : Number(millions.toFixed(1))}M`;
+  }
+  if (n >= 1000) return `${Math.round(n / 1000)}k`;
+  return String(n);
+}
+
+/** Remaining-token label (`剩余 312k / 400k tokens`). */
+export function tokensLabel(meter: Meter | null): string {
+  if (!meter) return '';
+  return t('mobile.turnBudget.tokens', {
+    remaining: compactTokens(meter.remaining),
+    budget: compactTokens(meter.budget),
+  });
+}
+
+function durationLabel(ms: number): string {
+  const seconds = Math.max(0, Math.round(ms / 1000));
+  if (seconds >= 60) {
+    const minutes = Math.max(1, Math.round(seconds / 60));
+    return t('mobile.turnBudget.minutes', { minutes });
+  }
+  return t('mobile.turnBudget.seconds', { seconds });
+}
+
+/** Remaining-time label (`剩余 18 分钟 / 30 分钟`). */
+export function secondsLabel(meter: TurnBudgetSnapshot['seconds']): string {
+  if (!meter) return '';
+  return t('mobile.turnBudget.time', {
+    remaining: durationLabel(meter.remainingMs),
+    budget: durationLabel(meter.budgetMs),
+  });
+}
+
+/** `自动继续：开` / `自动继续：关`. */
+export function autoContinueLabel(value: boolean | null): string {
+  if (value === null) return '';
+  return t(value ? 'mobile.turnBudget.autoOn' : 'mobile.turnBudget.autoOff');
+}

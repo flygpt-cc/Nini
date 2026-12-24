@@ -22,6 +22,7 @@ import { AttachmentChips } from '../components/AttachmentChips';
 import { AttachMenu } from '../components/AttachMenu';
 import { BackgroundRow } from '../components/BackgroundRow';
 import { CheckpointBar } from '../components/CheckpointBar';
+import { TurnBudgetBar } from '../components/TurnBudgetBar';
 import { CheckpointMarker } from '../components/CheckpointMarker';
 import { ComposerMenu, type ComposerRow } from '../components/ComposerMenu';import { ContextBar } from '../components/ContextBar';
 import { AgentSwitchSheet } from '../components/AgentSwitchSheet';
@@ -2333,6 +2334,10 @@ export function ChatScreen({
             ) : null}
           </ScrollView>
 
+          {/* §34: remaining token / time budget of the current turn + the
+              auto-continue switch. Hidden when `/api/info` omits the budget
+              block (old service / stub / pure external adapter). */}
+          {readOnly ? null : <TurnBudgetBar sessionId={sessionId} />}
           {/* §34: the turn stopped at the continuation cap — offer `继续`, never
             send it. Hidden again the moment the user sends anything. */}
           <CheckpointBar

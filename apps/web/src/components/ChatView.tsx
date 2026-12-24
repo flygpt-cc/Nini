@@ -86,6 +86,7 @@ import { useStore } from '../store/useStore';
 import { AgentLaunch } from './AgentPicker';
 import { Composer } from './Composer';
 import { ComposerDock } from './ComposerDock';
+import { TurnBudgetBar } from './TurnBudgetBar';
 import { EchoNotice } from './EchoNotice';
 import { CopyButton } from './CopyButton';
 import { copyText as copyToClipboard, copyWithFeedback } from '../lib/clipboard';
@@ -2153,6 +2154,10 @@ export function ChatView({
           </div>
         </div>
       )}
+      {/* §34: remaining token / time budget of the current turn + the
+          auto-continue switch. Hidden when the daemon does not report the
+          budget fields (old service / stub / pure external adapter). */}
+      <TurnBudgetBar sessionId={session.id} />
       {/* §34: the turn paused at the auto-continue ceiling. The transcript stays
           as-is; this is the only affordance and it never fires on its own. */}
       {pauseRecord && (

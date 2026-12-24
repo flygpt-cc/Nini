@@ -176,7 +176,7 @@ export function parseMessage(raw: unknown, fallbackSession = ''): Message | null
             cache_write_tokens:
               typeof usage.cache_write_tokens === 'number' ? usage.cache_write_tokens : undefined,
           }
-        : undefined,
+        : data?.usage,
     // 失败的一轮是「没有 part 的消息」：错误只写在 `data.error` 上。这里过去白名单
     // 式重建对象，`data` 被整个丢掉，于是 provider 报错的那一轮在页面上彻底消失
     // （只剩上一段的 `⚙ 20 次工具调用`）。保留它，并只取已知字段。
@@ -222,6 +222,18 @@ function parseMessageData(raw: unknown): MessageData | undefined {
   // Whitelisted so an unknown future reason never renders as a bogus line.
   const notice = str(value.notice) as TurnNotice;
   if (NOTICES.includes(notice)) data.notice = notice;
+  // Core persists the step's usage on the message row (`data.usage`); a REST
+  // history reload carries it here rather than top-level. Normalise to the
+  // same shape `message.completed` writes.
+  const rawUsage = rec(value.usage);
+  if (typeof rawUsage.input_tokens === 'number' || typeof rawUsage.output_tokens === 'number') {
+    data.usage = {
+      input_tokens: num(rawUsage.input_tokens),
+      output_tokens: num(rawUsage.output_tokens),
+      reasoning_tokens: num(rawUsage.reasoning_tokens),
+      cached_tokens: num(rawUsage.cached_tokens),
+    };
+  }
   return Object.keys(data).length > 0 ? data : undefined;
 }
 

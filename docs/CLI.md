@@ -236,7 +236,11 @@ while (page.hasMore && page.cursor) {
 - `t` / `A` 的作用域随回合结束失效（idle / abort）；`a` 随会话删除或服务重启失效。
 - `--yes` 依旧是「全部放行、只批一次」（`scope:"once"`），与上面五种按键互不影响。
 
-**轮次上限**：`max_iterations` 默认 32（`NINI_MAX_ITERATIONS` 覆盖）。跑满后 CLI 打印
+**轮次上限**：`max_iterations` 默认 32（`NINI_MAX_ITERATIONS` 覆盖；也可写 `~/.nini/config.toml`
+的 `[runtime] max_iterations`）。`nini status` 的 `turn` 行同时显示检查点步数、自动继续次数、
+token / 时间预算、总上限（`turn_total_*`，按 `steps / max_auto_continues / budget / total /
+auto` 顺序）与自动继续开关（`auto_continue_on_budget`，来自 `/api/info`；老服务无该字段时
+省略）。跑满后 CLI 打印
 「本回合已跑满 N 个工具轮次，继续发送一条消息即可续跑」，`nini run` 正常退出（不当作崩溃），
 完整语义见 `docs/API.md` §17.2。
 

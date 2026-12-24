@@ -138,6 +138,59 @@ def test_two_profiles_expose_a_catalogue_and_the_multi_capability(tmp_path: Path
         assert catalogue == agents
 
 
+def test_router_with_a_core_profile_reports_the_turn_budgets(tmp_path: Path) -> None:
+    """`/api/info` used to answer null for every §34 knob behind the router."""
+    home = tmp_path / "home"
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "config.toml").write_text(
+        (
+            '[runtime]\nkind = "adapter"\n'
+            "max_iterations = 12\n"
+            "max_auto_continues = 2\n"
+            "turn_budget_seconds = 900\n"
+            "turn_budget_tokens = 250000\n"
+            "auto_continue_on_budget = false\n"
+            "turn_total_seconds = 3600\n"
+            "turn_total_tokens = 1500000\n\n"
+            "[[runtime.agents]]\n"
+            'id = "nini"\n'
+            'name = "Nini"\n'
+            'transport = "core"\n\n'
+            "[[runtime.agents]]\n"
+            'id = "alpha"\n'
+            f"command = {json.dumps(_command('alpha'))}\n"
+        ),
+        encoding="utf-8",
+    )
+    workspace = tmp_path / "workspace"
+    workspace.mkdir(parents=True, exist_ok=True)
+    settings = Settings.from_env(
+        home=home, workspace=workspace, watch=False, host="127.0.0.1", port=4096, e2e="off"
+    )
+    app = create_app(settings=settings)
+    with TestClient(app) as client:
+        client.headers["Authorization"] = f"Bearer {app.state.token}"
+        info = client.get("/api/info").json()
+    assert info["runtime"] == "adapter"
+    assert info["max_iterations"] == 12
+    assert info["max_auto_continues"] == 2
+    assert info["turn_budget_seconds"] == 900.0
+    assert info["turn_budget_tokens"] == 250_000
+    assert info["auto_continue_on_budget"] is False
+    assert info["turn_total_seconds"] == 3600.0
+    assert info["turn_total_tokens"] == 1_500_000
+    assert info["turn"] == {
+        "steps": 12,
+        "max_auto_continues": 2,
+        "budget_seconds": 900.0,
+        "budget_tokens": 250_000,
+        "auto_continue_on_budget": False,
+        "total_seconds": 3600.0,
+        "total_tokens": 1_500_000,
+    }
+    assert "turn.budget" in info["capabilities"]
+
+
 def test_one_profile_does_not_declare_agents(tmp_path: Path) -> None:
     """Zero-breakage: a single adapter keeps the pre-multi-agent `/api/info`."""
     home = tmp_path / "home"

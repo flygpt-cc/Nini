@@ -1610,14 +1610,53 @@ curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/
 NINI_MAX_ITERATIONS=64 nini serve     # 环境变量覆盖，默认 32
 ```
 
+预算 / 检查点参数（`max_iterations`、`max_auto_continues`、`turn_budget_seconds`、
+`turn_budget_tokens`、`auto_continue_on_budget`）也可以写进 `~/.nini/config.toml` 的
+`[runtime]` 表（与 `kind = "adapter"` / `[[runtime.agents]]` 同一个文件；单 core runtime
+模式同样生效）：
+
+```toml
+[runtime]
+kind = "adapter"
+default = "nini"
+
+# [runtime] 里的 §34 预算参数（可选；环境变量优先，非法值告警后回退）
+max_iterations = 32            # 检查点间隔（步）
+max_auto_continues = 12        # 自动继续次数上限；0 = 到点即停（旧行为）
+turn_budget_seconds = 1800     # 单回合（两检查点之间）墙钟预算（秒）
+turn_budget_tokens = 400000    # 单回合（两检查点之间）token 预算（input_non_cached + output）
+auto_continue_on_budget = true # false = 任何 checkpoint 都停下来等用户「继续」
+turn_total_seconds = 7200      # 整条任务（含自动继续）总墙钟上限（秒）
+turn_total_tokens = 2000000    # 整条任务（含自动继续）总 token 上限
+```
+
+优先级：**环境变量**（`NINI_MAX_ITERATIONS` / `NINI_MAX_AUTO_CONTINUES` /
+`NINI_TURN_BUDGET_SECONDS` / `NINI_TURN_BUDGET_TOKENS` / `NINI_AUTO_CONTINUE_ON_BUDGET` /
+`NINI_TURN_TOTAL_SECONDS` / `NINI_TURN_TOTAL_TOKENS`）
+> `config.toml [runtime]` > 默认值。非法值（负数、非数字、非布尔、畸形 TOML）只告警
+并回退到下一层，**不会**让 daemon 启动失败。`$NINI_HOME` 决定 `config.toml` 的位置
+（默认 `~/.nini/config.toml`），与 daemon 的 `--home` / settings.home 一致。
+
 - 默认 **32**（旧版 8，多文件改造会在中途被切断）；`0`/负数按 1 处理，非法值回退 32 并记日志。
 - 到达上限**不是静默停止**：`turn.checkpoint` → 自动继续（默认最多 3 次，`NINI_MAX_AUTO_CONTINUES`）
   → 仍到顶则回合以 `turn.finished{reason:"checkpoint_exhausted", iterations:32}` 收尾，
   同时最后一条 `message.completed` 带 `error:"checkpoint_exhausted"` + `iterations`
   （§34 引入 checkpoint 之后，§24 的 `error:"max_iterations"` 是旧事件日志的兼容值）。
 - 客户端提示「本回合已跑满 N 个工具轮次，继续发送一条消息即可续跑」，**不要**渲染成崩溃。
-- `GET /api/info` 顶层带 `max_iterations` / `max_auto_continues` / `turn_budget_*`，便于排查
-  「为什么停了」；stub 或旧适配器为 `null`（表示不支持 §34）。
+- `GET /api/info` 顶层带 `max_iterations` / `max_auto_continues` / `turn_budget_seconds` /
+  `turn_budget_tokens` / `auto_continue_on_budget` / `turn_total_seconds` / `turn_total_tokens`，
+  且嵌套在 `turn{steps, max_auto_continues, budget_seconds, budget_tokens,
+  auto_continue_on_budget, total_seconds, total_tokens}`，便于排查「为什么停了」与在 UI
+  上画剩余预算条。core runtime 和多 agent router（含 `transport = "core"` profile）都返回
+  真实配置值；stub 或纯外部适配器为 `null`（表示不支持 §34），同时不声明
+  `turn.budget` 能力位，客户端据此隐藏预算条。`nini status` 的 `turn` 行同样展示自动继续开关
+  与总上限。
+- Web / Mobile 对话界面在 composer 上方展示当前回合剩余 token / 时间预算与自动继续状态：
+  token 已用 = 本回合各 `message.completed` 的 `max(0, input_tokens - cached_tokens) +
+  output_tokens` 之和，`turn.checkpoint` 的 `tokens_used` / `elapsed_ms` 作为整回合校准。
+  `auto_continue_on_budget` 目前只读展示；修改它请编辑 `~/.nini/config.toml` 的
+  `[runtime] auto_continue_on_budget`（改完重启 daemon），或设置
+  `NINI_AUTO_CONTINUE_ON_BUDGET=false`。
 
 ## 18. 中途投递（`delivery`，契约 §36）
 

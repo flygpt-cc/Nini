@@ -1562,3 +1562,54 @@ async def test_history_scope_is_not_smuggled_into_a_hook_without_it() -> None:
         assert agents["alpha"].remote_calls == [None]
     finally:
         await router.stop()
+
+
+# ---------------------------------------------------------------------------
+# /api/info turn budgets: the router reports the core profile's configured §34
+# numbers, and stays silent when no core profile is configured.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_router_info_reports_core_turn_budgets(tmp_path) -> None:
+    router = router_for("alpha", "beta")
+    router.core_runtime = type(
+        "_Core",
+        (),
+        {
+            "info": lambda self: {
+                "max_iterations": 12,
+                "max_auto_continues": 2,
+                "turn_budget_seconds": 900.0,
+                "turn_budget_tokens": 250_000,
+                "auto_continue_on_budget": False,
+            }
+        },
+    )()
+    try:
+        info = router.info()
+        assert info["max_iterations"] == 12
+        assert info["max_auto_continues"] == 2
+        assert info["turn_budget_seconds"] == 900.0
+        assert info["turn_budget_tokens"] == 250_000
+        assert info["auto_continue_on_budget"] is False
+    finally:
+        await router.stop()
+
+
+@pytest.mark.asyncio
+async def test_router_info_without_a_core_profile_reports_no_budgets() -> None:
+    router = router_for("alpha", "beta")
+    try:
+        await router.start()
+        info = router.info()
+        for key in (
+            "max_iterations",
+            "max_auto_continues",
+            "turn_budget_seconds",
+            "turn_budget_tokens",
+            "auto_continue_on_budget",
+        ):
+            assert key not in info, f"no core profile must not invent {key}"
+    finally:
+        await router.stop()

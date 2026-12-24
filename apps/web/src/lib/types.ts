@@ -143,6 +143,29 @@ export interface ServerInfo {
   model?: string | null;
   model_source?: string;
   provider_id?: string | null;
+  /**
+   * Contract §34 turn budgets (flat) + the nested copy older shells read.
+   * `null` / absent on a stub or a pure external adapter — the chat then hides
+   * the remaining-budget bar instead of guessing a number.
+   */
+  max_iterations?: number | null;
+  max_auto_continues?: number | null;
+  turn_budget_seconds?: number | null;
+  turn_budget_tokens?: number | null;
+  /** Whether a budget / step checkpoint continues the turn by itself. */
+  auto_continue_on_budget?: boolean | null;
+  /** T1383 whole-task ceilings across continuations. */
+  turn_total_seconds?: number | null;
+  turn_total_tokens?: number | null;
+  turn?: {
+    steps?: number | null;
+    max_auto_continues?: number | null;
+    budget_seconds?: number | null;
+    budget_tokens?: number | null;
+    auto_continue_on_budget?: boolean | null;
+    total_seconds?: number | null;
+    total_tokens?: number | null;
+  } | null;
 }
 
 /** `GET /api/providers` — credentials are never part of this shape. */

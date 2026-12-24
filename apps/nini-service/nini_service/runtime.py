@@ -63,6 +63,9 @@ TRANSPARENT_KWARGS = (
     "max_auto_continues",
     "turn_budget_seconds",
     "turn_budget_tokens",
+    "auto_continue_on_budget",
+    "turn_total_seconds",
+    "turn_total_tokens",
     "skills_home",
     "uploads_dir",
     "skill_sources",
@@ -70,6 +73,10 @@ TRANSPARENT_KWARGS = (
     # IDENTITY.md / SOUL.md / USER.md / MEMORY.md.
     "identity_home",
 )
+
+
+#: T1383 additions an older core's `RuntimeBase` may not accept yet.
+_EXTENDED_TURN_KWARGS = ("auto_continue_on_budget", "turn_total_seconds", "turn_total_tokens")
 
 
 def _skill_sources(settings: Settings) -> list[Any]:
@@ -108,6 +115,10 @@ def _instantiate(cls: object, settings: Settings) -> object | None:
         "max_auto_continues": settings.max_auto_continues,
         "turn_budget_seconds": settings.turn_budget_seconds,
         "turn_budget_tokens": settings.turn_budget_tokens,
+        # Whether a budget/step checkpoint continues the turn automatically.
+        "auto_continue_on_budget": settings.auto_continue_on_budget,
+        "turn_total_seconds": settings.turn_total_seconds,
+        "turn_total_tokens": settings.turn_total_tokens,
         # `@skill:` expansion must read the same `<home>/skills` the daemon's
         # `/api/skills` scans (important when the daemon runs with `--home`).
         "skills_home": str(settings.home),
@@ -136,7 +147,29 @@ def _instantiate(cls: object, settings: Settings) -> object | None:
             )
             or (forwarded and name in TRANSPARENT_KWARGS)
         }
+    except Exception as exc:
+        log.warning("could not construct nini_core runtime (%s); falling back to stub", exc)
+        return None
+    try:
         return cls(**kwargs)  # type: ignore[operator]
+    except TypeError as exc:
+        # T1383 knobs are forwarded through `**kwargs`; a core build that
+        # predates them raises `unexpected keyword argument`. Drop only those
+        # newer keys and retry once, so a newer daemon still runs an older core
+        # (the daemon's `/api/info` carries the configured values meanwhile).
+        missing = [name for name in _EXTENDED_TURN_KWARGS if name in kwargs]
+        if missing and "unexpected keyword argument" in str(exc):
+            trimmed = {key: value for key, value in kwargs.items() if key not in missing}
+            log.info("nini_core runtime predates %s; constructing without them", ", ".join(missing))
+            try:
+                return cls(**trimmed)  # type: ignore[operator]
+            except Exception as retry_exc:
+                log.warning(
+                    "could not construct nini_core runtime (%s); falling back to stub", retry_exc
+                )
+                return None
+        log.warning("could not construct nini_core runtime (%s); falling back to stub", exc)
+        return None
     except Exception as exc:
         log.warning("could not construct nini_core runtime (%s); falling back to stub", exc)
         return None
