@@ -160,6 +160,14 @@ const LOADERS: Record<string, () => Promise<LoadedGame>> = {
         m.pgHitToAction(hit, state as Parameters<typeof m.pgHitToAction>[1]) as Action | null,
     };
   },
+  invaders: async () => {
+    const m = await import('../../games/arcade/invaders.ts');
+    return {
+      spec: m.invaders as unknown as GameSpec<unknown, Action>,
+      hitToAction: (hit, state) =>
+        m.ivHitToAction(hit, state as Parameters<typeof m.ivHitToAction>[1]) as Action | null,
+    };
+  },
   'word-guess': async () => {
     const m = await import('../../games/word/word-guess.ts');
     return {

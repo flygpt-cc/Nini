@@ -39,6 +39,11 @@
       "bytes": 2776,
       "gzip": 1425
     },
+    "invaders": {
+      "file": "chunks/invaders-Dw7inIVV.js",
+      "bytes": 4578,
+      "gzip": 2128
+    },
     "klondike": {
       "file": "chunks/klondike-BdmUggKq.js",
       "bytes": 6606,
@@ -123,8 +128,8 @@
     },
     {
       "file": "app.js",
-      "bytes": 25391,
-      "gzip": 9629
+      "bytes": 25537,
+      "gzip": 9659
     },
     {
       "file": "chunks/2048-CiVcqkqA.js",
@@ -160,6 +165,11 @@
       "file": "chunks/hex-C8O-jCZT.js",
       "bytes": 2776,
       "gzip": 1425
+    },
+    {
+      "file": "chunks/invaders-Dw7inIVV.js",
+      "bytes": 4578,
+      "gzip": 2128
     },
     {
       "file": "chunks/klondike-BdmUggKq.js",

@@ -29,6 +29,7 @@ import { dotsAndBoxes } from './board/dots-and-boxes.ts';
 import { nim } from './board/nim.ts';
 import { hex } from './board/hex.ts';
 import { pong } from './arcade/pong.ts';
+import { invaders } from './arcade/invaders.ts';
 
 export { ticTacToe } from './board/tic-tac-toe.ts';
 export type { TttAction, TttMark, TttState } from './board/tic-tac-toe.ts';
@@ -342,6 +343,7 @@ export * from './board/nine-mens-morris.ts';
 export * from './board/dots-and-boxes.ts';
 export * from './board/nim.ts';
 export * from './board/hex.ts';
+export * from './arcade/invaders.ts';
 
 export const GAMES: readonly AnyGameSpec[] = [
   ticTacToe as unknown as AnyGameSpec,
@@ -366,4 +368,5 @@ export const GAMES: readonly AnyGameSpec[] = [
   nim as unknown as AnyGameSpec,
   hex as unknown as AnyGameSpec,
   pong as unknown as AnyGameSpec,
+  invaders as unknown as AnyGameSpec,
 ];
