@@ -4,8 +4,16 @@ import { EventApplier } from '../application/event-apply';
 import { WriteBehind, SYSTEM_TIMER, type TimerPort } from '../application/write-behind';
 import type { QueryEngineOptions, QueryLoadOlderFn } from '../application/query-engine';
 import { QueryEngine } from '../application/query-engine';
-import type { AccountScope, HostId, Mutation, SessionBundle, StoreName } from '../domain/types';
+import type {
+  AccountScope,
+  HostId,
+  Mutation,
+  SessionBodyAggregate,
+  SessionBundle,
+  StoreName,
+} from '../domain/types';
 import { HOST0, STORE_NAMES, docKey, isTombstone } from '../domain/types';
+export { DEFAULT_SESSION_PAGE_LIMIT } from '../domain/types';
 import type { AgentClassMap } from '../domain/agent-class';
 import { isNonCoreAgentRow } from '../domain/agent-class';
 import type { HostStorage, StoragePort } from '../domain/ports';
@@ -125,6 +133,25 @@ export interface LocalSyncStats {
   readonly bytes: number;
   /** Per-session detail; the eviction planner's input (diagnostics too). */
   readonly bodies: SessionBodyStat[];
+}
+
+/* -------------------------------------------------------- local-DB startup */
+
+/** Options for `readSession()` — the default page is the newest N messages. */
+export interface LocalSessionReadOptions {
+  /**
+   * Max messages to return (the newest N, oldest→newest). Default
+   * `DEFAULT_SESSION_PAGE_LIMIT` (100, aligned with Web `INITIAL_PAGE`).
+   */
+  limit?: number;
+}
+
+/** One session read: the bundle plus its paging state. */
+export interface LocalSessionBundle extends SessionBundle {
+  /** `true` when older messages exist outside the returned page. */
+  has_more: boolean;
+  /** The page size actually applied (after the default). */
+  limit: number;
 }
 
 /* ------------------------------------------------------------------ search */
@@ -368,8 +395,16 @@ export interface LocalWebLayer {
   feed(frame: unknown): Promise<FeedOutcome | 'skipped'>;
   /** Every non-tombstone session row, `updated_at desc` (pinned comes from the caller). */
   readSessions(): Promise<ReadonlyArray<Record<string, unknown>>>;
-  /** One bundle, or `undefined` when the local database has nothing for it. */
-  readSession(sessionId: string): Promise<SessionBundle | undefined>;
+  /**
+   * One bundle, or `undefined` when the local database has nothing for it.
+   *
+   * P0 local-DB startup: reads the newest `limit` (default 100) messages of the
+   * session plus their parts from storage on demand (`sessionPage` pushdown on
+   * SQLite, session-scoped scan fallback elsewhere) instead of returning the
+   * whole transcript from an in-memory mirror. `has_more` reports whether older
+   * messages exist outside the page.
+   */
+  readSession(sessionId: string, options?: LocalSessionReadOptions): Promise<LocalSessionBundle | undefined>;
   /** Back-fill a network read into the local database. Returns the rows written. */
   writeSession(bundle: LocalSessionWrite): Promise<number>;
   /**
@@ -525,12 +560,16 @@ export function createLocalWebLayer(options: LocalWebLayerOptions): LocalWebLaye
   /** One eviction at a time: a second call joins the running pass. */
   let evictionRun: Promise<LocalEvictionReport> | null = null;
   /**
-   * `syncStats()` is asked on every session open (the UI counter). It walks the
-   * read model and serialises every row to measure bytes, so the answer is
-   * cached and dropped by the three things that can change it: a body write, an
-   * event frame, and an eviction.
+   * `syncStats()` is asked on every session open (the UI counter). It reads the
+   * storage's SQL aggregate when available (JS scan fallback otherwise), so the
+   * answer is cached and dropped by the engine's store versions (a body/session
+   * mutation) or a `touchSession()` — never by every feed frame.
    */
   let statsCache: LocalSyncStats | null = null;
+  /** Invalidation key (`QueryEngine.versionOf` + touch counter) of `statsCache`. */
+  let statsCacheVersion: string | null = null;
+  /** Bumped by `touchSession()` — a touch changes `touchedAt`, not the rows. */
+  let touchesRevision = 0;
   /** `close()` asked a running eviction to stop at its next session boundary. */
   let closing = false;
 
@@ -645,6 +684,7 @@ export function createLocalWebLayer(options: LocalWebLayerOptions): LocalWebLaye
       bodyTouches = new Map();
       evictionRun = null;
       statsCache = null;
+      statsCacheVersion = null;
       storage = null;
       mode = 'off';
       await opened.close().catch(() => undefined);
@@ -670,6 +710,7 @@ export function createLocalWebLayer(options: LocalWebLayerOptions): LocalWebLaye
     localToServer.clear();
     bodyTouches = new Map();
     statsCache = null;
+    statsCacheVersion = null;
     mode = 'off';
     const opened = storage;
     storage = null;
@@ -678,9 +719,14 @@ export function createLocalWebLayer(options: LocalWebLayerOptions): LocalWebLaye
 
   async function feed(frame: unknown): Promise<FeedOutcome | 'skipped'> {
     if (mode !== 'local' || !sync) return 'skipped';
+    // `EventApplier.resolveDoc` is synchronous and `messages`/`parts` are not
+    // hydrated: preload the one doc a delta/completion frame resolves by key so
+    // it still merges into the persisted row. Best-effort.
+    if (query) await query.prefetchFrame(frame).catch(() => undefined);
     const outcome = await sync.feed(frame);
-    // A frame may have written messages/parts (or their tombstones).
-    statsCache = null;
+    // The stats cache is invalidated by the engine's store versions (see
+    // `syncStats`), so a frame that never touches `messages`/`parts`/`sessions`
+    // — a health beat, a runtime tick — does not clear it.
     return outcome;
   }
 
@@ -693,25 +739,27 @@ export function createLocalWebLayer(options: LocalWebLayerOptions): LocalWebLaye
     return page.items.filter((row) => !isTombstone(row));
   }
 
-  async function readSession(sessionId: string): Promise<SessionBundle | undefined> {
+  async function readSession(
+    sessionId: string,
+    options?: LocalSessionReadOptions,
+  ): Promise<LocalSessionBundle | undefined> {
     const engine = query;
     if (!engine) return undefined;
     if (!sessionId) return undefined;
     const session = engine.get('sessions', sessionId);
     if (session && isTombstone(session)) return undefined;
-    const messages = engine
-      .select<Record<string, unknown>>({ store: 'messages', where: { session_id: sessionId } })
-      .items.filter((row) => !isTombstone(row));
-    const parts = engine
-      .select<Record<string, unknown>>({ store: 'parts', where: { session_id: sessionId } })
-      .items.filter((row) => !isTombstone(row));
+    const page = await engine.readSessionPage(sessionId, {
+      ...(options?.limit === undefined ? {} : { limit: options.limit }),
+    });
     // Same contract as `HostStorage.loadSession`: nothing at all is `undefined`
     // (需同步), while a session row with zero messages is a real empty session.
-    if (!session && messages.length === 0 && parts.length === 0) return undefined;
+    if (!session && page.messages.length === 0 && page.parts.length === 0) return undefined;
     return {
       ...(session ? { session } : {}),
-      messages,
-      parts,
+      messages: page.messages,
+      parts: page.parts,
+      has_more: page.has_more,
+      limit: page.limit,
     };
   }
 
@@ -912,7 +960,7 @@ export function createLocalWebLayer(options: LocalWebLayerOptions): LocalWebLaye
     const engine = query;
     if (!opened || !engine) return 0;
     const view = opened.for(HOST0);
-    const withBody = new Set(bodyStats().map((stat) => stat.sessionId));
+    const withBody = new Set((await bodyStats()).map((stat) => stat.sessionId));
     const docs: Record<string, unknown>[] = [];
     for (const update of updates) {
       const id = typeof update?.id === 'string' ? update.id : '';
@@ -935,6 +983,7 @@ export function createLocalWebLayer(options: LocalWebLayerOptions): LocalWebLaye
     if (!Number.isFinite(stamp)) return;
     if ((bodyTouches.get(sessionId) ?? 0) >= stamp) return;
     bodyTouches.set(sessionId, stamp);
+    touchesRevision += 1;
     statsCache = null;
     // Advisory: a write failure only means the next pass ages this session by
     // its `updated_at` instead of the access time.
@@ -942,14 +991,24 @@ export function createLocalWebLayer(options: LocalWebLayerOptions): LocalWebLaye
   }
 
   /**
-   * The cache's contents, computed from the in-memory read model (the same
-   * rows `readSession` answers with). Bytes are the UTF-8 length of the
-   * serialised rows — a stable, platform-neutral estimate of what the cache
-   * costs, not a claim about the engine's page size.
+   * The cache's contents, per session.
+   *
+   * SQLite answers through the optional `HostStorage.bodyStats()` aggregate
+   * (`GROUP BY` + `SUM(length(...))`, no row hydration, no `JSON.stringify`);
+   * IndexedDB / memory keep the JS fallback over the two `scan`s. The session
+   * row's own `updated_at` and `local_state` are then merged in, exactly as
+   * before — a session that was renamed/moved recently is newer than its
+   * transcript.
    */
-  function bodyStats(): SessionBodyStat[] {
+  async function bodyStats(): Promise<SessionBodyStat[]> {
     const engine = query;
-    if (!engine) return [];
+    const opened = storage;
+    if (!engine || !opened) return [];
+    // Rows an event just applied may still sit in write-behind's 200ms batch;
+    // the old in-memory stats saw them immediately, and the storage aggregate
+    // must too. A no-op when the queue is empty.
+    if (writeBehind) await writeBehind.flushNow().catch(() => undefined);
+    const view = opened.for(HOST0);
     const bySession = new Map<string, SessionBodyStat>();
     const ensure = (sessionId: string): SessionBodyStat => {
       const existing = bySession.get(sessionId);
@@ -965,25 +1024,51 @@ export function createLocalWebLayer(options: LocalWebLayerOptions): LocalWebLaye
       return created;
     };
 
-    const messages = engine.select<Record<string, unknown>>({ store: 'messages' }).items;
-    for (const row of messages) {
-      if (isTombstone(row)) continue;
-      const sessionId = sessionIdOfRow(row);
-      if (!sessionId) continue;
-      const stat = ensure(sessionId);
-      stat.messages += 1;
-      stat.bytes += utf8Bytes(row);
-      stat.touchedAt = Math.max(stat.touchedAt, rowStamp(row));
+    let aggregates: SessionBodyAggregate[] | null = null;
+    if (typeof view.bodyStats === 'function') {
+      try {
+        aggregates = await view.bodyStats();
+      } catch {
+        // A build without the SQL function (or a broken aggregate) falls back to
+        // the same JS scan the other stores use — stats must never fail a list.
+        aggregates = null;
+      }
     }
-    const parts = engine.select<Record<string, unknown>>({ store: 'parts' }).items;
-    for (const row of parts) {
-      if (isTombstone(row)) continue;
-      const sessionId = sessionIdOfRow(row);
-      if (!sessionId) continue;
-      const stat = ensure(sessionId);
-      stat.parts += 1;
-      stat.bytes += utf8Bytes(row);
-      stat.touchedAt = Math.max(stat.touchedAt, rowStamp(row));
+    if (aggregates !== null) {
+      for (const agg of aggregates) {
+        if (!agg || typeof agg.session_id !== 'string' || !agg.session_id) continue;
+        const stat = ensure(agg.session_id);
+        stat.messages += Math.max(0, Number(agg.messages) || 0);
+        stat.parts += Math.max(0, Number(agg.parts) || 0);
+        stat.bytes += Math.max(0, Number(agg.bytes) || 0);
+        if (typeof agg.newest_at === 'string') {
+          const ms = Date.parse(agg.newest_at);
+          if (Number.isFinite(ms)) stat.touchedAt = Math.max(stat.touchedAt, ms);
+        }
+      }
+    } else {
+      const [messages, parts] = await Promise.all([
+        view.scan<Record<string, unknown>>('messages'),
+        view.scan<Record<string, unknown>>('parts'),
+      ]);
+      for (const row of messages) {
+        if (isTombstone(row)) continue;
+        const sessionId = sessionIdOfRow(row);
+        if (!sessionId) continue;
+        const stat = ensure(sessionId);
+        stat.messages += 1;
+        stat.bytes += utf8Bytes(row);
+        stat.touchedAt = Math.max(stat.touchedAt, rowStamp(row));
+      }
+      for (const row of parts) {
+        if (isTombstone(row)) continue;
+        const sessionId = sessionIdOfRow(row);
+        if (!sessionId) continue;
+        const stat = ensure(sessionId);
+        stat.parts += 1;
+        stat.bytes += utf8Bytes(row);
+        stat.touchedAt = Math.max(stat.touchedAt, rowStamp(row));
+      }
     }
 
     // A session that was renamed/moved recently is newer than its transcript:
@@ -1025,15 +1110,29 @@ export function createLocalWebLayer(options: LocalWebLayerOptions): LocalWebLaye
     return stats;
   }
 
+  /** Cache key: the three stores `bodyStats()` reads + access-stamp changes. */
+  function bodyStatsVersion(engine: QueryEngine): string {
+    return (
+      `${engine.versionOf('sessions')}:${engine.versionOf('messages')}:` +
+      `${engine.versionOf('parts')}:${touchesRevision}`
+    );
+  }
+
   async function syncStats(): Promise<LocalSyncStats> {
-    if (statsCache) return statsCache;
-    const bodies = bodyStats();
+    const engine = query;
+    if (!engine) {
+      return { policy: syncPolicy, sessions: 0, bytes: 0, bodies: [] };
+    }
+    const version = bodyStatsVersion(engine);
+    if (statsCache && statsCacheVersion === version) return statsCache;
+    const bodies = await bodyStats();
     statsCache = {
       policy: syncPolicy,
       sessions: bodies.length,
       bytes: bodies.reduce((sum, stat) => sum + stat.bytes, 0),
       bodies,
     };
+    statsCacheVersion = version;
     return statsCache;
   }
 
@@ -1077,7 +1176,7 @@ export function createLocalWebLayer(options: LocalWebLayerOptions): LocalWebLaye
     const engine = query;
     if (!opened || !engine) return empty;
     const view = opened.for(HOST0);
-    const stats = bodyStats();
+    const stats = await bodyStats();
     const nowMs = typeof options.nowMs === 'number' ? options.nowMs : now();
     const plan = planBodyEviction(stats, effectivePolicy, nowMs);
     const statsById = new Map(stats.map((stat) => [stat.sessionId, stat]));
@@ -1156,7 +1255,7 @@ export function createLocalWebLayer(options: LocalWebLayerOptions): LocalWebLaye
       if (!isNonCoreAgentRow(current, classes)) continue;
       const clock = summaryClockMs(current);
       if (clock.ms === null || (cutoff !== null && clock.ms >= cutoff)) continue;
-      if (hasStoredBody(engine, sessionId)) continue;
+      if (await hasStoredBody(view, engine, sessionId)) continue;
 
       await retireEmptySummary(view, engine, sessionId);
       evicted.push(sessionId);
@@ -1728,27 +1827,46 @@ async function removeSessionBody(
   engine: QueryEngine,
   sessionId: string,
 ): Promise<void> {
-  const messages = engine
-    .select<Record<string, unknown>>({ store: 'messages', where: { session_id: sessionId } })
-    .items.filter((row) => !isTombstone(row));
-  const messageKeys = messages
-    .map((row) => (typeof row.id === 'string' ? row.id : ''))
-    .filter((id) => id.length > 0);
+  const messageKeys = await sessionBodyKeys(view, engine, 'messages', sessionId);
   if (messageKeys.length > 0) {
     await view.remove('messages', messageKeys);
     engine.removeDocs('messages', messageKeys);
   }
-
-  const parts = engine
-    .select<Record<string, unknown>>({ store: 'parts', where: { session_id: sessionId } })
-    .items.filter((row) => !isTombstone(row));
-  const partKeys = parts
-    .map((row) => (typeof row.id === 'string' ? row.id : ''))
-    .filter((id) => id.length > 0);
+  const partKeys = await sessionBodyKeys(view, engine, 'parts', sessionId);
   if (partKeys.length > 0) {
     await view.remove('parts', partKeys);
     engine.removeDocs('parts', partKeys);
   }
+}
+
+/**
+ * The non-tombstone keys of one session's body, from storage **and** the
+ * engine's bounded mirror (an event row not flushed by write-behind yet is only
+ * in the mirror). Storage tombstones are excluded by `scan` (`includeDeleted`
+ * defaults to false), matching the old in-memory filter.
+ */
+async function sessionBodyKeys(
+  view: HostStorage,
+  engine: QueryEngine,
+  store: 'messages' | 'parts',
+  sessionId: string,
+): Promise<string[]> {
+  const keys = new Set<string>();
+  const stored = await view.scan<Record<string, unknown>>(store, {
+    equals: { session_id: sessionId },
+  });
+  for (const row of stored) {
+    if (isTombstone(row)) continue;
+    if (typeof row.id === 'string' && row.id) keys.add(row.id);
+  }
+  const mirrored = engine
+    .select<Record<string, unknown>>({ store, where: { session_id: sessionId } })
+    .items;
+  for (const row of mirrored) {
+    if (isTombstone(row)) continue;
+    if (typeof row.id === 'string' && row.id) keys.add(row.id);
+  }
+  return [...keys];
 }
 
 /**
@@ -1789,13 +1907,21 @@ async function evictReplica(
   await removeSessionBody(view, engine, sessionId);
 }
 
-/** Does this session still have a (non-tombstone) message or part on disk? */
-function hasStoredBody(engine: QueryEngine, sessionId: string): boolean {
-  const inStore = (store: 'messages' | 'parts'): boolean =>
-    engine
+/** Does this session still have a (non-tombstone) message or part anywhere? */
+async function hasStoredBody(
+  view: HostStorage,
+  engine: QueryEngine,
+  sessionId: string,
+): Promise<boolean> {
+  for (const store of ['messages', 'parts'] as const) {
+    const mirrored = engine
       .select<Record<string, unknown>>({ store, where: { session_id: sessionId } })
       .items.some((row) => !isTombstone(row));
-  return inStore('messages') || inStore('parts');
+    if (mirrored) return true;
+    const stored = await view.count(store, { equals: { session_id: sessionId } });
+    if (stored > 0) return true;
+  }
+  return false;
 }
 
 /**
@@ -1825,7 +1951,7 @@ async function retireEmptySummary(
   engine.removeDocs('sessions', [sessionId]);
   const left =
     (engine.get('sessions', sessionId) ? 1 : 0) +
-    (hasStoredBody(engine, sessionId) ? 1 : 0);
+    ((await hasStoredBody(view, engine, sessionId)) ? 1 : 0);
   if (left > 0) {
     throw new Error(
       `composition-local-web: ${sessionId} still has ${left} document(s) after its summary was retired`,

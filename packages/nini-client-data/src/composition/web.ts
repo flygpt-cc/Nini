@@ -540,6 +540,9 @@ export function createWebDataLayer(options: WebDataLayerOptions): WebDataLayer {
     // §11.3 kill switch: `off` stops the new engine, not the old store.
     if (opsGate && !opsGate.shadowEnabled) return 'skipped';
     shadow?.noteEvent();
+    // `messages`/`parts` are not hydrated: load the one doc a delta/completion
+    // frame resolves by key before the synchronous projection runs.
+    if (query) await query.prefetchFrame(frame).catch(() => undefined);
     return sync.feed(frame);
   }
 

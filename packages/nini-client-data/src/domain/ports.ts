@@ -4,7 +4,10 @@ import type {
   HostId,
   Mutation,
   ScanQuery,
+  SessionBodyAggregate,
   SessionBundle,
+  SessionPageQuery,
+  SessionPageResult,
   StoreName,
 } from './types';
 import type { SearchCapability } from '../kernel/search-text';
@@ -314,6 +317,22 @@ export interface HostStorage {
   loadSession(sessionId: string): Promise<SessionBundle | undefined>;
 
   count(store: StoreName, query?: ScanQuery): Promise<number>;
+
+  /**
+   * P0 local-DB startup — optional transcript pushdown: the newest `limit`
+   * messages of one session and their parts, tombstones filtered. Absent =>
+   * the caller falls back to session-scoped `scan`s (correct on every store,
+   * just less efficient). SQLite answers it with bounded indexed statements.
+   */
+  sessionPage?(sessionId: string, options?: SessionPageQuery): Promise<SessionPageResult>;
+
+  /**
+   * P0 local-DB startup — optional per-session body aggregate (`syncStats` /
+   * eviction). Absent => the caller scans `messages`/`parts` and serialises
+   * rows in JS (the IndexedDB/memory fallback). SQLite answers it with `GROUP
+   * BY` / `SUM(length(...))`, never materialising the rows.
+   */
+  bodyStats?(): Promise<SessionBodyAggregate[]>;
 
   /**
    * The capability this implementation actually probed (§6.2). **Optional**:

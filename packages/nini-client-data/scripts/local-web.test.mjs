@@ -336,6 +336,59 @@ test('回填：网络读到的 bundle 写进本地库后立刻可读', async () 
   await layer.close();
 });
 
+/* -------------------------------------------------------- local-DB startup */
+
+test('P0 本地库分页：readSession 默认只回最近 100 条及其 parts（IndexedDB fallback）', async () => {
+  const layer = layerWith({}, recordingStorage());
+  await layer.open();
+  const iso = (n) => new Date(Date.parse(NOW) + n * 1000).toISOString();
+  const messages = Array.from({ length: 120 }, (_, i) => ({
+    id: `m_${String(i + 1).padStart(3, '0')}`,
+    session_id: SESSION,
+    role: 'user',
+    created_at: iso(i + 1),
+    updated_at: iso(i + 1),
+  }));
+  const parts = messages.map((row, i) => ({
+    id: `${row.id}:1`,
+    message_id: row.id,
+    session_id: SESSION,
+    type: 'text',
+    text: `text ${i + 1}`,
+    created_at: iso(i + 1),
+    updated_at: iso(i + 1),
+  }));
+  await layer.writeSession({
+    session: { id: SESSION, title: '长会话', status: 'idle', created_at: NOW, updated_at: NOW },
+    messages,
+    parts,
+  });
+
+  const page = await layer.readSession(SESSION);
+  assert.equal(page.limit, 100);
+  assert.equal(page.messages.length, 100);
+  assert.equal(page.has_more, true, '120 > 100: 旧消息在页外');
+  assert.equal(page.messages[0].id, 'm_021');
+  assert.equal(page.messages[99].id, 'm_120');
+  assert.equal(page.parts.length, 100);
+  assert.equal(
+    page.parts.every((row) => page.messages.some((msg) => msg.id === row.message_id)),
+    true,
+    'parts 只属于返回的这页消息，不含旧页',
+  );
+
+  const ten = await layer.readSession(SESSION, { limit: 10 });
+  assert.equal(ten.messages.length, 10);
+  assert.equal(ten.messages[0].id, 'm_111');
+  assert.equal(ten.has_more, true);
+  assert.equal(ten.parts.length, 10);
+
+  const stats = await layer.syncStats();
+  assert.equal(stats.sessions, 1);
+  assert.ok(stats.bytes > 0);
+  await layer.close();
+});
+
 /* ------------------------------------------------------------------- anchor */
 
 test('锚点：新库从接入位置开始覆盖，第一帧是 applied 而不是空洞', async () => {

@@ -21,6 +21,8 @@ export type {
   LocalRejectResult,
   LocalReplayOutcome,
   LocalReplayReport,
+  LocalSessionBundle,
+  LocalSessionReadOptions,
   LocalSessionWrite,
   LocalSyncStats,
   LocalWebLayer,
@@ -33,6 +35,7 @@ export type {
   LocalWriteRow,
 } from '../composition/local-web';
 export {
+  DEFAULT_SESSION_PAGE_LIMIT,
   LOCAL_WRITE_KINDS,
   LOCAL_WRITE_META_KEY,
   createLocalWebLayer,

@@ -21,11 +21,17 @@ import type { StoreName } from './types';
 /** Collections the read model can answer. Pseudo-collections have no store. */
 export type QueryStore = StoreName | 'transcript' | 'pending_writes';
 
-/** Stores hydrated by `QueryEngine.hydrate()` (pseudo-collections excluded). */
+/**
+ * Stores hydrated by `QueryEngine.hydrate()` (pseudo-collections excluded).
+ *
+ * Small, bounded stores only. `messages` and `parts` are the two big tables
+ * (hundreds of MB in the desktop database) and are **not** hydrated: reading
+ * them into a JS `Map` on every open was the P0 startup cost. They are read on
+ * demand per session (`QueryEngine.readSessionPage` / `sessionPage` pushdown)
+ * and the engine keeps only a bounded mirror of recently applied rows.
+ */
 export const QUERY_HYDRATE_STORES: readonly StoreName[] = [
   'sessions',
-  'messages',
-  'parts',
   'session_runtime',
   'turns',
   'history',
@@ -33,6 +39,9 @@ export const QUERY_HYDRATE_STORES: readonly StoreName[] = [
   'queue_items',
   'outbox',
 ];
+
+/** The large transcript stores read on demand instead of full hydration. */
+export const QUERY_ON_DEMAND_STORES: readonly StoreName[] = ['messages', 'parts'];
 
 export interface OrderBy {
   field: string;
