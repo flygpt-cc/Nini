@@ -22,6 +22,12 @@ import { tileFall } from './arcade/tile-fall.ts';
 import { breakout } from './arcade/breakout.ts';
 import { wordGuess } from './word/word-guess.ts';
 import { rockPaperScissors } from './casual/rock-paper-scissors.ts';
+import { connectFour } from './board/connect-four.ts';
+import { checkers } from './board/checkers.ts';
+import { nineMensMorris } from './board/nine-mens-morris.ts';
+import { dotsAndBoxes } from './board/dots-and-boxes.ts';
+import { nim } from './board/nim.ts';
+import { hex } from './board/hex.ts';
 
 export { ticTacToe } from './board/tic-tac-toe.ts';
 export type { TttAction, TttMark, TttState } from './board/tic-tac-toe.ts';
@@ -309,6 +315,13 @@ export {
   rpsView,
 } from './casual/rock-paper-scissors.ts';
 
+export * from './board/connect-four.ts';
+export * from './board/checkers.ts';
+export * from './board/nine-mens-morris.ts';
+export * from './board/dots-and-boxes.ts';
+export * from './board/nim.ts';
+export * from './board/hex.ts';
+
 export const GAMES: readonly AnyGameSpec[] = [
   ticTacToe as unknown as AnyGameSpec,
   gomoku as unknown as AnyGameSpec,
@@ -325,4 +338,10 @@ export const GAMES: readonly AnyGameSpec[] = [
   breakout as unknown as AnyGameSpec,
   wordGuess as unknown as AnyGameSpec,
   rockPaperScissors as unknown as AnyGameSpec,
+  connectFour as unknown as AnyGameSpec,
+  checkers as unknown as AnyGameSpec,
+  nineMensMorris as unknown as AnyGameSpec,
+  dotsAndBoxes as unknown as AnyGameSpec,
+  nim as unknown as AnyGameSpec,
+  hex as unknown as AnyGameSpec,
 ];

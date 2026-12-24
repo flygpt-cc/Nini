@@ -66,6 +66,10 @@ export function writeManifest(outDir) {
     for (const name of readdirSync(dir).sort()) {
       const abs = path.join(dir, name);
       const rel = prefix ? `${prefix}/${name}` : name;
+      // manifest.json is the report, not an artifact: listing it would mean
+      // measuring the file against its own numbers, and that fixed point can
+      // oscillate (same byte count, gzip length flipping between two values).
+      if (rel === 'manifest.json') continue;
       if (statSync(abs).isDirectory()) walk(abs, rel);
       else {
         const buf = readFileSync(abs);
@@ -95,22 +99,7 @@ export function writeManifest(outDir) {
     files,
   };
   const manifestPath = path.join(outDir, 'manifest.json');
-  const render = (m) => `${JSON.stringify(m, null, 2)}\n`;
-  writeFileSync(manifestPath, render(manifest));
-  // manifest.json lists itself, so its own entry has to be measured against the
-  // written bytes — re-measure until the size settles (the test compares disk).
-  for (let i = 0; i < 4; i += 1) {
-    const buf = readFileSync(manifestPath);
-    const self = { file: 'manifest.json', bytes: buf.length, gzip: gzipSync(buf, { level: 9 }).length };
-    const prev = manifest.files.find((f) => f.file === 'manifest.json');
-    if (prev && prev.bytes === self.bytes && prev.gzip === self.gzip) break;
-    if (prev) Object.assign(prev, self);
-    else {
-      manifest.files.push(self);
-      manifest.files.sort((a, b) => a.file.localeCompare(b.file));
-    }
-    writeFileSync(manifestPath, render(manifest));
-  }
+  writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
   return manifest;
 }
 

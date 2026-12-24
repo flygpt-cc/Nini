@@ -166,6 +166,52 @@ const LOADERS: Record<string, () => Promise<LoadedGame>> = {
       hitToAction: (hit) => m.rpsHitToAction(hit) as Action | null,
     };
   },
+  'nine-mens-morris': async () => {
+    const m = await import('../../games/board/nine-mens-morris.ts');
+    return {
+      spec: m.nineMensMorris as unknown as GameSpec<unknown, Action>,
+      hitToAction: (hit, state) =>
+        m.nmmHitToAction(hit, state as Parameters<typeof m.nmmHitToAction>[1]) as Action | null,
+    };
+  },
+  checkers: async () => {
+    const m = await import('../../games/board/checkers.ts');
+    return {
+      spec: m.checkers as unknown as GameSpec<unknown, Action>,
+      hitToAction: (hit, state) =>
+        m.ckHitToAction(hit, state as Parameters<typeof m.ckHitToAction>[1]) as Action | null,
+    };
+  },
+  'dots-and-boxes': async () => {
+    const m = await import('../../games/board/dots-and-boxes.ts');
+    return {
+      spec: m.dotsAndBoxes as unknown as GameSpec<unknown, Action>,
+      hitToAction: (hit, state) =>
+        m.dbHitToAction(hit, state as Parameters<typeof m.dbHitToAction>[1]) as Action | null,
+    };
+  },
+  nim: async () => {
+    const m = await import('../../games/board/nim.ts');
+    return {
+      spec: m.nim as unknown as GameSpec<unknown, Action>,
+      hitToAction: (hit, state) =>
+        m.nimHitToAction(hit, state as Parameters<typeof m.nimHitToAction>[1]) as Action | null,
+    };
+  },
+  hex: async () => {
+    const m = await import('../../games/board/hex.ts');
+    return {
+      spec: m.hex as unknown as GameSpec<unknown, Action>,
+      hitToAction: (hit) => m.hexHitToAction(hit) as Action | null,
+    };
+  },
+  'connect-four': async () => {
+    const m = await import('../../games/board/connect-four.ts');
+    return {
+      spec: m.connectFour as unknown as GameSpec<unknown, Action>,
+      hitToAction: (hit) => m.c4HitToAction(hit) as Action | null,
+    };
+  },
 };
 
 // ------------------------------------------------------------------ settings

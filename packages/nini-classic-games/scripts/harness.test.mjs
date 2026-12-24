@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 /**
- * M1 harness test — the exit gate for 「经典 100」 M1 (C100-101..115).
+ * Catalog harness test — the exit gate for 「经典 100」 M1 (C100-101..115) and
+ * every later batch that adds live games to `GAMES`.
  *
  * It does not re-run the games: it proves that every live game in `GAMES` has a
  * spec file, that every spec has at least 8 assertions, that all six families
@@ -37,21 +38,21 @@ const M1_IDS = [
   'rock-paper-scissors',
 ];
 
-test('M1: all 15 games are live in the catalog', () => {
+test('M1: all 15 M1 games are live in the catalog', () => {
   const ids = GAMES.map((g) => g.meta.id);
-  assert.equal(GAMES.length, 15, `expected 15 live games, got ${GAMES.length}`);
-  assert.deepEqual([...ids].sort(), [...M1_IDS].sort());
-  assert.equal(new Set(ids).size, 15, 'game ids must be unique');
+  assert.equal(new Set(ids).size, ids.length, 'game ids must be unique');
+  for (const id of M1_IDS) assert.ok(ids.includes(id), `M1 game ${id} is missing from the catalog`);
+  assert.ok(GAMES.length >= M1_IDS.length, `expected at least 15 live games, got ${GAMES.length}`);
 });
 
-test('M1: every family has at least one game (15/15 across 6 families)', () => {
+test('M1: every family has at least one game (all 6 families covered)', () => {
   const byFamily = new Map();
   for (const g of GAMES) byFamily.set(g.meta.family, (byFamily.get(g.meta.family) ?? 0) + 1);
   for (const family of FAMILY_ORDER) {
     assert.ok((byFamily.get(family) ?? 0) >= 1, `family ${family} has no M1 game`);
   }
   const total = FAMILY_ORDER.reduce((n, f) => n + (byFamily.get(f) ?? 0), 0);
-  assert.equal(total, 15);
+  assert.equal(total, GAMES.length, 'every live game belongs to one of the six families');
 });
 
 test('M1: every game has a spec file with at least 8 assertions', () => {
@@ -98,7 +99,8 @@ test('M1: the web shell has a loader for every live game', () => {
   assert.ok(loaders.includes('hitToAction'), 'loaders must provide hitToAction');
 });
 
-test('M1: 15/15 — the M1 exit gate is satisfied', () => {
+test('M1: every live game has a spec — the catalog exit gate is satisfied', () => {
   const passing = GAMES.filter((g) => existsSync(join(SPEC_DIR, `${g.meta.id}.spec.mjs`))).length;
-  assert.equal(passing, 15);
+  assert.equal(passing, GAMES.length);
+  assert.ok(passing >= 15, `M1 needs 15 gated games, got ${passing}`);
 });

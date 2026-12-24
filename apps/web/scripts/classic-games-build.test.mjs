@@ -63,6 +63,8 @@ test('manifest.json reports the files that are actually on disk (raw and gzip by
   assert.equal(m.html, 'index.html');
   assert.equal(m.css, 'app.css');
   assert.ok(Array.isArray(m.files) && m.files.length >= 4);
+  // The report does not list itself: its own byte count would be self-referential.
+  assert.equal(m.files.some((f) => f.file === 'manifest.json'), false, 'manifest.json must not list itself');
   const onDisk = new Set(['app.js', 'app.css', 'index.html', ...jsFiles().filter((f) => f !== 'app.js')]);
   for (const entry of m.files) {
     const file = path.join(root, entry.file);
