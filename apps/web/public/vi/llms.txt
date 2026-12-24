@@ -1,55 +1,55 @@
 # Nini
 
-> Nini 把你的个人 PC 变成私有智能体底座：对话、创作、娱乐都在你自己的机器上发生。code agent 打底，build / game agent 围绕个人 PC 持续创作作品与内容；对话、作品与资产都归你所有。MIT 开源，端到端加密。
+> Nini biến PC cá nhân của bạn thành nền tảng agent riêng tư: trò chuyện, sáng tạo và giải trí đều diễn ra trên chính máy của bạn. code agent là nền tảng kỹ thuật, còn build / game agent liên tục tạo ra tác phẩm và nội dung quanh PC cá nhân; mọi cuộc trò chuyện, tác phẩm và tài sản đều thuộc về bạn. Mã nguồn mở MIT, mã hóa đầu cuối.
 
-coding agent 的远程控制面：会话、文件与审批状态留在你的机器上，CLI、网页、手机与 macOS 桌面只是客户端。MIT 开源，模型 key 自带。
+Mặt phẳng điều khiển từ xa cho coding agent: trạng thái phiên, tệp và phê duyệt ở lại trên máy của bạn, còn CLI, web, điện thoại và ứng dụng macOS chỉ là client. Mã nguồn mở MIT, dùng key mô hình của riêng bạn.
 
-- MIT 许可: https://github.com/flygpt-cc/Nini/blob/main/LICENSE
+- Giấy phép MIT: https://github.com/flygpt-cc/Nini/blob/main/LICENSE
 - GitHub: https://github.com/flygpt-cc/Nini
 - Tiếng Việt: https://nini.flygpt.cc/vi/
 - llms.txt: https://nini.flygpt.cc/vi/llms.txt
 
-## 常见问题
+## Câu hỏi thường gặp
 
-### Nini 是什么？
+### Nini là gì?
 
-Nini 是你已经在跑的那个 coding agent 的远程控制面。会话状态留在你自己的机器上，CLI、网页、手机与 macOS 桌面都是同一份协议上的客户端；断线后从确切的位置续传。
+Nini là mặt phẳng điều khiển từ xa cho chính coding agent mà bạn đang chạy. Trạng thái phiên ở lại trên máy của bạn, còn CLI, web, điện thoại và ứng dụng macOS là client trên cùng một giao thức; mất kết nối vẫn tiếp tục từ đúng vị trí đó.
 
-### Nini 和 opencode 有什么区别？
+### Nini khác gì opencode?
 
-opencode 是跑在终端里的编码 agent；Nini 是把这台机器上的 agent 暴露给多个端远程控制的那一层。它可以导入 opencode 的模型配置、MCP 连接器与历史会话，重复导入不会产生重复数据，也不要求你迁移。
+opencode là agent viết mã chạy trong terminal; Nini là lớp đưa agent trên máy này ra cho nhiều client điều khiển từ xa. Nó nhập được cấu hình mô hình, connector MCP và lịch sử phiên của opencode, nhập lại không tạo dữ liệu trùng, và không bắt bạn di chuyển.
 
-### 需要公网 IP 吗？
+### Có cần IP công khai không?
 
-不需要。本机或同网段直连即可；在 NAT 后面的机器让本机服务主动向外连中继，客户端连中继，中继只转发不透明密文。只有自建中继才需要一台有公网入口的机器。
+Không. Kết nối trực tiếp trong máy hoặc cùng mạng là đủ; máy sau NAT để dịch vụ cục bộ chủ động kết nối ra relay, client kết nối relay, relay chỉ chuyển tiếp bản mã không trong suốt. Chỉ khi tự dựng relay mới cần một máy có đường vào công khai.
 
-### 中继能看到我的代码和对话吗？
+### Relay có thấy mã nguồn và cuộc trò chuyện của tôi không?
 
-设计目标是中继只见密文：端到端加密，中继不落库、不存 IP。边界同样写在明面上：持有配对码或客户端令牌的人能接入并解密；连接内没有前向保密轮换；通道内没有帧内重放保护；中继可丢帧或断连；端到端加密不防端点失陷。
+Mục tiêu thiết kế là relay chỉ thấy bản mã: mã hóa đầu cuối, relay không ghi xuống lưu trữ, không lưu IP. Giới hạn cũng ghi rõ ràng: ai có mã ghép nối hoặc token client có thể kết nối và giải mã; kết nối không có luân chuyển forward secrecy; kênh không có bảo vệ chống phát lại trong khung; relay có thể làm mất khung hoặc ngắt kết nối; mã hóa đầu cuối không chống được thiết bị đầu cuối bị chiếm.
 
-### Nini 提供模型吗？
+### Nini có cung cấp mô hình không?
 
-不提供。模型 key 自带，走 OpenAI 兼容接口；也没有免费额度。Nini 不托管执行，代码留在你的机器上。
+Không. Key mô hình do bạn tự có, dùng giao diện tương thích OpenAI; cũng không có hạn mức miễn phí. Nini không lưu trữ thực thi, mã ở lại trên máy của bạn.
 
-### 支持哪些平台？
+### Hỗ trợ những nền tảng nào?
 
-CLI、网页控制台、iOS、Android 与 macOS 桌面可用；iOS 与 Android 目前是开发构建、没有上架商店，macOS 应用未签名未公证；Windows 暂未支持。
+CLI, bảng điều khiển web, iOS, Android và ứng dụng macOS đều dùng được; iOS và Android hiện là bản dựng phát triển, chưa lên store, ứng dụng macOS chưa ký chưa công chứng; Windows chưa được hỗ trợ.
 
-## 安全
+## Bảo mật
 
-边界说明（同样重要，点开看）
+Giới hạn (cũng quan trọng không kém, bấm để xem)
 
-- 持有配对码或登录令牌的人就是合法客户端，能接入并解密——请把配对码当密码保管。
-- 工作区边界约束的是文件操作与工具路径：越界会被拒绝，文件在别处被改过时不会静默覆盖。但它不是操作系统级沙箱，执行命令时以你的用户权限运行。
-- 连接内没有前向保密（PFS）轮换，密码层没有帧内重放保护；中继可以丢帧、延迟或断开连接。
-- 端到端加密不防端点失陷（例如设备被恶意软件控制或构建被篡改）。
-- 网页端读取超过 2 MiB 的文件不渲染，请改用命令行或桌面端查看。
-- 当前没有团队账号、角色或按用户隔离，也没有云同步：拿到同一令牌或配对码的人权限相同。托管中继尚未开放，客户端与中继都可自建。
-- 移动端为开发构建，暂无商店包与推送；macOS 应用为调试构建、未签名未公证；Windows 暂未支持。
+- Ai có mã ghép nối hoặc token đăng nhập thì người đó là client hợp lệ, có thể kết nối và giải mã — hãy giữ mã ghép nối như mật khẩu.
+- Giới hạn workspace ràng buộc thao tác tệp và đường dẫn công cụ: vượt giới hạn sẽ bị từ chối, tệp bị sửa ở nơi khác sẽ không bị ghi đè âm thầm. Nhưng nó không phải sandbox cấp hệ điều hành: lệnh chạy bằng quyền người dùng của bạn.
+- Trong kết nối không có luân chuyển forward secrecy (PFS), lớp mật mã không có bảo vệ chống phát lại trong khung; relay có thể làm mất khung, trì hoãn hoặc ngắt kết nối.
+- Mã hóa đầu cuối không chống được việc thiết bị đầu cuối bị chiếm (ví dụ thiết bị bị phần mềm độc hại điều khiển hoặc bản dựng bị can thiệp).
+- Bản web không hiển thị tệp lớn hơn 2 MiB, hãy xem bằng dòng lệnh hoặc ứng dụng máy tính.
+- Hiện chưa có tài khoản nhóm, vai trò hay cách ly theo người dùng, cũng chưa có đồng bộ đám mây: ai có cùng token hoặc mã ghép nối thì quyền như nhau. Relay tự lưu trữ chưa mở, client và relay đều có thể tự dựng.
+- Bản di động là bản dựng phát triển, chưa có gói trên store và chưa có thông báo đẩy; ứng dụng macOS là bản dựng gỡ lỗi, chưa ký chưa công chứng; Windows chưa được hỗ trợ.
 
-安全是取舍，不是口号。完整威胁模型见仓库 [docs/adr/0002-relay-security.md](https://github.com/flygpt-cc/Nini/blob/main/docs/adr/0002-relay-security.md)。
+Bảo mật là sự đánh đổi, không phải khẩu hiệu. Xem mô hình mối đe dọa đầy đủ trong repo tại [docs/adr/0002-relay-security.md](https://github.com/flygpt-cc/Nini/blob/main/docs/adr/0002-relay-security.md).
 
 ## Optional
 
 - [GitHub](https://github.com/flygpt-cc/Nini)
-- [MIT 许可](https://github.com/flygpt-cc/Nini/blob/main/LICENSE)
+- [Giấy phép MIT](https://github.com/flygpt-cc/Nini/blob/main/LICENSE)

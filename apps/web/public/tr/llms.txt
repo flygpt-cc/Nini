@@ -1,55 +1,55 @@
 # Nini
 
-> Nini 把你的个人 PC 变成私有智能体底座：对话、创作、娱乐都在你自己的机器上发生。code agent 打底，build / game agent 围绕个人 PC 持续创作作品与内容；对话、作品与资产都归你所有。MIT 开源，端到端加密。
+> Nini, kişisel PC'ni özel bir agent altyapısına dönüştürür: sohbet, üretim ve eğlence hepsi kendi makinende gerçekleşir. code agent temeli oluşturur, build / game agent kişisel PC etrafında sürekli eser ve içerik üretir; sohbetler, eserler ve varlıklar tamamen sana ait. MIT açık kaynak, uçtan uca şifreli.
 
-coding agent 的远程控制面：会话、文件与审批状态留在你的机器上，CLI、网页、手机与 macOS 桌面只是客户端。MIT 开源，模型 key 自带。
+coding agent için uzaktan kontrol yüzeyi: oturum, dosya ve onay durumları senin makinende kalır; CLI, web, telefon ve macOS masaüstü yalnızca istemcidir. MIT açık kaynak, model anahtarı senden.
 
-- MIT 许可: https://github.com/flygpt-cc/Nini/blob/main/LICENSE
+- MIT lisansı: https://github.com/flygpt-cc/Nini/blob/main/LICENSE
 - GitHub: https://github.com/flygpt-cc/Nini
 - Türkçe: https://nini.flygpt.cc/tr/
 - llms.txt: https://nini.flygpt.cc/tr/llms.txt
 
-## 常见问题
+## SSS
 
-### Nini 是什么？
+### Nini nedir?
 
-Nini 是你已经在跑的那个 coding agent 的远程控制面。会话状态留在你自己的机器上，CLI、网页、手机与 macOS 桌面都是同一份协议上的客户端；断线后从确切的位置续传。
+Nini, zaten çalıştırdığın coding agent için uzaktan kontrol yüzeyidir. Oturum durumu senin makinende kalır; CLI, web, telefon ve macOS masaüstü aynı protokol üzerindeki istemcilerdir; bağlantı koptuktan sonra tam kaldığın yerden devam eder.
 
-### Nini 和 opencode 有什么区别？
+### Nini ile opencode arasındaki fark nedir?
 
-opencode 是跑在终端里的编码 agent；Nini 是把这台机器上的 agent 暴露给多个端远程控制的那一层。它可以导入 opencode 的模型配置、MCP 连接器与历史会话，重复导入不会产生重复数据，也不要求你迁移。
+opencode terminalde çalışan bir kodlama agentıdır; Nini ise bu makinedeki agentı birden çok istemciden uzaktan kontrol edilebilir yapan katmandır. opencode'un model yapılandırmasını, MCP bağlayıcılarını ve geçmiş oturumlarını içe aktarabilir; tekrar içe aktarma yinelenen veri üretmez ve taşınmanı istemez.
 
-### 需要公网 IP 吗？
+### Genel IP gerekiyor mu?
 
-不需要。本机或同网段直连即可；在 NAT 后面的机器让本机服务主动向外连中继，客户端连中继，中继只转发不透明密文。只有自建中继才需要一台有公网入口的机器。
+Gerekmiyor. Yerel makineden veya aynı ağ üzerinden doğrudan bağlanmak yeterli; NAT arkasındaki makinelerde yerel hizmet kendisi relay'e dışarı bağlanır, istemci relay'e bağlanır, relay yalnızca opak şifreli metni iletir. Genel giriş gerektiren tek durum relay'i kendin barındırmak.
 
-### 中继能看到我的代码和对话吗？
+### Relay kodumu ve sohbetimi görebilir mi?
 
-设计目标是中继只见密文：端到端加密，中继不落库、不存 IP。边界同样写在明面上：持有配对码或客户端令牌的人能接入并解密；连接内没有前向保密轮换；通道内没有帧内重放保护；中继可丢帧或断连；端到端加密不防端点失陷。
+Tasarım hedefi relay'in yalnızca şifreli metni görmesi: uçtan uca şifreleme, relay veritabanına yazmaz, IP saklamaz. Sınırlar da açıkça yazılı: eşleştirme kodunu veya istemci jetonunu tutan bağlanıp şifreyi çözebilir; bağlantı içinde ileri gizlilik döngüsü yoktur; kanalda çerçeve içi yeniden oynatma koruması yoktur; relay çerçeve düşürebilir veya bağlantıyı kesebilir; uçtan uca şifreleme uç noktanın ele geçirilmesine karşı korumaz.
 
-### Nini 提供模型吗？
+### Nini model sağlıyor mu?
 
-不提供。模型 key 自带，走 OpenAI 兼容接口；也没有免费额度。Nini 不托管执行，代码留在你的机器上。
+Sağlamıyor. Model anahtarı senden, OpenAI uyumlu arayüzle çalışır; ücretsiz kota da yoktur. Nini çalıştırmayı barındırmaz, kod makinende kalır.
 
-### 支持哪些平台？
+### Hangi platformlar destekleniyor?
 
-CLI、网页控制台、iOS、Android 与 macOS 桌面可用；iOS 与 Android 目前是开发构建、没有上架商店，macOS 应用未签名未公证；Windows 暂未支持。
+CLI, web konsolu, iOS, Android ve macOS masaüstü kullanılabilir; iOS ve Android şu anda geliştirme derlemesi olup mağazalarda yoktur, macOS uygulaması imzasız ve onaysızdır; Windows henüz desteklenmiyor.
 
-## 安全
+## Güvenlik
 
-边界说明（同样重要，点开看）
+Sınır açıklaması (o da aynı derecede önemli, açıp bak)
 
-- 持有配对码或登录令牌的人就是合法客户端，能接入并解密——请把配对码当密码保管。
-- 工作区边界约束的是文件操作与工具路径：越界会被拒绝，文件在别处被改过时不会静默覆盖。但它不是操作系统级沙箱，执行命令时以你的用户权限运行。
-- 连接内没有前向保密（PFS）轮换，密码层没有帧内重放保护；中继可以丢帧、延迟或断开连接。
-- 端到端加密不防端点失陷（例如设备被恶意软件控制或构建被篡改）。
-- 网页端读取超过 2 MiB 的文件不渲染，请改用命令行或桌面端查看。
-- 当前没有团队账号、角色或按用户隔离，也没有云同步：拿到同一令牌或配对码的人权限相同。托管中继尚未开放，客户端与中继都可自建。
-- 移动端为开发构建，暂无商店包与推送；macOS 应用为调试构建、未签名未公证；Windows 暂未支持。
+- Eşleştirme kodunu veya oturum açma jetonunu elinde tutan kişi meşru istemcidir, bağlanıp şifreyi çözebilir — eşleştirme kodunu şifre gibi sakla.
+- Çalışma alanı sınırı dosya işlemlerini ve araç yollarını kısıtlar: sınır dışına çıkma reddedilir, başka yerde değiştirilen dosyanın üzerine sessizce yazılmaz. Ancak bu, işletim sistemi düzeyinde bir korumalı alan değildir; komutlar senin kullanıcı izinlerinle çalışır.
+- Bağlantı içinde ileri gizlilik (PFS) döngüsü yoktur, şifre katmanında çerçeve içi yeniden oynatma koruması yoktur; relay çerçeveleri düşürebilir, geciktirebilir veya bağlantıyı kesebilir.
+- Uçtan uca şifreleme uç noktanın ele geçirilmesine karşı korumaz (örneğin cihazın kötü amaçlı yazılımın kontrolüne geçmesi veya derlemenin kurcalanması).
+- Web, 2 MiB üzerindeki dosyaları okuyunca göstermez; bunları görüntülemek için komut satırını veya masaüstü uygulamasını kullan.
+- Şu anda takım hesabı, rol veya kullanıcı bazlı yalıtım yok, bulut eşitleme de yok: aynı jetonu veya eşleştirme kodunu tutanlar aynı yetkilere sahiptir. Yönetilen relay henüz açık değil; istemci de relay de kendin barındırılabilir.
+- Mobil geliştirme derlemesidir, mağaza paketi ve bildirim yoktur; macOS uygulaması hata ayıklama derlemesidir, imzasız ve onaysızdır; Windows henüz desteklenmiyor.
 
-安全是取舍，不是口号。完整威胁模型见仓库 [docs/adr/0002-relay-security.md](https://github.com/flygpt-cc/Nini/blob/main/docs/adr/0002-relay-security.md)。
+Güvenlik bir slogan değil, bir ödünler toplamıdır. Tam tehdit modeli depodaki [docs/adr/0002-relay-security.md](https://github.com/flygpt-cc/Nini/blob/main/docs/adr/0002-relay-security.md) belgesindedir.
 
 ## Optional
 
 - [GitHub](https://github.com/flygpt-cc/Nini)
-- [MIT 许可](https://github.com/flygpt-cc/Nini/blob/main/LICENSE)
+- [MIT lisansı](https://github.com/flygpt-cc/Nini/blob/main/LICENSE)
