@@ -1,290 +1,272 @@
 {
   "meta": {
-    "title": "Nini — Agent 留在你的机器上，会话跟着你走",
-    "description": "Nini 把你的个人 PC 变成私有智能体底座：对话、创作、娱乐都在你自己的机器上发生。code agent 打底，build / game agent 围绕个人 PC 持续创作作品与内容；对话、作品与资产都归你所有。MIT 开源，端到端加密。",
-    "ogTitle": "Nini — Agent 留在你的机器上，会话跟着你走",
-    "ogDescription": "你的个人 PC，就是你的私有化数字资产服务器：智能体留在本机，会话跟着你走，作品与内容归你所有。MIT 开源。",
-    "twitterTitle": "Nini — Agent 留在你的机器上，会话跟着你走",
-    "twitterDescription": "把个人 PC 变成私有智能体底座：对话、创作、娱乐都在自己的机器上发生。Agent 留在你的机器上，会话跟着你走。MIT 开源。",
-    "llmsLinkTitle": "Nini 给 AI 助手的说明（llms.txt）"
+    "title": "Nini — The agent stays on your machine, the session follows you",
+    "description": "Nini turns your personal PC into a private agent foundation: conversations, creation and entertainment all happen on your own machine. A code agent forms the base, with build and game agents creating work and content around your personal PC; conversations, work and assets all belong to you. Open source under MIT, end-to-end encrypted.",
+    "ogTitle": "Nini — The agent stays on your machine, the session follows you",
+    "ogDescription": "Your personal PC is your private digital asset server: agents stay on the machine, sessions follow you, and the work and content are yours. Open source under MIT.",
+    "twitterTitle": "Nini — The agent stays on your machine, the session follows you",
+    "twitterDescription": "Turn your personal PC into a private agent foundation: conversations, creation and entertainment happen on your own machine. The agent stays on your machine, the session follows you. Open source under MIT.",
+    "llmsLinkTitle": "Nini notes for AI assistants (llms.txt)"
   },
   "jsonLd": {
-    "websiteDescription": "Agent 留在你的机器上，会话跟着你走。",
+    "websiteDescription": "The agent stays on your machine, the session follows you.",
     "inLanguage": ["en"],
-    "appDescription": "coding agent 的远程控制面：会话、文件与审批状态留在你的机器上，CLI、网页、手机与 macOS 桌面只是客户端。MIT 开源，模型 key 自带。"
+    "appDescription": "A remote control plane for your coding agent: sessions, files and approval state stay on your machine, while the CLI, web, mobile and macOS desktop are only clients. Open source under MIT, bring your own model key."
   },
   "a11y": {
-    "skipToMain": "跳到正文",
-    "home": "Nini 首页",
-    "mainNav": "主导航",
-    "languageSwitch": "切换语言",
-    "heroTrust": "核心特性",
-    "heroStage": "产品示意：桌面窗口里同一场会话正在运行测试并等待批准，手机上的 Nini 弹出同一条审批，可以允许这次、本轮都允许或选择更多授权。",
-    "productFlow": "Nini 的三层结构：本地底座、智能体体验、资产归属",
-    "clients": "五端可用性",
-    "footerLinks": "页脚链接"
+    "skipToMain": "Skip to main content",
+    "home": "Nini home",
+    "mainNav": "Main navigation",
+    "languageSwitch": "Switch language",
+    "heroTrust": "Key features",
+    "heroStage": "Product illustration: in a desktop window the same session is running tests and waiting for approval, while Nini on the phone shows the same request, with options to allow this time, allow for the rest of the turn, or pick more permissions.",
+    "productFlow": "Nini's three layers: local foundation, agent experiences, asset ownership",
+    "clients": "Availability across five clients",
+    "footerLinks": "Footer links"
   },
   "nav": {
-    "product": "是什么",
-    "experiences": "三种体验",
-    "model": "新模式",
-    "security": "安全",
-    "faq": "常见问题",
-    "start": "快速开始",
-    "console": "进入控制台"
+    "product": "What it is",
+    "experiences": "Three experiences",
+    "model": "New model",
+    "security": "Security",
+    "faq": "FAQ",
+    "start": "Get started",
+    "console": "Open console"
   },
   "hero": {
-    "eyebrow": "私有化数字资产服务 · 从你的个人 PC 出发",
-    "h1Line1": "Agent 留在你的机器上，",
-    "h1Line2": "会话跟着你走。",
-    "lead": "Nini 把你的个人 PC 变成私有智能体底座：随时对话、审批、接管；让 build / game agent 在同一块底座上持续创作作品与内容；所有对话与资产都归你所有。不用守着电脑，也不用把代码搬到云端。",
-    "ctaConsole": "进入控制台",
-    "ctaInstall": "一条命令安装",
-    "ctaMock": "先看 Mock 演示",
-    "trust": ["MIT 开源", "代码留在本机", "中继只看密文", "模型 key 自带"],
+    "eyebrow": "Private digital asset service · starting from your personal PC",
+    "h1Line1": "The agent stays local,",
+    "h1Line2": "the session follows you.",
+    "lead": "Nini turns your personal PC into a private agent foundation: chat, approve and take over whenever you like; let build and game agents keep creating work and content on the same foundation; every conversation and asset belongs to you. No need to sit at your computer, and no need to move your code to the cloud.",
+    "ctaConsole": "Open console",
+    "ctaInstall": "Install with one command",
+    "ctaMock": "See the mock demo",
+    "trust": ["Open source under MIT", "Code stays local", "Relay sees only ciphertext", "Bring your own model key"],
     "mock": {
-      "winTitle": "会话 · 整理登录页报错文案",
-      "live": "运行中",
-      "whoUser": "你 · 10:42",
-      "userText": "把登录页的报错文案统一一下，再跑一遍测试。",
-      "whoBot": "Nini · 正在处理",
-      "botText": "已更新 2 个文件，正在运行测试…",
-      "waitApproval": "等待批准",
-      "steps": ["读取文件", "修改 2 个文件", "运行测试", "汇报结果"],
-      "phoneHead": "需要你的批准",
-      "phonePending": "1 条待处理",
-      "permLabel": "想执行命令",
-      "permAllow": "允许",
-      "permAllowTurn": "本轮都允许",
-      "permMore": "更多授权",
-      "phoneFoot": "同一场会话 · 进度同步"
+      "winTitle": "Session · login errors",
+      "live": "Running",
+      "whoUser": "You · 10:42",
+      "userText": "Unify the error messages on the login page, then run the tests again.",
+      "whoBot": "Nini · working on it",
+      "botText": "Updated 2 files, running tests…",
+      "waitApproval": "Waiting for approval",
+      "steps": ["Read files", "Edit 2 files", "Run tests", "Report results"],
+      "phoneHead": "Your approval is needed",
+      "phonePending": "1 pending",
+      "permLabel": "Wants to run a command",
+      "permAllow": "Allow",
+      "permAllowTurn": "This turn",
+      "permMore": "More",
+      "phoneFoot": "Same session · progress in sync"
     }
   },
   "product": {
-    "eyebrow": "Nini 是什么",
-    "title": "从一台个人 PC，长出你的私有化数字资产服务",
-    "lead": "娱乐、创作、智能体对话，都从你自己的电脑出发：code agent 是技术底座，build agent、game agent 等智能体围绕个人 PC，带来无限生产力与独家内容体验。Nini 正在构建的，是一个私有化数字资产服务，也是新的互联网模式。",
+    "eyebrow": "What Nini is",
+    "title": "Grow your private digital asset service from one personal PC",
+    "lead": "Entertainment, creation and agent conversations all start from your own computer: the code agent is the technical foundation, and build agents, game agents and other agents work around your personal PC, bringing ongoing productivity and original content experiences. What Nini is building is a private digital asset service — and a new model of the internet.",
     "flow": {
       "base": {
-        "kicker": "01 · 本地底座",
-        "title": "个人 PC · 智能体底座",
-        "body": "code agent 是技术底座：会话、工具、执行环境、权限审批都在你自己的电脑上，所有智能体共用这一套本机能力。",
-        "chips": ["code agent 技术底座", "个人 PC"]
+        "kicker": "01 · Local foundation",
+        "title": "Personal PC · agent foundation",
+        "body": "The code agent is the technical foundation: sessions, tools, execution environment and permission approvals all live on your own computer, and every agent shares this local capability.",
+        "chips": ["code agent foundation", "personal PC"]
       },
       "experiences": {
-        "kicker": "02 · 智能体体验",
-        "title": "对话 · 创作 · 娱乐",
-        "body": "围绕这台个人 PC，code agent、build agent、game agent 各司其职：聊天与干活、把想法做成作品、带来可玩的内容。",
-        "chips": ["对话", "创作", "娱乐"]
+        "kicker": "02 · Agent experiences",
+        "title": "Conversation · Creation · Entertainment",
+        "body": "On this personal PC, the code agent, build agent and game agent each do their part: chatting and getting work done, turning ideas into finished work, and bringing playable content.",
+        "chips": ["Conversation", "Creation", "Entertainment"]
       },
       "assets": {
-        "kicker": "03 · 资产归属",
-        "title": "你的私有数字资产",
-        "body": "对话、作品、游戏、素材、配置与进度都沉淀在你的机器上，归你所有：随时可带走、可离线、可自建。",
-        "chips": ["归你所有", "可带走", "可离线"]
+        "kicker": "03 · Asset ownership",
+        "title": "Your private digital assets",
+        "body": "Conversations, work, games, media, settings and progress all settle on your machine and belong to you: take them with you, use them offline, or host them yourself at any time.",
+        "chips": ["Yours to own", "Portable", "Works offline"]
       }
     },
-    "clientsLabel": "多端随行，同一场会话：",
+    "clientsLabel": "Five clients, one session:",
     "clients": [
-      {
-        "name": "命令行",
-        "status": "可用"
-      },
-      {
-        "name": "网页控制台",
-        "status": "从源码可用"
-      },
-      {
-        "name": "iPhone",
-        "status": "开发构建 · 暂无商店包"
-      },
-      {
-        "name": "Android",
-        "status": "开发构建 · 暂无商店包"
-      },
-      {
-        "name": "macOS 桌面",
-        "status": "调试构建 · 未签名"
-      }
+      { "name": "Command line", "status": "Available" },
+      { "name": "Web console", "status": "Available from source" },
+      { "name": "iPhone", "status": "Dev build · no store package yet" },
+      { "name": "Android", "status": "Dev build · no store package yet" },
+      { "name": "macOS desktop", "status": "Debug build · unsigned" }
     ],
-    "clientsNote": "Windows 暂未支持；移动端暂无应用商店包与系统推送。当前是早期版本，可用状态与限制也写在页脚边界说明里。"
+    "clientsNote": "Windows is not supported yet; mobile has no app store package or system push notifications. This is an early version — current availability and limits are also listed in the boundary notes in the footer."
   },
   "experiences": {
-    "eyebrow": "三种日常",
-    "title": "同一块底座上，对话、创作、娱乐",
-    "lead": "不是三套产品拼在一起，而是同一台个人 PC 上的三类智能体体验。哪些今天就能用，哪些还在构建，都如实标出。",
+    "eyebrow": "Three everyday scenarios",
+    "title": "Conversation, creation and entertainment on the same foundation",
+    "lead": "Not three products bolted together, but three kinds of agent experience on the same personal PC. Which ones work today and which are still being built is stated plainly.",
     "conversation": {
-      "tag": "体验 01 · 智能体对话",
-      "status": "已可用",
-      "title": "人走了，任务还在跑",
-      "body": "长任务在个人 PC 上继续跑；网页、手机、桌面随时看进度、回消息、批权限。断线回来，接着同一场会话说——任务不用交到云端，代码留在本机，审批直接弹到你手边。",
-      "chips": ["电脑继续运行", "手机同一进度", "断线接着聊"],
+      "tag": "Experience 01 · Agent conversation",
+      "status": "Available",
+      "title": "You walk away, the task keeps running",
+      "body": "Long tasks keep running on your personal PC; the web, phone and desktop let you check progress, reply and approve permissions from anywhere. Reconnect and continue the same session — the task never goes to the cloud, the code stays local, and approvals pop up right next to you.",
+      "chips": ["Computer keeps running", "Same progress on your phone", "Pick up after a disconnect"],
       "visual": {
-        "head": "你的个人 PC · 会话运行中",
-        "cmd": "运行测试",
-        "wait": "等待批准",
-        "allow": "允许",
-        "allowTurn": "本轮都允许",
-        "more": "更多授权",
-        "foot": "网页 · 手机 · 桌面 · 命令行，打开都是同一场会话"
+        "head": "Your personal PC · session running",
+        "cmd": "Run tests",
+        "wait": "Waiting for approval",
+        "allow": "Allow",
+        "allowTurn": "This turn",
+        "more": "More",
+        "foot": "Web · phone · desktop · command line — open any of them and it is the same session"
       }
     },
     "creation": {
-      "tag": "体验 02 · 创作",
-      "status": "逐步构建中",
-      "title": "从一个想法，到能交付的作品",
-      "body": "Build Agent 把写代码、搭应用，到把想法做成可交付作品串成一条线，并且和你的本地文件、环境连在一起。网页控制台里的创作入口与创作产线已经打底，build agent 正从这些真实能力出发，逐步构建。",
-      "chips": ["本地文件与环境", "创作产线", "逐步构建中"],
+      "tag": "Experience 02 · Creation",
+      "status": "Being built step by step",
+      "title": "From an idea to deliverable work",
+      "body": "Build Agent connects writing code and building apps all the way to turning an idea into deliverable work, and ties into your local files and environment. The creation entry and creation pipeline in the web console are already in place as a foundation, and the build agent is being built step by step from these real capabilities.",
+      "chips": ["Local files and environment", "Creation pipeline", "Being built step by step"],
       "visual": {
-        "head": "创作 · 连着你的本地环境",
-        "steps": ["想法", "代码与应用", "可交付作品"],
-        "foot": "创作入口与创作产线已打底 · Build Agent 构建中"
+        "head": "Creation · connected to your local environment",
+        "steps": ["Idea", "Code and apps", "Deliverable work"],
+        "foot": "Creation entry and pipeline in place · Build Agent in progress"
       }
     },
     "entertainment": {
-      "tag": "体验 03 · 娱乐",
-      "status": "正在构建",
-      "title": "自己的互动娱乐，自己拥有",
-      "body": "Nini 内置 NGE 游戏运行时，《常山赵子龙·单骑救主》等横版游戏已经可以打开就玩；Game Agent 正朝同样的方向构建：让个人也能创作、收藏并拥有自己的互动娱乐内容，带来独家内容体验。",
-      "chips": ["NGE 游戏运行时", "常山赵子龙·单骑救主", "Game Agent 构建中"],
+      "tag": "Experience 03 · Entertainment",
+      "status": "Being built",
+      "title": "Your own interactive entertainment, owned by you",
+      "body": "Nini ships the NGE game runtime, and side-scrolling games such as “Zhao Yun of Changshan: Riding Alone to the Rescue” already open and play. Game Agent is being built in the same direction: so individuals can create, collect and own their own interactive entertainment, with original content experiences.",
+      "chips": ["NGE game runtime", "Zhao Yun of Changshan", "Game Agent in progress"],
       "visual": {
-        "head": "NGE 游戏运行时 · 横版可玩",
-        "pill": "横版 · 可玩",
-        "gameTitle": "常山赵子龙",
-        "gameSubtitle": "单骑救主",
-        "gameFoot": "内置可玩内容",
-        "foot": "Game Agent 正在构建：创作 · 收藏 · 拥有，都在你自己的机器上"
+        "head": "NGE game runtime · playable side-scroller",
+        "pill": "Side-scroller · playable",
+        "gameTitle": "Zhao Yun of Changshan",
+        "gameSubtitle": "Riding Alone to the Rescue",
+        "gameFoot": "Playable content included",
+        "foot": "Game Agent in progress: create · collect · own, all on your own machine"
       }
     }
   },
   "model": {
-    "eyebrow": "为什么不一样",
-    "title": "把个人 PC 从生产工具，变成你的私有化数字资产服务器",
-    "statement": "你不只是在平台上消费内容：你在自己的机器上拥有智能体、生产内容、沉淀资产。个人既是消费者，也是创造者——这是 Nini 想推动的新互联网模式。",
+    "eyebrow": "Why it is different",
+    "title": "Turn your personal PC from a productivity tool into your private digital asset server",
+    "statement": "You do not just consume content on a platform: you own agents, produce content and accumulate assets on your own machine. Individuals are both consumers and creators — that is the new internet model Nini wants to move forward.",
     "points": [
       {
-        "kicker": "01 · 归属",
-        "title": "资产在你手里",
-        "body": "对话、作品、游戏与进度都留在你的机器上，归你所有——随时可带走、可离线、可自建。"
+        "kicker": "01 · Ownership",
+        "title": "Your assets are in your hands",
+        "body": "Conversations, work, games and progress stay on your machine and belong to you — take them with you, use them offline, host them yourself at any time."
       },
       {
-        "kicker": "02 · 生产力",
-        "title": "无限生产力",
-        "body": "code agent 打底，build agent、game agent 在同一块底座上持续工作，把生产力还给个人。"
+        "kicker": "02 · Productivity",
+        "title": "Ongoing productivity",
+        "body": "With the code agent as the base, build and game agents keep working on the same foundation and give productivity back to individuals."
       },
       {
-        "kicker": "03 · 体验",
-        "title": "独家内容体验",
-        "body": "娱乐、创作、智能体对话都从同一台个人 PC 出发，内容与体验属于你，而不是租来的。"
+        "kicker": "03 · Experience",
+        "title": "Original content experiences",
+        "body": "Entertainment, creation and agent conversations all start from the same personal PC; the content and experiences are yours, not rented."
       }
     ],
-    "noteStrong": "这是一条正在构建的路线。",
-    "noteBody": "今天的落地基础：CLI、网页控制台、手机与 macOS 桌面（部分仍是开发构建）、NGE 游戏运行时与「常山赵子龙·单骑救主」、创作产线；Build Agent、Game Agent 与更完整的智能体生态仍在路上，会逐步长到同一套本机底座上。"
+    "noteStrong": "This is a roadmap still being built.",
+    "noteBody": "What exists today: the CLI, web console, mobile and macOS desktop (some still dev builds), the NGE game runtime with “Zhao Yun of Changshan: Riding Alone to the Rescue”, and the creation pipeline. Build Agent, Game Agent and a fuller agent ecosystem are still on the way and will gradually grow onto the same local foundation."
   },
   "security": {
-    "eyebrow": "少而可信的保障",
-    "title": "代码和密钥留在你手里，边界也写在明面上",
-    "lead": "默认关得比较紧；你能拿到的东西，中继拿不到。",
+    "eyebrow": "Few claims, all checkable",
+    "title": "Your code and keys stay in your hands, and the boundaries are written in plain sight",
+    "lead": "Locked down by default; what you can reach, the relay cannot.",
     "points": [
       {
-        "title": "代码与密钥留在你的机器上",
-        "body": "服务默认只监听本机（127.0.0.1），代码、文件与模型 key 不离开你的电脑，由你自己提供。"
+        "title": "Code and keys stay on your machine",
+        "body": "Services listen on the local machine only (127.0.0.1) by default; code, files and model keys never leave your computer, and you supply them yourself."
       },
       {
-        "title": "默认不暴露端口",
-        "body": "需要远程时由你的电脑主动连出，不用公网 IP、不用端口映射，也不用在路由器上开口子。"
+        "title": "No ports exposed by default",
+        "body": "When remote access is needed, your computer dials out: no public IP, no port forwarding, no holes opened in your router."
       },
       {
-        "title": "中继只见密文",
-        "body": "设备与电脑之间端到端加密；中继只转发密文，不解析对话内容、不保存消息、不记录 IP。"
+        "title": "The relay sees only ciphertext",
+        "body": "Devices and your computer are end-to-end encrypted; the relay only forwards ciphertext — it does not parse conversation content, store messages or log IPs."
       },
       {
-        "title": "MIT 开源，可自审、可自建",
-        "body": "客户端与中继代码全部在 GitHub 上，以 MIT 许可发布；想自己审查或自己部署中继都可以。"
+        "title": "MIT open source: audit it, self-host it",
+        "body": "Client and relay code is all on GitHub under the MIT license; audit it yourself or deploy your own relay."
       }
     ],
-    "boundsSummary": "边界说明（同样重要，点开看）",
+    "boundsSummary": "Boundaries (just as important — click to expand)",
     "bounds": [
-      "持有配对码或登录令牌的人就是合法客户端，能接入并解密——请把配对码当密码保管。",
-      "工作区边界约束的是文件操作与工具路径：越界会被拒绝，文件在别处被改过时不会静默覆盖。但它不是操作系统级沙箱，执行命令时以你的用户权限运行。",
-      "连接内没有前向保密（PFS）轮换，密码层没有帧内重放保护；中继可以丢帧、延迟或断开连接。",
-      "端到端加密不防端点失陷（例如设备被恶意软件控制或构建被篡改）。",
-      "网页端读取超过 2 MiB 的文件不渲染，请改用命令行或桌面端查看。",
-      "当前没有团队账号、角色或按用户隔离，也没有云同步：拿到同一令牌或配对码的人权限相同。托管中继尚未开放，客户端与中继都可自建。",
-      "移动端为开发构建，暂无商店包与推送；macOS 应用为调试构建、未签名未公证；Windows 暂未支持。"
+      "Anyone holding the pairing code or login token is a legitimate client and can connect and decrypt — treat the pairing code like a password.",
+      "The workspace boundary constrains file operations and tool paths: out-of-bounds access is refused, and files changed elsewhere are never silently overwritten. It is not an operating-system sandbox, though: commands run with your user's permissions.",
+      "Connections have no forward secrecy (PFS) rotation, and the cipher layer has no in-frame replay protection; the relay can drop frames, delay them or close the connection.",
+      "End-to-end encryption does not protect against endpoint compromise (for example, a device controlled by malware or a tampered build).",
+      "The web client does not render files larger than 2 MiB; use the command line or the desktop app to view them.",
+      "There are currently no team accounts, roles or per-user isolation, and no cloud sync: anyone with the same token or pairing code has the same permissions. A hosted relay is not open yet; both client and relay can be self-hosted.",
+      "Mobile apps are dev builds, with no store package and no push notifications; the macOS app is a debug build, unsigned and not notarized; Windows is not supported yet."
     ],
-    "foot": "安全是取舍，不是口号。完整威胁模型见仓库 {link}。"
+    "foot": "Security is a trade-off, not a slogan. See the full threat model in the repository {link}."
   },
   "quick": {
-    "eyebrow": "快速开始",
-    "title": "今晚就能试，不用先迁移",
-    "lead": "用现有仓库开一场会话，三步就好；想保留 opencode 历史，也能先预览再导入。",
+    "eyebrow": "Get started",
+    "title": "Try it tonight, without migrating first",
+    "lead": "Start a session on an existing repository in three steps; if you want to keep your opencode history, you can preview the import first.",
     "steps": [
       {
-        "title": "装好命令行工具",
-        "body": "一条命令安装 Nini CLI（需要先装好 uv）。"
+        "title": "Install the command-line tool",
+        "body": "One command installs the Nini CLI (install uv first)."
       },
       {
-        "title": "启动服务并指定工作区",
-        "body": "用 {code}nini status{/code} 确认它在跑；你的代码一直留在本机原处。"
+        "title": "Start the service and point it at a workspace",
+        "body": "Use {code}nini status{/code} to confirm it is running; your code stays right where it is, on this machine."
       },
       {
-        "title": "打开控制台或配对手机",
-        "body": "点「进入控制台」在本机或经中继接入；想用手机，运行 {code}nini pair{/code} 生成配对码，默认 5 分钟有效。"
+        "title": "Open the console or pair your phone",
+        "body": "Click “Open console” to connect locally or through the relay; to use your phone, run {code}nini pair{/code} to generate a pairing code, valid for 5 minutes by default."
       }
     ],
-    "codeCard": {
-      "label": "终端",
-      "duration": "约 1 分钟"
-    },
+    "codeCard": { "label": "Terminal", "duration": "About 1 minute" },
     "commands": "curl -fsSL https://raw.githubusercontent.com/flygpt-cc/Nini/main/scripts/install-cli.sh | bash -s -- --from-git\nnini serve --detach --workspace ~/code/your-project\nnini status\nnini pair",
-    "importStrong": "不换工具，也不要求你搬家。",
-    "importBody": "已有 opencode 会话、MCP 配置和模型 provider 可以导入，重复导入不会产生重复数据；先跑 {code}nini import opencode --dry-run{/code} 预览，再正式导入。想继续用终端里的 opencode 也可以，由 Nini 托管会话与审批。",
-    "ctaGithub": "GitHub 仓库",
-    "fine": "当前版本 0.1.0，早期项目：移动端暂无商店包、macOS 应用未签名、Windows 暂未支持。已知限制见上方边界说明与仓库文档。"
+    "importStrong": "No new tool, and no moving house.",
+    "importBody": "Existing opencode sessions, MCP configuration and model providers can be imported, and repeated imports do not create duplicates; preview with {code}nini import opencode --dry-run{/code} first, then import for real. You can also keep using opencode in your terminal — Nini hosts the session and approvals.",
+    "ctaGithub": "GitHub repository",
+    "fine": "Current version 0.1.0, an early-stage project: no mobile store packages yet, the macOS app is unsigned, and Windows is not supported yet. Known limits are in the boundary notes above and in the repository docs."
   },
   "faq": {
-    "eyebrow": "常见问题",
-    "title": "先回答最常被问到的六个问题",
-    "lead": "答案与仓库文档同源；完整 17 问见 GitHub 上的 FAQ。",
-    "more": "完整问题列表与依据：{link}。",
+    "eyebrow": "FAQ",
+    "title": "First, the six questions we get asked most",
+    "lead": "The answers share their source with the repository docs; the full 17 questions are in the FAQ on GitHub.",
+    "more": "Full question list and evidence: {link}.",
     "items": [
       {
-        "question": "Nini 是什么？",
-        "answer": "Nini 是你已经在跑的那个 coding agent 的远程控制面。会话状态留在你自己的机器上，CLI、网页、手机与 macOS 桌面都是同一份协议上的客户端；断线后从确切的位置续传。"
+        "question": "What is Nini?",
+        "answer": "Nini is a remote control plane for the coding agent you already run. Session state stays on your own machine, and the CLI, web, phone and macOS desktop are all clients on the same protocol; after a disconnect you resume from the exact point."
       },
       {
-        "question": "Nini 和 opencode 有什么区别？",
-        "answer": "opencode 是跑在终端里的编码 agent；Nini 是把这台机器上的 agent 暴露给多个端远程控制的那一层。它可以导入 opencode 的模型配置、MCP 连接器与历史会话，重复导入不会产生重复数据，也不要求你迁移。"
+        "question": "How is Nini different from opencode?",
+        "answer": "opencode is a coding agent that runs in your terminal; Nini is the layer that exposes the agent on this machine to multiple clients for remote control. It can import opencode's model configuration, MCP connectors and session history; repeated imports do not create duplicates, and you do not have to migrate."
       },
       {
-        "question": "需要公网 IP 吗？",
-        "answer": "不需要。本机或同网段直连即可；在 NAT 后面的机器让本机服务主动向外连中继，客户端连中继，中继只转发不透明密文。只有自建中继才需要一台有公网入口的机器。"
+        "question": "Do I need a public IP?",
+        "answer": "No. A direct connection on the local machine or the same network segment is enough; behind NAT, the local service dials out to the relay, clients connect to the relay, and the relay only forwards opaque ciphertext. Only a self-hosted relay needs a machine with a public entry point."
       },
       {
-        "question": "中继能看到我的代码和对话吗？",
-        "answer": "设计目标是中继只见密文：端到端加密，中继不落库、不存 IP。边界同样写在明面上：持有配对码或客户端令牌的人能接入并解密；连接内没有前向保密轮换；通道内没有帧内重放保护；中继可丢帧或断连；端到端加密不防端点失陷。"
+        "question": "Can the relay see my code and conversations?",
+        "answer": "The design goal is for the relay to see only ciphertext: end-to-end encryption, with the relay storing nothing and keeping no IPs. The boundaries are stated plainly too: anyone with the pairing code or client token can connect and decrypt; connections have no forward secrecy rotation; the channel has no in-frame replay protection; the relay can drop frames or disconnect; and end-to-end encryption does not protect against endpoint compromise."
       },
       {
-        "question": "Nini 提供模型吗？",
-        "answer": "不提供。模型 key 自带，走 OpenAI 兼容接口；也没有免费额度。Nini 不托管执行，代码留在你的机器上。"
+        "question": "Does Nini provide models?",
+        "answer": "No. You bring your own model key over an OpenAI-compatible interface; there is no free quota either. Nini does not host execution — code stays on your machine."
       },
       {
-        "question": "支持哪些平台？",
-        "answer": "CLI、网页控制台、iOS、Android 与 macOS 桌面可用；iOS 与 Android 目前是开发构建、没有上架商店，macOS 应用未签名未公证；Windows 暂未支持。"
+        "question": "Which platforms are supported?",
+        "answer": "The CLI, web console, iOS, Android and macOS desktop are available; iOS and Android are currently dev builds not listed in any store, the macOS app is unsigned and not notarized, and Windows is not supported yet."
       }
     ]
   },
   "footer": {
     "links": {
-      "console": "进入控制台",
-      "mock": "Mock 体验",
-      "install": "安装脚本",
+      "console": "Open console",
+      "mock": "Mock demo",
+      "install": "Install script",
       "github": "GitHub",
-      "license": "MIT 许可",
-      "security": "安全文档",
-      "protocol": "协议文档"
+      "license": "MIT License",
+      "security": "Security docs",
+      "protocol": "Protocol docs"
     },
-    "disclaimer": "© 2026 Nini · MIT License · ICP 备案号待补充 · 除站点访问统计外，本站不加载外部字体、CDN 或第三方脚本。"
+    "disclaimer": "© 2026 Nini · MIT License · ICP filing number to be added · Apart from site visit analytics, this site loads no external fonts, CDNs or third-party scripts."
   }
 }

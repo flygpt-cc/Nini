@@ -5,12 +5,12 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="color-scheme" content="dark" />
     <meta name="theme-color" content="#0B0B10" />
-    <title>Nini — Agent 留在你的机器上，会话跟着你走</title>
-    <meta name="description" content="Nini 把你的个人 PC 变成私有智能体底座：对话、创作、娱乐都在你自己的机器上发生。code agent 打底，build / game agent 围绕个人 PC 持续创作作品与内容；对话、作品与资产都归你所有。MIT 开源，端到端加密。" />
+    <title>Nini — l'agent reste sur votre machine, la session vous suit</title>
+    <meta name="description" content="Nini transforme votre PC personnel en socle d'agents privé : conversations, création et divertissement se passent tous sur votre propre machine. Un code agent sert de base, et des build / game agents créent en continu œuvres et contenus autour de votre PC personnel ; conversations, œuvres et actifs vous appartiennent. Open source sous MIT, chiffrement de bout en bout." />
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="Nini" />
-    <meta property="og:title" content="Nini — Agent 留在你的机器上，会话跟着你走" />
-    <meta property="og:description" content="你的个人 PC，就是你的私有化数字资产服务器：智能体留在本机，会话跟着你走，作品与内容归你所有。MIT 开源。" />
+    <meta property="og:title" content="Nini — l'agent reste sur votre machine, la session vous suit" />
+    <meta property="og:description" content="Votre PC personnel est votre serveur privé d'actifs numériques : les agents restent sur la machine, les sessions vous suivent, les œuvres et les contenus vous appartiennent. Open source sous MIT." />
     <meta property="og:url" content="https://nini.flygpt.cc/fr/" />
     <meta property="og:locale" content="fr_FR" />
     <meta property="og:locale:alternate" content="zh_CN" />
@@ -32,8 +32,8 @@
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:title" content="Nini — Agent 留在你的机器上，会话跟着你走" />
-    <meta name="twitter:description" content="把个人 PC 变成私有智能体底座：对话、创作、娱乐都在自己的机器上发生。Agent 留在你的机器上，会话跟着你走。MIT 开源。" />
+    <meta name="twitter:title" content="Nini — l'agent reste sur votre machine, la session vous suit" />
+    <meta name="twitter:description" content="Transformez votre PC personnel en socle d'agents privé : conversations, création et divertissement ont lieu sur votre propre machine. L'agent reste sur votre machine, la session vous suit. Open source sous MIT." />
     <meta name="twitter:image" content="https://nini.flygpt.cc/brand/og-image-1200x630.png" />
     <link rel="icon" href="/brand/favicon-32.png" sizes="32x32" type="image/png" />
     <link rel="apple-touch-icon" href="/brand/apple-touch-icon-180.png" />
@@ -56,7 +56,7 @@
     <link rel="alternate" hreflang="id" href="https://nini.flygpt.cc/id/" />
     <link rel="alternate" hreflang="tr" href="https://nini.flygpt.cc/tr/" />
     <link rel="alternate" hreflang="x-default" href="https://nini.flygpt.cc/" />
-    <link rel="alternate" type="text/plain" href="/fr/llms.txt" title="Nini 给 AI 助手的说明（llms.txt）" />
+    <link rel="alternate" type="text/plain" href="/fr/llms.txt" title="Notes de Nini pour les assistants IA (llms.txt)" />
     <!-- 结构化数据：给搜索引擎与 AI 助手读的产品事实（由 catalog 生成，FAQ 与可见 FAQ 同源） -->
     <script type="application/ld+json">
       {
@@ -70,7 +70,7 @@
             "inLanguage": [
               "fr"
             ],
-            "description": "Agent 留在你的机器上，会话跟着你走。"
+            "description": "L'agent reste sur votre machine, la session vous suit."
           },
           {
             "@type": "SoftwareApplication",
@@ -83,7 +83,7 @@
               "https://github.com/flygpt-cc/Nini"
             ],
             "license": "https://github.com/flygpt-cc/Nini/blob/main/LICENSE",
-            "description": "coding agent 的远程控制面：会话、文件与审批状态留在你的机器上，CLI、网页、手机与 macOS 桌面只是客户端。MIT 开源，模型 key 自带。"
+            "description": "Plan de contrôle à distance pour votre coding agent : sessions, fichiers et états d'approbation restent sur votre machine, tandis que le CLI, le web, le mobile et le bureau macOS ne sont que des clients. Open source sous MIT, clé de modèle fournie par vous."
           },
           {
             "@type": "FAQPage",
@@ -91,50 +91,50 @@
             "mainEntity": [
               {
                 "@type": "Question",
-                "name": "Nini 是什么？",
+                "name": "Qu'est-ce que Nini ?",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "Nini 是你已经在跑的那个 coding agent 的远程控制面。会话状态留在你自己的机器上，CLI、网页、手机与 macOS 桌面都是同一份协议上的客户端；断线后从确切的位置续传。"
+                  "text": "Nini est le plan de contrôle à distance du coding agent que vous faites déjà tourner. L'état de la session reste sur votre machine, et le CLI, le web, le mobile et le bureau macOS sont tous des clients sur un même protocole ; après une coupure, vous reprenez exactement là où vous en étiez."
                 }
               },
               {
                 "@type": "Question",
-                "name": "Nini 和 opencode 有什么区别？",
+                "name": "Quelle différence entre Nini et opencode ?",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "opencode 是跑在终端里的编码 agent；Nini 是把这台机器上的 agent 暴露给多个端远程控制的那一层。它可以导入 opencode 的模型配置、MCP 连接器与历史会话，重复导入不会产生重复数据，也不要求你迁移。"
+                  "text": "opencode est un agent de codage qui tourne dans le terminal ; Nini est la couche qui expose l'agent de cette machine à plusieurs clients pour le contrôler à distance. Il peut importer la configuration de modèles, les connecteurs MCP et l'historique de sessions d'opencode ; un import répété ne crée pas de doublons, et aucune migration n'est demandée."
                 }
               },
               {
                 "@type": "Question",
-                "name": "需要公网 IP 吗？",
+                "name": "Faut-il une IP publique ?",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "不需要。本机或同网段直连即可；在 NAT 后面的机器让本机服务主动向外连中继，客户端连中继，中继只转发不透明密文。只有自建中继才需要一台有公网入口的机器。"
+                  "text": "Non. Une connexion directe sur la machine locale ou le même sous-réseau suffit ; derrière un NAT, le service local se connecte de lui-même au relais, les clients se connectent au relais, et le relais ne fait que transmettre du chiffré opaque. Seul un relais auto-hébergé nécessite une machine avec une entrée publique."
                 }
               },
               {
                 "@type": "Question",
-                "name": "中继能看到我的代码和对话吗？",
+                "name": "Le relais peut-il voir mon code et mes conversations ?",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "设计目标是中继只见密文：端到端加密，中继不落库、不存 IP。边界同样写在明面上：持有配对码或客户端令牌的人能接入并解密；连接内没有前向保密轮换；通道内没有帧内重放保护；中继可丢帧或断连；端到端加密不防端点失陷。"
+                  "text": "L'objectif de conception est que le relais ne voie que du chiffré : chiffrement de bout en bout, sans stockage ni journalisation d'IP côté relais. Les limites sont dites clairement : qui détient le code d'appairage ou le jeton client peut se connecter et déchiffrer ; pas de rotation de confidentialité persistante ; pas de protection contre le rejeu dans la trame ; le relais peut perdre des trames ou couper la connexion ; le chiffrement de bout en bout ne protège pas contre la compromission des extrémités."
                 }
               },
               {
                 "@type": "Question",
-                "name": "Nini 提供模型吗？",
+                "name": "Nini fournit-il des modèles ?",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "不提供。模型 key 自带，走 OpenAI 兼容接口；也没有免费额度。Nini 不托管执行，代码留在你的机器上。"
+                  "text": "Non. Vous fournissez votre clé de modèle via une interface compatible OpenAI ; il n'y a pas non plus de quota gratuit. Nini n'héberge pas l'exécution : le code reste sur votre machine."
                 }
               },
               {
                 "@type": "Question",
-                "name": "支持哪些平台？",
+                "name": "Quelles plateformes sont prises en charge ?",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "CLI、网页控制台、iOS、Android 与 macOS 桌面可用；iOS 与 Android 目前是开发构建、没有上架商店，macOS 应用未签名未公证；Windows 暂未支持。"
+                  "text": "Le CLI, la console web, iOS, Android et le bureau macOS sont disponibles ; iOS et Android sont actuellement des builds de dev, non publiés en boutique, l'application macOS n'est ni signée ni notariée, et Windows n'est pas encore pris en charge."
                 }
               }
             ]
@@ -1868,24 +1868,24 @@
     ></script>
   </head>
   <body>
-    <a class="skip-link" href="#main">跳到正文</a>
+    <a class="skip-link" href="#main">Aller au contenu principal</a>
 
     <header class="nav">
       <div class="wrap nav-inner">
-        <a class="brand" href="/" aria-label="Nini 首页">
+        <a class="brand" href="/" aria-label="Accueil Nini">
           <img src="/brand/mark-dark.svg" width="30" height="30" alt="" />
           <span>nini</span>
         </a>
-        <nav class="nav-links" aria-label="主导航">
-          <a href="#product">是什么</a>
-          <a href="#experiences">三种体验</a>
-          <a href="#model">新模式</a>
-          <a href="#security">安全</a>
-          <a href="#faq">常见问题</a>
-          <a href="#start">快速开始</a>
-          <a class="nav-cta" href="/console">进入控制台</a>
+        <nav class="nav-links" aria-label="Navigation principale">
+          <a href="#product">Présentation</a>
+          <a href="#experiences">Expériences</a>
+          <a href="#model">Nouveau modèle</a>
+          <a href="#security">Sécurité</a>
+          <a href="#faq">FAQ</a>
+          <a href="#start">Démarrage</a>
+          <a class="nav-cta" href="/console">Ouvrir la console</a>
         </nav>
-        <div class="lang-switch" role="navigation" aria-label="切换语言">
+        <div class="lang-switch" role="navigation" aria-label="Changer de langue">
           <details>
             <summary><span class="lang-current">Français</span></summary>
             <ul class="lang-menu">
@@ -1916,53 +1916,53 @@
       <section class="hero" id="hero" aria-labelledby="hero-title">
         <div class="wrap hero-grid">
           <div>
-            <p class="eyebrow">私有化数字资产服务 · 从你的个人 PC 出发</p>
+            <p class="eyebrow">Service privé d'actifs numériques · depuis votre PC personnel</p>
             <h1 id="hero-title">
-              <span class="h1-line">Agent 留在你的机器上，</span><span class="h1-line">会话跟着你走。</span>
+              <span class="h1-line">L'agent reste local,</span><span class="h1-line">la session vous suit.</span>
             </h1>
-            <p class="lead">Nini 把你的个人 PC 变成私有智能体底座：随时对话、审批、接管；让 build / game agent 在同一块底座上持续创作作品与内容；所有对话与资产都归你所有。不用守着电脑，也不用把代码搬到云端。</p>
+            <p class="lead">Nini transforme votre PC personnel en socle d'agents privé : discutez, approuvez, prenez la main à tout moment ; laissez les build et game agents créer en continu œuvres et contenus sur ce même socle ; toutes vos conversations et tous vos actifs vous appartiennent. Inutile de rester devant l'ordinateur, inutile de déplacer votre code dans le cloud.</p>
             <div class="actions">
-              <a class="btn primary" href="/console">进入控制台</a>
-              <a class="btn" href="/install.sh">一条命令安装</a>
-              <a class="btn ghost" href="/console/?mock=1">先看 Mock 演示</a>
+              <a class="btn primary" href="/console">Accéder à la console</a>
+              <a class="btn" href="/install.sh">Installer en une commande</a>
+              <a class="btn ghost" href="/console/?mock=1">Voir la démo mock</a>
             </div>
-            <ul class="trust" aria-label="核心特性">
-              <li>MIT 开源</li>
-              <li>代码留在本机</li>
-              <li>中继只看密文</li>
-              <li>模型 key 自带</li>
+            <ul class="trust" aria-label="Fonctionnalités clés">
+              <li>Open source sous MIT</li>
+              <li>Le code reste local</li>
+              <li>Le relais ne voit que du chiffré</li>
+              <li>Clé de modèle fournie par vous</li>
             </ul>
           </div>
 
-          <div class="stage" role="img" aria-label="产品示意：桌面窗口里同一场会话正在运行测试并等待批准，手机上的 Nini 弹出同一条审批，可以允许这次、本轮都允许或选择更多授权。">
+          <div class="stage" role="img" aria-label="Illustration produit : dans une fenêtre de bureau, une même session exécute des tests et attend une approbation ; sur le téléphone, Nini affiche la même demande, avec les options autoriser cette fois, autoriser pour tout ce tour ou choisir plus d'autorisations.">
             <div class="win">
               <div class="win-bar">
                 <span class="traffic" aria-hidden="true"><i></i><i></i><i></i></span>
-                <span class="win-title">会话 · 整理登录页报错文案</span>
-                <span class="pill live">运行中</span>
+                <span class="win-title">Session · erreurs de login</span>
+                <span class="pill live">En cours</span>
               </div>
               <div class="win-body">
                 <div class="bubble user">
-                  <span class="who">你 · 10:42</span>
-                  把登录页的报错文案统一一下，再跑一遍测试。
+                  <span class="who">Vous · 10:42</span>
+                  Harmonise les messages d'erreur de la page de connexion, puis relance les tests.
                 </div>
                 <div class="bubble">
-                  <span class="who">Nini · 正在处理</span>
-                  已更新 2 个文件，正在运行测试…
+                  <span class="who">Nini · en cours</span>
+                  2 fichiers mis à jour, tests en cours…
                 </div>
                 <div class="tool-row">
                   <span class="tool-ic" aria-hidden="true">&gt;_</span>
                   <span class="tool-cmd">bash · pnpm -C apps/web test</span>
-                  <span class="wait">等待批准</span>
+                  <span class="wait">En attente d'approbation</span>
                 </div>
                 <div class="progress">
-                  <span class="done">读取文件</span>
+                  <span class="done">Lire les fichiers</span>
                   <span class="sep" aria-hidden="true"></span>
-                  <span class="done">修改 2 个文件</span>
+                  <span class="done">Modifier 2 fichiers</span>
                   <span class="sep" aria-hidden="true"></span>
-                  <span class="current">运行测试</span>
+                  <span class="current">Lancer les tests</span>
                   <span class="sep" aria-hidden="true"></span>
-                  <span>汇报结果</span>
+                  <span>Rendre compte</span>
                 </div>
               </div>
             </div>
@@ -1970,19 +1970,19 @@
             <div class="phone">
               <div class="phone-body">
                 <div class="phone-head">
-                  <span>需要你的批准</span>
-                  <span class="pill amber">1 条待处理</span>
+                  <span>Votre approbation est requise</span>
+                  <span class="pill amber">1 en attente</span>
                 </div>
                 <div>
-                  <div class="perm-label">想执行命令</div>
+                  <div class="perm-label">Souhaite exécuter une commande</div>
                   <div class="perm-code">pnpm -C apps/web test</div>
                   <div class="perm-actions">
-                    <span class="pbtn primary">允许</span>
-                    <span class="pbtn">本轮都允许</span>
-                    <span class="pbtn">更多授权</span>
+                    <span class="pbtn primary">Autoriser</span>
+                    <span class="pbtn">Ce tour</span>
+                    <span class="pbtn">Plus</span>
                   </div>
                 </div>
-                <div class="phone-foot">同一场会话 · 进度同步</div>
+                <div class="phone-foot">Même session · progression synchronisée</div>
               </div>
             </div>
           </div>
@@ -1993,53 +1993,53 @@
       <section id="product" aria-labelledby="product-title">
         <div class="wrap">
           <div class="section-head">
-            <p class="eyebrow">Nini 是什么</p>
-            <h2 id="product-title">从一台个人 PC，长出你的私有化数字资产服务</h2>
-            <p class="lead">娱乐、创作、智能体对话，都从你自己的电脑出发：code agent 是技术底座，build agent、game agent 等智能体围绕个人 PC，带来无限生产力与独家内容体验。Nini 正在构建的，是一个私有化数字资产服务，也是新的互联网模式。</p>
+            <p class="eyebrow">Ce qu'est Nini</p>
+            <h2 id="product-title">À partir d'un PC personnel, faites naître votre service privé d'actifs numériques</h2>
+            <p class="lead">Divertissement, création, conversations avec des agents : tout part de votre propre ordinateur. Le code agent est le socle technique, et les build agents, game agents et autres agents travaillent autour de votre PC personnel, pour une productivité continue et des expériences de contenu originales. Ce que Nini construit, c'est un service privé d'actifs numériques — et un nouveau modèle d'internet.</p>
           </div>
 
-          <div class="flow" aria-label="Nini 的三层结构：本地底座、智能体体验、资产归属">
+          <div class="flow" aria-label="Les trois couches de Nini : socle local, expériences d'agents, propriété des actifs">
             <article class="card flow-card base">
-              <p class="flow-kicker">01 · 本地底座</p>
-              <h3>个人 PC · 智能体底座</h3>
-              <p>code agent 是技术底座：会话、工具、执行环境、权限审批都在你自己的电脑上，所有智能体共用这一套本机能力。</p>
+              <p class="flow-kicker">01 · Socle local</p>
+              <h3>PC personnel · socle d'agents</h3>
+              <p>Le code agent est le socle technique : sessions, outils, environnement d'exécution et approbations de permissions sont sur votre propre ordinateur, et tous les agents partagent ces capacités locales.</p>
               <div class="flow-chips">
-                <span class="chip accent">code agent 技术底座</span>
-                <span class="chip">个人 PC</span>
+                <span class="chip accent">socle code agent</span>
+                <span class="chip">PC personnel</span>
               </div>
             </article>
             <span class="flow-arrow" aria-hidden="true">→</span>
             <article class="card flow-card">
-              <p class="flow-kicker">02 · 智能体体验</p>
-              <h3>对话 · 创作 · 娱乐</h3>
-              <p>围绕这台个人 PC，code agent、build agent、game agent 各司其职：聊天与干活、把想法做成作品、带来可玩的内容。</p>
+              <p class="flow-kicker">02 · Expériences d'agents</p>
+              <h3>Conversation · Création · Divertissement</h3>
+              <p>Autour de ce PC personnel, code agent, build agent et game agent ont chacun leur rôle : discuter et travailler, transformer une idée en œuvre, apporter des contenus jouables.</p>
               <div class="flow-chips">
-                <span class="chip accent">对话</span>
-                <span class="chip">创作</span>
-                <span class="chip">娱乐</span>
+                <span class="chip accent">Conversation</span>
+                <span class="chip">Création</span>
+                <span class="chip">Divertissement</span>
               </div>
             </article>
             <span class="flow-arrow" aria-hidden="true">→</span>
             <article class="card flow-card assets">
-              <p class="flow-kicker">03 · 资产归属</p>
-              <h3>你的私有数字资产</h3>
-              <p>对话、作品、游戏、素材、配置与进度都沉淀在你的机器上，归你所有：随时可带走、可离线、可自建。</p>
+              <p class="flow-kicker">03 · Propriété des actifs</p>
+              <h3>Vos actifs numériques privés</h3>
+              <p>Conversations, œuvres, jeux, ressources, configurations et progression restent sur votre machine et vous appartiennent : emportez-les, utilisez-les hors ligne, hébergez-les vous-même à tout moment.</p>
               <div class="flow-chips">
-                <span class="chip green">归你所有</span>
-                <span class="chip">可带走</span>
-                <span class="chip">可离线</span>
+                <span class="chip green">À vous</span>
+                <span class="chip">Emportable</span>
+                <span class="chip">Hors ligne</span>
               </div>
             </article>
           </div>
 
-          <div class="clients-row" aria-label="五端可用性">
-            <p class="clients-label">多端随行，同一场会话：</p>
-            <span class="client-tag"><strong>命令行</strong><span class="st ok">可用</span></span>
-            <span class="client-tag"><strong>网页控制台</strong><span class="st src">从源码可用</span></span>
-            <span class="client-tag"><strong>iPhone</strong><span class="st dev">开发构建 · 暂无商店包</span></span>
-            <span class="client-tag"><strong>Android</strong><span class="st dev">开发构建 · 暂无商店包</span></span>
-            <span class="client-tag"><strong>macOS 桌面</strong><span class="st dev">调试构建 · 未签名</span></span>
-            <p class="clients-note">Windows 暂未支持；移动端暂无应用商店包与系统推送。当前是早期版本，可用状态与限制也写在页脚边界说明里。</p>
+          <div class="clients-row" aria-label="Disponibilité sur cinq clients">
+            <p class="clients-label">Cinq clients, une seule session :</p>
+            <span class="client-tag"><strong>Ligne de commande</strong><span class="st ok">Disponible</span></span>
+            <span class="client-tag"><strong>Console web</strong><span class="st src">Disponible depuis les sources</span></span>
+            <span class="client-tag"><strong>iPhone</strong><span class="st dev">Build de dev · pas de paquet en boutique</span></span>
+            <span class="client-tag"><strong>Android</strong><span class="st dev">Build de dev · pas de paquet en boutique</span></span>
+            <span class="client-tag"><strong>Bureau macOS</strong><span class="st dev">Build de debug · non signé</span></span>
+            <p class="clients-note">Windows n'est pas encore pris en charge ; sur mobile, il n'y a encore ni paquet en boutique ni notifications système. C'est une version précoce : la disponibilité et les limites actuelles sont aussi décrites dans les notes de limites en pied de page.</p>
           </div>
         </div>
       </section>
@@ -2048,42 +2048,42 @@
       <section class="experiences" id="experiences" aria-labelledby="experiences-title">
         <div class="wrap">
           <div class="section-head">
-            <p class="eyebrow">三种日常</p>
-            <h2 id="experiences-title">同一块底座上，对话、创作、娱乐</h2>
-            <p class="lead">不是三套产品拼在一起，而是同一台个人 PC 上的三类智能体体验。哪些今天就能用，哪些还在构建，都如实标出。</p>
+            <p class="eyebrow">Trois usages quotidiens</p>
+            <h2 id="experiences-title">Sur le même socle : conversation, création, divertissement</h2>
+            <p class="lead">Non pas trois produits assemblés, mais trois types d'expériences d'agents sur un même PC personnel. Ce qui fonctionne aujourd'hui et ce qui est encore en construction est indiqué tel quel.</p>
           </div>
 
           <div class="exp-list">
             <article class="exp">
               <div class="exp-text">
                 <div class="exp-meta">
-                  <span class="exp-tag">体验 01 · 智能体对话</span>
-                  <span class="status ok">已可用</span>
+                  <span class="exp-tag">Expérience 01 · Conversation d'agent</span>
+                  <span class="status ok">Disponible</span>
                 </div>
-                <h3>人走了，任务还在跑</h3>
-                <p>长任务在个人 PC 上继续跑；网页、手机、桌面随时看进度、回消息、批权限。断线回来，接着同一场会话说——任务不用交到云端，代码留在本机，审批直接弹到你手边。</p>
+                <h3>Vous partez, la tâche continue</h3>
+                <p>Les tâches longues continuent sur votre PC personnel ; le web, le téléphone et le bureau permettent de suivre la progression, répondre et approuver les permissions où que vous soyez. Reconnectez-vous et reprenez la même session — la tâche ne part pas dans le cloud, le code reste en local, et les approbations arrivent directement près de vous.</p>
                 <div class="flow-chips">
-                  <span class="chip green">电脑继续运行</span>
-                  <span class="chip accent">手机同一进度</span>
-                  <span class="chip">断线接着聊</span>
+                  <span class="chip green">L'ordinateur continue</span>
+                  <span class="chip accent">Même progression sur mobile</span>
+                  <span class="chip">Reprise après déconnexion</span>
                 </div>
               </div>
               <div class="exp-visual">
                 <div class="mini-panel" aria-hidden="true">
                   <div class="mini-head">
-                    <span class="mini-dot"></span>你的个人 PC · 会话运行中
+                    <span class="mini-dot"></span>Votre PC personnel · session en cours
                   </div>
                   <div class="mini-row">
                     <span class="mini-mono">&gt;_</span>
-                    <span class="mini-cmd">运行测试</span>
-                    <span class="mini-wait">等待批准</span>
+                    <span class="mini-cmd">Lancer les tests</span>
+                    <span class="mini-wait">En attente d'approbation</span>
                   </div>
                   <div class="mini-actions">
-                    <span class="mini-btn primary">允许</span>
-                    <span class="mini-btn">本轮都允许</span>
-                    <span class="mini-btn">更多授权</span>
+                    <span class="mini-btn primary">Autoriser</span>
+                    <span class="mini-btn">Ce tour</span>
+                    <span class="mini-btn">Plus</span>
                   </div>
-                  <div class="mini-foot">网页 · 手机 · 桌面 · 命令行，打开都是同一场会话</div>
+                  <div class="mini-foot">Web · mobile · bureau · ligne de commande — partout la même session</div>
                 </div>
               </div>
             </article>
@@ -2091,30 +2091,30 @@
             <article class="exp flip">
               <div class="exp-text">
                 <div class="exp-meta">
-                  <span class="exp-tag">体验 02 · 创作</span>
-                  <span class="status build">逐步构建中</span>
+                  <span class="exp-tag">Expérience 02 · Création</span>
+                  <span class="status build">En construction progressive</span>
                 </div>
-                <h3>从一个想法，到能交付的作品</h3>
-                <p>Build Agent 把写代码、搭应用，到把想法做成可交付作品串成一条线，并且和你的本地文件、环境连在一起。网页控制台里的创作入口与创作产线已经打底，build agent 正从这些真实能力出发，逐步构建。</p>
+                <h3>D'une idée à une œuvre livrable</h3>
+                <p>Build Agent enchaîne l'écriture de code, la création d'applications et la transformation d'une idée en œuvre livrable, et se connecte à vos fichiers et à votre environnement locaux. L'entrée de création et la chaîne de création de la console web sont déjà posées ; le build agent se construit progressivement à partir de ces capacités réelles.</p>
                 <div class="flow-chips">
-                  <span class="chip">本地文件与环境</span>
-                  <span class="chip accent">创作产线</span>
-                  <span class="chip amber">逐步构建中</span>
+                  <span class="chip">Fichiers et environnement locaux</span>
+                  <span class="chip accent">Chaîne de création</span>
+                  <span class="chip amber">Construction progressive</span>
                 </div>
               </div>
               <div class="exp-visual">
                 <div class="mini-panel" aria-hidden="true">
                   <div class="mini-head">
-                    <span class="mini-dot accent"></span>创作 · 连着你的本地环境
+                    <span class="mini-dot accent"></span>Création · reliée à votre environnement local
                   </div>
                   <div class="pipe">
-                    <span class="pipe-step">想法</span>
+                    <span class="pipe-step">Idée</span>
                     <span class="arrow">→</span>
-                    <span class="pipe-step accent">代码与应用</span>
+                    <span class="pipe-step accent">Code et applications</span>
                     <span class="arrow">→</span>
-                    <span class="pipe-step">可交付作品</span>
+                    <span class="pipe-step">Œuvre livrable</span>
                   </div>
-                  <div class="mini-foot">创作入口与创作产线已打底 · Build Agent 构建中</div>
+                  <div class="mini-foot">Entrée et chaîne de création posées · Build Agent en construction</div>
                 </div>
               </div>
             </article>
@@ -2122,28 +2122,28 @@
             <article class="exp">
               <div class="exp-text">
                 <div class="exp-meta">
-                  <span class="exp-tag">体验 03 · 娱乐</span>
-                  <span class="status build">正在构建</span>
+                  <span class="exp-tag">Expérience 03 · Divertissement</span>
+                  <span class="status build">En construction</span>
                 </div>
-                <h3>自己的互动娱乐，自己拥有</h3>
-                <p>Nini 内置 NGE 游戏运行时，《常山赵子龙·单骑救主》等横版游戏已经可以打开就玩；Game Agent 正朝同样的方向构建：让个人也能创作、收藏并拥有自己的互动娱乐内容，带来独家内容体验。</p>
+                <h3>Votre divertissement interactif, à vous</h3>
+                <p>Nini intègre le runtime de jeu NGE ; des jeux à défilement horizontal comme « Zhao Yun de Changshan : En solo pour sauver l'héritier » s'ouvrent et se jouent déjà. Game Agent se construit dans la même direction : permettre à chacun de créer, collectionner et posséder ses propres contenus de divertissement interactif, avec des expériences de contenu originales.</p>
                 <div class="flow-chips">
-                  <span class="chip green">NGE 游戏运行时</span>
-                  <span class="chip">常山赵子龙·单骑救主</span>
-                  <span class="chip accent">Game Agent 构建中</span>
+                  <span class="chip green">Runtime de jeu NGE</span>
+                  <span class="chip">Zhao Yun de Changshan</span>
+                  <span class="chip accent">Game Agent en construction</span>
                 </div>
               </div>
               <div class="exp-visual">
                 <div class="mini-panel" aria-hidden="true">
                   <div class="mini-head">
-                    <span class="mini-dot"></span>NGE 游戏运行时 · 横版可玩
+                    <span class="mini-dot"></span>Runtime de jeu NGE · défilement horizontal jouable
                   </div>
                   <div class="game-frame">
-                    <span class="pill live">横版 · 可玩</span>
-                    <div class="game-title">常山赵子龙<span>单骑救主</span></div>
-                    <span class="game-foot">内置可玩内容</span>
+                    <span class="pill live">Défilement · jouable</span>
+                    <div class="game-title">Zhao Yun de Changshan<span>En solo pour sauver l'héritier</span></div>
+                    <span class="game-foot">Contenus jouables intégrés</span>
                   </div>
-                  <div class="mini-foot">Game Agent 正在构建：创作 · 收藏 · 拥有，都在你自己的机器上</div>
+                  <div class="mini-foot">Game Agent en construction : créer · collectionner · posséder, sur votre machine</div>
                 </div>
               </div>
             </article>
@@ -2155,29 +2155,29 @@
       <section class="model" id="model" aria-labelledby="model-title">
         <div class="wrap">
           <div class="section-head">
-            <p class="eyebrow">为什么不一样</p>
-            <h2 id="model-title">把个人 PC 从生产工具，变成你的私有化数字资产服务器</h2>
+            <p class="eyebrow">Ce qui change</p>
+            <h2 id="model-title">Faites de votre PC personnel un serveur privé d'actifs numériques, et non plus un simple outil de production</h2>
           </div>
-          <p class="statement">你不只是在平台上消费内容：你在自己的机器上拥有智能体、生产内容、沉淀资产。个人既是消费者，也是创造者——这是 Nini 想推动的新互联网模式。</p>
+          <p class="statement">Vous ne vous contentez pas de consommer des contenus sur une plateforme : vous possédez des agents, produisez des contenus et accumulez des actifs sur votre propre machine. L'individu est à la fois consommateur et créateur — c'est le nouveau modèle d'internet que Nini veut porter.</p>
           <div class="model-points">
             <article class="model-point">
-              <span class="model-k">01 · 归属</span>
-              <h3>资产在你手里</h3>
-              <p>对话、作品、游戏与进度都留在你的机器上，归你所有——随时可带走、可离线、可自建。</p>
+              <span class="model-k">01 · Propriété</span>
+              <h3>Les actifs sont entre vos mains</h3>
+              <p>Conversations, œuvres, jeux et progression restent sur votre machine et vous appartiennent — emportez-les, utilisez-les hors ligne, hébergez-les vous-même à tout moment.</p>
             </article>
             <article class="model-point">
-              <span class="model-k">02 · 生产力</span>
-              <h3>无限生产力</h3>
-              <p>code agent 打底，build agent、game agent 在同一块底座上持续工作，把生产力还给个人。</p>
+              <span class="model-k">02 · Productivité</span>
+              <h3>Productivité continue</h3>
+              <p>Avec le code agent comme socle, les build et game agents travaillent en continu sur le même socle, et rendent la productivité aux individus.</p>
             </article>
             <article class="model-point">
-              <span class="model-k">03 · 体验</span>
-              <h3>独家内容体验</h3>
-              <p>娱乐、创作、智能体对话都从同一台个人 PC 出发，内容与体验属于你，而不是租来的。</p>
+              <span class="model-k">03 · Expérience</span>
+              <h3>Des expériences de contenu originales</h3>
+              <p>Divertissement, création et conversations avec des agents partent du même PC personnel ; contenus et expériences vous appartiennent, ils ne sont pas loués.</p>
             </article>
           </div>
           <p class="model-note">
-            <strong>这是一条正在构建的路线。</strong>今天的落地基础：CLI、网页控制台、手机与 macOS 桌面（部分仍是开发构建）、NGE 游戏运行时与「常山赵子龙·单骑救主」、创作产线；Build Agent、Game Agent 与更完整的智能体生态仍在路上，会逐步长到同一套本机底座上。
+            <strong>C'est une feuille de route en construction.</strong>Ce qui existe aujourd'hui : le CLI, la console web, le mobile et le bureau macOS (certains encore en build de dev), le runtime de jeu NGE avec « Zhao Yun de Changshan : En solo pour sauver l'héritier », et la chaîne de création ; Build Agent, Game Agent et un écosystème d'agents plus complet sont encore en chemin et grandiront progressivement sur le même socle local.
           </p>
         </div>
       </section>
@@ -2186,44 +2186,44 @@
       <section id="security" aria-labelledby="security-title">
         <div class="wrap">
           <div class="section-head">
-            <p class="eyebrow">少而可信的保障</p>
-            <h2 id="security-title">代码和密钥留在你手里，边界也写在明面上</h2>
-            <p class="lead">默认关得比较紧；你能拿到的东西，中继拿不到。</p>
+            <p class="eyebrow">Peu de garanties, toutes vérifiables</p>
+            <h2 id="security-title">Le code et les clés restent entre vos mains, et les limites sont écrites noir sur blanc</h2>
+            <p class="lead">Fermé par défaut ; ce que vous pouvez atteindre, le relais ne le peut pas.</p>
           </div>
           <div class="trust-strip">
             <article class="trust-item">
-              <h3><span class="tick" aria-hidden="true">✓</span>代码与密钥留在你的机器上</h3>
-              <p>服务默认只监听本机（127.0.0.1），代码、文件与模型 key 不离开你的电脑，由你自己提供。</p>
+              <h3><span class="tick" aria-hidden="true">✓</span>Le code et les clés restent sur votre machine</h3>
+              <p>Les services n'écoutent par défaut que sur la machine locale (127.0.0.1) ; code, fichiers et clés de modèle ne quittent pas votre ordinateur et sont fournis par vous.</p>
             </article>
             <article class="trust-item">
-              <h3><span class="tick" aria-hidden="true">✓</span>默认不暴露端口</h3>
-              <p>需要远程时由你的电脑主动连出，不用公网 IP、不用端口映射，也不用在路由器上开口子。</p>
+              <h3><span class="tick" aria-hidden="true">✓</span>Aucun port exposé par défaut</h3>
+              <p>En cas de besoin d'accès distant, c'est votre ordinateur qui se connecte vers l'extérieur : ni IP publique, ni redirection de port, ni ouverture dans le routeur.</p>
             </article>
             <article class="trust-item">
-              <h3><span class="tick" aria-hidden="true">✓</span>中继只见密文</h3>
-              <p>设备与电脑之间端到端加密；中继只转发密文，不解析对话内容、不保存消息、不记录 IP。</p>
+              <h3><span class="tick" aria-hidden="true">✓</span>Le relais ne voit que du chiffré</h3>
+              <p>Les appareils et votre ordinateur sont chiffrés de bout en bout ; le relais ne fait que transmettre du chiffré : il n'analyse pas le contenu des conversations, ne conserve pas les messages et ne journalise pas les IP.</p>
             </article>
             <article class="trust-item">
-              <h3><span class="tick" aria-hidden="true">✓</span>MIT 开源，可自审、可自建</h3>
-              <p>客户端与中继代码全部在 GitHub 上，以 MIT 许可发布；想自己审查或自己部署中继都可以。</p>
+              <h3><span class="tick" aria-hidden="true">✓</span>Open source MIT : auditable, auto-hébergeable</h3>
+              <p>Le code du client et du relais est intégralement sur GitHub, sous licence MIT ; auditez-le ou déployez votre propre relais.</p>
             </article>
           </div>
 
           <details class="bounds">
-            <summary>边界说明（同样重要，点开看）</summary>
+            <summary>Notes de limites (tout aussi importantes, cliquez pour ouvrir)</summary>
             <div class="bounds-body">
               <ul class="bounds-list">
-                <li>持有配对码或登录令牌的人就是合法客户端，能接入并解密——请把配对码当密码保管。</li>
-                <li>工作区边界约束的是文件操作与工具路径：越界会被拒绝，文件在别处被改过时不会静默覆盖。但它不是操作系统级沙箱，执行命令时以你的用户权限运行。</li>
-                <li>连接内没有前向保密（PFS）轮换，密码层没有帧内重放保护；中继可以丢帧、延迟或断开连接。</li>
-                <li>端到端加密不防端点失陷（例如设备被恶意软件控制或构建被篡改）。</li>
-                <li>网页端读取超过 2 MiB 的文件不渲染，请改用命令行或桌面端查看。</li>
-                <li>当前没有团队账号、角色或按用户隔离，也没有云同步：拿到同一令牌或配对码的人权限相同。托管中继尚未开放，客户端与中继都可自建。</li>
-                <li>移动端为开发构建，暂无商店包与推送；macOS 应用为调试构建、未签名未公证；Windows 暂未支持。</li>
+                <li>Quiconque détient le code d'appairage ou le jeton de connexion est un client légitime, peut se connecter et déchiffrer — traitez le code d'appairage comme un mot de passe.</li>
+                <li>La limite d'espace de travail encadre les opérations de fichiers et les chemins d'outils : toute sortie est refusée, et un fichier modifié ailleurs n'est jamais écrasé silencieusement. Ce n'est toutefois pas un bac à sable au niveau du système d'exploitation : les commandes s'exécutent avec les permissions de votre utilisateur.</li>
+                <li>Les connexions n'ont pas de rotation de confidentialité persistante (PFS) et la couche chiffrée n'a pas de protection contre le rejeu dans une même trame ; le relais peut perdre des trames, les retarder ou couper la connexion.</li>
+                <li>Le chiffrement de bout en bout ne protège pas contre la compromission des extrémités (par exemple un appareil contrôlé par un logiciel malveillant ou un build altéré).</li>
+                <li>Le client web n'affiche pas les fichiers de plus de 2 Mio ; utilisez la ligne de commande ou le bureau pour les consulter.</li>
+                <li>Il n'y a actuellement ni comptes d'équipe, ni rôles, ni isolation par utilisateur, ni synchronisation cloud : quiconque possède le même jeton ou le même code d'appairage a les mêmes permissions. Le relais hébergé n'est pas encore ouvert ; le client comme le relais peuvent être auto-hébergés.</li>
+                <li>Les applications mobiles sont des builds de dev, sans paquet en boutique ni notifications push ; l'application macOS est un build de debug, ni signé ni notarié ; Windows n'est pas encore pris en charge.</li>
               </ul>
             </div>
           </details>
-          <p class="security-foot">安全是取舍，不是口号。完整威胁模型见仓库 <a href="https://github.com/flygpt-cc/Nini/blob/main/docs/adr/0002-relay-security.md">docs/adr/0002-relay-security.md</a>。</p>
+          <p class="security-foot">La sécurité est un compromis, pas un slogan. Le modèle de menace complet se trouve dans le dépôt <a href="https://github.com/flygpt-cc/Nini/blob/main/docs/adr/0002-relay-security.md">docs/adr/0002-relay-security.md</a>.</p>
         </div>
       </section>
 
@@ -2231,31 +2231,31 @@
       <section class="quick" id="start" aria-labelledby="start-title">
         <div class="wrap">
           <div class="section-head">
-            <p class="eyebrow">快速开始</p>
-            <h2 id="start-title">今晚就能试，不用先迁移</h2>
-            <p class="lead">用现有仓库开一场会话，三步就好；想保留 opencode 历史，也能先预览再导入。</p>
+            <p class="eyebrow">Démarrage rapide</p>
+            <h2 id="start-title">À essayer ce soir, sans migration préalable</h2>
+            <p class="lead">Ouvrez une session sur un dépôt existant en trois étapes ; pour conserver l'historique opencode, vous pouvez d'abord prévisualiser l'import.</p>
           </div>
           <div class="quick-grid">
             <ol class="steps">
               <li>
                 <span class="step-n">1</span>
                 <div>
-                  <h3>装好命令行工具</h3>
-                  <p>一条命令安装 Nini CLI（需要先装好 uv）。</p>
+                  <h3>Installer l'outil en ligne de commande</h3>
+                  <p>Une commande installe le Nini CLI (il faut d'abord installer uv).</p>
                 </div>
               </li>
               <li>
                 <span class="step-n">2</span>
                 <div>
-                  <h3>启动服务并指定工作区</h3>
-                  <p>用 <code>nini status</code> 确认它在跑；你的代码一直留在本机原处。</p>
+                  <h3>Démarrer le service et désigner l'espace de travail</h3>
+                  <p>Utilisez <code>nini status</code> pour vérifier qu'il tourne ; votre code reste là où il est, sur cette machine.</p>
                 </div>
               </li>
               <li>
                 <span class="step-n">3</span>
                 <div>
-                  <h3>打开控制台或配对手机</h3>
-                  <p>点「进入控制台」在本机或经中继接入；想用手机，运行 <code>nini pair</code> 生成配对码，默认 5 分钟有效。</p>
+                  <h3>Ouvrir la console ou appairer le téléphone</h3>
+                  <p>Cliquez sur « Accéder à la console » pour vous connecter en local ou via le relais ; pour le téléphone, lancez <code>nini pair</code> pour générer un code d'appairage, valable 5 minutes par défaut.</p>
                 </div>
               </li>
             </ol>
@@ -2263,8 +2263,8 @@
             <div>
               <div class="code-card">
                 <div class="code-card-head">
-                  <span>终端</span>
-                  <span>约 1 分钟</span>
+                  <span>Terminal</span>
+                  <span>Environ 1 minute</span>
                 </div>
                 <pre class="codeblock" dir="ltr"><code>curl -fsSL https://raw.githubusercontent.com/flygpt-cc/Nini/main/scripts/install-cli.sh | bash -s -- --from-git
 nini serve --detach --workspace ~/code/your-project
@@ -2272,14 +2272,14 @@ nini status
 nini pair</code></pre>
               </div>
               <p class="import-note">
-                <strong>不换工具，也不要求你搬家。</strong>已有 opencode 会话、MCP 配置和模型 provider 可以导入，重复导入不会产生重复数据；先跑 <code>nini import opencode --dry-run</code> 预览，再正式导入。想继续用终端里的 opencode 也可以，由 Nini 托管会话与审批。
+                <strong>Pas de nouvel outil, et pas besoin de déménager.</strong>Vos sessions opencode, vos configurations MCP et vos fournisseurs de modèles existants peuvent être importés, et un import répété ne crée pas de doublons ; prévisualisez avec <code>nini import opencode --dry-run</code>, puis lancez l'import. Vous pouvez aussi continuer à utiliser opencode dans le terminal : Nini héberge alors la session et les approbations.
               </p>
               <div class="actions">
-                <a class="btn primary" href="/console">进入控制台</a>
-                <a class="btn ghost" href="/console/?mock=1">先看 Mock 演示</a>
-                <a class="btn ghost" href="https://github.com/flygpt-cc/Nini">GitHub 仓库</a>
+                <a class="btn primary" href="/console">Accéder à la console</a>
+                <a class="btn ghost" href="/console/?mock=1">Voir la démo mock</a>
+                <a class="btn ghost" href="https://github.com/flygpt-cc/Nini">Dépôt GitHub</a>
               </div>
-              <p class="fine">当前版本 0.1.0，早期项目：移动端暂无商店包、macOS 应用未签名、Windows 暂未支持。已知限制见上方边界说明与仓库文档。</p>
+              <p class="fine">Version actuelle 0.1.0, projet précoce : pas de paquet mobile en boutique, application macOS non signée, Windows pas encore pris en charge. Les limites connues sont décrites dans les notes de limites ci-dessus et dans la documentation du dépôt.</p>
             </div>
           </div>
         </div>
@@ -2288,49 +2288,49 @@ nini pair</code></pre>
       <section id="faq" aria-labelledby="faq-title">
         <div class="wrap">
           <div class="section-head">
-            <p class="eyebrow">常见问题</p>
-            <h2 id="faq-title">先回答最常被问到的六个问题</h2>
-            <p class="lead">答案与仓库文档同源；完整 17 问见 GitHub 上的 FAQ。</p>
+            <p class="eyebrow">FAQ</p>
+            <h2 id="faq-title">D'abord, les six questions les plus fréquentes</h2>
+            <p class="lead">Les réponses ont la même source que la documentation du dépôt ; les 17 questions complètes sont dans la FAQ sur GitHub.</p>
           </div>
           <div class="faq-list">
             <details class="faq-item">
-              <summary>Nini 是什么？</summary>
+              <summary>Qu'est-ce que Nini ?</summary>
               <div class="faq-answer">
-                <p>Nini 是你已经在跑的那个 coding agent 的远程控制面。会话状态留在你自己的机器上，CLI、网页、手机与 macOS 桌面都是同一份协议上的客户端；断线后从确切的位置续传。</p>
+                <p>Nini est le plan de contrôle à distance du coding agent que vous faites déjà tourner. L'état de la session reste sur votre machine, et le CLI, le web, le mobile et le bureau macOS sont tous des clients sur un même protocole ; après une coupure, vous reprenez exactement là où vous en étiez.</p>
               </div>
             </details>
             <details class="faq-item">
-              <summary>Nini 和 opencode 有什么区别？</summary>
+              <summary>Quelle différence entre Nini et opencode ?</summary>
               <div class="faq-answer">
-                <p>opencode 是跑在终端里的编码 agent；Nini 是把这台机器上的 agent 暴露给多个端远程控制的那一层。它可以导入 opencode 的模型配置、MCP 连接器与历史会话，重复导入不会产生重复数据，也不要求你迁移。</p>
+                <p>opencode est un agent de codage qui tourne dans le terminal ; Nini est la couche qui expose l'agent de cette machine à plusieurs clients pour le contrôler à distance. Il peut importer la configuration de modèles, les connecteurs MCP et l'historique de sessions d'opencode ; un import répété ne crée pas de doublons, et aucune migration n'est demandée.</p>
               </div>
             </details>
             <details class="faq-item">
-              <summary>需要公网 IP 吗？</summary>
+              <summary>Faut-il une IP publique ?</summary>
               <div class="faq-answer">
-                <p>不需要。本机或同网段直连即可；在 NAT 后面的机器让本机服务主动向外连中继，客户端连中继，中继只转发不透明密文。只有自建中继才需要一台有公网入口的机器。</p>
+                <p>Non. Une connexion directe sur la machine locale ou le même sous-réseau suffit ; derrière un NAT, le service local se connecte de lui-même au relais, les clients se connectent au relais, et le relais ne fait que transmettre du chiffré opaque. Seul un relais auto-hébergé nécessite une machine avec une entrée publique.</p>
               </div>
             </details>
             <details class="faq-item">
-              <summary>中继能看到我的代码和对话吗？</summary>
+              <summary>Le relais peut-il voir mon code et mes conversations ?</summary>
               <div class="faq-answer">
-                <p>设计目标是中继只见密文：端到端加密，中继不落库、不存 IP。边界同样写在明面上：持有配对码或客户端令牌的人能接入并解密；连接内没有前向保密轮换；通道内没有帧内重放保护；中继可丢帧或断连；端到端加密不防端点失陷。</p>
+                <p>L'objectif de conception est que le relais ne voie que du chiffré : chiffrement de bout en bout, sans stockage ni journalisation d'IP côté relais. Les limites sont dites clairement : qui détient le code d'appairage ou le jeton client peut se connecter et déchiffrer ; pas de rotation de confidentialité persistante ; pas de protection contre le rejeu dans la trame ; le relais peut perdre des trames ou couper la connexion ; le chiffrement de bout en bout ne protège pas contre la compromission des extrémités.</p>
               </div>
             </details>
             <details class="faq-item">
-              <summary>Nini 提供模型吗？</summary>
+              <summary>Nini fournit-il des modèles ?</summary>
               <div class="faq-answer">
-                <p>不提供。模型 key 自带，走 OpenAI 兼容接口；也没有免费额度。Nini 不托管执行，代码留在你的机器上。</p>
+                <p>Non. Vous fournissez votre clé de modèle via une interface compatible OpenAI ; il n'y a pas non plus de quota gratuit. Nini n'héberge pas l'exécution : le code reste sur votre machine.</p>
               </div>
             </details>
             <details class="faq-item">
-              <summary>支持哪些平台？</summary>
+              <summary>Quelles plateformes sont prises en charge ?</summary>
               <div class="faq-answer">
-                <p>CLI、网页控制台、iOS、Android 与 macOS 桌面可用；iOS 与 Android 目前是开发构建、没有上架商店，macOS 应用未签名未公证；Windows 暂未支持。</p>
+                <p>Le CLI, la console web, iOS, Android et le bureau macOS sont disponibles ; iOS et Android sont actuellement des builds de dev, non publiés en boutique, l'application macOS n'est ni signée ni notariée, et Windows n'est pas encore pris en charge.</p>
               </div>
             </details>
           </div>
-          <p class="faq-more">完整问题列表与依据：<a href="https://github.com/flygpt-cc/Nini/blob/main/docs/FAQ.md">docs/FAQ.md</a>。</p>
+          <p class="faq-more">Liste complète des questions et des sources : <a href="https://github.com/flygpt-cc/Nini/blob/main/docs/FAQ.md">docs/FAQ.md</a>.</p>
         </div>
       </section>
     </main>
@@ -2342,17 +2342,17 @@ nini pair</code></pre>
             <img src="/brand/mark-dark.svg" width="24" height="24" alt="" />
             <span>nini</span>
           </div>
-          <nav class="footer-links" aria-label="页脚链接">
-            <a href="/console">进入控制台</a>
-            <a href="/console/?mock=1">Mock 体验</a>
-            <a href="/install.sh">安装脚本</a>
+          <nav class="footer-links" aria-label="Liens de pied de page">
+            <a href="/console">Ouvrir la console</a>
+            <a href="/console/?mock=1">Démo mock</a>
+            <a href="/install.sh">Script d'installation</a>
             <a href="https://github.com/flygpt-cc/Nini">GitHub</a>
-            <a href="https://github.com/flygpt-cc/Nini/blob/main/LICENSE">MIT 许可</a>
-            <a href="https://github.com/flygpt-cc/Nini/blob/main/docs/adr/0002-relay-security.md">安全文档</a>
-            <a href="https://github.com/flygpt-cc/Nini/blob/main/docs/protocol/contract-v1.md">协议文档</a>
+            <a href="https://github.com/flygpt-cc/Nini/blob/main/LICENSE">Licence MIT</a>
+            <a href="https://github.com/flygpt-cc/Nini/blob/main/docs/adr/0002-relay-security.md">Docs sécurité</a>
+            <a href="https://github.com/flygpt-cc/Nini/blob/main/docs/protocol/contract-v1.md">Docs protocole</a>
           </nav>
         </div>
-        <p class="footer-disclaimer">© 2026 Nini · MIT License · ICP 备案号待补充 · 除站点访问统计外，本站不加载外部字体、CDN 或第三方脚本。</p>
+        <p class="footer-disclaimer">© 2026 Nini · Licence MIT · Numéro d'enregistrement ICP à compléter · Hormis les statistiques de visite du site, ce site ne charge ni polices externes, ni CDN, ni scripts tiers.</p>
       </div>
     </footer>
   </body>
