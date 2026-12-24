@@ -29,6 +29,8 @@
  *        /s/test           -> 404 (not a 22-char id, not the SPA)
  *        /                 -> 200 home.html (landing), no-cache, NOT index.html
  *        /home.html        -> 200 home.html
+ *        /<locale>/        -> 200 /<locale>/index.html (15 non-zh landing pages)
+ *        /<locale>         -> 301 /<locale>/ (canonical trailing slash)
  *        /console          -> 200 index.html, no-cache, outer headers intact
  *        /console/connect  -> 200 index.html (SPA fallback, URL unchanged)
  *        /console/settings -> 200 index.html
@@ -222,6 +224,35 @@ check('root / serves the landing page home.html, not the console shell', () => {
     !/handle\s*\{\s*try_files\s+\{path\}\s+\/index\.html/.test(nini),
     'root fallback must not serve index.html',
   );
+});
+
+check('multilingual landing: /<locale>/ serves /<locale>/index.html, bare /<locale> 301s to slash', () => {
+  const locales = 'en|fr|de|ru|hi|th|vi|ms|ar|es|pt-br|ja|ko|id|tr';
+  assert.ok(
+    nini.includes(`@landing_noslash path_regexp landing_noslash ^/(${locales})$`),
+    '@landing_noslash matcher missing',
+  );
+  assert.ok(
+    nini.includes(
+      `@landing_locale path_regexp landing_locale ^/(${locales})/(?:index\\.html)?$`,
+    ),
+    '@landing_locale matcher missing',
+  );
+  const noslash = handleBody('landing_noslash');
+  assert.match(noslash, /redir\s+\*\s+\/\{re\.landing_noslash\.1\}\/\s+permanent/);
+  const locale = handleBody('landing_locale');
+  assert.match(locale, /rewrite\s+\*\s+\/\{re\.landing_locale\.1\}\/index\.html/);
+  assert.match(locale, /file_server/);
+  assert.match(locale, /Cache-Control\s+"no-cache, must-revalidate"/);
+  // zh-CN stays on `/` (`@home`); locale pages must not swallow /console or the fallback.
+  assert.ok(!locale.includes('home.html'), 'locale pages must not rewrite to home.html');
+  const fallbackAt = nini.indexOf('try_files {path} /home.html');
+  const consoleAt = nini.indexOf('handle @console {');
+  const noslashAt = nini.indexOf('handle @landing_noslash {');
+  const localeAt = nini.indexOf('handle @landing_locale {');
+  assert.ok(noslashAt > 0 && localeAt > 0, 'expected @landing_* handles');
+  assert.ok(noslashAt < fallbackAt && localeAt < fallbackAt);
+  assert.ok(noslashAt < consoleAt && localeAt < consoleAt);
 });
 
 check('console SPA: /console and /console/* serve index.html; legacy paths 301', () => {

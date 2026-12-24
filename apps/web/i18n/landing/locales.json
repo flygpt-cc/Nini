@@ -1,0 +1,27 @@
+{
+  "site": "https://nini.flygpt.cc",
+  "locales": [
+    { "code": "zh-CN", "path": "/", "dir": "ltr", "ogLocale": "zh_CN", "name": "中文" },
+    { "code": "en", "path": "/en/", "dir": "ltr", "ogLocale": "en_US", "name": "English" },
+    { "code": "fr", "path": "/fr/", "dir": "ltr", "ogLocale": "fr_FR", "name": "Français" },
+    { "code": "de", "path": "/de/", "dir": "ltr", "ogLocale": "de_DE", "name": "Deutsch" },
+    { "code": "ru", "path": "/ru/", "dir": "ltr", "ogLocale": "ru_RU", "name": "Русский" },
+    { "code": "hi", "path": "/hi/", "dir": "ltr", "ogLocale": "hi_IN", "name": "हिन्दी" },
+    { "code": "th", "path": "/th/", "dir": "ltr", "ogLocale": "th_TH", "name": "ไทย" },
+    { "code": "vi", "path": "/vi/", "dir": "ltr", "ogLocale": "vi_VN", "name": "Tiếng Việt" },
+    { "code": "ms", "path": "/ms/", "dir": "ltr", "ogLocale": "ms_MY", "name": "Bahasa Melayu" },
+    { "code": "ar", "path": "/ar/", "dir": "rtl", "ogLocale": "ar_AR", "name": "العربية" },
+    { "code": "es", "path": "/es/", "dir": "ltr", "ogLocale": "es_ES", "name": "Español" },
+    {
+      "code": "pt-BR",
+      "path": "/pt-br/",
+      "dir": "ltr",
+      "ogLocale": "pt_BR",
+      "name": "Português (Brasil)"
+    },
+    { "code": "ja", "path": "/ja/", "dir": "ltr", "ogLocale": "ja_JP", "name": "日本語" },
+    { "code": "ko", "path": "/ko/", "dir": "ltr", "ogLocale": "ko_KR", "name": "한국어" },
+    { "code": "id", "path": "/id/", "dir": "ltr", "ogLocale": "id_ID", "name": "Bahasa Indonesia" },
+    { "code": "tr", "path": "/tr/", "dir": "ltr", "ogLocale": "tr_TR", "name": "Türkçe" }
+  ]
+}
