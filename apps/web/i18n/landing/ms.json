@@ -1,290 +1,272 @@
 {
   "meta": {
-    "title": "Nini — Agent 留在你的机器上，会话跟着你走",
-    "description": "Nini 把你的个人 PC 变成私有智能体底座：对话、创作、娱乐都在你自己的机器上发生。code agent 打底，build / game agent 围绕个人 PC 持续创作作品与内容；对话、作品与资产都归你所有。MIT 开源，端到端加密。",
-    "ogTitle": "Nini — Agent 留在你的机器上，会话跟着你走",
-    "ogDescription": "你的个人 PC，就是你的私有化数字资产服务器：智能体留在本机，会话跟着你走，作品与内容归你所有。MIT 开源。",
-    "twitterTitle": "Nini — Agent 留在你的机器上，会话跟着你走",
-    "twitterDescription": "把个人 PC 变成私有智能体底座：对话、创作、娱乐都在自己的机器上发生。Agent 留在你的机器上，会话跟着你走。MIT 开源。",
-    "llmsLinkTitle": "Nini 给 AI 助手的说明（llms.txt）"
+    "title": "Nini — Agent kekal di mesin anda, sesi mengikut anda",
+    "description": "Nini mengubah PC peribadi anda menjadi asas ejen persendirian: perbualan, penciptaan dan hiburan semuanya berlaku di mesin anda sendiri. code agent menjadi asas teknikal, manakala build / game agent terus menghasilkan karya dan kandungan di sekeliling PC peribadi; perbualan, karya dan aset semuanya milik anda. Sumber terbuka MIT, penyulitan hujung ke hujung.",
+    "ogTitle": "Nini — Agent kekal di mesin anda, sesi mengikut anda",
+    "ogDescription": "PC peribadi anda ialah pelayan aset digital persendirian anda: ejen kekal di mesin, sesi mengikut anda, karya dan kandungan milik anda. Sumber terbuka MIT.",
+    "twitterTitle": "Nini — Agent kekal di mesin anda, sesi mengikut anda",
+    "twitterDescription": "Jadikan PC peribadi sebagai asas ejen persendirian: perbualan, penciptaan dan hiburan berlaku di mesin anda sendiri. Agent kekal di mesin anda, sesi mengikut anda. Sumber terbuka MIT.",
+    "llmsLinkTitle": "Penerangan Nini untuk pembantu AI (llms.txt)"
   },
   "jsonLd": {
-    "websiteDescription": "Agent 留在你的机器上，会话跟着你走。",
+    "websiteDescription": "Agent kekal di mesin anda, sesi mengikut anda.",
     "inLanguage": ["ms"],
-    "appDescription": "coding agent 的远程控制面：会话、文件与审批状态留在你的机器上，CLI、网页、手机与 macOS 桌面只是客户端。MIT 开源，模型 key 自带。"
+    "appDescription": "Satah kawalan jauh untuk coding agent: sesi, fail dan status kelulusan kekal di mesin anda, manakala CLI, web, telefon dan desktop macOS hanyalah klien. Sumber terbuka MIT, kunci model anda sendiri."
   },
   "a11y": {
-    "skipToMain": "跳到正文",
-    "home": "Nini 首页",
-    "mainNav": "主导航",
-    "languageSwitch": "切换语言",
-    "heroTrust": "核心特性",
-    "heroStage": "产品示意：桌面窗口里同一场会话正在运行测试并等待批准，手机上的 Nini 弹出同一条审批，可以允许这次、本轮都允许或选择更多授权。",
-    "productFlow": "Nini 的三层结构：本地底座、智能体体验、资产归属",
-    "clients": "五端可用性",
-    "footerLinks": "页脚链接"
+    "skipToMain": "Langkau ke kandungan utama",
+    "home": "Halaman utama Nini",
+    "mainNav": "Navigasi utama",
+    "languageSwitch": "Tukar bahasa",
+    "heroTrust": "Ciri utama",
+    "heroStage": "Ilustrasi produk: dalam tetingkap desktop, sesi yang sama sedang menjalankan ujian dan menunggu kelulusan; pada telefon, Nini memaparkan permintaan kelulusan yang sama, sama ada benarkan kali ini, benarkan sepanjang pusingan ini atau pilih kebenaran tambahan.",
+    "productFlow": "Tiga lapisan Nini: asas setempat, pengalaman ejen, pemilikan aset",
+    "clients": "Ketersediaan pada lima klien",
+    "footerLinks": "Pautan pengaki"
   },
   "nav": {
-    "product": "是什么",
-    "experiences": "三种体验",
-    "model": "新模式",
-    "security": "安全",
-    "faq": "常见问题",
-    "start": "快速开始",
-    "console": "进入控制台"
+    "product": "Apa ini",
+    "experiences": "Tiga pengalaman",
+    "model": "Model baharu",
+    "security": "Keselamatan",
+    "faq": "Soalan lazim",
+    "start": "Mula pantas",
+    "console": "Buka konsol"
   },
   "hero": {
-    "eyebrow": "私有化数字资产服务 · 从你的个人 PC 出发",
-    "h1Line1": "Agent 留在你的机器上，",
-    "h1Line2": "会话跟着你走。",
-    "lead": "Nini 把你的个人 PC 变成私有智能体底座：随时对话、审批、接管；让 build / game agent 在同一块底座上持续创作作品与内容；所有对话与资产都归你所有。不用守着电脑，也不用把代码搬到云端。",
-    "ctaConsole": "进入控制台",
-    "ctaInstall": "一条命令安装",
-    "ctaMock": "先看 Mock 演示",
-    "trust": ["MIT 开源", "代码留在本机", "中继只看密文", "模型 key 自带"],
+    "eyebrow": "Perkhidmatan aset digital persendirian · bermula dari PC peribadi anda",
+    "h1Line1": "Agent kekal di mesin anda,",
+    "h1Line2": "sesi mengikut anda.",
+    "lead": "Nini mengubah PC peribadi anda menjadi asas ejen persendirian: berbual, meluluskan, mengambil alih pada bila-bila masa; biarkan build / game agent terus menghasilkan karya dan kandungan pada asas yang sama; semua perbualan dan aset milik anda. Tidak perlu duduk berhampiran komputer, dan tidak perlu memindahkan kod ke awan.",
+    "ctaConsole": "Buka konsol",
+    "ctaInstall": "Pasang dengan satu arahan",
+    "ctaMock": "Lihat demo Mock dahulu",
+    "trust": ["Sumber terbuka MIT", "Kod kekal di mesin", "Relai hanya nampak teks sifer", "Kunci model anda sendiri"],
     "mock": {
-      "winTitle": "会话 · 整理登录页报错文案",
-      "live": "运行中",
-      "whoUser": "你 · 10:42",
-      "userText": "把登录页的报错文案统一一下，再跑一遍测试。",
-      "whoBot": "Nini · 正在处理",
-      "botText": "已更新 2 个文件，正在运行测试…",
-      "waitApproval": "等待批准",
-      "steps": ["读取文件", "修改 2 个文件", "运行测试", "汇报结果"],
-      "phoneHead": "需要你的批准",
-      "phonePending": "1 条待处理",
-      "permLabel": "想执行命令",
-      "permAllow": "允许",
-      "permAllowTurn": "本轮都允许",
-      "permMore": "更多授权",
-      "phoneFoot": "同一场会话 · 进度同步"
+      "winTitle": "Sesi · Selaraskan teks ralat halaman log masuk",
+      "live": "Sedang berjalan",
+      "whoUser": "Anda · 10:42",
+      "userText": "Selaraskan teks ralat di halaman log masuk, kemudian jalankan ujian sekali lagi.",
+      "whoBot": "Nini · Sedang memproses",
+      "botText": "2 fail dikemas kini, sedang menjalankan ujian…",
+      "waitApproval": "Menunggu kelulusan",
+      "steps": ["Baca fail", "Ubah 2 fail", "Jalankan ujian", "Laporkan keputusan"],
+      "phoneHead": "Perlu kelulusan anda",
+      "phonePending": "1 menunggu",
+      "permLabel": "Mahu jalankan arahan",
+      "permAllow": "Benarkan",
+      "permAllowTurn": "Benarkan sepanjang pusingan ini",
+      "permMore": "Kebenaran tambahan",
+      "phoneFoot": "Sesi yang sama · kemajuan disegerakkan"
     }
   },
   "product": {
-    "eyebrow": "Nini 是什么",
-    "title": "从一台个人 PC，长出你的私有化数字资产服务",
-    "lead": "娱乐、创作、智能体对话，都从你自己的电脑出发：code agent 是技术底座，build agent、game agent 等智能体围绕个人 PC，带来无限生产力与独家内容体验。Nini 正在构建的，是一个私有化数字资产服务，也是新的互联网模式。",
+    "eyebrow": "Apa itu Nini",
+    "title": "Dari satu PC peribadi, tumbuh perkhidmatan aset digital persendirian anda",
+    "lead": "Hiburan, penciptaan dan perbualan dengan ejen semuanya bermula dari komputer anda sendiri: code agent ialah asas teknikal, manakala build agent, game agent dan ejen lain di sekeliling PC peribadi membawa produktiviti tanpa had dan pengalaman kandungan eksklusif. Nini sedang membina perkhidmatan aset digital persendirian, yang juga merupakan model internet baharu.",
     "flow": {
       "base": {
-        "kicker": "01 · 本地底座",
-        "title": "个人 PC · 智能体底座",
-        "body": "code agent 是技术底座：会话、工具、执行环境、权限审批都在你自己的电脑上，所有智能体共用这一套本机能力。",
-        "chips": ["code agent 技术底座", "个人 PC"]
+        "kicker": "01 · Asas setempat",
+        "title": "PC peribadi · asas ejen",
+        "body": "code agent ialah asas teknikal: sesi, alat, persekitaran pelaksanaan dan kelulusan kebenaran semuanya di komputer anda sendiri, dan semua ejen berkongsi keupayaan setempat yang sama ini.",
+        "chips": ["code agent asas teknikal", "PC peribadi"]
       },
       "experiences": {
-        "kicker": "02 · 智能体体验",
-        "title": "对话 · 创作 · 娱乐",
-        "body": "围绕这台个人 PC，code agent、build agent、game agent 各司其职：聊天与干活、把想法做成作品、带来可玩的内容。",
-        "chips": ["对话", "创作", "娱乐"]
+        "kicker": "02 · Pengalaman ejen",
+        "title": "Perbualan · Penciptaan · Hiburan",
+        "body": "Di sekeliling PC peribadi ini, code agent, build agent dan game agent masing-masing berperanan: berbual dan bekerja, menjadikan idea sebagai karya, membawa kandungan yang boleh dimainkan.",
+        "chips": ["Perbualan", "Penciptaan", "Hiburan"]
       },
       "assets": {
-        "kicker": "03 · 资产归属",
-        "title": "你的私有数字资产",
-        "body": "对话、作品、游戏、素材、配置与进度都沉淀在你的机器上，归你所有：随时可带走、可离线、可自建。",
-        "chips": ["归你所有", "可带走", "可离线"]
+        "kicker": "03 · Pemilikan aset",
+        "title": "Aset digital persendirian anda",
+        "body": "Perbualan, karya, permainan, bahan, konfigurasi dan kemajuan semuanya terkumpul di mesin anda dan milik anda: boleh dibawa pergi bila-bila masa, boleh diakses luar talian, boleh dihoskan sendiri.",
+        "chips": ["Milik anda", "Boleh dibawa", "Luar talian"]
       }
     },
-    "clientsLabel": "多端随行，同一场会话：",
+    "clientsLabel": "Banyak klien, sesi yang sama:",
     "clients": [
-      {
-        "name": "命令行",
-        "status": "可用"
-      },
-      {
-        "name": "网页控制台",
-        "status": "从源码可用"
-      },
-      {
-        "name": "iPhone",
-        "status": "开发构建 · 暂无商店包"
-      },
-      {
-        "name": "Android",
-        "status": "开发构建 · 暂无商店包"
-      },
-      {
-        "name": "macOS 桌面",
-        "status": "调试构建 · 未签名"
-      }
+      { "name": "Baris arahan", "status": "Tersedia" },
+      { "name": "Konsol web", "status": "Tersedia dari sumber" },
+      { "name": "iPhone", "status": "Binaan pembangun · belum ada pakej kedai" },
+      { "name": "Android", "status": "Binaan pembangun · belum ada pakej kedai" },
+      { "name": "Desktop macOS", "status": "Binaan nyahpepijat · belum ditandatangani" }
     ],
-    "clientsNote": "Windows 暂未支持；移动端暂无应用商店包与系统推送。当前是早期版本，可用状态与限制也写在页脚边界说明里。"
+    "clientsNote": "Windows belum disokong; mudah alih belum ada pakej kedai aplikasi dan belum ada tolak sistem. Ini versi awal — ketersediaan dan had semasa juga ditulis dalam penerangan sempadan di pengaki."
   },
   "experiences": {
-    "eyebrow": "三种日常",
-    "title": "同一块底座上，对话、创作、娱乐",
-    "lead": "不是三套产品拼在一起，而是同一台个人 PC 上的三类智能体体验。哪些今天就能用，哪些还在构建，都如实标出。",
+    "eyebrow": "Tiga Rutin Harian",
+    "title": "Pada asas yang sama: perbualan, penciptaan, hiburan",
+    "lead": "Bukan tiga produk yang dicantumkan, tetapi tiga jenis pengalaman ejen pada satu PC peribadi. Mana yang boleh digunakan hari ini, mana yang masih dibina, semuanya dinyatakan dengan jujur.",
     "conversation": {
-      "tag": "体验 01 · 智能体对话",
-      "status": "已可用",
-      "title": "人走了，任务还在跑",
-      "body": "长任务在个人 PC 上继续跑；网页、手机、桌面随时看进度、回消息、批权限。断线回来，接着同一场会话说——任务不用交到云端，代码留在本机，审批直接弹到你手边。",
-      "chips": ["电脑继续运行", "手机同一进度", "断线接着聊"],
+      "tag": "Pengalaman 01 · Perbualan dengan ejen",
+      "status": "Tersedia",
+      "title": "Anda pergi, tugas tetap berjalan",
+      "body": "Tugas panjang terus berjalan di PC peribadi; web, telefon dan desktop boleh melihat kemajuan, membalas mesej dan meluluskan kebenaran pada bila-bila masa. Selepas talian terputus, sambung dalam sesi yang sama — tugas tidak perlu dihantar ke awan, kod kekal di mesin, permintaan kelulusan muncul terus di tangan anda.",
+      "chips": ["Komputer terus berjalan", "Telefon kongsi kemajuan sama", "Talian putus pun boleh sambung"],
       "visual": {
-        "head": "你的个人 PC · 会话运行中",
-        "cmd": "运行测试",
-        "wait": "等待批准",
-        "allow": "允许",
-        "allowTurn": "本轮都允许",
-        "more": "更多授权",
-        "foot": "网页 · 手机 · 桌面 · 命令行，打开都是同一场会话"
+        "head": "PC peribadi anda · sesi sedang berjalan",
+        "cmd": "Jalankan ujian",
+        "wait": "Menunggu kelulusan",
+        "allow": "Benarkan",
+        "allowTurn": "Benarkan sepanjang pusingan ini",
+        "more": "Kebenaran tambahan",
+        "foot": "Web · telefon · desktop · baris arahan, dibuka di mana pun sesi yang sama"
       }
     },
     "creation": {
-      "tag": "体验 02 · 创作",
-      "status": "逐步构建中",
-      "title": "从一个想法，到能交付的作品",
-      "body": "Build Agent 把写代码、搭应用，到把想法做成可交付作品串成一条线，并且和你的本地文件、环境连在一起。网页控制台里的创作入口与创作产线已经打底，build agent 正从这些真实能力出发，逐步构建。",
-      "chips": ["本地文件与环境", "创作产线", "逐步构建中"],
+      "tag": "Pengalaman 02 · Penciptaan",
+      "status": "Dibina berperingkat",
+      "title": "Dari satu idea, kepada karya yang boleh diserahkan",
+      "body": "Build Agent menyambungkan menulis kod dan membina aplikasi hingga menjadikan idea sebagai karya yang boleh diserahkan dalam satu barisan, dan bersambung dengan fail serta persekitaran setempat anda. Pintu masuk penciptaan dan saluran pengeluaran dalam konsol web sudah ada asasnya, dan build agent sedang dibina berperingkat daripada keupayaan sebenar ini.",
+      "chips": ["Fail dan persekitaran setempat", "Saluran penciptaan", "Dibina berperingkat"],
       "visual": {
-        "head": "创作 · 连着你的本地环境",
-        "steps": ["想法", "代码与应用", "可交付作品"],
-        "foot": "创作入口与创作产线已打底 · Build Agent 构建中"
+        "head": "Penciptaan · bersambung dengan persekitaran setempat",
+        "steps": ["Idea", "Kod dan aplikasi", "Karya yang boleh diserahkan"],
+        "foot": "Pintu masuk dan saluran penciptaan sudah ada asas · Build Agent sedang dibina"
       }
     },
     "entertainment": {
-      "tag": "体验 03 · 娱乐",
-      "status": "正在构建",
-      "title": "自己的互动娱乐，自己拥有",
-      "body": "Nini 内置 NGE 游戏运行时，《常山赵子龙·单骑救主》等横版游戏已经可以打开就玩；Game Agent 正朝同样的方向构建：让个人也能创作、收藏并拥有自己的互动娱乐内容，带来独家内容体验。",
-      "chips": ["NGE 游戏运行时", "常山赵子龙·单骑救主", "Game Agent 构建中"],
+      "tag": "Pengalaman 03 · Hiburan",
+      "status": "Sedang dibina",
+      "title": "Hiburan interaktif sendiri, milik sendiri",
+      "body": "Nini mengintegrasikan runtime permainan NGE; permainan sisi seperti “Zhao Zilong dari Changshan · Penunggang Tunggal Menyelamatkan Tuannya” sudah boleh dibuka dan dimainkan. Game Agent sedang dibina ke arah yang sama: membolehkan setiap individu mencipta, mengumpul dan memiliki kandungan hiburan interaktif sendiri, serta membawa pengalaman kandungan eksklusif.",
+      "chips": ["Runtime permainan NGE", "Zhao Zilong dari Changshan · Penunggang Tunggal Menyelamatkan Tuannya", "Game Agent sedang dibina"],
       "visual": {
-        "head": "NGE 游戏运行时 · 横版可玩",
-        "pill": "横版 · 可玩",
-        "gameTitle": "常山赵子龙",
-        "gameSubtitle": "单骑救主",
-        "gameFoot": "内置可玩内容",
-        "foot": "Game Agent 正在构建：创作 · 收藏 · 拥有，都在你自己的机器上"
+        "head": "Runtime permainan NGE · permainan sisi boleh dimainkan",
+        "pill": "Sisi · boleh dimainkan",
+        "gameTitle": "Zhao Zilong",
+        "gameSubtitle": "Penunggang Tunggal Menyelamatkan Tuannya",
+        "gameFoot": "Kandungan boleh dimainkan terbina dalam",
+        "foot": "Game Agent sedang dibina: mencipta · mengumpul · memiliki, semuanya di mesin anda sendiri"
       }
     }
   },
   "model": {
-    "eyebrow": "为什么不一样",
-    "title": "把个人 PC 从生产工具，变成你的私有化数字资产服务器",
-    "statement": "你不只是在平台上消费内容：你在自己的机器上拥有智能体、生产内容、沉淀资产。个人既是消费者，也是创造者——这是 Nini 想推动的新互联网模式。",
+    "eyebrow": "Kenapa berbeza",
+    "title": "Tukar PC peribadi daripada alat pengeluaran kepada pelayan aset digital persendirian anda",
+    "statement": "Anda bukan sekadar menggunakan kandungan di platform: di mesin sendiri, anda memiliki ejen, menghasilkan kandungan dan mengumpul aset. Individu ialah pengguna sekaligus pencipta — inilah model internet baharu yang ingin digerakkan oleh Nini.",
     "points": [
       {
-        "kicker": "01 · 归属",
-        "title": "资产在你手里",
-        "body": "对话、作品、游戏与进度都留在你的机器上，归你所有——随时可带走、可离线、可自建。"
+        "kicker": "01 · Pemilikan",
+        "title": "Aset di tangan anda",
+        "body": "Perbualan, karya, permainan dan kemajuan semuanya kekal di mesin anda dan milik anda — boleh dibawa bila-bila masa, boleh diakses luar talian, boleh dihoskan sendiri."
       },
       {
-        "kicker": "02 · 生产力",
-        "title": "无限生产力",
-        "body": "code agent 打底，build agent、game agent 在同一块底座上持续工作，把生产力还给个人。"
+        "kicker": "02 · Produktiviti",
+        "title": "Produktiviti tanpa had",
+        "body": "code agent sebagai asas, build agent dan game agent terus bekerja pada asas yang sama, memulangkan produktiviti kepada individu."
       },
       {
-        "kicker": "03 · 体验",
-        "title": "独家内容体验",
-        "body": "娱乐、创作、智能体对话都从同一台个人 PC 出发，内容与体验属于你，而不是租来的。"
+        "kicker": "03 · Pengalaman",
+        "title": "Pengalaman kandungan eksklusif",
+        "body": "Hiburan, penciptaan dan perbualan dengan ejen bermula dari PC peribadi yang sama; kandungan dan pengalaman milik anda, bukan disewa."
       }
     ],
-    "noteStrong": "这是一条正在构建的路线。",
-    "noteBody": "今天的落地基础：CLI、网页控制台、手机与 macOS 桌面（部分仍是开发构建）、NGE 游戏运行时与「常山赵子龙·单骑救主」、创作产线；Build Agent、Game Agent 与更完整的智能体生态仍在路上，会逐步长到同一套本机底座上。"
+    "noteStrong": "Ini satu hala tuju yang sedang dibina.",
+    "noteBody": "Asas yang sudah ada hari ini: CLI, konsol web, telefon dan desktop macOS (sebahagian masih binaan pembangun), runtime permainan NGE dan “Zhao Zilong dari Changshan · Penunggang Tunggal Menyelamatkan Tuannya”, saluran penciptaan; Build Agent, Game Agent dan ekosistem ejen yang lebih lengkap masih dalam perjalanan, akan terus membesar pada asas setempat yang sama."
   },
   "security": {
-    "eyebrow": "少而可信的保障",
-    "title": "代码和密钥留在你手里，边界也写在明面上",
-    "lead": "默认关得比较紧；你能拿到的东西，中继拿不到。",
+    "eyebrow": "Jaminan yang sedikit tetapi boleh dipercayai",
+    "title": "Kod dan kunci kekal di tangan anda, sempadan pun ditulis secara terbuka",
+    "lead": "Secara lalai ia ditutup agak rapat; apa yang anda boleh dapat, relai tidak boleh dapat.",
     "points": [
       {
-        "title": "代码与密钥留在你的机器上",
-        "body": "服务默认只监听本机（127.0.0.1），代码、文件与模型 key 不离开你的电脑，由你自己提供。"
+        "title": "Kod dan kunci kekal di mesin anda",
+        "body": "Perkhidmatan secara lalai hanya mendengar pada setempat (127.0.0.1), kod, fail dan kunci model tidak meninggalkan komputer anda dan disediakan oleh anda sendiri."
       },
       {
-        "title": "默认不暴露端口",
-        "body": "需要远程时由你的电脑主动连出，不用公网 IP、不用端口映射，也不用在路由器上开口子。"
+        "title": "Tiada port dibuka secara lalai",
+        "body": "Apabila perlu akses jauh, komputer anda sendiri yang menyambung keluar — tanpa IP awam, tanpa pemetaan port, dan tanpa membuka lubang pada penghala."
       },
       {
-        "title": "中继只见密文",
-        "body": "设备与电脑之间端到端加密；中继只转发密文，不解析对话内容、不保存消息、不记录 IP。"
+        "title": "Relai hanya nampak teks sifer",
+        "body": "Antara peranti dan komputer disulitkan hujung ke hujung; relai hanya menghantar teks sifer, tidak menghurai kandungan perbualan, tidak menyimpan mesej, tidak merekod IP."
       },
       {
-        "title": "MIT 开源，可自审、可自建",
-        "body": "客户端与中继代码全部在 GitHub 上，以 MIT 许可发布；想自己审查或自己部署中继都可以。"
+        "title": "Sumber terbuka MIT, boleh diaudit, boleh dihoskan sendiri",
+        "body": "Kod klien dan relai semuanya di GitHub di bawah lesen MIT; anda boleh mengaudit sendiri atau menempatkan relai sendiri."
       }
     ],
-    "boundsSummary": "边界说明（同样重要，点开看）",
+    "boundsSummary": "Penerangan sempadan (sama pentingnya, klik untuk lihat)",
     "bounds": [
-      "持有配对码或登录令牌的人就是合法客户端，能接入并解密——请把配对码当密码保管。",
-      "工作区边界约束的是文件操作与工具路径：越界会被拒绝，文件在别处被改过时不会静默覆盖。但它不是操作系统级沙箱，执行命令时以你的用户权限运行。",
-      "连接内没有前向保密（PFS）轮换，密码层没有帧内重放保护；中继可以丢帧、延迟或断开连接。",
-      "端到端加密不防端点失陷（例如设备被恶意软件控制或构建被篡改）。",
-      "网页端读取超过 2 MiB 的文件不渲染，请改用命令行或桌面端查看。",
-      "当前没有团队账号、角色或按用户隔离，也没有云同步：拿到同一令牌或配对码的人权限相同。托管中继尚未开放，客户端与中继都可自建。",
-      "移动端为开发构建，暂无商店包与推送；macOS 应用为调试构建、未签名未公证；Windows 暂未支持。"
+      "Sesiapa yang memiliki kod berpasangan atau token log masuk ialah klien sah dan boleh menyambung serta menyahsulit — simpan kod berpasangan seperti kata laluan.",
+      "Sempadan ruang kerja mengehadkan operasi fail dan laluan alat: keluar dari sempadan akan ditolak, dan fail yang diubah di tempat lain tidak akan ditulis ganti secara senyap. Tetapi ia bukan kotak pasir peringkat sistem pengendalian: arahan dijalankan dengan keizinan pengguna anda.",
+      "Dalam sambungan tiada putaran kerahsiaan ke hadapan (PFS), dan lapisan kripto tiada perlindungan main semula dalam bingkai; relai boleh menggugurkan bingkai, melengahkan atau memutuskan sambungan.",
+      "Penyulitan hujung ke hujung tidak menghalang titik akhir dicerobohi (contohnya peranti dikawal perisian hasad atau binaan diubah suai).",
+      "Bahagian web tidak memaparkan fail melebihi 2 MiB, sila lihat melalui baris arahan atau aplikasi desktop.",
+      "Buat masa ini tiada akaun pasukan, peranan atau pengasingan mengikut pengguna, dan tiada penyegerakan awan: sesiapa yang mendapat token atau kod berpasangan yang sama mempunyai keizinan yang sama. Relai terhos belum dibuka, klien dan relai kedua-duanya boleh dihoskan sendiri.",
+      "Mudah alih ialah binaan pembangun, belum ada pakej kedai dan tolakan; aplikasi macOS ialah binaan nyahpepijat, belum ditandatangani dan belum dinotarikan; Windows belum disokong."
     ],
-    "foot": "安全是取舍，不是口号。完整威胁模型见仓库 {link}。"
+    "foot": "Keselamatan ialah pertukaran, bukan slogan. Model ancaman penuh ada dalam repositori di {link}."
   },
   "quick": {
-    "eyebrow": "快速开始",
-    "title": "今晚就能试，不用先迁移",
-    "lead": "用现有仓库开一场会话，三步就好；想保留 opencode 历史，也能先预览再导入。",
+    "eyebrow": "Mula pantas",
+    "title": "Boleh cuba malam ini, tidak perlu berhijrah dahulu",
+    "lead": "Buka satu sesi dalam repositori sedia ada, tiga langkah sahaja; mahu menyimpan sejarah opencode pun boleh pratonton dahulu sebelum import.",
     "steps": [
       {
-        "title": "装好命令行工具",
-        "body": "一条命令安装 Nini CLI（需要先装好 uv）。"
+        "title": "Pasang alat baris arahan",
+        "body": "Pasang Nini CLI dengan satu arahan (perlu pasang uv dahulu)."
       },
       {
-        "title": "启动服务并指定工作区",
-        "body": "用 {code}nini status{/code} 确认它在跑；你的代码一直留在本机原处。"
+        "title": "Mulakan perkhidmatan dan tetapkan ruang kerja",
+        "body": "Gunakan {code}nini status{/code} untuk mengesahkan ia sedang berjalan; kod anda sentiasa kekal di mesin."
       },
       {
-        "title": "打开控制台或配对手机",
-        "body": "点「进入控制台」在本机或经中继接入；想用手机，运行 {code}nini pair{/code} 生成配对码，默认 5 分钟有效。"
+        "title": "Buka konsol atau pasangkan telefon",
+        "body": "Klik “Buka konsol” untuk sambung secara setempat atau melalui relai; untuk telefon, jalankan {code}nini pair{/code} untuk menjana kod berpasangan, sah selama 5 minit secara lalai."
       }
     ],
-    "codeCard": {
-      "label": "终端",
-      "duration": "约 1 分钟"
-    },
+    "codeCard": { "label": "Terminal", "duration": "kira-kira 1 minit" },
     "commands": "curl -fsSL https://raw.githubusercontent.com/flygpt-cc/Nini/main/scripts/install-cli.sh | bash -s -- --from-git\nnini serve --detach --workspace ~/code/your-project\nnini status\nnini pair",
-    "importStrong": "不换工具，也不要求你搬家。",
-    "importBody": "已有 opencode 会话、MCP 配置和模型 provider 可以导入，重复导入不会产生重复数据；先跑 {code}nini import opencode --dry-run{/code} 预览，再正式导入。想继续用终端里的 opencode 也可以，由 Nini 托管会话与审批。",
-    "ctaGithub": "GitHub 仓库",
-    "fine": "当前版本 0.1.0，早期项目：移动端暂无商店包、macOS 应用未签名、Windows 暂未支持。已知限制见上方边界说明与仓库文档。"
+    "importStrong": "Tidak perlu tukar alat, dan tidak meminta anda berpindah.",
+    "importBody": "Sesi opencode, konfigurasi MCP dan penyedia model yang sedia ada boleh diimport, dan import berulang tidak menghasilkan data berganda; jalankan {code}nini import opencode --dry-run{/code} untuk pratonton dahulu, kemudian import sebenar. Mahu terus menggunakan opencode di terminal pun boleh, Nini akan mengurus sesi dan kelulusan.",
+    "ctaGithub": "Repositori GitHub",
+    "fine": "Versi semasa 0.1.0, projek awal: mudah alih belum ada pakej kedai, aplikasi macOS belum ditandatangani, Windows belum disokong. Had yang diketahui ada dalam penerangan sempadan di atas dan dokumentasi repositori."
   },
   "faq": {
-    "eyebrow": "常见问题",
-    "title": "先回答最常被问到的六个问题",
-    "lead": "答案与仓库文档同源；完整 17 问见 GitHub 上的 FAQ。",
-    "more": "完整问题列表与依据：{link}。",
+    "eyebrow": "Soalan lazim",
+    "title": "Jawab dahulu enam soalan yang paling kerap ditanya",
+    "lead": "Jawapan daripada sumber yang sama dengan dokumentasi repositori; lihat 17 soalan penuh dalam FAQ di GitHub.",
+    "more": "Senarai soalan penuh dan asasnya: {link}.",
     "items": [
       {
-        "question": "Nini 是什么？",
-        "answer": "Nini 是你已经在跑的那个 coding agent 的远程控制面。会话状态留在你自己的机器上，CLI、网页、手机与 macOS 桌面都是同一份协议上的客户端；断线后从确切的位置续传。"
+        "question": "Apa itu Nini?",
+        "answer": "Nini ialah satah kawalan jauh untuk coding agent yang sudah anda jalankan. Keadaan sesi kekal di mesin anda sendiri, manakala CLI, web, telefon dan desktop macOS ialah klien atas protokol yang sama; selepas talian terputus, ia menyambung semula dari kedudukan tepat."
       },
       {
-        "question": "Nini 和 opencode 有什么区别？",
-        "answer": "opencode 是跑在终端里的编码 agent；Nini 是把这台机器上的 agent 暴露给多个端远程控制的那一层。它可以导入 opencode 的模型配置、MCP 连接器与历史会话，重复导入不会产生重复数据，也不要求你迁移。"
+        "question": "Apakah beza Nini dengan opencode?",
+        "answer": "opencode ialah ejen pengekodan yang berjalan dalam terminal; Nini ialah lapisan yang mendedahkan ejen di mesin ini kepada beberapa klien untuk kawalan jauh. Ia boleh mengimport konfigurasi model, penyambung MCP dan sejarah sesi opencode, import berulang tidak menghasilkan data berganda, dan tidak meminta anda berhijrah."
       },
       {
-        "question": "需要公网 IP 吗？",
-        "answer": "不需要。本机或同网段直连即可；在 NAT 后面的机器让本机服务主动向外连中继，客户端连中继，中继只转发不透明密文。只有自建中继才需要一台有公网入口的机器。"
+        "question": "Perlukah IP awam?",
+        "answer": "Tidak. Sambungan terus setempat atau dalam segmen rangkaian yang sama sudah cukup; mesin di belakang NAT membiarkan perkhidmatan setempat menyambung keluar ke relai, klien menyambung ke relai, dan relai hanya menghantar teks sifer legap. Hanya relai yang dihoskan sendiri memerlukan mesin dengan pintu masuk awam."
       },
       {
-        "question": "中继能看到我的代码和对话吗？",
-        "answer": "设计目标是中继只见密文：端到端加密，中继不落库、不存 IP。边界同样写在明面上：持有配对码或客户端令牌的人能接入并解密；连接内没有前向保密轮换；通道内没有帧内重放保护；中继可丢帧或断连；端到端加密不防端点失陷。"
+        "question": "Bolehkah relai melihat kod dan perbualan saya?",
+        "answer": "Sasaran reka bentuk ialah relai hanya nampak teks sifer: penyulitan hujung ke hujung, relai tidak menyimpan ke pangkalan data dan tidak merekod IP. Sempadan juga ditulis terbuka: sesiapa yang memiliki kod berpasangan atau token klien boleh menyambung dan menyahsulit; tiada putaran kerahsiaan ke hadapan dalam sambungan; tiada perlindungan main semula dalam bingkai pada saluran; relai boleh menggugurkan bingkai atau memutuskan sambungan; penyulitan hujung ke hujung tidak menghalang titik akhir dicerobohi."
       },
       {
-        "question": "Nini 提供模型吗？",
-        "answer": "不提供。模型 key 自带，走 OpenAI 兼容接口；也没有免费额度。Nini 不托管执行，代码留在你的机器上。"
+        "question": "Adakah Nini menyediakan model?",
+        "answer": "Tidak. Kunci model ialah milik anda sendiri, melalui antara muka serasi OpenAI; tiada kuota percuma. Nini tidak mengehos pelaksanaan, kod kekal di mesin anda."
       },
       {
-        "question": "支持哪些平台？",
-        "answer": "CLI、网页控制台、iOS、Android 与 macOS 桌面可用；iOS 与 Android 目前是开发构建、没有上架商店，macOS 应用未签名未公证；Windows 暂未支持。"
+        "question": "Platform apa yang disokong?",
+        "answer": "CLI, konsol web, iOS, Android dan desktop macOS boleh digunakan; iOS dan Android kini binaan pembangun, belum ada di kedai aplikasi, aplikasi macOS belum ditandatangani dan belum dinotarikan; Windows belum disokong."
       }
     ]
   },
   "footer": {
     "links": {
-      "console": "进入控制台",
-      "mock": "Mock 体验",
-      "install": "安装脚本",
+      "console": "Buka konsol",
+      "mock": "Pengalaman Mock",
+      "install": "Skrip pemasangan",
       "github": "GitHub",
-      "license": "MIT 许可",
-      "security": "安全文档",
-      "protocol": "协议文档"
+      "license": "Lesen MIT",
+      "security": "Dokumentasi keselamatan",
+      "protocol": "Dokumentasi protokol"
     },
-    "disclaimer": "© 2026 Nini · MIT License · ICP 备案号待补充 · 除站点访问统计外，本站不加载外部字体、CDN 或第三方脚本。"
+    "disclaimer": "© 2026 Nini · MIT License · Nombor ICP akan ditambah kemudian · Selain statistik pelawatan laman, laman ini tidak memuatkan fon luaran, CDN atau skrip pihak ketiga."
   }
 }
