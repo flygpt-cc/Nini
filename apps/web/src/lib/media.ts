@@ -357,6 +357,66 @@ export function previewBlockCopyKey(reason: PreviewBlockReason): string {
   return 'media.preview.unsupported';
 }
 
+/* ------------------------------------------------- file-tree media preview */
+
+/**
+ * 文件树里点开一张图片 / 一段视频时走媒体预览（用户要求 2026-12-24：
+ * 「支持图片和视频预览」）。按扩展名认，绝不按内容嗅探 —— 认不出来的仍走
+ * 文本预览（读不出来时显示失败原因），不把任意文件塞进 `<img>`。
+ *
+ * SVG 不在表里：与上传规则一致，只认栅格格式；`mov` / `m4v` 在浏览器里
+ * 多半解不了，但解不了时 `MediaVideo` 会显示解码失败 + 重试，好过二进制乱码。
+ */
+export type PreviewMediaKind = 'image' | 'video';
+
+const PREVIEW_MEDIA_MIME: Record<string, { kind: PreviewMediaKind; mime: string }> = {
+  png: { kind: 'image', mime: 'image/png' },
+  jpg: { kind: 'image', mime: 'image/jpeg' },
+  jpeg: { kind: 'image', mime: 'image/jpeg' },
+  webp: { kind: 'image', mime: 'image/webp' },
+  gif: { kind: 'image', mime: 'image/gif' },
+  avif: { kind: 'image', mime: 'image/avif' },
+  mp4: { kind: 'video', mime: 'video/mp4' },
+  m4v: { kind: 'video', mime: 'video/mp4' },
+  webm: { kind: 'video', mime: 'video/webm' },
+  mov: { kind: 'video', mime: 'video/quicktime' },
+};
+
+/** 扩展名 → `image` / `video`；不是媒体则 `null`。 */
+export function previewMediaKind(path: string): PreviewMediaKind | null {
+  const entry = previewMediaEntry(path);
+  return entry ? entry.kind : null;
+}
+
+function previewMediaEntry(path: string): { kind: PreviewMediaKind; mime: string } | null {
+  const name = (path ?? '').split('/').pop() ?? '';
+  const dot = name.lastIndexOf('.');
+  if (dot <= 0) return null;
+  const extension = name.slice(dot + 1).toLowerCase();
+  return Object.prototype.hasOwnProperty.call(PREVIEW_MEDIA_MIME, extension)
+    ? PREVIEW_MEDIA_MIME[extension]
+    : null;
+}
+
+/**
+ * 给 `MediaArtifact` 渲染器用的一格产物。`size` 来自文件树（不知道就 0，
+ * 从不算字节、不读文件）；`path` 原样带过去，安全校验在 `previewBlockReason`
+ * 与 `mediaUrl` 里做。
+ */
+export function previewMediaArtifact(path: string, size = 0): MediaArtifact | null {
+  const entry = previewMediaEntry(path);
+  if (!entry) return null;
+  const name = path.split('/').pop() ?? path;
+  return {
+    id: path,
+    kind: entry.kind,
+    title: name,
+    path,
+    mime: entry.mime,
+    size: Number.isFinite(size) && size > 0 ? Math.round(size) : 0,
+  };
+}
+
 /** 「生成」为什么不能给。`null` = 可以。 */
 export function generateBlockReason(caps: MediaCapabilities): 'generator' | null {
   return caps.canGenerate ? null : 'generator';

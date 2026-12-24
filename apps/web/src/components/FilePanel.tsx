@@ -15,6 +15,8 @@ import {
 } from '../lib/editorDiff';
 import { errorText } from '../lib/format';
 import { t } from '../lib/i18n';
+import { mediaCaps, previewMediaArtifact, type MediaArtifact } from '../lib/media';
+import { mediaOriginFor } from '../lib/mediaRuntime';
 import {
   breadcrumb,
   fetchFileContent,
@@ -309,7 +311,7 @@ function TreeEntry({
   root: string | null;
   /** Active session id (`?session=`) so its cwd is a valid root. */
   session: string | null;
-  onOpen: (path: string) => void;
+  onOpen: (node: FileNode) => void;
 }) {
   const transport = useStore((state) => state.transport);
   const [expanded, setExpanded] = useState(false);
@@ -321,7 +323,7 @@ function TreeEntry({
 
   const toggle = async () => {
     if (node.type !== 'dir') {
-      onOpen(node.path);
+      onOpen(node);
       return;
     }
     const next = !expanded;
@@ -402,6 +404,10 @@ export function FilePanel() {
   const workspace = useStore((state) => state.server?.workspace ?? null);
   const projects = useStore((state) => state.projects);
   const capabilities = useStore((state) => state.server?.capabilities);
+  // 图片 / 视频预览要的字节来源（与 `MediaArtifactPart` 同源，只取原始值）。
+  const connectionMode = useStore((state) => state.mode);
+  const uploadBaseUrl = useStore((state) => state.uploadBaseUrl);
+  const uploadToken = useStore((state) => state.uploadToken);
 
   const location = fileRootFor(
     { cwd: sessionCwd, engine: sessionEngine, project_id: sessionProjectId },
@@ -421,6 +427,8 @@ export function FilePanel() {
     text: string;
     loading: boolean;
     error: string | null;
+    /** 图片 / 视频预览的产物描述；`null` = 文本预览。 */
+    media: MediaArtifact | null;
   } | null>(null);
   const previewSeq = useRef(0);
   const [reload, setReload] = useState(0);
@@ -477,18 +485,27 @@ export function FilePanel() {
     };
   }, [transport, fileVersion, reload, dir]);
 
-  const openPreview = (path: string) => {
+  const openPreview = (node: FileNode) => {
     if (!transport) return;
+    const path = node.path;
     const sequence = ++previewSeq.current;
-    setPreview({ path, text: '', loading: true, error: null });
+    // 图片 / 视频不读文本：`fetchFileContent` 只会把二进制塞进 `<pre>`。
+    // 字节由 `MediaArtifact` 走 `files.raw` + 短命 `mt=` 取（能力位不够时它
+    // 自己显示降级原因）。
+    const media = previewMediaArtifact(path, node.size ?? 0);
+    if (media) {
+      setPreview({ path, text: '', loading: false, error: null, media });
+      return;
+    }
+    setPreview({ path, text: '', loading: true, error: null, media: null });
     fetchFileContent(transport, { root: dir, session: activeSessionId ?? null, path })
       .then((file) => {
         if (sequence !== previewSeq.current) return;
-        setPreview({ path, text: file.content ?? '', loading: false, error: null });
+        setPreview({ path, text: file.content ?? '', loading: false, error: null, media: null });
       })
       .catch((cause: unknown) => {
         if (sequence !== previewSeq.current) return;
-        setPreview({ path, text: '', loading: false, error: errorText(cause) });
+        setPreview({ path, text: '', loading: false, error: errorText(cause), media: null });
       });
   };
 
@@ -584,6 +601,15 @@ export function FilePanel() {
           text={preview.text}
           loading={preview.loading}
           error={preview.error}
+          media={
+            preview.media
+              ? {
+                  artifact: preview.media,
+                  caps: mediaCaps(capabilities),
+                  origin: mediaOriginFor({ mode: connectionMode, uploadBaseUrl, uploadToken }),
+                }
+              : null
+          }
           onClose={() => {
             previewSeq.current += 1;
             setPreview(null);
