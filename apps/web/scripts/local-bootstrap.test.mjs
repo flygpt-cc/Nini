@@ -295,7 +295,6 @@ function fakeProvider({
 }
 
 const snapshots = () => calls.filter((line) => line.includes('/snapshot'));
-const messageReads = () => calls.filter((line) => line.includes('/messages'));
 
 /* ================================================================== tests */
 
