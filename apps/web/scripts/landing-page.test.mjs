@@ -49,7 +49,8 @@ test('public/home.html exists and is a complete HTML document', () => {
   assert.ok(existsSync(homePath), 'apps/web/public/home.html must exist');
   assert.ok(html.length > 4000, 'landing page is a real page, not a stub');
   assert.match(html, /^<!doctype html>/i);
-  assert.match(html, /<html lang="zh-CN">/);
+  // Multilingual pages carry `dir` next to lang (ar is rtl); zh-CN stays ltr.
+  assert.match(html, /<html lang="zh-CN" dir="ltr">/);
   assert.match(html, /<meta charset="UTF-8" \/>/);
   assert.match(html, /<meta name="viewport" content="width=device-width, initial-scale=1\.0" \/>/);
 });
@@ -423,10 +424,16 @@ test('no external http(s) resource is loaded (hyperlinks and the beacon excepted
   const canonicals = [...html.matchAll(/<link\b[^>]*rel="canonical"[^>]*>/gi)];
   assert.equal(canonicals.length, 1, 'exactly one canonical link');
   assert.match(canonicals[0][0], /href="https:\/\/nini\.flygpt\.cc\/"/);
-  const alternates = [...html.matchAll(/<link\b[^>]*rel="alternate"[^>]*>/gi)];
-  assert.equal(alternates.length, 1, 'exactly one alternate link (llms.txt)');
-  assert.match(alternates[0][0], /type="text\/plain"/);
-  assert.match(alternates[0][0], /href="\/llms\.txt"/);
+  // hreflang alternates (16 locales + x-default) are SEO links, not resources.
+  const alternates = [...html.matchAll(/<link\b[^>]*rel="alternate"[^>]*>/gi)].map((m) => m[0]);
+  const hreflangLinks = alternates.filter((tag) => /\bhreflang="/.test(tag));
+  assert.equal(hreflangLinks.length, 17, '16 locale hreflang links + x-default');
+  for (const tag of hreflangLinks) {
+    assert.match(tag, /href="https:\/\/nini\.flygpt\.cc\/(?:[a-z-]+\/)?"/, `hreflang href: ${tag}`);
+  }
+  const textAlternates = alternates.filter((tag) => /type="text\/plain"/.test(tag));
+  assert.equal(textAlternates.length, 1, 'exactly one llms.txt alternate link');
+  assert.match(textAlternates[0], /href="\/llms\.txt"/);
 });
 
 test('every referenced /brand/... file exists in apps/web/public', () => {
