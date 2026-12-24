@@ -650,6 +650,15 @@ def _denied_message(state: dict[str, Any]) -> str:
             "Permission denied: the client that could approve this went away. "
             "This is not a user refusal."
         )
+    if reason.startswith("auto_review"):
+        # `docs/AUTO-REVIEW.md`: the second model said no. Not a human refusal,
+        # and the model may legitimately adjust the call and try again.
+        why = reason.split(":", 1)[1].strip() if ":" in reason else ""
+        return (
+            "Permission denied by the automatic reviewer (not a human decision)"
+            + (f": {why}" if why else "")
+            + ". Do not retry the same call unchanged; narrow it or ask the user."
+        )
     if by and by not in CLIENT_DECIDERS:
         # An internal decider we do not recognise: never claim a human did it.
         return f"Permission denied by {by}."
@@ -5548,8 +5557,21 @@ class Agent:
             outcome = self._inside_project_outcome(session_id, call, ctx)
         if call.name != "skill":
             if outcome is not None:
+                # `docs/AUTO-REVIEW.md`: an inside-project write that would run
+                # with no dialog is still seen by the second model when that tool
+                # is listed for review; a deny replaces the allow *before* the
+                # "allowed by policy" announcement, so nothing announces an
+                # approval the call did not get.
+                denied = await self.permissions.review_auto(
+                    session=session_id,
+                    tool=call.name,
+                    title=self._approval_title(call),
+                    payload=call.arguments,
+                )
+                if denied is not None:
+                    outcome = denied
                 # Announce *why* no dialog appeared, exactly like a standing grant.
-                if self.permissions.publish is not None:
+                elif self.permissions.publish is not None:
                     await self.permissions.publish(
                         "permission.resolved",
                         session_id,

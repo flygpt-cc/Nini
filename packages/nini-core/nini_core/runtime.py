@@ -88,6 +88,13 @@ from .question import (
     normalize_answers,
     unanswered_answers,
 )
+from .review import (
+    VERDICT_DENY,
+    AutoReviewer,
+    ReviewVerdict,
+    resolve_review_timeout,
+    resolve_review_tools,
+)
 from .roots import RootSet, project_id, project_row, real_path
 from .skills import (
     SKILL_INDEX_TOKEN_BUDGET,
@@ -524,6 +531,11 @@ class RuntimeBase:
         self.turn_budget_seconds = resolve_turn_budget_seconds(turn_budget_seconds)
         self.turn_budget_tokens = resolve_turn_budget_tokens(turn_budget_tokens)
         self.tools = ToolRegistry(default_tools())
+        # `docs/AUTO-REVIEW.md`: which auto-approved tools a second model must
+        # clear first (`NINI_AUTO_REVIEW_TOOLS`, empty = off) and how long it may
+        # take. Read once at construction, like `NINI_PROJECT_WRITES`.
+        self.review_tools = resolve_review_tools()
+        self.review_timeout_s = resolve_review_timeout()
         self.permissions = PermissionManager(
             publish=self.bus.publish,
             persist_created=self._persist_permission,
@@ -531,6 +543,7 @@ class RuntimeBase:
             get_permission=self._read_permission_row,
             timeout=permission_timeout,
             auto_allow=auto_allow,
+            reviewer=self._auto_review if self.review_tools else None,
         )
         # Contract §40: decision cards, parallel to (never inside) the permission
         # manager. Attendance/loop state is read from the permission manager so
@@ -940,6 +953,31 @@ class RuntimeBase:
             return None
         reason = (event.get("data") or {}).get("reason")
         return str(reason) if reason else None
+
+    # -- auto-review (`docs/AUTO-REVIEW.md`) ------------------------------
+    async def _auto_review(
+        self, *, session: str, tool: str, title: str, payload: dict[str, Any]
+    ) -> ReviewVerdict | None:
+        """Second model for one call that would otherwise run unasked.
+
+        ``None`` means "not selected for review" (the gate then allows as
+        before); a verdict is returned for every selected call and the provider
+        layer's own failures come back as a deny from :class:`AutoReviewer`.
+        """
+        names = self.review_tools
+        if not names:
+            return None
+        if tool.lower() not in names and "*" not in names:
+            return None
+        provider = self.provider
+        if provider is None:  # pragma: no cover - SqliteRuntime always has one
+            return ReviewVerdict(VERDICT_DENY, "no provider configured for the reviewer")
+        reviewer = AutoReviewer(
+            provider,
+            model=getattr(provider, "model", None) or self.default_model,
+            timeout_s=self.review_timeout_s,
+        )
+        return await reviewer.review(tool=tool, title=title, payload=payload)
 
     # -- permission persistence hooks -------------------------------------
     async def _persist_permission(self, row: dict[str, Any]) -> None:

@@ -66,6 +66,7 @@ from ._compat import build_permission_request, new_id, now
 from ._settle import WriteVerdict, settle_conditionally
 from .authors import GUEST, UNKNOWN, author_fields
 from .errors import ResolveWithoutWrite
+from .review import VERDICT_DENY, ReviewFn, ReviewVerdict
 
 log = logging.getLogger("nini_core.permission")
 
@@ -258,6 +259,7 @@ class PermissionManager:
         get_permission: ReadPermissionFn | None = None,
         timeout: float = DEFAULT_TIMEOUT,
         auto_allow: set[str] | frozenset[str] | None = None,
+        reviewer: ReviewFn | None = None,
     ) -> None:
         self.publish = publish
         self.persist_created = persist_created
@@ -265,6 +267,11 @@ class PermissionManager:
         self.get_permission = get_permission
         self.timeout = float(timeout)
         self.auto_allow = frozenset(auto_allow if auto_allow is not None else DEFAULT_AUTO_ALLOW)
+        # `docs/AUTO-REVIEW.md`: the second model that looks at a call about to
+        # run *unasked* (free tool, standing grant, /loop bypass, inside-project
+        # write). `None` = no review configured; the caller's selector lives in
+        # the injected callable, so this class never needs an env var.
+        self.reviewer = reviewer
         self._pending: dict[str, _Pending] = {}
         self._lock = asyncio.Lock()
         # Sessions with no attached client (subagents). Their requests are
@@ -302,6 +309,51 @@ class PermissionManager:
         if session is not None and self.in_bypass(session):
             return False
         return True
+
+    # -- auto-review -------------------------------------------------------
+    async def review_auto(
+        self, *, session: str, tool: str, title: str, payload: Mapping[str, Any] | None
+    ) -> PermissionOutcome | None:
+        """Second-model check for a call that would run without asking anyone.
+
+        Returns the denying outcome when the reviewer said no, ``None`` when the
+        call may run (no reviewer, tool not selected, or the reviewer allowed).
+        Whatever the reviewer does — raise, answer nonsense, time out — the
+        answer here is a decision, never an exception (`docs/AUTO-REVIEW.md`).
+        """
+        if self.reviewer is None:
+            return None
+        try:
+            verdict = await self.reviewer(
+                session=session, tool=tool, title=title, payload=dict(payload or {})
+            )
+        except Exception as exc:  # noqa: BLE001 - a broken reviewer is a deny
+            log.warning("auto-review callable failed for %s: %s", tool, exc)
+            verdict = ReviewVerdict(VERDICT_DENY, f"reviewer error: {exc}")
+        if verdict is None:
+            return None
+        if self.publish is not None:
+            await self.publish(
+                "review.decided",
+                session,
+                {
+                    "tool": tool,
+                    "decision": verdict.decision,
+                    "reason": verdict.reason,
+                    "at": now().isoformat(),
+                },
+            )
+        if verdict.allowed:
+            return None
+        reason = f"auto_review: {verdict.reason}" if verdict.reason else "auto_review"
+        return PermissionOutcome(
+            request_id=None,
+            decision="deny",
+            by="policy",
+            auto=True,
+            reason=reason[:500],
+            tool=tool,
+        )
 
     # -- loop bypass -------------------------------------------------------
     def begin_bypass(self, session: str) -> None:
@@ -453,6 +505,11 @@ class PermissionManager:
                 "pass {'kind': 'unknown'} when no initiator is recorded"
             )
         if not self.needs_approval(tool):
+            denied = await self.review_auto(
+                session=session, tool=tool, title=title, payload=payload
+            )
+            if denied is not None:
+                return denied
             return PermissionOutcome(request_id=None, decision="allow", by="policy", auto=True)
 
         # Loop mode (user decision 2026-12-07): during a supervised run the whole
@@ -462,6 +519,11 @@ class PermissionManager:
         # standing-grant table is deliberate: the bypass is not a grant and must
         # not be indistinguishable from one.
         if self.in_bypass(session):
+            denied = await self.review_auto(
+                session=session, tool=tool, title=title, payload=payload
+            )
+            if denied is not None:
+                return denied
             return PermissionOutcome(
                 request_id=None,
                 decision="allow",
@@ -476,6 +538,11 @@ class PermissionManager:
         # appeared, and it is attributed to `policy`, never to a human.
         standing = self.match_scope(session, tool, turn)
         if standing is not None:
+            denied = await self.review_auto(
+                session=session, tool=tool, title=title, payload=payload
+            )
+            if denied is not None:
+                return denied
             request_id = new_id("perm")
             if self.publish is not None:
                 await self.publish(
