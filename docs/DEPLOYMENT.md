@@ -114,8 +114,13 @@ sudo tar -xzf nini-web-0.2.0.tar.gz -C /opt/nini/web
 | 触发 | 用途 |
 | --- | --- |
 | push tag `v*` | 发版时随 tag 自动构建并部署（`scripts/release.sh` 推 tag 即生效） |
+| push `main`（改了 web bundle 的路径） | 合入 `main` 即自动部署：`paths` 命中 `apps/web/**`、`packages/nini-{sdk-ts,client-data,game-runtime,creative,classic-games}/**`、`pnpm-lock.yaml`、`pnpm-workspace.yaml`、`tsconfig.base.json`、`scripts/deploy-web.sh`、`.github/workflows/deploy-web.yml` 之一时触发。那 5 个包是因为 vite alias / tsconfig `paths` 把它们的源码直接编进 `apps/web/dist`；在 `apps/web/vite.config.ts` 新增 alias 时要把对应包加进 `paths` |
 | `workflow_dispatch` + `ref` | 手动部署任意分支 / tag / SHA，默认 `main` |
 | `workflow_dispatch` + `rollback: true` | 不构建，直接把服务器上最新的备份还原回去 |
+
+> push 触发的部署与 `ci.yml` 并行（`build` 只跑 `pnpm -C apps/web build`，不跑测试）；
+> 部署脚本在解包前会把旧根目录快照成 `<root>.bak-<ts>`，冒烟测试失败则 job 变红、
+> 线上保持上一版或可用 `rollback: true` 还原。
 
 **需要的 Secrets**（仓库 Settings → Secrets and variables → Actions → *Secrets*）
 

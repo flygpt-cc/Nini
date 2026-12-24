@@ -5,6 +5,10 @@
 #
 # Triggers
 #   push tags v*            a release tag deploys the console automatically
+#   push branch main        a push to main that changes the web bundle — apps/web,
+#                           the five workspace packages its vite aliases compile
+#                           from, the lockfile/workspace/tsconfig, the deploy
+#                           script or this file — deploys it automatically
 #   workflow_dispatch       ref (default main) + rollback (boolean false)
 #
 # Jobs
@@ -48,7 +52,26 @@ name: deploy-web
 
 on:
   push:
+    branches: [main]
     tags: ['v*']
+    # Which main pushes can change apps/web/dist. The five packages are the ones
+    # apps/web's vite aliases and tsconfig `paths` compile straight into the
+    # bundle; a package-only commit there still changes the deployed site. If a
+    # new alias lands in apps/web/vite.config.ts, add its package here too.
+    # The paths filter is not evaluated for tag pushes, so `tags: ['v*']` above
+    # keeps deploying on every release tag.
+    paths:
+      - 'apps/web/**'
+      - 'packages/nini-sdk-ts/**'
+      - 'packages/nini-client-data/**'
+      - 'packages/nini-game-runtime/**'
+      - 'packages/nini-creative/**'
+      - 'packages/nini-classic-games/**'
+      - 'pnpm-lock.yaml'
+      - 'pnpm-workspace.yaml'
+      - 'tsconfig.base.json'
+      - 'scripts/deploy-web.sh'
+      - '.github/workflows/deploy-web.yml'
   workflow_dispatch:
     inputs:
       ref:
