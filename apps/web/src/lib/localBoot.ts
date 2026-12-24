@@ -23,6 +23,29 @@
  *     injectable, so the node test proves both the `off` contract and the
  *     degraded path without a browser.
  *
+ * ### One writer across windows/tabs (T1393)
+ *
+ * The desktop shell runs one app process with several windows, and a browser
+ * can open several tabs; all of them share the same local database file. The
+ * package's `TabCoordinator` (Web Locks `nini-db-writer` + `BroadcastChannel
+ * ('nini-db')`) decides which one is the **single writer**:
+ *
+ *   - the leader installs the read provider, the frame sink (`feed`), the
+ *     write provider and the write-capable read seam — the pre-T1393 behaviour;
+ *   - a follower keeps reading from the shared database but installs **no**
+ *     frame sink, exposes **no** write provider (`localWrite()` is `null`, so
+ *     the store falls back to the network path) and its storage-mutating seam
+ *     methods (`writeSession` / `writeSummaries` / `markReplicas` /
+ *     `touchSession` / `evictBodies` / `requestIndex`) resolve neutral without
+ *     touching the database;
+ *   - `onRoleChange` toggles the seams at runtime (follower → leader attaches
+ *     the sink fresh, leader → follower drops the held frames). `stopLocal()`
+ *     stops the coordinator and releases the lock;
+ *   - no Web Locks, no `BroadcastChannel`, a missing coordinator export in an
+ *     older package/test fake, or a coordinator that throws on start all fall
+ *     back to the **degraded single writer** (this tab is the writer) — never a
+ *     crash, and at most one warn when the coordinator itself failed.
+ *
  * Two hard rules, both demonstrated by `scripts/local-read.test.mjs`:
  *
  *   1. **Only an explicit `off` costs nothing.** The switch is read first; with
@@ -80,9 +103,10 @@
  * tab** on the same pool directory gets a `fatal` from
  * `installOpfsSAHPoolVfs`. That is step 3 above: the second tab runs on
  * IndexedDB and warns once — it does not break, and it does not corrupt the
- * first tab's database. Writer coordination (one writer, other tabs read-only)
- * belongs to a later slice; until then the second tab has a *different* store,
- * which is honest but not shared, and `localBootStats().wasm.used` says so.
+ * first tab's database. Writer coordination (T1393, above) makes sure only one
+ * tab feeds/writes the shared local database; the store choice itself is
+ * unchanged, and `localBootStats().wasm.used` still says which one this tab
+ * opened.
  *
  * ### The local database is a materialised cache, not a second source of truth
  *
@@ -151,7 +175,86 @@ export interface LocalComposition {
    * package's formula rather than a second copy of it here.
    */
   localDatabaseName?(scope: AccountScope): string;
+  /**
+   * T1393 — the cross-window single-writer wiring, injected from the package
+   * so this file never imports the coordinator at runtime (the node tests
+   * compile this file with no package resolution).
+   *
+   * All three are optional: an older package (or a test fake) that lacks them
+   * is treated as a **degraded single writer** — the pre-T1393 behaviour.
+   */
+  createCoordinator?(options: LocalCoordinatorOptionsLike): LocalCoordinatorLike;
+  /** `createWebLocksLeaderLock()` — `null` when the platform has no Web Locks. */
+  createLeaderLock?(): LocalLeaderLockLike | null;
+  /** `createBroadcastChannelPort()` — `null` when there is no BroadcastChannel. */
+  createChannel?(): LocalChannelLike | null;
 }
+
+/* ------------------------------------------- T1393: single-writer coordination */
+
+/** Structural mirrors of the package's `LeaderLockPort` / `ChannelPort`. */
+export interface LocalLeaderLockLike {
+  request(lockName: string, onGranted: (release: () => void) => void): void;
+}
+
+export interface LocalChannelLike {
+  post(message: unknown): void;
+  subscribe(handler: (message: unknown) => void): () => void;
+  close(): void;
+}
+
+/** The subset of `TabCoordinatorOptions` the boot passes. */
+export interface LocalCoordinatorOptionsLike {
+  tabId: string;
+  lock: LocalLeaderLockLike | null;
+  channel: LocalChannelLike | null;
+  lockName?: string;
+  heartbeatMs?: number;
+  leaderLostMs?: number;
+}
+
+/** Structural mirror of the package's `TabCoordinator` (role + lifecycle). */
+export interface LocalCoordinatorLike {
+  readonly role: string;
+  readonly degraded: boolean;
+  readonly writable: boolean;
+  start(): Promise<unknown>;
+  stop(): void;
+  onRoleChange?(handler: (role: string, previous: string) => void): () => void;
+}
+
+/** Injectable coordination options (`coordination: false` disables it). */
+export interface LocalCoordinationOptions {
+  enabled?: boolean;
+  tabId?: string;
+  /** Override the lock port (`null` = no Web Locks → degraded single writer). */
+  lock?: LocalLeaderLockLike | null;
+  /** Override the channel port (`null` = single tab). */
+  channel?: LocalChannelLike | null;
+  lockName?: string;
+  heartbeatMs?: number;
+  leaderLostMs?: number;
+}
+
+/** What `localBootStats().coordination` reports. */
+export interface LocalCoordinationState {
+  role: 'idle' | 'electing' | 'follower' | 'leader';
+  /** True when this tab writes alone (no Web Locks / missing exports / fallback). */
+  degraded: boolean;
+  tabId: string;
+}
+
+/**
+ * A loaded package module (or a fake shaped like it) may expose the coordinator
+ * and its adapters directly instead of through the `LocalComposition`
+ * factories. Accepting both keeps `loadModule: () => pkg` (real package) and
+ * older/fake compositions on the same path.
+ */
+type CompositionWithCoordinationExports = LocalComposition & {
+  TabCoordinator?: new (options: LocalCoordinatorOptionsLike) => LocalCoordinatorLike;
+  createWebLocksLeaderLock?: () => LocalLeaderLockLike | null;
+  createBroadcastChannelPort?: () => LocalChannelLike | null;
+};
 
 /* ------------------------------------------------- browser store (T653) */
 
@@ -256,6 +359,13 @@ export interface LocalBootDeps {
    * "everything is core".
    */
   agentClasses?: () => AgentClassMap | null;
+  /**
+   * T1393 — single-writer coordination across windows/tabs sharing the local
+   * database. Defaults to on with the package adapters; `false` (or
+   * `{ enabled: false }`) keeps the pre-T1393 single-writer behaviour, and the
+   * port overrides exist for node tests.
+   */
+  coordination?: LocalCoordinationOptions | false;
 }
 
 export type LocalBootStatus = 'disabled' | 'running' | 'degraded';
@@ -287,6 +397,20 @@ interface LocalRuntime {
   fed: number;
   rejected: number;
   skipped: number;
+  /** T1393: true while this tab owns the local writer role. */
+  writable: boolean;
+  /** T1393: whether the boot currently has a frame sink attached. */
+  sinkAttached: boolean;
+  /** T1393: coordination wiring, `null` when disabled. */
+  coordination: LocalCoordinationRuntime | null;
+}
+
+interface LocalCoordinationRuntime {
+  tabId: string;
+  coordinator: LocalCoordinatorLike | null;
+  channel: LocalChannelLike | null;
+  ownedChannel: boolean;
+  unsubscribe: (() => void) | null;
 }
 
 /** The platform stores: IndexedDB (browser fallback) and SQLite (desktop/wasm). */
@@ -338,7 +462,9 @@ let wasmFailureWarned = false;
  */
 function dispatch(event: unknown): void {
   const current = running;
-  if (!current) return;
+  // T1393: a follower never feeds the database; the sink is detached on role
+  // change, and this guard closes the synchronous window around the toggle.
+  if (!current || !current.writable) return;
 
   const mapped = toShadowFrame(event);
   if (!mapped.ok) {
@@ -360,6 +486,175 @@ function dispatch(event: unknown): void {
       // it at all. Degrade once, and the store goes back to the network.
       degrade(current, describe(error) || 'feed-failed', error);
     });
+}
+
+/* ----------------------------------------------------- T1393 coordination */
+
+function resolveTabId(explicit?: string): string {
+  if (typeof explicit === 'string' && explicit.trim()) return explicit.trim();
+  const random = Math.random().toString(36).slice(2, 10);
+  return `local-${Date.now().toString(36)}-${random}`;
+}
+
+/**
+ * Build + start the per-boot `TabCoordinator` through the composition seam.
+ *
+ * Never throws: a missing factory (older package / test fake), a missing
+ * adapter (no Web Locks / no BroadcastChannel) or a start failure all return
+ * a `coordinator: null` runtime so the caller falls back to the degraded
+ * single writer. Only an actual construction/start failure warns.
+ */
+async function startCoordination(
+  option: LocalBootDeps['coordination'],
+  module: LocalComposition,
+  warn: (message: string, detail?: unknown) => void,
+): Promise<LocalCoordinationRuntime | null> {
+  if (option === false) return null;
+  const config = option ?? {};
+  if (config.enabled === false) return null;
+  const tabId = resolveTabId(config.tabId);
+  const exportsModule = module as CompositionWithCoordinationExports;
+  const CoordinatorCtor =
+    typeof exportsModule.TabCoordinator === 'function' ? exportsModule.TabCoordinator : null;
+  const create =
+    module.createCoordinator ??
+    (CoordinatorCtor
+      ? (options: LocalCoordinatorOptionsLike): LocalCoordinatorLike =>
+          new CoordinatorCtor(options)
+      : null);
+  if (typeof create !== 'function') {
+    // Older package / fake without coordination exports: pre-T1393 behaviour,
+    // reported as degraded single writer. No extra warn.
+    return { tabId, coordinator: null, channel: null, ownedChannel: false, unsubscribe: null };
+  }
+
+  let channel: LocalChannelLike | null = null;
+  let ownedChannel = false;
+  let coordinator: LocalCoordinatorLike | null = null;
+  try {
+    const lock =
+      config.lock !== undefined
+        ? config.lock
+        : typeof module.createLeaderLock === 'function'
+          ? module.createLeaderLock()
+          : typeof exportsModule.createWebLocksLeaderLock === 'function'
+            ? exportsModule.createWebLocksLeaderLock()
+            : null;
+    if (config.channel !== undefined) {
+      channel = config.channel;
+    } else if (typeof module.createChannel === 'function') {
+      channel = module.createChannel();
+      ownedChannel = channel !== null;
+    } else if (typeof exportsModule.createBroadcastChannelPort === 'function') {
+      channel = exportsModule.createBroadcastChannelPort();
+      ownedChannel = channel !== null;
+    }
+    const options: LocalCoordinatorOptionsLike = { tabId, lock, channel };
+    if (config.lockName !== undefined) options.lockName = config.lockName;
+    if (config.heartbeatMs !== undefined) options.heartbeatMs = config.heartbeatMs;
+    if (config.leaderLostMs !== undefined) options.leaderLostMs = config.leaderLostMs;
+    coordinator = create(options);
+    await coordinator.start();
+    return { tabId, coordinator, channel, ownedChannel, unsubscribe: null };
+  } catch (error) {
+    try {
+      coordinator?.stop();
+    } catch {
+      // A failed construction may leave nothing to stop.
+    }
+    if (ownedChannel && channel) {
+      try {
+        channel.close();
+      } catch {
+        // A broken channel must not mask the original failure.
+      }
+    }
+    warn('本地写者协调器启动失败，回退为单写者（仅本窗口写本地库）', error);
+    return { tabId, coordinator: null, channel: null, ownedChannel: false, unsubscribe: null };
+  }
+}
+
+/** Apply the coordinator's current role to this boot's seams. Idempotent. */
+function applyCoordinatedRole(runtime: LocalRuntime, coordinator: LocalCoordinatorLike): void {
+  if (coordinator.writable) {
+    applyLeader(runtime);
+    return;
+  }
+  // Not the writer: drop the write provider and gate every mutator now.
+  runtime.writable = false;
+  setLocalWriteProvider(null);
+  if (coordinator.role === 'electing' && !runtime.sinkAttached) {
+    // Initial election can be granted a task later: leave `./localTap` as it
+    // is (armed and holding a bounded tail of frames) so the leader that wins
+    // the lock still gets what arrived during the open. After a follower it is
+    // already detached/disabled, so nothing is queued here.
+    return;
+  }
+  applyFollower(runtime);
+}
+
+function applyLeader(runtime: LocalRuntime): void {
+  if (runtime.writable && runtime.sinkAttached) return;
+  runtime.writable = true;
+  setLocalWriteProvider(writeSeam(runtime.layer, () => runtime.writable));
+  if (!runtime.sinkAttached) {
+    attachLocalSink(dispatch);
+    runtime.sinkAttached = true;
+  }
+}
+
+function applyFollower(runtime: LocalRuntime): void {
+  runtime.writable = false;
+  runtime.sinkAttached = false;
+  // Drops the sink, the held frames and the local write provider (localTap's
+  // `detachLocalTap` clears all three); the read provider is left installed.
+  detachLocalTap();
+  setLocalWriteProvider(null);
+}
+
+function stopCoordination(current: LocalRuntime | null): void {
+  const coord = current?.coordination;
+  if (!coord || !current) return;
+  const coordinator = coord.coordinator;
+  coord.coordinator = null;
+  try {
+    coord.unsubscribe?.();
+  } catch {
+    // A torn-down channel is not worth an exception on the way out.
+  }
+  coord.unsubscribe = null;
+  try {
+    coordinator?.stop();
+  } catch {
+    // Already stopped.
+  }
+  if (coord.ownedChannel && coord.channel) {
+    try {
+      coord.channel.close();
+    } catch {
+      // Best-effort channel cleanup.
+    }
+  }
+  coord.channel = null;
+  current.coordination = null;
+}
+
+function coordinationState(current: LocalRuntime): LocalCoordinationState | null {
+  const coord = current.coordination;
+  if (!coord) return null;
+  const coordinator = coord.coordinator;
+  if (!coordinator) return { role: 'leader', degraded: true, tabId: coord.tabId };
+  return {
+    role: asCoordRole(coordinator.role),
+    degraded: coordinator.degraded === true,
+    tabId: coord.tabId,
+  };
+}
+
+function asCoordRole(value: unknown): LocalCoordinationState['role'] {
+  return value === 'leader' || value === 'follower' || value === 'electing' || value === 'idle'
+    ? value
+    : 'idle';
 }
 
 /* -------------------------------------------------------------------- boot */
@@ -468,6 +763,7 @@ export async function startLocal(deps: LocalBootDeps = {}): Promise<LocalBootRes
   let usedStorage: StoragePort | null = null;
   /** Which store won (`'sqlite'` covers both Tauri and wasm) — stats only. */
   let storageKind: LocalStorageKind = 'indexeddb';
+  let runtime: LocalRuntime | null = null;
   try {
     const module = await (deps.loadModule ?? loadComposition)();
     const accountKey = override ?? module.sha256Hex(`${serverId}:${LOCAL_USER_ID}`).slice(0, 16);
@@ -572,7 +868,7 @@ export async function startLocal(deps: LocalBootDeps = {}): Promise<LocalBootRes
       }
     }
 
-    running = {
+    runtime = {
       layer,
       accountKey,
       serverId,
@@ -585,15 +881,43 @@ export async function startLocal(deps: LocalBootDeps = {}): Promise<LocalBootRes
       fed: 0,
       rejected: 0,
       skipped: 0,
+      writable: false,
+      sinkAttached: false,
+      coordination: null,
     };
     degradedReason = null;
 
-    // 3. Attach last, so the drain feeds an open layer. `./localTap` held every
-    //    frame that arrived during the import/IDB open, in arrival order.
-    setLocalReadProvider(readSeam(layer));
-    setLocalWriteProvider(writeSeam(layer));
-    attachLocalSink(dispatch);
+    // 3. T1393 — single writer across windows/tabs. Decide before attaching the
+    //    seams: the leader gets the pre-T1393 wiring, a follower only reads.
+    const live = runtime;
+    const coord = await startCoordination(deps.coordination, module, warn);
+    live.coordination = coord;
+    running = live;
+
+    // The read provider is installed for both roles (reads from the shared DB
+    // are always fine); its mutators check the live `writable` flag.
+    setLocalReadProvider(readSeam(layer, () => live.writable));
     attachPageHide(lifecycle);
+
+    if (coord?.coordinator) {
+      applyCoordinatedRole(live, coord.coordinator);
+      try {
+        coord.unsubscribe =
+          coord.coordinator.onRoleChange?.(() => {
+            const current = coord.coordinator;
+            if (running !== live || !current) return;
+            applyCoordinatedRole(live, current);
+          }) ?? null;
+      } catch (error) {
+        // A coordinator without a usable role hook stays at its initial role;
+        // a later transition can never crash the console.
+        warn('本地写者协调器无法监听角色变化，保持当前读写状态', error);
+      }
+    } else {
+      // Degraded single writer (no coordination exports / disabled / failed):
+      // the pre-T1393 behaviour, unchanged.
+      applyLeader(live);
+    }
 
     return {
       status: 'running',
@@ -602,6 +926,8 @@ export async function startLocal(deps: LocalBootDeps = {}): Promise<LocalBootRes
       databaseName: layer.databaseName,
     };
   } catch (error) {
+    if (runtime && running === runtime) running = null;
+    stopCoordination(runtime);
     detachPageHide();
     detachLocalTap();
     setLocalReadProvider(null);
@@ -626,6 +952,8 @@ export async function stopLocal(): Promise<void> {
   // An explicit stop means the next `startLocal` is a fresh attempt, so the
   // "wasm died, using IndexedDB" warning is allowed once more.
   wasmFailureWarned = false;
+  if (current) current.writable = false;
+  stopCoordination(current);
   detachLocalTap();
   setLocalReadProvider(null);
   setLocalWriteProvider(null);
@@ -679,6 +1007,8 @@ export function localBootStats(): {
   searchCapability: LocalSearchCapability | null;
   /** T653: what the browser's wasm store could do, and whether it won. */
   wasm: LocalWasmDiagnostics | null;
+  /** T1393: who this tab is in the cross-window single-writer coordination. */
+  coordination: LocalCoordinationState | null;
   fed: number;
   skipped: number;
   rejected: number;
@@ -690,6 +1020,7 @@ export function localBootStats(): {
     storage: running?.storage ?? null,
     searchCapability: running?.searchCapability ?? null,
     wasm: wasmDiagnostics,
+    coordination: running ? coordinationState(running) : null,
     fed: running?.fed ?? 0,
     skipped: running?.skipped ?? 0,
     rejected: running?.rejected ?? 0,
@@ -704,26 +1035,39 @@ export function localBootStats(): {
  * database; the store catches once, warns once and falls back — that contract is
  * stated in `./localTap` so no caller assumes these are safe.
  */
-function readSeam(layer: LocalWebLayer): LocalReadProvider {
+function readSeam(
+  layer: LocalWebLayer,
+  canWrite: () => boolean = () => true,
+): LocalReadProvider {
   return {
+    // Reads are always served — a follower reads the shared database.
     readSessions: () => layer.readSessions(),
     readSession: (sessionId, options) => layer.readSession(sessionId, options),
-    writeSession: (bundle) => layer.writeSession(bundle),
+    // T1393: every mutator is gated on the write role. A follower's call
+    // resolves neutral (same shape as "nothing to do"), never touching storage
+    // and never throwing into the console.
+    writeSession: (bundle) => (canWrite() ? layer.writeSession(bundle) : Promise.resolve(0)),
     // T654: the summary half of the read path. Guarded for an older package
     // that has no policy surface — the console then behaves exactly as before.
     ...(typeof layer.writeSummaries === 'function'
-      ? { writeSummaries: (rows: ReadonlyArray<Record<string, unknown>>) => layer.writeSummaries(rows) }
+      ? {
+          writeSummaries: (rows: ReadonlyArray<Record<string, unknown>>) =>
+            canWrite() ? layer.writeSummaries(rows) : Promise.resolve(0),
+        }
       : {}),
     // T727: the one `replicas` writer. Guarded like the summary seam so an
     // older package (no `local_state` surface) simply never promotes a copy.
     ...(typeof layer.markReplicas === 'function'
       ? {
           markReplicas: (updates: ReadonlyArray<{ id: string; last_seen_at: string }>) =>
-            layer.markReplicas(updates),
+            canWrite() ? layer.markReplicas(updates) : Promise.resolve(0),
         }
       : {}),
     ...(typeof layer.touchSession === 'function'
-      ? { touchSession: (sessionId: string, at?: string) => layer.touchSession(sessionId, at) }
+      ? {
+          touchSession: (sessionId: string, at?: string) =>
+            canWrite() ? layer.touchSession(sessionId, at) : Promise.resolve(),
+        }
       : {}),
     ...(typeof layer.syncStats === 'function'
       ? {
@@ -743,7 +1087,8 @@ function readSeam(layer: LocalWebLayer): LocalReadProvider {
             signal?: AbortSignal;
             nowMs?: number;
             policy?: LocalEvictionPolicyLike | null;
-          }): Promise<LocalEvictionLike> => layer.evictBodies(options),
+          }): Promise<LocalEvictionLike> =>
+            canWrite() ? layer.evictBodies(options) : Promise.resolve({ evicted: [] }),
         }
       : {}),
     // T651: search is optional too — a layer from an older build has none, and
@@ -755,7 +1100,10 @@ function readSeam(layer: LocalWebLayer): LocalReadProvider {
         }
       : {}),
     ...(typeof layer.requestIndex === 'function'
-      ? { requestIndex: (sessionId: string) => layer.requestIndex(sessionId) }
+      ? {
+          requestIndex: (sessionId: string) =>
+            canWrite() ? layer.requestIndex(sessionId) : Promise.resolve(),
+        }
       : {}),
     ...(typeof layer.searchProgress === 'function'
       ? { searchProgress: () => layer.searchProgress() }
@@ -795,22 +1143,37 @@ function readSeam(layer: LocalWebLayer): LocalReadProvider {
  * database must never stop a message from being sent. A layer from an older
  * build (no write surface) simply yields no writer.
  */
-function writeSeam(layer: LocalWebLayer): LocalWriteProvider | null {
+function writeSeam(
+  layer: LocalWebLayer,
+  canWrite: () => boolean = () => true,
+): LocalWriteProvider | null {
   if (typeof layer.enqueueWrite !== 'function') return null;
+  // T1393: a follower exposes no write provider; if a caller kept a reference
+  // across a step-down, every call rejects (the store's contract already
+  // catches once and keeps the network path).
+  const readOnly = (): Promise<never> =>
+    Promise.reject(new Error('本地数据层当前窗口是只读跟随者（写者已切换）'));
   return {
     // The seam is typed structurally so `store/useStore.ts` never resolves the
     // package; the cast is the one place the two shapes meet.
     enqueueWrite: (command: LocalWriteCommandLike) =>
-      layer.enqueueWrite(command as Parameters<LocalWebLayer['enqueueWrite']>[0]),
-    pendingWrites: () => layer.pendingWrites(),
+      canWrite()
+        ? layer.enqueueWrite(command as Parameters<LocalWebLayer['enqueueWrite']>[0])
+        : readOnly(),
+    pendingWrites: () => (canWrite() ? layer.pendingWrites() : readOnly()),
     ackWrite: (localId: string, ack?: LocalWriteAckLike) =>
-      layer.ackWrite(localId, ack as Parameters<LocalWebLayer['ackWrite']>[1]),
-    rejectWrite: (localId: string, reason?: unknown) => layer.rejectWrite(localId, reason),
-    settleWrite: (localId: string) => layer.settleWrite(localId),
+      canWrite()
+        ? layer.ackWrite(localId, ack as Parameters<LocalWebLayer['ackWrite']>[1])
+        : readOnly(),
+    rejectWrite: (localId: string, reason?: unknown) =>
+      canWrite() ? layer.rejectWrite(localId, reason) : readOnly(),
+    settleWrite: (localId: string) => (canWrite() ? layer.settleWrite(localId) : readOnly()),
     replayPending: (send: (command: never) => Promise<LocalReplayOutcomeLike>) =>
-      layer.replayPending(
-        send as unknown as Parameters<LocalWebLayer['replayPending']>[0],
-      ),
+      canWrite()
+        ? layer.replayPending(
+            send as unknown as Parameters<LocalWebLayer['replayPending']>[0],
+          )
+        : readOnly(),
   };
 }
 
@@ -818,6 +1181,8 @@ function degrade(current: LocalRuntime, reason: string, detail?: unknown): void 
   if (running !== current) return; // already degraded by an earlier frame
   running = null;
   degradedReason = reason;
+  current.writable = false;
+  stopCoordination(current);
   detachPageHide();
   detachLocalTap();
   setLocalReadProvider(null);
@@ -1020,6 +1385,20 @@ async function loadComposition(): Promise<LocalComposition> {
     createStorage: (databaseName) => new module.IndexedDbStorage({ databaseName }),
     sha256Hex: (text) => module.sha256Hex(text),
     localDatabaseName: (scope) => module.localDatabaseName(scope),
+    // T1393: the cross-window single-writer wiring. Guarded so an older package
+    // without these exports simply keeps the degraded single-writer behaviour.
+    ...(typeof module.TabCoordinator === 'function'
+      ? {
+          createCoordinator: (options: LocalCoordinatorOptionsLike): LocalCoordinatorLike =>
+            new module.TabCoordinator(options),
+        }
+      : {}),
+    ...(typeof module.createWebLocksLeaderLock === 'function'
+      ? { createLeaderLock: () => module.createWebLocksLeaderLock() }
+      : {}),
+    ...(typeof module.createBroadcastChannelPort === 'function'
+      ? { createChannel: () => module.createBroadcastChannelPort() }
+      : {}),
     /**
      * Desktop store (T648). Imported lazily, and on purpose from the
      * platform-neutral `storage-sqlite` module rather than the package's

@@ -373,3 +373,26 @@ test('a leader that disappears mid-flight fails the command explicitly', async (
   assert.equal(receipt.requeued, true);
   assert.equal(B.requeued.length, 1);
 });
+
+test('stop() while queued never becomes a ghost leader: the lease passes straight on', async () => {
+  const context = { timer: manualTimer(), lock: createLock(), channel: null };
+  context.channel = createBus();
+  const A = makeTab(context, 'A');
+  const B = makeTab(context, 'B');
+  const C = makeTab(context, 'C');
+  assert.equal(await A.coordinator.start(), 'leader');
+  assert.equal(await B.coordinator.start(), 'electing');
+  assert.equal(await C.coordinator.start(), 'electing');
+  assert.equal(context.lock.waiting, 2);
+
+  B.coordinator.stop();
+  assert.equal(B.coordinator.role, 'idle');
+  A.coordinator.stop();
+  // B's queued request is granted and immediately handed on, never held.
+  assert.equal(B.coordinator.role, 'idle', 'a stopped coordinator must not become leader');
+  assert.equal(C.coordinator.role, 'leader', 'the lease reaches the next live waiter');
+  assert.equal(context.lock.held, true);
+
+  C.coordinator.stop();
+  assert.equal(context.lock.held, false, 'stopping the last writer releases the lease');
+});

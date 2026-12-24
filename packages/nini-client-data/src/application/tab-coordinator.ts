@@ -276,8 +276,10 @@ export class TabCoordinator {
   }
 
   #grantLock(release: () => void): void {
-    if (this.#role === 'leader') {
-      // A duplicate wait entry resolved: this tab already owns the writer role.
+    if (this.#role === 'leader' || this.#role === 'idle') {
+      // A duplicate wait entry resolved while already the writer, or a tab that
+      // called `stop()` while queued was granted the lease afterwards. Either
+      // way it must not hold the lock as a ghost writer: hand it straight on.
       release();
       return;
     }
