@@ -211,6 +211,7 @@ async def test_token_budget_ends_the_turn_through_the_same_path(tmp_path):
         write_turns(10) + [text_turn("done")],
         max_iterations=8,
         max_auto_continues=3,
+        auto_continue_on_budget=False,
         turn_budget_tokens=5,  # below one step's usage (8 input + 1 output)
     )
     session = await runtime.create_session("tokens")
@@ -233,6 +234,7 @@ async def test_seconds_budget_ends_the_turn_through_the_same_path(tmp_path):
         write_turns(10) + [text_turn("done")],
         max_iterations=8,
         max_auto_continues=3,
+        auto_continue_on_budget=False,
         turn_budget_seconds=0.0001,
     )
     session = await runtime.create_session("seconds")

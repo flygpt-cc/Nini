@@ -398,6 +398,7 @@ async def test_a_budget_stopped_subagent_turn_reports_its_real_cost(tmp_path):
         tmp_path,
         write_turns(1, usage=Usage(input_tokens=100, output_tokens=10))
         + [text_turn("wrapped up", usage=Usage())],
+        auto_continue_on_budget=False,
         turn_budget_tokens=1,
     )
     parent = await runtime.create_session("parent")
