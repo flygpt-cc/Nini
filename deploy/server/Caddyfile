@@ -57,6 +57,9 @@ nini.flygpt.cc {
 		# 控制台 shell 与官网入口都不吃缓存：shell 引用带 hash 的 bundle，缓存的
 		# 旧 index.html 会把访客钉在旧构建上；官网入口也要能立刻更新。
 		@shell path / /home.html /console /console/* /index.html
+		# 多语言官网页：`/<locale>`（301 到带斜杠）与 `/<locale>/`、`/<locale>/index.html`。
+		@landing_noslash path_regexp landing_noslash ^/(en|fr|de|ru|hi|th|vi|ms|ar|es|pt-br|ja|ko|id|tr)$
+		@landing_locale path_regexp landing_locale ^/(en|fr|de|ru|hi|th|vi|ms|ar|es|pt-br|ja|ko|id|tr)/(?:index\.html)?$
 		# 公开分享页 https://nini.flygpt.cc/s/<22 位 id>
 		# 只认 22 位随机 id（^[A-Za-z0-9_-]{22}$）；对象在 TOS 私有桶里，
 		# 仅分享对象本身 public-read，桶内其它对象（如 kb/）仍私有。
@@ -154,6 +157,19 @@ nini.flygpt.cc {
 		# 官网落地页：`/` 与 `/home.html` 都返回 home.html（200 text/html，no-cache）。
 		handle @home {
 			rewrite * /home.html
+			file_server
+		}
+
+		# 多语言官网：`/<locale>/` 返回 `/<locale>/index.html`（15 个非中文语言，
+		# 中文仍是根路径 `/`）；`/<locale>` 无斜杠时 301 到带斜杠的 canonical。
+		# 目录页与官网入口一样不吃缓存，语言切换器/翻译更新要能立刻生效。
+		handle @landing_noslash {
+			redir * /{re.landing_noslash.1}/ permanent
+		}
+
+		handle @landing_locale {
+			header Cache-Control "no-cache, must-revalidate"
+			rewrite * /{re.landing_locale.1}/index.html
 			file_server
 		}
 

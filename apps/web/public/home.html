@@ -1,39 +1,63 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" dir="ltr">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="color-scheme" content="dark" />
     <meta name="theme-color" content="#0B0B10" />
     <title>Nini — Agent 留在你的机器上，会话跟着你走</title>
-    <meta
-      name="description"
-      content="Nini 把你的个人 PC 变成私有智能体底座：对话、创作、娱乐都在你自己的机器上发生。code agent 打底，build / game agent 围绕个人 PC 持续创作作品与内容；对话、作品与资产都归你所有。MIT 开源，端到端加密。"
-    />
+    <meta name="description" content="Nini 把你的个人 PC 变成私有智能体底座：对话、创作、娱乐都在你自己的机器上发生。code agent 打底，build / game agent 围绕个人 PC 持续创作作品与内容；对话、作品与资产都归你所有。MIT 开源，端到端加密。" />
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="Nini" />
     <meta property="og:title" content="Nini — Agent 留在你的机器上，会话跟着你走" />
-    <meta
-      property="og:description"
-      content="你的个人 PC，就是你的私有化数字资产服务器：智能体留在本机，会话跟着你走，作品与内容归你所有。MIT 开源。"
-    />
+    <meta property="og:description" content="你的个人 PC，就是你的私有化数字资产服务器：智能体留在本机，会话跟着你走，作品与内容归你所有。MIT 开源。" />
     <meta property="og:url" content="https://nini.flygpt.cc/" />
+    <meta property="og:locale" content="zh_CN" />
+    <meta property="og:locale:alternate" content="en_US" />
+    <meta property="og:locale:alternate" content="fr_FR" />
+    <meta property="og:locale:alternate" content="de_DE" />
+    <meta property="og:locale:alternate" content="ru_RU" />
+    <meta property="og:locale:alternate" content="hi_IN" />
+    <meta property="og:locale:alternate" content="th_TH" />
+    <meta property="og:locale:alternate" content="vi_VN" />
+    <meta property="og:locale:alternate" content="ms_MY" />
+    <meta property="og:locale:alternate" content="ar_AR" />
+    <meta property="og:locale:alternate" content="es_ES" />
+    <meta property="og:locale:alternate" content="pt_BR" />
+    <meta property="og:locale:alternate" content="ja_JP" />
+    <meta property="og:locale:alternate" content="ko_KR" />
+    <meta property="og:locale:alternate" content="id_ID" />
+    <meta property="og:locale:alternate" content="tr_TR" />
     <meta property="og:image" content="https://nini.flygpt.cc/brand/og-image-1200x630.png" />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:title" content="Nini — Agent 留在你的机器上，会话跟着你走" />
-    <meta
-      name="twitter:description"
-      content="把个人 PC 变成私有智能体底座：对话、创作、娱乐都在自己的机器上发生。Agent 留在你的机器上，会话跟着你走。MIT 开源。"
-    />
+    <meta name="twitter:description" content="把个人 PC 变成私有智能体底座：对话、创作、娱乐都在自己的机器上发生。Agent 留在你的机器上，会话跟着你走。MIT 开源。" />
     <meta name="twitter:image" content="https://nini.flygpt.cc/brand/og-image-1200x630.png" />
     <link rel="icon" href="/brand/favicon-32.png" sizes="32x32" type="image/png" />
     <link rel="apple-touch-icon" href="/brand/apple-touch-icon-180.png" />
     <link rel="manifest" href="/brand/site.webmanifest" />
     <link rel="canonical" href="https://nini.flygpt.cc/" />
+    <link rel="alternate" hreflang="zh-CN" href="https://nini.flygpt.cc/" />
+    <link rel="alternate" hreflang="en" href="https://nini.flygpt.cc/en/" />
+    <link rel="alternate" hreflang="fr" href="https://nini.flygpt.cc/fr/" />
+    <link rel="alternate" hreflang="de" href="https://nini.flygpt.cc/de/" />
+    <link rel="alternate" hreflang="ru" href="https://nini.flygpt.cc/ru/" />
+    <link rel="alternate" hreflang="hi" href="https://nini.flygpt.cc/hi/" />
+    <link rel="alternate" hreflang="th" href="https://nini.flygpt.cc/th/" />
+    <link rel="alternate" hreflang="vi" href="https://nini.flygpt.cc/vi/" />
+    <link rel="alternate" hreflang="ms" href="https://nini.flygpt.cc/ms/" />
+    <link rel="alternate" hreflang="ar" href="https://nini.flygpt.cc/ar/" />
+    <link rel="alternate" hreflang="es" href="https://nini.flygpt.cc/es/" />
+    <link rel="alternate" hreflang="pt-BR" href="https://nini.flygpt.cc/pt-br/" />
+    <link rel="alternate" hreflang="ja" href="https://nini.flygpt.cc/ja/" />
+    <link rel="alternate" hreflang="ko" href="https://nini.flygpt.cc/ko/" />
+    <link rel="alternate" hreflang="id" href="https://nini.flygpt.cc/id/" />
+    <link rel="alternate" hreflang="tr" href="https://nini.flygpt.cc/tr/" />
+    <link rel="alternate" hreflang="x-default" href="https://nini.flygpt.cc/" />
     <link rel="alternate" type="text/plain" href="/llms.txt" title="Nini 给 AI 助手的说明（llms.txt）" />
-    <!-- 结构化数据：给搜索引擎与 AI 助手读的产品事实（口径同 docs/brand/POSITIONING-v2.md） -->
+    <!-- 结构化数据：给搜索引擎与 AI 助手读的产品事实（由 catalog 生成，FAQ 与可见 FAQ 同源） -->
     <script type="application/ld+json">
       {
         "@context": "https://schema.org",
@@ -43,7 +67,10 @@
             "@id": "https://nini.flygpt.cc/#website",
             "url": "https://nini.flygpt.cc/",
             "name": "Nini",
-            "inLanguage": ["zh-CN", "en"],
+            "inLanguage": [
+              "zh-CN",
+              "en"
+            ],
             "description": "Agent 留在你的机器上，会话跟着你走。"
           },
           {
@@ -53,7 +80,9 @@
             "applicationCategory": "DeveloperApplication",
             "operatingSystem": "macOS, iOS, Android",
             "url": "https://nini.flygpt.cc/",
-            "sameAs": ["https://github.com/flygpt-cc/Nini"],
+            "sameAs": [
+              "https://github.com/flygpt-cc/Nini"
+            ],
             "license": "https://github.com/flygpt-cc/Nini/blob/main/LICENSE",
             "description": "coding agent 的远程控制面：会话、文件与审批状态留在你的机器上，CLI、网页、手机与 macOS 桌面只是客户端。MIT 开源，模型 key 自带。"
           },
@@ -133,8 +162,9 @@
         --radius: 18px;
         --max: 1140px;
         --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;
-        --sans: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Noto Sans SC', 'Segoe UI',
-          Roboto, 'Helvetica Neue', Arial, sans-serif;
+        --sans:
+          -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Noto Sans SC', 'Segoe UI', Roboto,
+          'Helvetica Neue', Arial, sans-serif;
       }
 
       * {
@@ -182,7 +212,7 @@
 
       .skip-link {
         position: absolute;
-        left: -9999px;
+        inset-inline-start: -9999px;
         top: 12px;
         z-index: 50;
         padding: 10px 16px;
@@ -193,7 +223,7 @@
       }
 
       .skip-link:focus {
-        left: 16px;
+        inset-inline-start: 16px;
       }
 
       /* ------------------------------------------------------------ nav */
@@ -234,6 +264,7 @@
         display: flex;
         align-items: center;
         gap: 22px;
+        margin-inline-start: auto;
         font-size: 14px;
         color: var(--muted);
       }
@@ -268,6 +299,115 @@
         }
         .nav-links a:not(.nav-cta) {
           display: none;
+        }
+      }
+
+      /* ---------------------------------------------------- language switch */
+      .lang-switch {
+        position: relative;
+        flex: none;
+        font-size: 13px;
+        color: var(--muted);
+      }
+
+      .lang-switch summary {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 7px 11px;
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        background: rgba(255, 255, 255, 0.03);
+        color: var(--muted);
+        cursor: pointer;
+        list-style: none;
+        white-space: nowrap;
+      }
+
+      .lang-switch summary::-webkit-details-marker {
+        display: none;
+      }
+
+      .lang-switch summary::after {
+        content: '\25BE';
+        font-size: 10px;
+        line-height: 1;
+        color: var(--fine);
+      }
+
+      .lang-switch summary:hover,
+      .lang-switch summary:focus-visible,
+      .lang-switch[open] summary {
+        color: var(--text);
+        border-color: var(--border-strong);
+      }
+
+      .lang-current {
+        display: inline-block;
+        max-width: 132px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        vertical-align: bottom;
+      }
+
+      .lang-menu {
+        position: absolute;
+        inset-inline-end: 0;
+        top: calc(100% + 8px);
+        z-index: 30;
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 4px;
+        min-width: 270px;
+        max-height: min(70vh, 420px);
+        overflow-y: auto;
+        margin: 0;
+        padding: 8px;
+        list-style: none;
+        border: 1px solid var(--border-strong);
+        border-radius: 14px;
+        background: #12121c;
+        box-shadow: 0 22px 60px rgba(0, 0, 0, 0.55);
+      }
+
+      .lang-menu a {
+        display: block;
+        padding: 7px 10px;
+        border-radius: 8px;
+        color: var(--muted);
+        text-decoration: none;
+        white-space: nowrap;
+      }
+
+      .lang-menu a:hover,
+      .lang-menu a:focus-visible {
+        background: var(--panel-2);
+        color: var(--text);
+      }
+
+      .lang-menu a[aria-current='page'] {
+        background: var(--accent-soft);
+        color: #d5d5ff;
+        font-weight: 600;
+      }
+
+      @media (max-width: 520px) {
+        .nav-inner {
+          gap: 10px;
+        }
+        .nav-links .nav-cta {
+          padding: 8px 11px;
+          font-size: 13px;
+        }
+        .lang-current {
+          max-width: 68px;
+        }
+      }
+
+      @media (max-width: 420px) {
+        .lang-menu {
+          min-width: 220px;
+          grid-template-columns: 1fr;
         }
       }
 
@@ -991,8 +1131,7 @@
         padding: 32px;
         border: 1px solid var(--border);
         border-radius: 24px;
-        background:
-          linear-gradient(180deg, rgba(255, 255, 255, 0.025), transparent 42%), var(--panel);
+        background: linear-gradient(180deg, rgba(255, 255, 255, 0.025), transparent 42%), var(--panel);
       }
 
       .exp.flip .exp-text {
@@ -1255,8 +1394,7 @@
       .model {
         background:
           radial-gradient(60% 70% at 100% 0%, rgba(91, 91, 245, 0.2), transparent 62%),
-          radial-gradient(52% 60% at 0% 100%, rgba(61, 220, 151, 0.09), transparent 68%),
-          var(--bg-soft);
+          radial-gradient(52% 60% at 0% 100%, rgba(61, 220, 151, 0.09), transparent 68%), var(--bg-soft);
       }
 
       .statement {
@@ -1333,11 +1471,11 @@
 
       .trust-item {
         padding: 20px 20px 22px;
-        border-left: 1px solid var(--border);
+        border-inline-start: 1px solid var(--border);
       }
 
       .trust-item:first-child {
-        border-left: 0;
+        border-inline-start: 0;
       }
 
       .trust-item h3 {
@@ -1375,7 +1513,7 @@
           grid-template-columns: repeat(2, minmax(0, 1fr));
         }
         .trust-item:nth-child(3) {
-          border-left: 0;
+          border-inline-start: 0;
           border-top: 1px solid var(--border);
         }
         .trust-item:nth-child(4) {
@@ -1390,7 +1528,7 @@
         .trust-item,
         .trust-item:nth-child(3),
         .trust-item:nth-child(4) {
-          border-left: 0;
+          border-inline-start: 0;
           border-top: 1px solid var(--border);
         }
         .trust-item:first-child {
@@ -1449,7 +1587,7 @@
 
       ul.bounds-list li {
         position: relative;
-        padding-left: 20px;
+        padding-inline-start: 20px;
         color: #bfc2d6;
         font-size: 13.5px;
         line-height: 1.65;
@@ -1458,7 +1596,7 @@
       ul.bounds-list li::before {
         content: '';
         position: absolute;
-        left: 4px;
+        inset-inline-start: 4px;
         top: 0.66em;
         width: 6px;
         height: 6px;
@@ -1479,8 +1617,7 @@
       /* -------------------------------------------------------- quickstart */
       .quick {
         background:
-          radial-gradient(60% 70% at 100% 0%, rgba(91, 91, 245, 0.16), transparent 60%),
-          var(--bg-soft);
+          radial-gradient(60% 70% at 100% 0%, rgba(91, 91, 245, 0.16), transparent 60%), var(--bg-soft);
       }
 
       .quick-grid {
@@ -1671,7 +1808,8 @@
       }
 
       .faq-answer {
-        padding: 0 20px 18px 38px;
+        padding-block: 0 18px;
+        padding-inline: 38px 20px;
         color: #bfc2d6;
         font-size: 13.5px;
         line-height: 1.7;
@@ -1701,6 +1839,27 @@
           transition: none !important;
         }
       }
+
+      /* ------------------------------------------------------- right-to-left */
+      /* Logical properties above cover the layout; only directional glyphs and
+         code samples need an explicit flip when the page is `dir="rtl"`. */
+      [dir='rtl'] .flow-arrow,
+      [dir='rtl'] .arrow {
+        transform: scaleX(-1);
+      }
+
+      [dir='rtl'] code,
+      [dir='rtl'] .codeblock {
+        direction: ltr;
+        text-align: start;
+        unicode-bidi: isolate;
+      }
+
+      @media (max-width: 900px) {
+        [dir='rtl'] .flow-arrow {
+          transform: rotate(90deg);
+        }
+      }
     </style>
     <!-- Cloudflare Web Analytics（与 /console、/s/<id>、/ios.html 共用同一计数器） -->
     <script
@@ -1727,6 +1886,29 @@
           <a href="#start">快速开始</a>
           <a class="nav-cta" href="/console">进入控制台</a>
         </nav>
+        <div class="lang-switch" role="navigation" aria-label="切换语言">
+          <details>
+            <summary><span class="lang-current">中文</span></summary>
+            <ul class="lang-menu">
+              <li><a href="/" lang="zh-CN" hreflang="zh-CN" aria-current="page">中文</a></li>
+              <li><a href="/en/" lang="en" hreflang="en">English</a></li>
+              <li><a href="/fr/" lang="fr" hreflang="fr">Français</a></li>
+              <li><a href="/de/" lang="de" hreflang="de">Deutsch</a></li>
+              <li><a href="/ru/" lang="ru" hreflang="ru">Русский</a></li>
+              <li><a href="/hi/" lang="hi" hreflang="hi">हिन्दी</a></li>
+              <li><a href="/th/" lang="th" hreflang="th">ไทย</a></li>
+              <li><a href="/vi/" lang="vi" hreflang="vi">Tiếng Việt</a></li>
+              <li><a href="/ms/" lang="ms" hreflang="ms">Bahasa Melayu</a></li>
+              <li><a href="/ar/" lang="ar" hreflang="ar">العربية</a></li>
+              <li><a href="/es/" lang="es" hreflang="es">Español</a></li>
+              <li><a href="/pt-br/" lang="pt-BR" hreflang="pt-BR">Português (Brasil)</a></li>
+              <li><a href="/ja/" lang="ja" hreflang="ja">日本語</a></li>
+              <li><a href="/ko/" lang="ko" hreflang="ko">한국어</a></li>
+              <li><a href="/id/" lang="id" hreflang="id">Bahasa Indonesia</a></li>
+              <li><a href="/tr/" lang="tr" hreflang="tr">Türkçe</a></li>
+            </ul>
+          </details>
+        </div>
       </div>
     </header>
 
@@ -1737,13 +1919,9 @@
           <div>
             <p class="eyebrow">私有化数字资产服务 · 从你的个人 PC 出发</p>
             <h1 id="hero-title">
-              <span class="h1-line">Agent 留在你的机器上，</span
-              ><span class="h1-line">会话跟着你走。</span>
+              <span class="h1-line">Agent 留在你的机器上，</span><span class="h1-line">会话跟着你走。</span>
             </h1>
-            <p class="lead">
-              Nini 把你的个人 PC 变成私有智能体底座：随时对话、审批、接管；让 build / game
-              agent 在同一块底座上持续创作作品与内容；所有对话与资产都归你所有。不用守着电脑，也不用把代码搬到云端。
-            </p>
+            <p class="lead">Nini 把你的个人 PC 变成私有智能体底座：随时对话、审批、接管；让 build / game agent 在同一块底座上持续创作作品与内容；所有对话与资产都归你所有。不用守着电脑，也不用把代码搬到云端。</p>
             <div class="actions">
               <a class="btn primary" href="/console">进入控制台</a>
               <a class="btn" href="/install.sh">一条命令安装</a>
@@ -1757,11 +1935,7 @@
             </ul>
           </div>
 
-          <div
-            class="stage"
-            role="img"
-            aria-label="产品示意：桌面窗口里同一场会话正在运行测试并等待批准，手机上的 Nini 弹出同一条审批，可以允许这次、本轮都允许或选择更多授权。"
-          >
+          <div class="stage" role="img" aria-label="产品示意：桌面窗口里同一场会话正在运行测试并等待批准，手机上的 Nini 弹出同一条审批，可以允许这次、本轮都允许或选择更多授权。">
             <div class="win">
               <div class="win-bar">
                 <span class="traffic" aria-hidden="true"><i></i><i></i><i></i></span>
@@ -1822,21 +1996,14 @@
           <div class="section-head">
             <p class="eyebrow">Nini 是什么</p>
             <h2 id="product-title">从一台个人 PC，长出你的私有化数字资产服务</h2>
-            <p class="lead">
-              娱乐、创作、智能体对话，都从你自己的电脑出发：code agent
-              是技术底座，build agent、game agent 等智能体围绕个人 PC，带来无限生产力与独家内容体验。Nini
-              正在构建的，是一个私有化数字资产服务，也是新的互联网模式。
-            </p>
+            <p class="lead">娱乐、创作、智能体对话，都从你自己的电脑出发：code agent 是技术底座，build agent、game agent 等智能体围绕个人 PC，带来无限生产力与独家内容体验。Nini 正在构建的，是一个私有化数字资产服务，也是新的互联网模式。</p>
           </div>
 
           <div class="flow" aria-label="Nini 的三层结构：本地底座、智能体体验、资产归属">
             <article class="card flow-card base">
               <p class="flow-kicker">01 · 本地底座</p>
               <h3>个人 PC · 智能体底座</h3>
-              <p>
-                code agent
-                是技术底座：会话、工具、执行环境、权限审批都在你自己的电脑上，所有智能体共用这一套本机能力。
-              </p>
+              <p>code agent 是技术底座：会话、工具、执行环境、权限审批都在你自己的电脑上，所有智能体共用这一套本机能力。</p>
               <div class="flow-chips">
                 <span class="chip accent">code agent 技术底座</span>
                 <span class="chip">个人 PC</span>
@@ -1846,10 +2013,7 @@
             <article class="card flow-card">
               <p class="flow-kicker">02 · 智能体体验</p>
               <h3>对话 · 创作 · 娱乐</h3>
-              <p>
-                围绕这台个人 PC，code agent、build agent、game
-                agent 各司其职：聊天与干活、把想法做成作品、带来可玩的内容。
-              </p>
+              <p>围绕这台个人 PC，code agent、build agent、game agent 各司其职：聊天与干活、把想法做成作品、带来可玩的内容。</p>
               <div class="flow-chips">
                 <span class="chip accent">对话</span>
                 <span class="chip">创作</span>
@@ -1860,9 +2024,7 @@
             <article class="card flow-card assets">
               <p class="flow-kicker">03 · 资产归属</p>
               <h3>你的私有数字资产</h3>
-              <p>
-                对话、作品、游戏、素材、配置与进度都沉淀在你的机器上，归你所有：随时可带走、可离线、可自建。
-              </p>
+              <p>对话、作品、游戏、素材、配置与进度都沉淀在你的机器上，归你所有：随时可带走、可离线、可自建。</p>
               <div class="flow-chips">
                 <span class="chip green">归你所有</span>
                 <span class="chip">可带走</span>
@@ -1873,26 +2035,12 @@
 
           <div class="clients-row" aria-label="五端可用性">
             <p class="clients-label">多端随行，同一场会话：</p>
-            <span class="client-tag"
-              ><strong>命令行</strong><span class="st ok">可用</span></span
-            >
-            <span class="client-tag"
-              ><strong>网页控制台</strong><span class="st src">从源码可用</span></span
-            >
-            <span class="client-tag"
-              ><strong>iPhone</strong
-              ><span class="st dev">开发构建 · 暂无商店包</span></span
-            >
-            <span class="client-tag"
-              ><strong>Android</strong
-              ><span class="st dev">开发构建 · 暂无商店包</span></span
-            >
-            <span class="client-tag"
-              ><strong>macOS 桌面</strong><span class="st dev">调试构建 · 未签名</span></span
-            >
-            <p class="clients-note">
-              Windows 暂未支持；移动端暂无应用商店包与系统推送。当前是早期版本，可用状态与限制也写在页脚边界说明里。
-            </p>
+            <span class="client-tag"><strong>命令行</strong><span class="st ok">可用</span></span>
+            <span class="client-tag"><strong>网页控制台</strong><span class="st src">从源码可用</span></span>
+            <span class="client-tag"><strong>iPhone</strong><span class="st dev">开发构建 · 暂无商店包</span></span>
+            <span class="client-tag"><strong>Android</strong><span class="st dev">开发构建 · 暂无商店包</span></span>
+            <span class="client-tag"><strong>macOS 桌面</strong><span class="st dev">调试构建 · 未签名</span></span>
+            <p class="clients-note">Windows 暂未支持；移动端暂无应用商店包与系统推送。当前是早期版本，可用状态与限制也写在页脚边界说明里。</p>
           </div>
         </div>
       </section>
@@ -1903,10 +2051,7 @@
           <div class="section-head">
             <p class="eyebrow">三种日常</p>
             <h2 id="experiences-title">同一块底座上，对话、创作、娱乐</h2>
-            <p class="lead">
-              不是三套产品拼在一起，而是同一台个人 PC
-              上的三类智能体体验。哪些今天就能用，哪些还在构建，都如实标出。
-            </p>
+            <p class="lead">不是三套产品拼在一起，而是同一台个人 PC 上的三类智能体体验。哪些今天就能用，哪些还在构建，都如实标出。</p>
           </div>
 
           <div class="exp-list">
@@ -1917,9 +2062,7 @@
                   <span class="status ok">已可用</span>
                 </div>
                 <h3>人走了，任务还在跑</h3>
-                <p>
-                  长任务在个人 PC 上继续跑；网页、手机、桌面随时看进度、回消息、批权限。断线回来，接着同一场会话说——任务不用交到云端，代码留在本机，审批直接弹到你手边。
-                </p>
+                <p>长任务在个人 PC 上继续跑；网页、手机、桌面随时看进度、回消息、批权限。断线回来，接着同一场会话说——任务不用交到云端，代码留在本机，审批直接弹到你手边。</p>
                 <div class="flow-chips">
                   <span class="chip green">电脑继续运行</span>
                   <span class="chip accent">手机同一进度</span>
@@ -1953,11 +2096,7 @@
                   <span class="status build">逐步构建中</span>
                 </div>
                 <h3>从一个想法，到能交付的作品</h3>
-                <p>
-                  Build Agent
-                  把写代码、搭应用，到把想法做成可交付作品串成一条线，并且和你的本地文件、环境连在一起。网页控制台里的创作入口与创作产线已经打底，build
-                  agent 正从这些真实能力出发，逐步构建。
-                </p>
+                <p>Build Agent 把写代码、搭应用，到把想法做成可交付作品串成一条线，并且和你的本地文件、环境连在一起。网页控制台里的创作入口与创作产线已经打底，build agent 正从这些真实能力出发，逐步构建。</p>
                 <div class="flow-chips">
                   <span class="chip">本地文件与环境</span>
                   <span class="chip accent">创作产线</span>
@@ -1988,11 +2127,7 @@
                   <span class="status build">正在构建</span>
                 </div>
                 <h3>自己的互动娱乐，自己拥有</h3>
-                <p>
-                  Nini 内置 NGE 游戏运行时，《常山赵子龙·单骑救主》等横版游戏已经可以打开就玩；Game
-                  Agent
-                  正朝同样的方向构建：让个人也能创作、收藏并拥有自己的互动娱乐内容，带来独家内容体验。
-                </p>
+                <p>Nini 内置 NGE 游戏运行时，《常山赵子龙·单骑救主》等横版游戏已经可以打开就玩；Game Agent 正朝同样的方向构建：让个人也能创作、收藏并拥有自己的互动娱乐内容，带来独家内容体验。</p>
                 <div class="flow-chips">
                   <span class="chip green">NGE 游戏运行时</span>
                   <span class="chip">常山赵子龙·单骑救主</span>
@@ -2009,9 +2144,7 @@
                     <div class="game-title">常山赵子龙<span>单骑救主</span></div>
                     <span class="game-foot">内置可玩内容</span>
                   </div>
-                  <div class="mini-foot">
-                    Game Agent 正在构建：创作 · 收藏 · 拥有，都在你自己的机器上
-                  </div>
+                  <div class="mini-foot">Game Agent 正在构建：创作 · 收藏 · 拥有，都在你自己的机器上</div>
                 </div>
               </div>
             </article>
@@ -2026,40 +2159,26 @@
             <p class="eyebrow">为什么不一样</p>
             <h2 id="model-title">把个人 PC 从生产工具，变成你的私有化数字资产服务器</h2>
           </div>
-          <p class="statement">
-            你不只是在平台上消费内容：你在自己的机器上拥有智能体、生产内容、沉淀资产。个人既是消费者，也是创造者——这是
-            Nini 想推动的新互联网模式。
-          </p>
+          <p class="statement">你不只是在平台上消费内容：你在自己的机器上拥有智能体、生产内容、沉淀资产。个人既是消费者，也是创造者——这是 Nini 想推动的新互联网模式。</p>
           <div class="model-points">
             <article class="model-point">
               <span class="model-k">01 · 归属</span>
               <h3>资产在你手里</h3>
-              <p>
-                对话、作品、游戏与进度都留在你的机器上，归你所有——随时可带走、可离线、可自建。
-              </p>
+              <p>对话、作品、游戏与进度都留在你的机器上，归你所有——随时可带走、可离线、可自建。</p>
             </article>
             <article class="model-point">
               <span class="model-k">02 · 生产力</span>
               <h3>无限生产力</h3>
-              <p>
-                code agent 打底，build agent、game agent
-                在同一块底座上持续工作，把生产力还给个人。
-              </p>
+              <p>code agent 打底，build agent、game agent 在同一块底座上持续工作，把生产力还给个人。</p>
             </article>
             <article class="model-point">
               <span class="model-k">03 · 体验</span>
               <h3>独家内容体验</h3>
-              <p>
-                娱乐、创作、智能体对话都从同一台个人 PC
-                出发，内容与体验属于你，而不是租来的。
-              </p>
+              <p>娱乐、创作、智能体对话都从同一台个人 PC 出发，内容与体验属于你，而不是租来的。</p>
             </article>
           </div>
           <p class="model-note">
-            <strong>这是一条正在构建的路线。</strong>
-            今天的落地基础：CLI、网页控制台、手机与 macOS 桌面（部分仍是开发构建）、NGE
-            游戏运行时与「常山赵子龙·单骑救主」、创作产线；Build Agent、Game Agent
-            与更完整的智能体生态仍在路上，会逐步长到同一套本机底座上。
+            <strong>这是一条正在构建的路线。</strong>今天的落地基础：CLI、网页控制台、手机与 macOS 桌面（部分仍是开发构建）、NGE 游戏运行时与「常山赵子龙·单骑救主」、创作产线；Build Agent、Game Agent 与更完整的智能体生态仍在路上，会逐步长到同一套本机底座上。
           </p>
         </div>
       </section>
@@ -2075,27 +2194,19 @@
           <div class="trust-strip">
             <article class="trust-item">
               <h3><span class="tick" aria-hidden="true">✓</span>代码与密钥留在你的机器上</h3>
-              <p>
-                服务默认只监听本机（127.0.0.1），代码、文件与模型 key 不离开你的电脑，由你自己提供。
-              </p>
+              <p>服务默认只监听本机（127.0.0.1），代码、文件与模型 key 不离开你的电脑，由你自己提供。</p>
             </article>
             <article class="trust-item">
               <h3><span class="tick" aria-hidden="true">✓</span>默认不暴露端口</h3>
-              <p>
-                需要远程时由你的电脑主动连出，不用公网 IP、不用端口映射，也不用在路由器上开口子。
-              </p>
+              <p>需要远程时由你的电脑主动连出，不用公网 IP、不用端口映射，也不用在路由器上开口子。</p>
             </article>
             <article class="trust-item">
               <h3><span class="tick" aria-hidden="true">✓</span>中继只见密文</h3>
-              <p>
-                设备与电脑之间端到端加密；中继只转发密文，不解析对话内容、不保存消息、不记录 IP。
-              </p>
+              <p>设备与电脑之间端到端加密；中继只转发密文，不解析对话内容、不保存消息、不记录 IP。</p>
             </article>
             <article class="trust-item">
               <h3><span class="tick" aria-hidden="true">✓</span>MIT 开源，可自审、可自建</h3>
-              <p>
-                客户端与中继代码全部在 GitHub 上，以 MIT 许可发布；想自己审查或自己部署中继都可以。
-              </p>
+              <p>客户端与中继代码全部在 GitHub 上，以 MIT 许可发布；想自己审查或自己部署中继都可以。</p>
             </article>
           </div>
 
@@ -2103,30 +2214,17 @@
             <summary>边界说明（同样重要，点开看）</summary>
             <div class="bounds-body">
               <ul class="bounds-list">
-                <li>
-                  持有配对码或登录令牌的人就是合法客户端，能接入并解密——请把配对码当密码保管。
-                </li>
-                <li>
-                  工作区边界约束的是文件操作与工具路径：越界会被拒绝，文件在别处被改过时不会静默覆盖。但它不是操作系统级沙箱，执行命令时以你的用户权限运行。
-                </li>
-                <li>
-                  连接内没有前向保密（PFS）轮换，密码层没有帧内重放保护；中继可以丢帧、延迟或断开连接。
-                </li>
+                <li>持有配对码或登录令牌的人就是合法客户端，能接入并解密——请把配对码当密码保管。</li>
+                <li>工作区边界约束的是文件操作与工具路径：越界会被拒绝，文件在别处被改过时不会静默覆盖。但它不是操作系统级沙箱，执行命令时以你的用户权限运行。</li>
+                <li>连接内没有前向保密（PFS）轮换，密码层没有帧内重放保护；中继可以丢帧、延迟或断开连接。</li>
                 <li>端到端加密不防端点失陷（例如设备被恶意软件控制或构建被篡改）。</li>
                 <li>网页端读取超过 2 MiB 的文件不渲染，请改用命令行或桌面端查看。</li>
-                <li>
-                  当前没有团队账号、角色或按用户隔离，也没有云同步：拿到同一令牌或配对码的人权限相同。托管中继尚未开放，客户端与中继都可自建。
-                </li>
-                <li>
-                  移动端为开发构建，暂无商店包与推送；macOS 应用为调试构建、未签名未公证；Windows 暂未支持。
-                </li>
+                <li>当前没有团队账号、角色或按用户隔离，也没有云同步：拿到同一令牌或配对码的人权限相同。托管中继尚未开放，客户端与中继都可自建。</li>
+                <li>移动端为开发构建，暂无商店包与推送；macOS 应用为调试构建、未签名未公证；Windows 暂未支持。</li>
               </ul>
             </div>
           </details>
-          <p class="security-foot">
-            安全是取舍，不是口号。完整威胁模型见仓库
-            <a href="https://github.com/flygpt-cc/Nini/blob/main/docs/adr/0002-relay-security.md">docs/adr/0002-relay-security.md</a>。
-          </p>
+          <p class="security-foot">安全是取舍，不是口号。完整威胁模型见仓库 <a href="https://github.com/flygpt-cc/Nini/blob/main/docs/adr/0002-relay-security.md">docs/adr/0002-relay-security.md</a>。</p>
         </div>
       </section>
 
@@ -2158,10 +2256,7 @@
                 <span class="step-n">3</span>
                 <div>
                   <h3>打开控制台或配对手机</h3>
-                  <p>
-                    点「进入控制台」在本机或经中继接入；想用手机，运行
-                    <code>nini pair</code> 生成配对码，默认 5 分钟有效。
-                  </p>
+                  <p>点「进入控制台」在本机或经中继接入；想用手机，运行 <code>nini pair</code> 生成配对码，默认 5 分钟有效。</p>
                 </div>
               </li>
             </ol>
@@ -2172,25 +2267,20 @@
                   <span>终端</span>
                   <span>约 1 分钟</span>
                 </div>
-                <pre class="codeblock"><code>curl -fsSL https://raw.githubusercontent.com/flygpt-cc/Nini/main/scripts/install-cli.sh | bash -s -- --from-git
+                <pre class="codeblock" dir="ltr"><code>curl -fsSL https://raw.githubusercontent.com/flygpt-cc/Nini/main/scripts/install-cli.sh | bash -s -- --from-git
 nini serve --detach --workspace ~/code/your-project
 nini status
 nini pair</code></pre>
               </div>
               <p class="import-note">
-                <strong>不换工具，也不要求你搬家。</strong>
-                已有 opencode 会话、MCP 配置和模型 provider 可以导入，重复导入不会产生重复数据；先跑
-                <code>nini import opencode --dry-run</code> 预览，再正式导入。想继续用终端里的
-                opencode 也可以，由 Nini 托管会话与审批。
+                <strong>不换工具，也不要求你搬家。</strong>已有 opencode 会话、MCP 配置和模型 provider 可以导入，重复导入不会产生重复数据；先跑 <code>nini import opencode --dry-run</code> 预览，再正式导入。想继续用终端里的 opencode 也可以，由 Nini 托管会话与审批。
               </p>
               <div class="actions">
                 <a class="btn primary" href="/console">进入控制台</a>
                 <a class="btn ghost" href="/console/?mock=1">先看 Mock 演示</a>
                 <a class="btn ghost" href="https://github.com/flygpt-cc/Nini">GitHub 仓库</a>
               </div>
-              <p class="fine">
-                当前版本 0.1.0，早期项目：移动端暂无商店包、macOS 应用未签名、Windows 暂未支持。已知限制见上方边界说明与仓库文档。
-              </p>
+              <p class="fine">当前版本 0.1.0，早期项目：移动端暂无商店包、macOS 应用未签名、Windows 暂未支持。已知限制见上方边界说明与仓库文档。</p>
             </div>
           </div>
         </div>
@@ -2207,58 +2297,41 @@ nini pair</code></pre>
             <details class="faq-item">
               <summary>Nini 是什么？</summary>
               <div class="faq-answer">
-                <p>
-                  Nini 是你已经在跑的那个 coding agent 的远程控制面。会话状态留在你自己的机器上，CLI、网页、手机与 macOS
-                  桌面都是同一份协议上的客户端；断线后从确切的位置续传。
-                </p>
+                <p>Nini 是你已经在跑的那个 coding agent 的远程控制面。会话状态留在你自己的机器上，CLI、网页、手机与 macOS 桌面都是同一份协议上的客户端；断线后从确切的位置续传。</p>
               </div>
             </details>
             <details class="faq-item">
               <summary>Nini 和 opencode 有什么区别？</summary>
               <div class="faq-answer">
-                <p>
-                  opencode 是跑在终端里的编码 agent；Nini 是把这台机器上的 agent 暴露给多个端远程控制的那一层。它可以导入
-                  opencode 的模型配置、MCP 连接器与历史会话，重复导入不会产生重复数据，也不要求你迁移。
-                </p>
+                <p>opencode 是跑在终端里的编码 agent；Nini 是把这台机器上的 agent 暴露给多个端远程控制的那一层。它可以导入 opencode 的模型配置、MCP 连接器与历史会话，重复导入不会产生重复数据，也不要求你迁移。</p>
               </div>
             </details>
             <details class="faq-item">
               <summary>需要公网 IP 吗？</summary>
               <div class="faq-answer">
-                <p>
-                  不需要。本机或同网段直连即可；在 NAT 后面的机器让本机服务主动向外连中继，客户端连中继，中继只转发不透明密文。只有自建中继才需要一台有公网入口的机器。
-                </p>
+                <p>不需要。本机或同网段直连即可；在 NAT 后面的机器让本机服务主动向外连中继，客户端连中继，中继只转发不透明密文。只有自建中继才需要一台有公网入口的机器。</p>
               </div>
             </details>
             <details class="faq-item">
               <summary>中继能看到我的代码和对话吗？</summary>
               <div class="faq-answer">
-                <p>
-                  设计目标是中继只见密文：端到端加密，中继不落库、不存 IP。边界同样写在明面上：持有配对码或客户端令牌的人能接入并解密；连接内没有前向保密轮换；通道内没有帧内重放保护；中继可丢帧或断连；端到端加密不防端点失陷。
-                </p>
+                <p>设计目标是中继只见密文：端到端加密，中继不落库、不存 IP。边界同样写在明面上：持有配对码或客户端令牌的人能接入并解密；连接内没有前向保密轮换；通道内没有帧内重放保护；中继可丢帧或断连；端到端加密不防端点失陷。</p>
               </div>
             </details>
             <details class="faq-item">
               <summary>Nini 提供模型吗？</summary>
               <div class="faq-answer">
-                <p>
-                  不提供。模型 key 自带，走 OpenAI 兼容接口；也没有免费额度。Nini 不托管执行，代码留在你的机器上。
-                </p>
+                <p>不提供。模型 key 自带，走 OpenAI 兼容接口；也没有免费额度。Nini 不托管执行，代码留在你的机器上。</p>
               </div>
             </details>
             <details class="faq-item">
               <summary>支持哪些平台？</summary>
               <div class="faq-answer">
-                <p>
-                  CLI、网页控制台、iOS、Android 与 macOS 桌面可用；iOS 与 Android 目前是开发构建、没有上架商店，macOS
-                  应用未签名未公证；Windows 暂未支持。
-                </p>
+                <p>CLI、网页控制台、iOS、Android 与 macOS 桌面可用；iOS 与 Android 目前是开发构建、没有上架商店，macOS 应用未签名未公证；Windows 暂未支持。</p>
               </div>
             </details>
           </div>
-          <p class="faq-more">
-            完整问题列表与依据：<a href="https://github.com/flygpt-cc/Nini/blob/main/docs/FAQ.md">docs/FAQ.md</a>。
-          </p>
+          <p class="faq-more">完整问题列表与依据：<a href="https://github.com/flygpt-cc/Nini/blob/main/docs/FAQ.md">docs/FAQ.md</a>。</p>
         </div>
       </section>
     </main>
@@ -2280,9 +2353,7 @@ nini pair</code></pre>
             <a href="https://github.com/flygpt-cc/Nini/blob/main/docs/protocol/contract-v1.md">协议文档</a>
           </nav>
         </div>
-        <p class="footer-disclaimer">
-          © 2026 Nini · MIT License · ICP 备案号待补充 · 除站点访问统计外，本站不加载外部字体、CDN 或第三方脚本。
-        </p>
+        <p class="footer-disclaimer">© 2026 Nini · MIT License · ICP 备案号待补充 · 除站点访问统计外，本站不加载外部字体、CDN 或第三方脚本。</p>
       </div>
     </footer>
   </body>
