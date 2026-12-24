@@ -163,6 +163,17 @@ function view(state: MemState): View {
 }
 
 /** Replay a flip log into a state — used by tests and by the share card. */
+/**
+ * Pointer hit → action. A tap on a card flips it; `reduce` itself rejects
+ * already-matched / already face-up cards, so the mapping needs no state.
+ */
+export function memHitToAction(hit: { kind: string; index?: number }): MemAction | null {
+  if (hit.kind === 'cell' && typeof hit.index === 'number' && Number.isInteger(hit.index) && hit.index >= 0) {
+    return { kind: 'flip', index: hit.index };
+  }
+  return null;
+}
+
 export function memReplay(
   moves: readonly number[],
   opts: { mode?: Mode; difficulty?: Difficulty; seed?: number } = {},

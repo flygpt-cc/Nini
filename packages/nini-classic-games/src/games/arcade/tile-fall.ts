@@ -428,6 +428,39 @@ export function tfView(state: TfState): View {
   return view;
 }
 
+/**
+ * Pointer hit → action, relative to the falling piece. A tap to the side slides
+ * the piece one column that way, a tap well below it hard-drops, a tap above it
+ * rotates clockwise, and anything else is a soft drop. Keyboard (DAS/ARR) is the
+ * primary control; this only makes the board playable by touch.
+ */
+export function tfHitToAction(
+  hit: { kind: string; x?: number; y?: number; index?: number },
+  state: TfState,
+): TfAction | null {
+  if (state.status !== 'playing' || !state.piece) return null;
+  let tx = -1;
+  let ty = -1;
+  if (hit.kind === 'cell' && typeof hit.index === 'number' && Number.isInteger(hit.index)) {
+    tx = hit.index % state.cols;
+    ty = Math.floor(hit.index / state.cols);
+  } else if (hit.kind === 'board' && typeof hit.x === 'number' && typeof hit.y === 'number') {
+    if (Number.isInteger(hit.x) && Number.isInteger(hit.y)) {
+      tx = hit.x;
+      ty = hit.y;
+    }
+  }
+  if (tx < 0 || tx >= state.cols || ty < 0 || ty >= state.rows) return null;
+  const piece = state.piece;
+  const box = TF_BOX[piece.shape];
+  const dx = tx + 0.5 - (piece.x + box / 2);
+  const dy = ty + 0.5 - (piece.y + box / 2);
+  if (dy >= 2) return { kind: 'hard' };
+  if (Math.abs(dx) > Math.abs(dy)) return { kind: 'move', dx: dx > 0 ? 1 : -1 };
+  if (dy > 0) return { kind: 'soft' };
+  return { kind: 'rotate', dir: 1 };
+}
+
 export function tfReplay(
   log: readonly TfAction[],
   opts: { seed: number; mode?: CreateOptions['mode']; difficulty?: Difficulty },

@@ -355,6 +355,42 @@ export const klondike: GameSpec<KlState, KlAction> = {
 };
 
 /** Replay a log of actions on a fresh deal (used by the spec's round-trip). */
+/**
+ * Pointer hit → action. The cards view emits `{ kind: 'card', pile, id }` with
+ * piles laid out as stock(0), waste(1), foundations(2..5), tableau(6..12).
+ *
+ *  - stock: draw (and recycle once the stock is empty);
+ *  - waste: tap-to-move to a foundation if the top card fits, else to the first
+ *    tableau pile that takes it, else draw/recycle;
+ *  - tableau: tap-to-move the movable run to a foundation first, then to the
+ *    first legal tableau pile (this is `klCandidates` order, so it agrees with
+ *    `hint`);
+ *  - foundations and non-card hits are not actions.
+ */
+export function klHitToAction(
+  hit: { kind: string; pile?: number; id?: string },
+  state: KlState,
+): KlAction | null {
+  if (state.won || hit.kind !== 'card' || typeof hit.pile !== 'number') return null;
+  if (!Number.isInteger(hit.pile)) return null;
+  if (hit.pile === 0) return { kind: 'draw' };
+  const cands = klCandidates(state).filter((a) => a.kind === 'move');
+  if (hit.pile === 1) {
+    const fromWaste = cands.filter((a) => a.from?.zone === 'waste');
+    const toFound = fromWaste.find((a) => a.to?.zone === 'foundation');
+    if (toFound) return toFound;
+    return fromWaste.find((a) => a.to?.zone === 'tableau') ?? { kind: 'draw' };
+  }
+  if (hit.pile >= 6 && hit.pile <= 12) {
+    const index = hit.pile - 6;
+    const fromPile = cands.filter((a) => a.from?.zone === 'tableau' && a.from.index === index);
+    const toFound = fromPile.find((a) => a.to?.zone === 'foundation');
+    if (toFound) return toFound;
+    return fromPile.find((a) => a.to?.zone === 'tableau') ?? null;
+  }
+  return null;
+}
+
 export function klReplay(moves: readonly KlAction[], opts: Partial<CreateOptions> & { seed?: number } = {}): KlState {
   let state = create(opts.seed ?? 0, { mode: opts.mode ?? 'solo', difficulty: opts.difficulty ?? 1 });
   for (const action of moves) {

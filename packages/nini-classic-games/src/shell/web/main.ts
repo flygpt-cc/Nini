@@ -40,12 +40,15 @@ export interface ShellHit {
   x?: number;
   y?: number;
   index?: number;
+  /** cards view: the pile index and the card id the tap landed on. */
+  pile?: number;
+  id?: string;
 }
 
 interface LoadedGame {
   spec: GameSpec<unknown, Action>;
   /** Pointer hit → the game's own `Action` (null when the hit is not a move). */
-  hitToAction(hit: ShellHit): Action | null;
+  hitToAction(hit: ShellHit, state: unknown): Action | null;
 }
 
 /**
@@ -58,6 +61,109 @@ const LOADERS: Record<string, () => Promise<LoadedGame>> = {
     return {
       spec: m.ticTacToe as unknown as GameSpec<unknown, Action>,
       hitToAction: (hit) => m.tttHitToAction(hit) as Action | null,
+    };
+  },
+  gomoku: async () => {
+    const m = await import('../../games/board/gomoku.ts');
+    return {
+      spec: m.gomoku as unknown as GameSpec<unknown, Action>,
+      hitToAction: (hit) => m.gmHitToAction(hit) as Action | null,
+    };
+  },
+  reversi: async () => {
+    const m = await import('../../games/board/reversi.ts');
+    return {
+      spec: m.reversi as unknown as GameSpec<unknown, Action>,
+      hitToAction: (hit) => m.revHitToAction(hit) as Action | null,
+    };
+  },
+  klondike: async () => {
+    const m = await import('../../games/cards/klondike.ts');
+    return {
+      spec: m.klondike as unknown as GameSpec<unknown, Action>,
+      hitToAction: (hit, state) =>
+        m.klHitToAction(hit, state as Parameters<typeof m.klHitToAction>[1]) as Action | null,
+    };
+  },
+  memory: async () => {
+    const m = await import('../../games/cards/memory.ts');
+    return {
+      spec: m.memory as unknown as GameSpec<unknown, Action>,
+      hitToAction: (hit) => m.memHitToAction(hit) as Action | null,
+    };
+  },
+  'twenty-four': async () => {
+    const m = await import('../../games/cards/twenty-four.ts');
+    return {
+      spec: m.twentyFour as unknown as GameSpec<unknown, Action>,
+      hitToAction: (hit) => m.t24HitToAction(hit) as Action | null,
+    };
+  },
+  minesweeper: async () => {
+    const m = await import('../../games/puzzle/minesweeper.ts');
+    return {
+      spec: m.minesweeper as unknown as GameSpec<unknown, Action>,
+      hitToAction: (hit) => m.msHitToAction(hit) as Action | null,
+    };
+  },
+  '2048': async () => {
+    const m = await import('../../games/puzzle/2048.ts');
+    return {
+      spec: m.g2048 as unknown as GameSpec<unknown, Action>,
+      hitToAction: (hit) => m.g2HitToAction(hit) as Action | null,
+    };
+  },
+  sudoku: async () => {
+    const m = await import('../../games/puzzle/sudoku.ts');
+    return {
+      spec: m.sudoku as unknown as GameSpec<unknown, Action>,
+      hitToAction: (hit) => m.suHitToAction(hit) as Action | null,
+    };
+  },
+  sokoban: async () => {
+    const m = await import('../../games/puzzle/sokoban.ts');
+    return {
+      spec: m.sokoban as unknown as GameSpec<unknown, Action>,
+      hitToAction: (hit, state) =>
+        m.skHitToAction(hit, state as Parameters<typeof m.skHitToAction>[1]) as Action | null,
+    };
+  },
+  snake: async () => {
+    const m = await import('../../games/arcade/snake.ts');
+    return {
+      spec: m.snake as unknown as GameSpec<unknown, Action>,
+      hitToAction: (hit, state) =>
+        m.snHitToAction(hit, state as Parameters<typeof m.snHitToAction>[1]) as Action | null,
+    };
+  },
+  'tile-fall': async () => {
+    const m = await import('../../games/arcade/tile-fall.ts');
+    return {
+      spec: m.tileFall as unknown as GameSpec<unknown, Action>,
+      hitToAction: (hit, state) =>
+        m.tfHitToAction(hit, state as Parameters<typeof m.tfHitToAction>[1]) as Action | null,
+    };
+  },
+  breakout: async () => {
+    const m = await import('../../games/arcade/breakout.ts');
+    return {
+      spec: m.breakout as unknown as GameSpec<unknown, Action>,
+      hitToAction: (hit, state) =>
+        m.brHitToAction(hit, state as Parameters<typeof m.brHitToAction>[1]) as Action | null,
+    };
+  },
+  'word-guess': async () => {
+    const m = await import('../../games/word/word-guess.ts');
+    return {
+      spec: m.wordGuess as unknown as GameSpec<unknown, Action>,
+      hitToAction: (hit) => m.wgHitToAction(hit) as Action | null,
+    };
+  },
+  'rock-paper-scissors': async () => {
+    const m = await import('../../games/casual/rock-paper-scissors.ts');
+    return {
+      spec: m.rockPaperScissors as unknown as GameSpec<unknown, Action>,
+      hitToAction: (hit) => m.rpsHitToAction(hit) as Action | null,
     };
   },
 };
@@ -414,7 +520,7 @@ function onPointer(ev: PointerEvent): void {
   }
   if (!loaded || !session) return;
   ev.preventDefault();
-  const action = loaded.hitToAction(hit.target as HitTarget & ShellHit);
+  const action = loaded.hitToAction(hit.target as HitTarget & ShellHit, session.state);
   if (action) apply(action);
 }
 

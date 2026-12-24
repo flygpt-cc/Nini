@@ -411,6 +411,30 @@ export function brView(state: BrState): View {
   return { kind: 'grid', cols, rows, cells, cursor: { x: ball.x, y: ball.y } };
 }
 
+/**
+ * Pointer hit → action. While the ball is resting, any tap serves it; once it
+ * is in play, a tap steers the paddle one step towards the tapped cell (the
+ * host's tick loop does the rest). Non-grid hits are not actions.
+ */
+export function brHitToAction(
+  hit: { kind: string; x?: number; y?: number; index?: number },
+  state: BrState,
+): BrAction | null {
+  if (state.status !== 'playing') return null;
+  if (state.ready) return { kind: 'serve' };
+  let tx = -1;
+  if (hit.kind === 'cell' && typeof hit.index === 'number' && Number.isInteger(hit.index)) {
+    tx = hit.index % state.cols;
+  } else if (hit.kind === 'board' && typeof hit.x === 'number' && Number.isInteger(hit.x)) {
+    tx = hit.x;
+  }
+  if (tx < 0 || tx >= state.cols) return null;
+  const center = state.paddleX + state.paddleW / 2;
+  const dx = tx + 0.5 - center;
+  if (Math.abs(dx) < 0.5) return null;
+  return { kind: 'steer', dir: dx > 0 ? 1 : -1 };
+}
+
 export function brReplay(
   log: readonly BrAction[],
   opts: { seed: number; mode?: CreateOptions['mode']; difficulty?: Difficulty },

@@ -74,10 +74,17 @@ export function writeManifest(outDir) {
     }
   };
   walk(outDir, '');
+  // Only the loader map's ids are games: Vite also emits shared chunks (e.g.
+  // `rng`) that a game imports, and those must not be reported as games.
+  const loaderIds = new Set(
+    [...readFileSync(path.join(SPA_SRC, 'main.ts'), 'utf8').matchAll(/^ {2}(?:'([^']+)'|([a-z0-9-]+)): async \(\) => \{$/gm)].map(
+      (m) => m[1] ?? m[2],
+    ),
+  );
   const games = {};
   for (const f of files) {
     const m = /^chunks\/([a-z0-9-]+)-[A-Za-z0-9_-]+\.js$/.exec(f.file);
-    if (m) games[m[1]] = { file: f.file, bytes: f.bytes, gzip: f.gzip };
+    if (m && loaderIds.has(m[1])) games[m[1]] = { file: f.file, bytes: f.bytes, gzip: f.gzip };
   }
   const manifest = {
     builtBy: 'apps/web/scripts/build-classic-games.mjs',
@@ -87,7 +94,23 @@ export function writeManifest(outDir) {
     games,
     files,
   };
-  writeFileSync(path.join(outDir, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
+  const manifestPath = path.join(outDir, 'manifest.json');
+  const render = (m) => `${JSON.stringify(m, null, 2)}\n`;
+  writeFileSync(manifestPath, render(manifest));
+  // manifest.json lists itself, so its own entry has to be measured against the
+  // written bytes — re-measure until the size settles (the test compares disk).
+  for (let i = 0; i < 4; i += 1) {
+    const buf = readFileSync(manifestPath);
+    const self = { file: 'manifest.json', bytes: buf.length, gzip: gzipSync(buf, { level: 9 }).length };
+    const prev = manifest.files.find((f) => f.file === 'manifest.json');
+    if (prev && prev.bytes === self.bytes && prev.gzip === self.gzip) break;
+    if (prev) Object.assign(prev, self);
+    else {
+      manifest.files.push(self);
+      manifest.files.sort((a, b) => a.file.localeCompare(b.file));
+    }
+    writeFileSync(manifestPath, render(manifest));
+  }
   return manifest;
 }
 

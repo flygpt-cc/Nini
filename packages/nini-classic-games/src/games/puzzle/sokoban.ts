@@ -366,6 +366,34 @@ export function skView(state: SkState): View {
   return { kind: 'grid', cols: state.cols, rows: state.rows, cells };
 }
 
+/**
+ * Pointer hit → action. A tap on a cell walks the player one step that way,
+ * judged from the cell the player stands on (dominant axis wins). Taps on the
+ * player's own cell, outside the grid, or on HUD/text hits are not moves.
+ */
+export function skHitToAction(
+  hit: { kind: string; x?: number; y?: number; index?: number },
+  state: SkState,
+): SkAction | null {
+  const total = state.cols * state.rows;
+  let index = -1;
+  if (hit.kind === 'cell' && typeof hit.index === 'number') {
+    index = hit.index;
+  } else if (hit.kind === 'board' && typeof hit.x === 'number' && typeof hit.y === 'number') {
+    const { x, y } = hit;
+    if (Number.isInteger(x) && Number.isInteger(y) && x >= 0 && x < state.cols && y >= 0 && y < state.rows) {
+      index = y * state.cols + x;
+    }
+  }
+  if (!Number.isInteger(index) || index < 0 || index >= total) return null;
+  if (index === state.player) return null;
+  const dx = (index % state.cols) - (state.player % state.cols);
+  const dy = Math.floor(index / state.cols) - Math.floor(state.player / state.cols);
+  if (dx === 0 && dy === 0) return null;
+  const dir: SkDir = Math.abs(dx) >= Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : dy > 0 ? 'down' : 'up';
+  return { kind: 'move', dir };
+}
+
 export function skReplay(
   log: readonly SkAction[],
   opts: CreateOptions & { seed: number; level?: number },

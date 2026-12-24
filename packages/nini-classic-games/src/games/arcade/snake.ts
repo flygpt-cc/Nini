@@ -276,6 +276,36 @@ export function snOutcome(state: SnState): Outcome | null {
   return null;
 }
 
+/**
+ * Pointer hit → action. A tap on the grid turns the snake towards that cell,
+ * judged from the head's cell (dominant axis wins). Taps that would reverse or
+ * repeat the current heading, the head's own cell, and non-grid hits are not moves.
+ */
+export function snHitToAction(
+  hit: { kind: string; x?: number; y?: number; index?: number },
+  state: SnState,
+): SnAction | null {
+  if (state.status !== 'playing') return null;
+  let index = -1;
+  if (hit.kind === 'cell' && typeof hit.index === 'number') {
+    index = hit.index;
+  } else if (hit.kind === 'board' && typeof hit.x === 'number' && typeof hit.y === 'number') {
+    const { x, y } = hit;
+    if (Number.isInteger(x) && Number.isInteger(y) && x >= 0 && x < state.cols && y >= 0 && y < state.rows) {
+      index = y * state.cols + x;
+    }
+  }
+  if (!Number.isInteger(index) || index < 0 || index >= state.cols * state.rows) return null;
+  const head = state.snake[0] ?? -1;
+  if (head < 0 || index === head) return null;
+  const dx = (index % state.cols) - (head % state.cols);
+  const dy = Math.floor(index / state.cols) - Math.floor(head / state.cols);
+  const dir: SnDir = Math.abs(dx) >= Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : dy > 0 ? 'down' : 'up';
+  const heading = snHeading(state);
+  if (dir === heading || dir === SN_OPPOSITE[heading]) return null;
+  return { kind: 'dir', dir };
+}
+
 export function snReplay(
   log: readonly SnAction[],
   opts: { seed: number; mode?: CreateOptions['mode']; difficulty?: Difficulty },

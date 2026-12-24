@@ -20,6 +20,8 @@ import { sokoban } from './puzzle/sokoban.ts';
 import { snake } from './arcade/snake.ts';
 import { tileFall } from './arcade/tile-fall.ts';
 import { breakout } from './arcade/breakout.ts';
+import { wordGuess } from './word/word-guess.ts';
+import { rockPaperScissors } from './casual/rock-paper-scissors.ts';
 
 export { ticTacToe } from './board/tic-tac-toe.ts';
 export type { TttAction, TttMark, TttState } from './board/tic-tac-toe.ts';
@@ -69,6 +71,7 @@ export {
   klCanStack,
   klCandidates,
   klDrawCount,
+  klHitToAction,
   klIsRed,
   klRank,
   klReplay,
@@ -89,6 +92,7 @@ export {
   ratOp,
   ratText,
   t24Hint,
+  t24HitToAction,
   t24Replay,
 } from './cards/twenty-four.ts';
 export type { MemAction, MemState } from './cards/memory.ts';
@@ -97,13 +101,14 @@ export {
   MEM_SHAPES,
   MEM_SYMBOLS,
   memCols,
+  memHitToAction,
   memReplay,
   memRows,
 } from './cards/memory.ts';
 
 export { minesweeper } from './puzzle/minesweeper.ts';
 export type { MsAction, MsState } from './puzzle/minesweeper.ts';
-export { MS_META, MS_SHAPES, msIndex, msLayout, msNeighbors, msReplay } from './puzzle/minesweeper.ts';
+export { MS_META, MS_SHAPES, msHitToAction, msIndex, msLayout, msNeighbors, msReplay } from './puzzle/minesweeper.ts';
 
 export { g2048 } from './puzzle/2048.ts';
 export type { G2Action, G2State, SlideDir } from './puzzle/2048.ts';
@@ -152,6 +157,7 @@ export {
   SK_SOLUTIONS,
   skAdvance,
   skFromLevel,
+  skHitToAction,
   skHint,
   skLevelFor,
   skOnGoal,
@@ -177,6 +183,7 @@ export {
   snFreeCells,
   snHeading,
   snHint,
+  snHitToAction,
   snLegalTurns,
   snNextRng,
   snOutcome,
@@ -212,6 +219,7 @@ export {
   tfDrawBag,
   tfFits,
   tfHint,
+  tfHitToAction,
   tfLandBoard,
   tfLock,
   tfNextRng,
@@ -251,6 +259,7 @@ export {
   brCountBricks,
   brCreate,
   brHint,
+  brHitToAction,
   brLandingX,
   brLoadBricks,
   brOutcome,
@@ -259,6 +268,46 @@ export {
   brTickMs,
   brView,
 } from './arcade/breakout.ts';
+
+export type { WgAction, WgMark, WgState } from './word/word-guess.ts';
+export {
+  WG_LEN,
+  WG_MAX_GUESSES,
+  WG_META,
+  wordGuess,
+  wgCreate,
+  wgFeedback,
+  wgHitToAction,
+  wgHint,
+  wgKeyStates,
+  wgOutcome,
+  wgReduce,
+  wgReplay,
+  wgView,
+} from './word/word-guess.ts';
+
+export type { RpsAction, RpsMove, RpsResult, RpsRound, RpsState } from './casual/rock-paper-scissors.ts';
+export {
+  RPS_LABELS,
+  RPS_LABEL_ZH,
+  RPS_MAX_PLAYS,
+  RPS_MAX_ROUNDS,
+  RPS_META,
+  RPS_MOVES,
+  RPS_TARGET,
+  rockPaperScissors,
+  rpsAiPick,
+  rpsCounter,
+  rpsCreate,
+  rpsHitToAction,
+  rpsJudge,
+  rpsNextRng,
+  rpsOutcome,
+  rpsReduce,
+  rpsReplay,
+  rpsTrend,
+  rpsView,
+} from './casual/rock-paper-scissors.ts';
 
 export const GAMES: readonly AnyGameSpec[] = [
   ticTacToe as unknown as AnyGameSpec,
@@ -274,4 +323,6 @@ export const GAMES: readonly AnyGameSpec[] = [
   snake as unknown as AnyGameSpec,
   tileFall as unknown as AnyGameSpec,
   breakout as unknown as AnyGameSpec,
+  wordGuess as unknown as AnyGameSpec,
+  rockPaperScissors as unknown as AnyGameSpec,
 ];

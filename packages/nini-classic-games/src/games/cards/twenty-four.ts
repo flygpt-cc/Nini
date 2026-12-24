@@ -206,6 +206,11 @@ function view(state: T24State): View {
 }
 
 /** Replay a combine log into a state — used by tests and by the share card. */
+/** 24 点 is keyboard-driven (digits): pointer hits are never a combine. */
+export function t24HitToAction(_hit: { kind: string; index?: number }): T24Action | null {
+  return null;
+}
+
 export function t24Replay(
   steps: readonly { a: number; b: number; op: Op }[],
   opts: { mode?: Mode; difficulty?: Difficulty; seed?: number } = {},
