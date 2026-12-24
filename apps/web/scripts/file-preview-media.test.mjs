@@ -18,60 +18,90 @@
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { rewriteWorkspaceSpecifiers, WORKSPACE_PATHS } from './lib/compile-ts.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const webDir = path.resolve(here, '..');
 const repoRoot = path.resolve(webDir, '../..');
 
-const outDir = mkdtempSync(path.join(os.tmpdir(), 'nini-file-preview-media-'));
-writeFileSync(path.join(outDir, 'package.json'), '{"type":"commonjs"}\n');
+const tscBin = path.join(repoRoot, 'node_modules', '.bin', 'tsc');
 
-execFileSync(
-  path.join(repoRoot, 'node_modules', '.bin', 'tsc'),
-  [
-    path.join(webDir, 'src/components/FilePreviewDialog.tsx'),
-    '--outDir',
-    outDir,
-    '--jsx',
-    'react-jsx',
-    '--module',
-    'commonjs',
-    '--moduleResolution',
-    'node10',
-    '--target',
-    'es2022',
-    '--skipLibCheck',
-    '--noCheck',
-    '--esModuleInterop',
-    '--ignoreDeprecations',
-    '6.0',
-    '--ignoreConfig',
-  ],
-  { cwd: webDir, stdio: ['ignore', 'ignore', 'inherit'] },
-);
+const outDir = mkdtempSync(path.join(os.tmpdir(), 'nini-file-preview-media-'));
+const buildDir = path.join(outDir, 'build');
+writeFileSync(path.join(outDir, 'package.json'), '{"type":"commonjs"}\n');
 symlinkSync(path.join(repoRoot, 'node_modules'), path.join(outDir, 'node_modules'), 'dir');
 
-// 弹窗本身不读 store；只有 `CopyButton`（文本模式才画）拿 `notify`。
-// 真 store 会拖进 `@nini/client-data`（tsconfig `paths` 别名，node 不解析），
-// 所以编译后把它换成一个只有 `notify` 的空壳。
-// 编译从 `apps/web` 起步，产物按仓库根展开：`<outDir>/apps/web/src/...`。
-const emitted = path.join(outDir, 'apps/web/src');
-mkdirSync(path.join(emitted, 'store'), { recursive: true });
+// 弹窗自己不读 store（`caps` / `origin` 由 `FilePanel` 传）；只有 `CopyButton`
+// 拉进真 `store/useStore`（连带 `@nini/sdk-ts` / `@nini/client-data`）。所以走
+// 一个带 `WORKSPACE_PATHS` 的 tsconfig project，而不是裸 `tsc <文件>` 参数：
+// 裸参数的 emit 保留裸 specifier，node 会 MODULE_NOT_FOUND
+// （workspace-paths.test.mjs 盯着这条）。
+const tsconfigPath = path.join(outDir, 'tsconfig.test.json');
 writeFileSync(
-  path.join(emitted, 'store', 'useStore.js'),
-  'exports.useStore = (selector) => selector({ notify: () => {}, lang: "zh" });\n',
+  tsconfigPath,
+  JSON.stringify(
+    {
+      compilerOptions: {
+        target: 'ES2022',
+        lib: ['ES2022', 'DOM'],
+        jsx: 'react-jsx',
+        module: 'commonjs',
+        moduleResolution: 'node10',
+        outDir: buildDir,
+        rootDir: repoRoot,
+        baseUrl: repoRoot,
+        paths: WORKSPACE_PATHS,
+        skipLibCheck: true,
+        esModuleInterop: true,
+        strict: true,
+        ignoreDeprecations: '6.0',
+        types: [],
+      },
+      include: [
+        path.join(webDir, 'src/components/FilePreviewDialog.tsx'),
+        // Ambient shim for the untyped `diff` package (same file the app uses).
+        path.join(webDir, 'src/lib/diff.d.ts'),
+      ],
+    },
+    null,
+    2,
+  ),
 );
+execFileSync(tscBin, ['-p', tsconfigPath], { stdio: ['ignore', 'ignore', 'inherit'] });
+symlinkSync(path.join(repoRoot, 'node_modules'), path.join(buildDir, 'node_modules'), 'dir');
+
+// `tsc` keeps the bare workspace specifiers verbatim; point the emit at the
+// compiled sources of the same program (`@nini/sdk-ts`, `@nini/client-data`).
+rewriteWorkspaceSpecifiers(path.join(buildDir, 'apps'), buildDir);
+
+const emitted = path.join(buildDir, 'apps/web/src');
 
 const require = createRequire(import.meta.url);
 const React = require('react');
 const { renderToStaticMarkup } = require('react-dom/server');
 const { createElement: h } = React;
+
+// `CopyButton` 拉进真 `store/useStore`，它在 import 时读 `localStorage`（上次选的
+// 项目）。Node 没有可用的 localStorage webstorage，给一个内存壳，警告也就没了。
+const storage = new Map();
+const fakeStorage = {
+  getItem: (key) => (storage.has(key) ? storage.get(key) : null),
+  setItem: (key, value) => storage.set(key, String(value)),
+  removeItem: (key) => storage.delete(key),
+  clear: () => storage.clear(),
+  key: (index) => [...storage.keys()][index] ?? null,
+  get length() {
+    return storage.size;
+  },
+};
+globalThis.localStorage = fakeStorage;
+globalThis.window = { localStorage: fakeStorage };
 
 const load = (name) => import(pathToFileURL(path.join(emitted, name)).href);
 const { FilePreviewDialog } = await load('components/FilePreviewDialog.js');
