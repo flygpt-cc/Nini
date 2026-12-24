@@ -14,6 +14,7 @@ import {
   NiniApiError,
   NiniClient,
   clearClientToken,
+  connectionScope,
   createClient,
   createSessionForAgent,
   isAbortError,
@@ -179,12 +180,14 @@ import {
   type LocalSearchState,
 } from '../lib/localSearch';
 import {
+  localBootControl,
   localRead,
   localWrite,
   publishLocalFrame,
   type LocalReadProvider,
   type LocalWriteProvider,
 } from '../lib/localTap';
+import { rememberServerId } from '../lib/localServerId';
 import { saveRetention, syncPolicyInput, type RetentionSaveResult } from '../lib/retentionSetting';
 import { parseCacheCap, saveCacheCap, type CacheSaveResult } from '../lib/cacheSetting';
 import {
@@ -1329,17 +1332,6 @@ function gitHistoryCleared(): Pick<
   };
 }
 /**
- * Who this connection talks to, as a plain string: `direct:<baseUrl>` or
- * `relay:<relayUrl>`, both without a trailing slash so trivial spelling
- * differences do not look like two hosts.
- */
-function connectionScope(config: ConnectionConfig): string {
-  const clean = (value: string): string => value.trim().replace(/\/+$/, '');
-  return config.mode === 'direct'
-    ? `direct:${clean(config.baseUrl)}`
-    : `relay:${clean(config.relayUrl)}`;
-}
-/**
  * One write against the panel's repository, then a refresh. The daemon answers
  * git's own stderr (`422 git_failed`) — that text is the message the panel shows.
  */
@@ -1375,7 +1367,13 @@ const historyHydrating = new Set<string>();
 /* ------------------------------------------- T696: first-frame state machine */
 
 /** A local read result — `null` means 「本地没有正文，去网络读」. */
-type LocalHistory = { provider: LocalReadProvider; messages: Message[]; parts: Part[] };
+type LocalHistory = {
+  provider: LocalReadProvider;
+  messages: Message[];
+  parts: Part[];
+  /** P1: the local page is the newest N; `true` when older messages exist. */
+  hasMore?: boolean;
+};
 
 /**
  * T696 §4.3 (P1-1): monotonic generation for `selectSession`. Every `await`
@@ -1508,13 +1506,13 @@ function sessionSnapshotKeyOf(state: {
  * loaded transcript would pin an empty conversation to the screen (`/snapshot`
  * would never be asked for). Only real message rows count as a hit.
  */
-async function readLocalHistory(
-  sessionId: string,
-): Promise<{ provider: LocalReadProvider; messages: Message[]; parts: Part[] } | null> {
+async function readLocalHistory(sessionId: string): Promise<LocalHistory | null> {
   const provider = localRead();
   if (!provider) return null;
   try {
-    const bundle = await provider.readSession(sessionId);
+    // P1: ask for exactly the first-screen page (the package defaults to the
+    // same 100 messages; passing it keeps the two paths explicitly aligned).
+    const bundle = await provider.readSession(sessionId, { limit: INITIAL_PAGE });
     if (!bundle) return null;
     const history = localBundleToHistory(bundle, sessionId);
     if (history.messages.length === 0) return null;
@@ -1529,7 +1527,16 @@ async function readLocalHistory(
         // An index request can never fail a read.
       }
     }
-    return { provider, messages: history.messages, parts: history.parts };
+    return {
+      provider,
+      messages: history.messages,
+      parts: history.parts,
+      // P1: T1389's page carries `has_more` (older messages exist outside the
+      // newest 100). Pass it through instead of hard-coding `false`; `oldest_seq`
+      // is not part of the package's `LocalSessionBundle` yet, so `oldestSeq`
+      // stays `null` (see `localHistoryState` / `loadOlder` cursor refresh).
+      hasMore: bundle.has_more === true,
+    };
   } catch (error) {
     warnLocalOnce(provider, error);
     return null;
@@ -1539,23 +1546,54 @@ async function readLocalHistory(
 /**
  * The partial state a transcript read from local storage produces.
  *
- * `history.hasMore: false` is honest and deliberate: the local database does not
- * know the server's window position, and `loadOlder` would use
- * `oldestSeq ?? messages[0]` as the `before=` cursor — a message id, which the
- * service does not accept. Paging stays off for this view until the next
- * foreground `refreshActiveTail()` re-reads the server page (which restores
- * `hasMore`/`oldestSeq`), and no request is made just to learn the cursor now.
+ * P1 (T1389 paged local read): `hasMore` comes from the bundle's `has_more`
+ * instead of being hard-coded `false`, so a local page of the newest 100
+ * messages still tells the transcript that older history exists. The local
+ * bundle does not expose the server's `oldest_seq`; `oldestSeq` is therefore
+ * `null` and `loadOlder` learns the cursor with one snapshot refresh before
+ * asking for the older page (never using a message id as `before=`).
  */
 function localHistoryState(
   state: DataState,
   id: string,
-  history: { messages: Message[]; parts: Part[] },
+  history: { messages: Message[]; parts: Part[]; hasMore?: boolean },
 ) {
   return {
     ...mergeHistory(state, id, history.messages, history.parts),
     historyLoaded: { ...state.historyLoaded, [id]: true },
-    history: { ...state.history, [id]: { hasMore: false, oldestSeq: null, loading: false } },
+    history: {
+      ...state.history,
+      [id]: { hasMore: history.hasMore === true, oldestSeq: null, loading: false },
+    },
   };
+}
+
+/**
+ * P1 cold start — wait (bounded) for an early local boot before declaring the
+ * local read a miss.
+ *
+ * Only waits when a local boot is actually in flight (`LocalBootControl.pending`):
+ * a first visit with no cached `server_id` has nothing pending, so the network
+ * path is not delayed at all. A timeout (or a failed boot) is a miss.
+ */
+async function awaitLocalProviderForBoot(maxMs: number): Promise<LocalReadProvider | null> {
+  const ready = localRead();
+  if (ready) return ready;
+  const pending = localBootControl()?.pending();
+  if (!pending) return null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      pending.catch(() => undefined),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, maxMs);
+        (timer as unknown as { unref?: () => void }).unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+  return localRead();
 }
 
 /**
@@ -3904,6 +3942,21 @@ export const useStore = create<WebStore>()((set, get) => {
       // to info anyway). One info, one session page, one snapshot, one WS.
       const info = await requests.run(() => transport.info());
       if (get().transport !== transport) return;
+      // P1 cold start: persist the confirmed `server_id` for this connection
+      // scope (only `scope → server_id` — never a token), and reconcile a layer
+      // that was opened early from the cached id. `syncIdentity` is a no-op in
+      // milliseconds when the ids match (or nothing was started early), and
+      // stops/reopens the layer when the host changed.
+      const bootControl = localBootControl();
+      if (scope && scope !== 'mock') rememberServerId(scope, info.server_id);
+      if (bootControl && typeof info.server_id === 'string' && info.server_id.trim()) {
+        try {
+          await bootControl.syncIdentity(info.server_id);
+        } catch {
+          /* local-layer reconciliation must never fail the connection */
+        }
+        if (get().transport !== transport) return;
+      }
       const listVersion = get().pinVersion;
       // ADR-0006: the catalogue decides the *default* session filter (the
       // built-in engine), so a multi-agent daemon reads it before the first
@@ -4022,41 +4075,91 @@ export const useStore = create<WebStore>()((set, get) => {
         set({ favoritesRemote: false });
       }
 
-      // Cold start: snapshot first, then attach the event stream at `last_seq`.
+      // Cold start: local-first when the database is ready (P1), else the
+      // network snapshot first, then attach the event stream at `last_seq`.
       let since = 0;
       if (activeSessionId) {
-        const page = await requests.run((signal) =>
-          fetchSnapshotPage(transport, activeSessionId, INITIAL_PAGE, { signal }),
-        );
-        if (get().transport !== transport) return;
-        if (page.snapshot) {
-          const snapshot = page.snapshot;
-          since = snapshot.last_seq;
+        // P1: with a cached `server_id` the local layer may still be opening
+        // (dynamic import / wasm boot) while `/api/info` + the first list page
+        // land. Wait for it only when it is actually in flight, bounded by the
+        // same guard a local probe gets; a miss/timeout keeps the network path.
+        const localProvider = await awaitLocalProviderForBoot(T_LOCAL_GUARD_MS);
+        let localHit: LocalHistory | null = null;
+        if (localProvider) {
+          const looked = await readLocalWithGuard(activeSessionId);
+          if (get().transport !== transport) return;
+          if (!looked.timedOut && looked.hit) localHit = looked.hit;
+          else if (looked.timedOut) {
+            console.debug('firstFrame.localSlow', {
+              id: activeSessionId,
+              ms: looked.elapsed,
+              timedOut: true,
+            });
+          }
+        }
+        if (localHit) {
+          // Local hit: paint the newest page now and never wait for `/snapshot`.
+          // The stream resumes at the local layer's durable cursor
+          // (`persisted_seq`), so every event after that position is replayed
+          // by the service (no gap, no duplicates) — if the backlog exceeds the
+          // replay window the service answers `resync.required` and the normal
+          // snapshot rebuild takes over.
+          const cursor = localHit.provider.status?.persisted_seq;
+          since =
+            typeof cursor === 'number' && Number.isFinite(cursor) && cursor > 0
+              ? Math.trunc(cursor)
+              : 0;
           set((state) => ({
-            ...mergeHistory(state, activeSessionId, snapshot.messages, snapshot.parts),
-            // A snapshot row has no `compaction` (the list/detail do): keep the
-            // one the first session page already carried, or the `/compact`
-            // divider would vanish the moment the console connects.
-            sessions: {
-              ...state.sessions,
-              [snapshot.session.id]: preserveRunningOnStaleSnapshot(
-                preserveCompaction(snapshot.session, state.sessions[snapshot.session.id]),
-                state.sessions[snapshot.session.id],
-                snapshot.last_seq,
-                state.lastSeq,
-              ),
-            },
-            lastSeq: snapshot.last_seq,
-            historyLoaded: { ...state.historyLoaded, [activeSessionId]: true },
-            history: { ...state.history, [activeSessionId]: page.history },
+            ...localHistoryState(state, activeSessionId, localHit as LocalHistory),
+            lastSeq: Math.max(state.lastSeq, since),
           }));
-          // Seed the local database with the cold-start snapshot: this is the
-          // request every connect already makes, so the local copy is complete
-          // without adding traffic. Local write only (no outbox / gateway).
-          backfillLocal(get(), activeSessionId);
+          touchLocalSession(localHit.provider, activeSessionId);
+          void get().refreshLocalSync();
         } else {
-          set(await requests.run((signal) => hydrate(activeSessionId, signal)));
-          get().notify('service 未提供 snapshot，已回退到消息列表接口', 'info');
+          const page = await requests.run((signal) =>
+            fetchSnapshotPage(transport, activeSessionId, INITIAL_PAGE, { signal }),
+          );
+          if (get().transport !== transport) return;
+          if (page.snapshot) {
+            const snapshot = page.snapshot;
+            since = snapshot.last_seq;
+            // P1: an early layer opened with `anchorSeq: 0` may sit behind the
+            // snapshot's `last_seq`. Move its cursor forward before the stream
+            // attaches so the first live frame is not a gap it cannot close.
+            if (bootControl) {
+              try {
+                await bootControl.alignCursor(snapshot.last_seq);
+              } catch {
+                /* alignment is best-effort; the network read path still works */
+              }
+              if (get().transport !== transport) return;
+            }
+            set((state) => ({
+              ...mergeHistory(state, activeSessionId, snapshot.messages, snapshot.parts),
+              // A snapshot row has no `compaction` (the list/detail do): keep the
+              // one the first session page already carried, or the `/compact`
+              // divider would vanish the moment the console connects.
+              sessions: {
+                ...state.sessions,
+                [snapshot.session.id]: preserveRunningOnStaleSnapshot(
+                  preserveCompaction(snapshot.session, state.sessions[snapshot.session.id]),
+                  state.sessions[snapshot.session.id],
+                  snapshot.last_seq,
+                  state.lastSeq,
+                ),
+              },
+              lastSeq: snapshot.last_seq,
+              historyLoaded: { ...state.historyLoaded, [activeSessionId]: true },
+              history: { ...state.history, [activeSessionId]: page.history },
+            }));
+            // Seed the local database with the cold-start snapshot: this is the
+            // request every connect already makes, so the local copy is complete
+            // without adding traffic. Local write only (no outbox / gateway).
+            backfillLocal(get(), activeSessionId);
+          } else {
+            set(await requests.run((signal) => hydrate(activeSessionId, signal)));
+            get().notify('service 未提供 snapshot，已回退到消息列表接口', 'info');
+          }
         }
       }
       if (get().transport !== transport) return;
@@ -6708,7 +6811,8 @@ export const useStore = create<WebStore>()((set, get) => {
       // visible UI (tests, scripts) pass `force`. The chat itself only pages on
       // a real scroll near the top, so an idle open costs one snapshot.
       if (!state.visible && !options?.force) return 0;
-      const cursor = page.oldestSeq ?? order[0];
+      let cursor: string | number = page.oldestSeq ?? order[0];
+      let knownOldest: number | null = page.oldestSeq;
       set({
         history: { ...get().history, [sessionId]: { ...page, loading: true } },
       });
@@ -6716,6 +6820,32 @@ export const useStore = create<WebStore>()((set, get) => {
       // messages and there is no loop/chained prefetch below (`SyncPolicy.
       // prefetchPages: 1`). Background sweeping history stays forbidden.
       try {
+        if (knownOldest === null) {
+          // P1 cold-start local hit: the local page carries `has_more` but the
+          // package's `LocalSessionBundle` does not expose `oldest_seq`. Learn
+          // the server's cursor with one snapshot read, then continue with the
+          // same older-page request below — never use a message id as `before=`.
+          const snap = await requests.run((signal) =>
+            fetchSnapshotPage(transport, sessionId, INITIAL_PAGE, { signal }),
+          );
+          if (get().transport !== transport) return 0;
+          if (!snap.snapshot || snap.history.oldestSeq === null) {
+            set((current) => ({
+              history: {
+                ...current.history,
+                [sessionId]: { ...page, hasMore: false, loading: false },
+              },
+            }));
+            return 0;
+          }
+          const snapshot = snap.snapshot;
+          knownOldest = snap.history.oldestSeq;
+          cursor = knownOldest;
+          set((current) => ({
+            ...mergeHistory(current, sessionId, snapshot.messages, snapshot.parts),
+            history: { ...current.history, [sessionId]: { ...snap.history, loading: true } },
+          }));
+        }
         const raw = await requests.run((signal) =>
           transport.transport.request<unknown>(
             'GET',
@@ -6736,7 +6866,7 @@ export const useStore = create<WebStore>()((set, get) => {
           set((current) => ({
             history: {
               ...current.history,
-              [sessionId]: { hasMore: false, oldestSeq: page.oldestSeq, loading: false },
+              [sessionId]: { hasMore: false, oldestSeq: knownOldest, loading: false },
             },
           }));
         }

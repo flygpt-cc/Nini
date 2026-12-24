@@ -15,6 +15,7 @@
 import { NiniClient, normalizePairingCode, type StoreBusyHooks } from '@nini/sdk-ts';
 
 import { t } from './i18n';
+import { forgetServerId } from './localServerId';
 import { currentWindowMode, storageKeyFor } from './mode';
 
 export { DEFAULT_RELAY_HOST, DEFAULT_RELAY_URL } from './relayDefaults';
@@ -35,6 +36,19 @@ export interface RelayConfig {
 
 export type ConnectionConfig = DirectConfig | RelayConfig;
 export type ConnectionMode = ConnectionConfig['mode'];
+
+/**
+ * The stable scope key of a connection: `direct:<baseUrl>` / `relay:<relayUrl>`
+ * (trailing slashes trimmed). Used for the session snapshot key and for the
+ * per-host cached `server_id` (`./localServerId`) — never includes a token or
+ * pairing code.
+ */
+export function connectionScope(config: ConnectionConfig): string {
+  const clean = (value: string): string => value.trim().replace(/\/+$/, '');
+  return config.mode === 'direct'
+    ? `direct:${clean(config.baseUrl)}`
+    : `relay:${clean(config.relayUrl)}`;
+}
 
 export const DEFAULT_BASE_URL = 'http://127.0.0.1:4096';
 export const RELAY_CODE_LENGTH = 10;
@@ -171,6 +185,14 @@ export function clearClientToken(): void {
 }
 
 export function clearConnection(): void {
+  // Forget the cached local-database identity for *this* connection only: the
+  // record is keyed by scope, so another host's cached `server_id` is untouched.
+  try {
+    const config = loadConnectionForm();
+    if (config) forgetServerId(connectionScope(config));
+  } catch {
+    /* best effort */
+  }
   try {
     window.localStorage.removeItem(storageKey());
   } catch {
