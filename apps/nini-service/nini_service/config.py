@@ -45,6 +45,21 @@ DEFAULT_AUTO_CONTINUE_ON_BUDGET = True
 #: T837: max session ids memoised by one `SessionScope` (a long-lived guest `/ws`).
 DEFAULT_GUEST_SCOPE_CACHE = 2048
 
+#: T1392: `events` table retention / archival (mirrored in
+#: `nini_core.event_retention` on purpose — the daemon must not import nini-core
+#: just to read its own configuration). `retention_days = 0` disables that rule;
+#: `protect_seq` is clamped to at least 5 000 (the `EventBus` replay window).
+DEFAULT_EVENTS_MAINTENANCE = True
+DEFAULT_EVENTS_RETENTION_DAYS = 7
+DEFAULT_EVENTS_PART_UPDATED_RETENTION_DAYS = 30
+DEFAULT_EVENTS_PROTECT_SEQ = 100_000
+MIN_EVENTS_PROTECT_SEQ = 5_000
+DEFAULT_EVENTS_PRUNE_BATCH = 50_000
+MIN_EVENTS_PRUNE_BATCH = 100
+MAX_EVENTS_PRUNE_BATCH = 200_000
+DEFAULT_EVENTS_MAINTENANCE_INTERVAL_S = 21_600.0
+DEFAULT_EVENTS_MAINTENANCE_DELAY_S = 300.0
+
 
 def default_home() -> Path:
     return Path(os.environ.get("NINI_HOME") or (Path.home() / ".nini")).expanduser()
@@ -105,6 +120,40 @@ def _env_non_negative_int(name: str, default: int) -> int:
     return _non_negative_int(raw.strip(), default, name)
 
 
+def _non_negative_float(value: object, default: float, label: str) -> float:
+    """Parse a float setting where ``0`` is legal (T1392 startup delay)."""
+    if isinstance(value, bool):
+        value = None
+    try:
+        parsed = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        parsed = None
+    if parsed is None or parsed < 0:
+        if value is not None:
+            log.warning("invalid %s=%r; falling back to %s", label, value, default)
+        return default
+    return float(parsed)
+
+
+def _clamped_int_setting(
+    value: object,
+    default: int,
+    *,
+    minimum: int,
+    maximum: int | None,
+    label: str,
+) -> int:
+    """Coerce a non-negative int into ``[minimum, maximum]`` (T1392 knobs)."""
+    parsed = _non_negative_int(value, default, label)
+    if parsed < minimum:
+        log.warning("%s=%r below minimum %d; clamping to %d", label, parsed, minimum, minimum)
+        return minimum
+    if maximum is not None and parsed > maximum:
+        log.warning("%s=%r above maximum %d; clamping to %d", label, parsed, maximum, maximum)
+        return maximum
+    return parsed
+
+
 def _positive_float(value: object, default: float, label: str) -> float:
     """Parse a float setting; invalid or non-positive values keep *default*."""
     if isinstance(value, bool):
@@ -135,6 +184,9 @@ def _coerce_bool(value: object, label: str) -> bool | None:
     """Parse a boolean setting; invalid values warn and return ``None``."""
     if isinstance(value, bool):
         return value
+    if isinstance(value, int) and value in (0, 1):
+        # TOML/env callers sometimes spell a flag as `0`/`1` (T1392).
+        return bool(value)
     if isinstance(value, str):
         text = value.strip().lower()
         if not text:
@@ -165,7 +217,9 @@ def _coerce_int_setting(value: object, *, allow_zero: bool, default: int, label:
     return parsed
 
 
-def _coerce_float_setting(value: object, *, default: float, label: str) -> float | None:
+def _coerce_float_setting(
+    value: object, *, default: float, label: str, allow_zero: bool = False
+) -> float | None:
     if value is None:
         return None
     if isinstance(value, bool):
@@ -176,7 +230,7 @@ def _coerce_float_setting(value: object, *, default: float, label: str) -> float
     except (TypeError, ValueError):
         log.warning("invalid %s=%r; falling back to %s", label, value, default)
         return None
-    if parsed <= 0:
+    if parsed < 0 or (parsed == 0 and not allow_zero):
         log.warning("invalid %s=%r; falling back to %s", label, value, default)
         return None
     return parsed
@@ -267,6 +321,15 @@ class Settings:
     guest_approval_timeout_s: float = 120.0
     # T837: bounded visibility memo per connection (`NINI_GUEST_SCOPE_CACHE`).
     guest_scope_cache: int = DEFAULT_GUEST_SCOPE_CACHE
+    # T1392: background archival + trimming of old `events` rows. Defaults on;
+    # every value has a safe fallback so a typo cannot stop the daemon booting.
+    events_maintenance: bool = DEFAULT_EVENTS_MAINTENANCE
+    events_retention_days: int = DEFAULT_EVENTS_RETENTION_DAYS
+    events_part_updated_retention_days: int = DEFAULT_EVENTS_PART_UPDATED_RETENTION_DAYS
+    events_protect_seq: int = DEFAULT_EVENTS_PROTECT_SEQ
+    events_prune_batch: int = DEFAULT_EVENTS_PRUNE_BATCH
+    events_maintenance_interval_s: float = DEFAULT_EVENTS_MAINTENANCE_INTERVAL_S
+    events_maintenance_delay_s: float = DEFAULT_EVENTS_MAINTENANCE_DELAY_S
 
     def __post_init__(self) -> None:
         self.home = Path(self.home).expanduser()
@@ -315,10 +378,54 @@ class Settings:
         self.guest_scope_cache = _positive_int(
             self.guest_scope_cache, DEFAULT_GUEST_SCOPE_CACHE, "NINI_GUEST_SCOPE_CACHE"
         )
+        if not isinstance(self.events_maintenance, bool):
+            parsed_events = _coerce_bool(self.events_maintenance, "NINI_EVENTS_MAINTENANCE")
+            self.events_maintenance = (
+                parsed_events if parsed_events is not None else DEFAULT_EVENTS_MAINTENANCE
+            )
+        self.events_retention_days = _non_negative_int(
+            self.events_retention_days,
+            DEFAULT_EVENTS_RETENTION_DAYS,
+            "NINI_EVENTS_RETENTION_DAYS",
+        )
+        self.events_part_updated_retention_days = _non_negative_int(
+            self.events_part_updated_retention_days,
+            DEFAULT_EVENTS_PART_UPDATED_RETENTION_DAYS,
+            "NINI_EVENTS_PART_UPDATED_RETENTION_DAYS",
+        )
+        self.events_protect_seq = _clamped_int_setting(
+            self.events_protect_seq,
+            DEFAULT_EVENTS_PROTECT_SEQ,
+            minimum=MIN_EVENTS_PROTECT_SEQ,
+            maximum=None,
+            label="NINI_EVENTS_PROTECT_SEQ",
+        )
+        self.events_prune_batch = _clamped_int_setting(
+            self.events_prune_batch,
+            DEFAULT_EVENTS_PRUNE_BATCH,
+            minimum=MIN_EVENTS_PRUNE_BATCH,
+            maximum=MAX_EVENTS_PRUNE_BATCH,
+            label="NINI_EVENTS_PRUNE_BATCH",
+        )
+        self.events_maintenance_interval_s = _positive_float(
+            self.events_maintenance_interval_s,
+            DEFAULT_EVENTS_MAINTENANCE_INTERVAL_S,
+            "NINI_EVENTS_MAINTENANCE_INTERVAL_S",
+        )
+        self.events_maintenance_delay_s = _non_negative_float(
+            self.events_maintenance_delay_s,
+            DEFAULT_EVENTS_MAINTENANCE_DELAY_S,
+            "NINI_EVENTS_MAINTENANCE_DELAY_S",
+        )
 
     @property
     def e2e_required(self) -> bool:
         return self.e2e != "off"
+
+    @property
+    def event_archive_dir(self) -> Path:
+        """Cold archive directory for trimmed `events` rows (T1392)."""
+        return self.home / "archive"
 
     @property
     def db_path(self) -> Path:
@@ -427,10 +534,14 @@ class Settings:
                     return parsed
             return default
 
-        def _layer_float(env_name: str, cfg_key: str, default: float) -> float:
+        def _layer_float(
+            env_name: str, cfg_key: str, default: float, *, allow_zero: bool = False
+        ) -> float:
             env_raw = _env_value(env_name)
             if env_raw is not None:
-                parsed = _coerce_float_setting(env_raw, default=default, label=env_name)
+                parsed = _coerce_float_setting(
+                    env_raw, default=default, label=env_name, allow_zero=allow_zero
+                )
                 if parsed is not None:
                     return parsed
             if cfg_key in runtime_cfg:
@@ -438,6 +549,7 @@ class Settings:
                     runtime_cfg.get(cfg_key),
                     default=default,
                     label=f"{config_label} [runtime].{cfg_key}",
+                    allow_zero=allow_zero,
                 )
                 if parsed is not None:
                     return parsed
@@ -518,6 +630,47 @@ class Settings:
             guest_approval_mode=os.environ.get("NINI_GUEST_APPROVAL_MODE", "ask-host"),
             guest_approval_timeout_s=_env_float("NINI_GUEST_APPROVAL_TIMEOUT_S", 120.0),
             guest_scope_cache=_env_int("NINI_GUEST_SCOPE_CACHE", DEFAULT_GUEST_SCOPE_CACHE),
+            # T1392: events maintenance. env > [runtime] config.toml > defaults.
+            events_maintenance=_layer_bool(
+                "NINI_EVENTS_MAINTENANCE",
+                "events_maintenance",
+                DEFAULT_EVENTS_MAINTENANCE,
+            ),
+            events_retention_days=_layer_int(
+                "NINI_EVENTS_RETENTION_DAYS",
+                "events_retention_days",
+                allow_zero=True,
+                default=DEFAULT_EVENTS_RETENTION_DAYS,
+            ),
+            events_part_updated_retention_days=_layer_int(
+                "NINI_EVENTS_PART_UPDATED_RETENTION_DAYS",
+                "events_part_updated_retention_days",
+                allow_zero=True,
+                default=DEFAULT_EVENTS_PART_UPDATED_RETENTION_DAYS,
+            ),
+            events_protect_seq=_layer_int(
+                "NINI_EVENTS_PROTECT_SEQ",
+                "events_protect_seq",
+                allow_zero=True,
+                default=DEFAULT_EVENTS_PROTECT_SEQ,
+            ),
+            events_prune_batch=_layer_int(
+                "NINI_EVENTS_PRUNE_BATCH",
+                "events_prune_batch",
+                allow_zero=True,
+                default=DEFAULT_EVENTS_PRUNE_BATCH,
+            ),
+            events_maintenance_interval_s=_layer_float(
+                "NINI_EVENTS_MAINTENANCE_INTERVAL_S",
+                "events_maintenance_interval_s",
+                DEFAULT_EVENTS_MAINTENANCE_INTERVAL_S,
+            ),
+            events_maintenance_delay_s=_layer_float(
+                "NINI_EVENTS_MAINTENANCE_DELAY_S",
+                "events_maintenance_delay_s",
+                DEFAULT_EVENTS_MAINTENANCE_DELAY_S,
+                allow_zero=True,
+            ),
         )
 
 

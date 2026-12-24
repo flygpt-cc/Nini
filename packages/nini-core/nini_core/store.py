@@ -942,6 +942,12 @@ BUSY_WRITE_ATTEMPTS = 12
 #: ceiling on chatter rather than a debounce of a spin: the reader gets at most
 #: one progress signal per interval while a turn waits out a long lock.
 BUSY_PROGRESS_INTERVAL_MS = 2000
+#: T1392: rows per single-statement `DELETE` when `SqliteStore.delete_events`
+#: removes verified archive rows from `events`. Each chunk is one autocommit
+#: statement through `_write` (busy-retried, one write lock hold of a few ms),
+#: so a 50 000-row retention batch never becomes one long write lock and a
+#: turn write can interleave between chunks.
+EVENT_DELETE_CHUNK = 1000
 #: T1005 import transaction chunking: messages (plus their parts) per
 #: ``BEGIN IMMEDIATE ... COMMIT`` inside one :meth:`SqliteStore.import_upsert`
 #: call. The service sends up to 500 messages per batch; 100 keeps one chunk's
@@ -5111,6 +5117,52 @@ class SqliteStore:
         data = dict(row)
         data["data"] = _loads(data.get("data"))
         return data
+
+    async def delete_events(
+        self,
+        seqs: Sequence[int],
+        *,
+        type: str | None = None,
+        max_seq_guard: int | None = None,
+        chunk: int = EVENT_DELETE_CHUNK,
+    ) -> int:
+        """Delete event rows by `seq`, in bounded single-statement chunks (T1392).
+
+        Only `nini_core.event_retention` calls this, and only after those rows
+        were archived and verified — the archive comes first, always. Each
+        chunk is one autocommit `DELETE` through `_write` (so it inherits the
+        store's busy retry and leaves `_tx_conn`'s serialised transactions
+        alone), which keeps the write lock hold to a few milliseconds instead
+        of one transaction over the whole batch.
+
+        `type` and `max_seq_guard` are defence in depth: the DELETE itself
+        refuses rows outside the caller's rule or below the watermark even if
+        the seq list were wrong. Returns the number of rows actually deleted.
+        """
+        ordered = sorted({int(seq) for seq in seqs})
+        if not ordered:
+            return 0
+        size = max(1, int(chunk))
+        deleted = 0
+        for start in range(0, len(ordered), size):
+            part = ordered[start : start + size]
+            placeholders = ",".join("?" for _ in part)
+            sql = f"DELETE FROM events WHERE seq IN ({placeholders})"
+            params: list[Any] = list(part)
+            if type is not None:
+                sql += " AND type = ?"
+                params.append(type)
+            if max_seq_guard is not None:
+                sql += " AND seq <= ?"
+                params.append(int(max_seq_guard))
+            cursor = await self._write(
+                sql,
+                params,
+                budget=current_write_budget(),
+                session=None,
+            )
+            deleted += max(cursor.rowcount, 0)
+        return deleted
 
     # -- multi-statement writers (T958) ------------------------------------
     #

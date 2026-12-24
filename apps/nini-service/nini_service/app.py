@@ -17,6 +17,7 @@ from typing import Any
 
 from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from nini_core.event_retention import supports_event_retention
 from nini_core.identity import load_identity
 from nini_protocol import PROTOCOL_VERSION
 
@@ -27,6 +28,7 @@ from nini_service.browse_api import router as browse_router
 from nini_service.config import Settings, TokenStore
 from nini_service.echo_area import EchoAreaSeeder
 from nini_service.errors import install_error_handlers
+from nini_service.events_maintenance import run_events_maintenance_loop
 from nini_service.favorites_api import FavoriteStore
 from nini_service.favorites_api import router as favorites_router
 from nini_service.files import FileService
@@ -368,9 +370,27 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     run_indexer = getattr(getattr(state.runtime, "store", None), "run_bigram_indexer", None)
     if callable(run_indexer) and getattr(state, "background_search_indexer", True):
         indexer = asyncio.create_task(run_indexer(stop_index))
+    # T1392: archive + trim old streaming `part.delta`/`part.updated` events.
+    # Started after the runtime so the store is open; a stub / adapter / memory
+    # store has no sqlite `events` capability and is skipped. The task waits
+    # its startup delay before the first pass, so boot stays non-blocking.
+    stop_events_maint = asyncio.Event()
+    events_maint: asyncio.Task[None] | None = None
+    events_store = getattr(state.runtime, "store", None)
+    if settings.events_maintenance and supports_event_retention(events_store):
+        events_maint = asyncio.create_task(
+            run_events_maintenance_loop(events_store, settings, stop_events_maint),
+            name="events-maintenance",
+        )
+    state.events_maintenance_task = events_maint
     try:
         yield
     finally:
+        stop_events_maint.set()
+        if events_maint is not None:
+            events_maint.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await events_maint
         stop_index.set()
         if indexer is not None:
             indexer.cancel()
