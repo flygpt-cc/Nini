@@ -204,6 +204,28 @@ class OpenAICompatProvider:
                             obj = json.loads(chunk)
                         except json.JSONDecodeError:
                             continue
+                        if not isinstance(obj, dict):
+                            continue
+                        # OpenAI-compatible gateways may answer HTTP 200 and then
+                        # report the failure in-band as ``{"error": {...}}`` (no
+                        # ``choices``). Swallowing it left the turn with no text
+                        # and no error, i.e. the vague "模型没有返回内容（空响应）"
+                        # notice, so surface it as a real provider error.
+                        if obj.get("error"):
+                            failure = obj["error"]
+                            text = (
+                                failure.get("message")
+                                if isinstance(failure, dict)
+                                else str(failure)
+                            ) or str(failure)
+                            text = str(text).strip() or "模型服务返回未知错误"
+                            yield ErrorEvent(
+                                code="provider_error",
+                                message=f"模型服务报错: {text}"[:DETAIL_LIMIT],
+                                detail=text[:DETAIL_LIMIT],
+                                partial=emitted,
+                            )
+                            return
                         if isinstance(obj.get("usage"), dict):
                             completion_details = obj["usage"].get("completion_tokens_details") or {}
                             prompt_details = obj["usage"].get("prompt_tokens_details") or {}
@@ -312,6 +334,20 @@ class OpenAICompatProvider:
                     detail=_detail(exc),
                 )
                 return
+            if (
+                not emitted
+                and not accumulated
+                and finish_reason is None
+                and attempts <= max_retries
+            ):
+                # HTTP 200 with a stream that carried nothing at all (no text,
+                # no tool call, no finish_reason): the gateway gave up before
+                # answering. Nothing reached the user, so one bounded retry is
+                # safe; without it the turn dies on the vague
+                # "模型没有返回内容（空响应）" notice.
+                yield Retried(attempt=attempts, reason="empty_stream")
+                await asyncio.sleep(self.retry_delay)
+                continue
             break
 
         yield Done(

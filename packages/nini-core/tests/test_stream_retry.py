@@ -354,3 +354,71 @@ async def test_a_partial_answer_stays_in_the_parts_and_the_turn_reports_it(tmp_p
     assert event_data(finished)["error_code"] == "stream_interrupted"
     assert str((await runtime.get_session(session.id)).status) == "idle"
     await runtime.stop()
+
+
+# -- 7. failures reported in-band on an HTTP 200 stream --------------------
+
+
+def error_line(message: str) -> str:
+    """The shape a gateway emits when HTTP 200 is already on the wire."""
+    return "data: " + json.dumps(
+        {"error": {"message": message, "type": "service_unavailable", "code": 503}}
+    )
+
+
+async def test_an_in_band_error_becomes_a_provider_error_not_an_empty_answer():
+    """A gateway that answers 200 and then fails in-band used to look like an
+    empty completion ("模型没有返回内容"), hiding the real cause."""
+    client = FakeClient(
+        FakeResponse(
+            lines=[
+                error_line("sf-glm-5.3-flash-chat: 402 account balance is insufficient"),
+                DONE_LINE,
+            ]
+        )
+    )
+    events = [event async for event in provider(client).stream([{"role": "user", "content": "hi"}])]
+
+    assert client.calls == 1, "an in-band failure is not a transport retry"
+    assert not any(isinstance(event, TextDelta) for event in events)
+    assert not any(isinstance(event, Done) for event in events)
+    failure = events[-1]
+    assert isinstance(failure, ErrorEvent)
+    assert failure.code == "provider_error"
+    assert failure.partial is False
+    assert "402 account balance is insufficient" in failure.message
+    assert "402 account balance is insufficient" in failure.detail
+
+
+async def test_an_in_band_error_after_text_is_partial_and_keeps_the_text():
+    client = FakeClient(FakeResponse(lines=[sse("hel"), error_line("流式调用中断: ReadTimeout")]))
+    events = [event async for event in provider(client).stream([{"role": "user", "content": "hi"}])]
+
+    assert client.calls == 1
+    assert text_of(events) == "hel"
+    failure = events[-1]
+    assert isinstance(failure, ErrorEvent)
+    assert failure.partial is True
+    assert "ReadTimeout" in failure.message
+
+
+# -- 8. an HTTP 200 stream that carried nothing at all is retried once ----
+
+
+async def test_an_empty_stream_is_retried_once_before_giving_up():
+    client = FakeClient(FakeResponse(lines=[DONE_LINE]), ok("hello"))
+    events = [event async for event in provider(client).stream([{"role": "user", "content": "hi"}])]
+
+    assert client.calls == 2, "nothing reached the user, so one restart is safe"
+    retried = [event for event in events if isinstance(event, Retried)]
+    assert [(item.attempt, item.reason) for item in retried] == [(1, "empty_stream")]
+    assert text_of(events) == "hello"
+    assert isinstance(events[-1], Done)
+
+
+async def test_two_empty_streams_in_a_row_stop_at_two_requests():
+    client = FakeClient(FakeResponse(lines=[DONE_LINE]), FakeResponse(lines=[DONE_LINE]))
+    events = [event async for event in provider(client).stream([{"role": "user", "content": "hi"}])]
+
+    assert client.calls == 2, "NINI_STREAM_RETRIES=1 must stay bounded"
+    assert [type(event).__name__ for event in events] == ["Retried", "Done"]
