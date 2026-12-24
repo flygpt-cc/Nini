@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
+import json
 import socket
 import sys
 
@@ -11,6 +13,7 @@ import uvicorn
 from nini_service import __version__
 from nini_service.app import create_app
 from nini_service.config import Settings
+from nini_service.events_maintenance import run_once_cli
 from nini_service.media_token import install_log_redaction
 
 
@@ -33,6 +36,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--home", default=None, help="state dir (default: ~/.nini)")
     parser.add_argument("--no-watch", action="store_true", help="disable the workspace watcher")
     parser.add_argument("--heartbeat", type=float, default=30.0, help="WS heartbeat seconds")
+    parser.add_argument(
+        "--events-maintenance-once",
+        action="store_true",
+        help="archive/trim old events once, print the JSON report, and exit",
+    )
     parser.add_argument("--log-level", default="info")
     return parser
 
@@ -79,6 +87,11 @@ def main(argv: list[str] | None = None) -> int:
         watch=False if args.no_watch else None,
         heartbeat_s=args.heartbeat,
     )
+    if args.events_maintenance_once:
+        # T1392: operator one-shot — no daemon, no port, just the report.
+        report = asyncio.run(run_once_cli(settings))
+        print(json.dumps(report.to_dict(), ensure_ascii=False, sort_keys=True))
+        return 0 if report.stop_reason == "done" else 1
     app = create_app(settings=settings)
 
     bind = f"{settings.host}:{settings.port}"
