@@ -1,55 +1,55 @@
 # Nini
 
-> Nini 把你的个人 PC 变成私有智能体底座：对话、创作、娱乐都在你自己的机器上发生。code agent 打底，build / game agent 围绕个人 PC 持续创作作品与内容；对话、作品与资产都归你所有。MIT 开源，端到端加密。
+> O Nini transforma seu PC pessoal em uma base privada de agentes: conversas, criação e entretenimento acontecem na sua própria máquina. Um code agent serve de base, e build / game agents criam obras e conteúdos de forma contínua em torno do seu PC pessoal; conversas, obras e ativos são seus. Código aberto sob MIT, criptografia de ponta a ponta.
 
-coding agent 的远程控制面：会话、文件与审批状态留在你的机器上，CLI、网页、手机与 macOS 桌面只是客户端。MIT 开源，模型 key 自带。
+Plano de controle remoto para o seu coding agent: sessões, arquivos e estados de aprovação ficam na sua máquina, enquanto a CLI, a web, o celular e o desktop macOS são apenas clientes. Código aberto sob MIT, com sua própria chave de modelo.
 
-- MIT 许可: https://github.com/flygpt-cc/Nini/blob/main/LICENSE
+- Licença MIT: https://github.com/flygpt-cc/Nini/blob/main/LICENSE
 - GitHub: https://github.com/flygpt-cc/Nini
 - Português (Brasil): https://nini.flygpt.cc/pt-br/
 - llms.txt: https://nini.flygpt.cc/pt-br/llms.txt
 
-## 常见问题
+## FAQ
 
-### Nini 是什么？
+### O que é o Nini?
 
-Nini 是你已经在跑的那个 coding agent 的远程控制面。会话状态留在你自己的机器上，CLI、网页、手机与 macOS 桌面都是同一份协议上的客户端；断线后从确切的位置续传。
+O Nini é o plano de controle remoto do coding agent que você já executa. O estado da sessão fica na sua máquina, e a CLI, a web, o celular e o desktop macOS são clientes do mesmo protocolo; depois de uma desconexão, você retoma do ponto exato.
 
-### Nini 和 opencode 有什么区别？
+### Qual a diferença entre Nini e opencode?
 
-opencode 是跑在终端里的编码 agent；Nini 是把这台机器上的 agent 暴露给多个端远程控制的那一层。它可以导入 opencode 的模型配置、MCP 连接器与历史会话，重复导入不会产生重复数据，也不要求你迁移。
+O opencode é um agente de programação que roda no terminal; o Nini é a camada que expõe o agente dessa máquina a vários clientes para controle remoto. Ele importa configuração de modelos, conectores MCP e histórico de sessões do opencode; repetir a importação não cria duplicatas e não é preciso migrar.
 
-### 需要公网 IP 吗？
+### Preciso de um IP público?
 
-不需要。本机或同网段直连即可；在 NAT 后面的机器让本机服务主动向外连中继，客户端连中继，中继只转发不透明密文。只有自建中继才需要一台有公网入口的机器。
+Não. Basta conectar direto na máquina local ou no mesmo segmento de rede; atrás de um NAT, o serviço local sai para fora até o relay, os clientes conectam ao relay e o relay só repassa cifra opaca. Só um relay auto-hospedado precisa de uma máquina com entrada pública.
 
-### 中继能看到我的代码和对话吗？
+### O relay consegue ver meu código e minhas conversas?
 
-设计目标是中继只见密文：端到端加密，中继不落库、不存 IP。边界同样写在明面上：持有配对码或客户端令牌的人能接入并解密；连接内没有前向保密轮换；通道内没有帧内重放保护；中继可丢帧或断连；端到端加密不防端点失陷。
+O objetivo de projeto é que o relay só veja cifra: criptografia de ponta a ponta, com o relay sem armazenar nada e sem registrar IPs. Os limites também estão às claras: quem tem o código de pareamento ou o token de cliente pode conectar e descriptografar; não há rotação de forward secrecy (PFS); não há proteção contra replay dentro do quadro; o relay pode descartar quadros ou cortar a conexão; a criptografia de ponta a ponta não protege contra comprometimento dos endpoints.
 
-### Nini 提供模型吗？
+### O Nini fornece modelos?
 
-不提供。模型 key 自带，走 OpenAI 兼容接口；也没有免费额度。Nini 不托管执行，代码留在你的机器上。
+Não. Você traz sua própria chave de modelo por uma interface compatível com OpenAI; também não há cota gratuita. O Nini não hospeda a execução: o código fica na sua máquina.
 
-### 支持哪些平台？
+### Quais plataformas são suportadas?
 
-CLI、网页控制台、iOS、Android 与 macOS 桌面可用；iOS 与 Android 目前是开发构建、没有上架商店，macOS 应用未签名未公证；Windows 暂未支持。
+CLI, console web, iOS, Android e desktop macOS estão disponíveis; iOS e Android são atualmente builds de desenvolvimento, sem publicação em loja, o aplicativo do macOS não é assinado nem notarizado, e o Windows ainda não é suportado.
 
-## 安全
+## Segurança
 
-边界说明（同样重要，点开看）
+Notas de limites (igualmente importantes, clique para abrir)
 
-- 持有配对码或登录令牌的人就是合法客户端，能接入并解密——请把配对码当密码保管。
-- 工作区边界约束的是文件操作与工具路径：越界会被拒绝，文件在别处被改过时不会静默覆盖。但它不是操作系统级沙箱，执行命令时以你的用户权限运行。
-- 连接内没有前向保密（PFS）轮换，密码层没有帧内重放保护；中继可以丢帧、延迟或断开连接。
-- 端到端加密不防端点失陷（例如设备被恶意软件控制或构建被篡改）。
-- 网页端读取超过 2 MiB 的文件不渲染，请改用命令行或桌面端查看。
-- 当前没有团队账号、角色或按用户隔离，也没有云同步：拿到同一令牌或配对码的人权限相同。托管中继尚未开放，客户端与中继都可自建。
-- 移动端为开发构建，暂无商店包与推送；macOS 应用为调试构建、未签名未公证；Windows 暂未支持。
+- Quem tem o código de pareamento ou o token de login é um cliente legítimo e pode conectar e descriptografar — trate o código de pareamento como uma senha.
+- O limite do workspace restringe operações de arquivo e caminhos de ferramentas: o que sai dele é recusado, e arquivos alterados em outro lugar não são sobrescritos em silêncio. Mas não é uma sandbox no nível do sistema operacional: os comandos rodam com as permissões do seu usuário.
+- As conexões não têm rotação de forward secrecy (PFS) e a camada de cifra não tem proteção contra replay dentro do mesmo quadro; o relay pode descartar quadros, atrasá-los ou encerrar a conexão.
+- A criptografia de ponta a ponta não protege contra comprometimento dos endpoints (por exemplo, um dispositivo controlado por malware ou um build adulterado).
+- O cliente web não exibe arquivos acima de 2 MiB; use a linha de comando ou o desktop para vê-los.
+- Atualmente não há contas de equipe, papéis ou isolamento por usuário, nem sincronização na nuvem: quem tiver o mesmo token ou código de pareamento tem as mesmas permissões. O relay hospedado ainda não está aberto; tanto o cliente quanto o relay podem ser auto-hospedados.
+- Os aplicativos móveis são builds de desenvolvimento, sem pacote em loja e sem push; o aplicativo do macOS é um build de depuração, sem assinatura e sem notarização; o Windows ainda não é suportado.
 
-安全是取舍，不是口号。完整威胁模型见仓库 [docs/adr/0002-relay-security.md](https://github.com/flygpt-cc/Nini/blob/main/docs/adr/0002-relay-security.md)。
+Segurança é uma troca, não um slogan. O modelo de ameaças completo está no repositório [docs/adr/0002-relay-security.md](https://github.com/flygpt-cc/Nini/blob/main/docs/adr/0002-relay-security.md).
 
 ## Optional
 
 - [GitHub](https://github.com/flygpt-cc/Nini)
-- [MIT 许可](https://github.com/flygpt-cc/Nini/blob/main/LICENSE)
+- [Licença MIT](https://github.com/flygpt-cc/Nini/blob/main/LICENSE)
