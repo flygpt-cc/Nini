@@ -20,13 +20,13 @@ use std::path::PathBuf;
 /// same shape `tests/sqlcipher.rs` uses. Deliberately constant — "reopen the
 /// same file" only means anything if both opens use the *same* key.
 ///
-/// Why not `Db::open`? That constructor reads the key from the macOS Keychain
-/// (`key::load_or_create_key()`). A CI runner has no persistent Keychain item,
-/// so a second open in the same test would get a *different* key and fail with
-/// `EncryptedStoreMismatch`; and on Windows `load_or_create_key()` returns
-/// `KeyUnavailable` outright, so the test could never pass there at all. Tests
+/// Why not `Db::open`? That constructor reads the key from the OS keystore
+/// (`key::load_or_create_key()`: macOS Keychain, Windows Credential Manager,
+/// Linux Secret Service). A CI runner has no persistent item in that store and
+/// a headless Linux runner has no D-Bus session at all, so a second open in the
+/// same test could get a *different* key or `KeyUnavailable` and fail. Tests
 /// therefore inject the key through `Db::open_with_key` — the production
-/// Keychain path is exercised by desktop startup, not by this crate's tests.
+/// keystore path is exercised by desktop startup, not by this crate's tests.
 const TEST_KEY: &str = "3333333333333333333333333333333333333333333333333333333333333333";
 
 /// The file `build.rs` reads. Read at **runtime** on purpose: if it changed

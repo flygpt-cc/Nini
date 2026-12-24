@@ -39,10 +39,13 @@ Every open does, in order:
 | --- | --- |
 | key | 32 random bytes (`getrandom`), 64 lowercase hex |
 | macOS | Keychain generic password, service `cc.flygpt.nini.client-data`, account `db-key` (created on first launch) |
-| Windows / Linux | **not implemented yet**: `Error::KeyUnavailable`, no plaintext fallback |
-| tests | `Db::open_with_key` / `Db::open_in_memory()` — a fresh key per in-memory database, so no test touches the Keychain |
+| Windows | Credential Manager generic credential (`CRED_TYPE_GENERIC`, `CRED_PERSIST_LOCAL_MACHINE`): `TargetName` `cc.flygpt.nini.client-data`, `UserName` `db-key` |
+| Linux | Secret Service (`org.freedesktop.secrets`) item in the default collection: attributes `service=cc.flygpt.nini.client-data`, `account=db-key`, label `nini client-data db-key`, content type `text/plain` (DH-encrypted session) |
+| other | `Error::KeyUnavailable`, no plaintext fallback |
+| missing/unavailable keystore | `Error::KeyUnavailable` (Windows API error, locked collection, no D-Bus session, 15 s timeout) |
+| tests | `Db::open_with_key` / `Db::open_in_memory()` — a fresh key per in-memory database, so no test touches the OS keystore |
 
-`Db::open` is the production entry point (keychain); `Db::open_with_key` is the
+`Db::open` is the production entry point (OS keystore); `Db::open_with_key` is the
 injection point for tests and migration tools.
 
 ## Schema
