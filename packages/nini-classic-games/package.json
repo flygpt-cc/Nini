@@ -14,7 +14,7 @@
   },
   "scripts": {
     "build": "tsc --noEmit -p tsconfig.json",
-    "test": "tsc --noEmit -p tsconfig.json && node scripts/kernel.test.mjs && node scripts/ports.test.mjs && node scripts/storage.test.mjs && node scripts/catalog.test.mjs && node scripts/ai.test.mjs && node scripts/session.test.mjs && node scripts/render.test.mjs && node --test scripts/specs/*.spec.mjs scripts/harness.test.mjs"
+    "test": "tsc --noEmit -p tsconfig.json && node scripts/kernel.test.mjs && node scripts/ports.test.mjs && node scripts/storage.test.mjs && node scripts/catalog.test.mjs && node scripts/ai.test.mjs && node scripts/session.test.mjs && node scripts/render.test.mjs && node scripts/harness.test.mjs && node scripts/run-specs.mjs"
   },
   "devDependencies": {
     "typescript": "~6.0.3"
