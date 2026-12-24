@@ -1,0 +1,55 @@
+# Nini
+
+> Nini mengubah PC pribadi Anda menjadi basis agen privat: percakapan, kreasi, dan hiburan semuanya terjadi di mesin Anda sendiri. code agent menjadi fondasi, build / game agent terus menciptakan karya dan konten di sekitar PC pribadi; percakapan, karya, dan aset semuanya milik Anda. Sumber terbuka MIT, enkripsi ujung ke ujung.
+
+Bidang kendali jarak jauh untuk coding agent: status sesi, berkas, dan persetujuan tetap di mesin Anda; CLI, web, ponsel, dan desktop macOS hanya klien. Sumber terbuka MIT, kunci model dari Anda sendiri.
+
+- Lisensi MIT: https://github.com/flygpt-cc/Nini/blob/main/LICENSE
+- GitHub: https://github.com/flygpt-cc/Nini
+- Bahasa Indonesia: https://nini.flygpt.cc/id/
+- llms.txt: https://nini.flygpt.cc/id/llms.txt
+
+## Pertanyaan umum
+
+### Apa itu Nini?
+
+Nini adalah bidang kendali jarak jauh untuk coding agent yang sudah Anda jalankan. Status sesi tetap di mesin Anda, dan CLI, web, ponsel, serta desktop macOS adalah klien di protokol yang sama; setelah putus, lanjutkan dari posisi yang tepat.
+
+### Apa bedanya Nini dengan opencode?
+
+opencode adalah coding agent yang berjalan di terminal; Nini adalah lapisan yang membuka agen di mesin ini untuk dikendalikan jarak jauh dari banyak perangkat. Nini bisa mengimpor konfigurasi model, konektor MCP, dan riwayat sesi opencode; impor berulang tidak menggandakan data, dan Anda tidak perlu pindah.
+
+### Perlu IP publik?
+
+Tidak. Sambungan langsung di mesin ini atau di segmen jaringan yang sama sudah cukup; mesin di balik NAT membiarkan layanan lokalnya menghubungi relay ke luar, klien tersambung ke relay, dan relay hanya meneruskan teks terenkripsi yang tidak bisa dibacanya. Hanya relay yang di-hosting sendiri yang butuh mesin dengan pintu masuk publik.
+
+### Bisakah relay melihat kode dan percakapan saya?
+
+Tujuan desainnya relay hanya melihat teks terenkripsi: enkripsi ujung ke ujung, relay tidak menyimpan ke basis data dan tidak mencatat IP. Batasannya juga ditulis terbuka: pemegang kode pemasangan atau token klien bisa tersambung dan mendekripsi; tidak ada rotasi kerahasiaan maju di dalam koneksi; tidak ada perlindungan replay antar-frame di jalur; relay bisa membuang frame atau memutus koneksi; enkripsi ujung ke ujung tidak melindungi dari kompromi endpoint.
+
+### Apakah Nini menyediakan model?
+
+Tidak. Kunci model dari Anda sendiri, lewat antarmuka kompatibel OpenAI; tidak ada kuota gratis. Nini tidak menghosting eksekusi, dan kode tetap di mesin Anda.
+
+### Platform apa yang didukung?
+
+CLI, konsol web, iOS, Android, dan desktop macOS tersedia; iOS dan Android saat ini berupa build pengembangan dan belum ada di toko aplikasi, aplikasi macOS belum ditandatangani dan belum dinotarisasi; Windows belum didukung.
+
+## Keamanan
+
+Catatan batasan (sama pentingnya, buka untuk melihat)
+
+- Siapa pun yang memegang kode pemasangan atau token masuk adalah klien sah dan bisa tersambung serta mendekripsi — perlakukan kode pemasangan seperti kata sandi.
+- Batas workspace membatasi operasi berkas dan jalur alat: keluar batas akan ditolak, dan berkas yang diubah di tempat lain tidak akan ditimpa diam-diam. Namun ini bukan sandbox tingkat sistem operasi; perintah berjalan dengan izin pengguna Anda.
+- Di dalam koneksi tidak ada rotasi kerahasiaan maju (PFS), dan lapisan sandi tidak punya perlindungan replay antar-frame; relay bisa membuang frame, menunda, atau memutus koneksi.
+- Enkripsi ujung ke ujung tidak melindungi dari kompromi endpoint (misalnya perangkat dikuasai malware atau build dimanipulasi).
+- Web tidak merender berkas di atas 2 MiB; gunakan baris perintah atau aplikasi desktop untuk melihatnya.
+- Saat ini belum ada akun tim, peran, atau isolasi per pengguna, dan belum ada sinkronisasi cloud: orang yang memegang token atau kode pemasangan yang sama punya izin yang sama. Relay terkelola belum dibuka; klien dan relay keduanya bisa di-hosting sendiri.
+- Seluler berupa build pengembangan tanpa paket toko dan tanpa push; aplikasi macOS berupa build debug, belum ditandatangani dan belum dinotarisasi; Windows belum didukung.
+
+Keamanan adalah pilihan trade-off, bukan slogan. Model ancaman lengkap ada di repositori [docs/adr/0002-relay-security.md](https://github.com/flygpt-cc/Nini/blob/main/docs/adr/0002-relay-security.md).
+
+## Optional
+
+- [GitHub](https://github.com/flygpt-cc/Nini)
+- [Lisensi MIT](https://github.com/flygpt-cc/Nini/blob/main/LICENSE)

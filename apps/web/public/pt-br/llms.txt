@@ -1,0 +1,55 @@
+# Nini
+
+> O Nini transforma seu PC pessoal em uma base privada de agentes: conversas, criação e entretenimento acontecem na sua própria máquina. Um code agent serve de base, e build / game agents criam obras e conteúdos de forma contínua em torno do seu PC pessoal; conversas, obras e ativos são seus. Código aberto sob MIT, criptografia de ponta a ponta.
+
+Plano de controle remoto para o seu coding agent: sessões, arquivos e estados de aprovação ficam na sua máquina, enquanto a CLI, a web, o celular e o desktop macOS são apenas clientes. Código aberto sob MIT, com sua própria chave de modelo.
+
+- Licença MIT: https://github.com/flygpt-cc/Nini/blob/main/LICENSE
+- GitHub: https://github.com/flygpt-cc/Nini
+- Português (Brasil): https://nini.flygpt.cc/pt-br/
+- llms.txt: https://nini.flygpt.cc/pt-br/llms.txt
+
+## FAQ
+
+### O que é o Nini?
+
+O Nini é o plano de controle remoto do coding agent que você já executa. O estado da sessão fica na sua máquina, e a CLI, a web, o celular e o desktop macOS são clientes do mesmo protocolo; depois de uma desconexão, você retoma do ponto exato.
+
+### Qual a diferença entre Nini e opencode?
+
+O opencode é um agente de programação que roda no terminal; o Nini é a camada que expõe o agente dessa máquina a vários clientes para controle remoto. Ele importa configuração de modelos, conectores MCP e histórico de sessões do opencode; repetir a importação não cria duplicatas e não é preciso migrar.
+
+### Preciso de um IP público?
+
+Não. Basta conectar direto na máquina local ou no mesmo segmento de rede; atrás de um NAT, o serviço local sai para fora até o relay, os clientes conectam ao relay e o relay só repassa cifra opaca. Só um relay auto-hospedado precisa de uma máquina com entrada pública.
+
+### O relay consegue ver meu código e minhas conversas?
+
+O objetivo de projeto é que o relay só veja cifra: criptografia de ponta a ponta, com o relay sem armazenar nada e sem registrar IPs. Os limites também estão às claras: quem tem o código de pareamento ou o token de cliente pode conectar e descriptografar; não há rotação de forward secrecy (PFS); não há proteção contra replay dentro do quadro; o relay pode descartar quadros ou cortar a conexão; a criptografia de ponta a ponta não protege contra comprometimento dos endpoints.
+
+### O Nini fornece modelos?
+
+Não. Você traz sua própria chave de modelo por uma interface compatível com OpenAI; também não há cota gratuita. O Nini não hospeda a execução: o código fica na sua máquina.
+
+### Quais plataformas são suportadas?
+
+CLI, console web, iOS, Android e desktop macOS estão disponíveis; iOS e Android são atualmente builds de desenvolvimento, sem publicação em loja, o aplicativo do macOS não é assinado nem notarizado, e o Windows ainda não é suportado.
+
+## Segurança
+
+Notas de limites (igualmente importantes, clique para abrir)
+
+- Quem tem o código de pareamento ou o token de login é um cliente legítimo e pode conectar e descriptografar — trate o código de pareamento como uma senha.
+- O limite do workspace restringe operações de arquivo e caminhos de ferramentas: o que sai dele é recusado, e arquivos alterados em outro lugar não são sobrescritos em silêncio. Mas não é uma sandbox no nível do sistema operacional: os comandos rodam com as permissões do seu usuário.
+- As conexões não têm rotação de forward secrecy (PFS) e a camada de cifra não tem proteção contra replay dentro do mesmo quadro; o relay pode descartar quadros, atrasá-los ou encerrar a conexão.
+- A criptografia de ponta a ponta não protege contra comprometimento dos endpoints (por exemplo, um dispositivo controlado por malware ou um build adulterado).
+- O cliente web não exibe arquivos acima de 2 MiB; use a linha de comando ou o desktop para vê-los.
+- Atualmente não há contas de equipe, papéis ou isolamento por usuário, nem sincronização na nuvem: quem tiver o mesmo token ou código de pareamento tem as mesmas permissões. O relay hospedado ainda não está aberto; tanto o cliente quanto o relay podem ser auto-hospedados.
+- Os aplicativos móveis são builds de desenvolvimento, sem pacote em loja e sem push; o aplicativo do macOS é um build de depuração, sem assinatura e sem notarização; o Windows ainda não é suportado.
+
+Segurança é uma troca, não um slogan. O modelo de ameaças completo está no repositório [docs/adr/0002-relay-security.md](https://github.com/flygpt-cc/Nini/blob/main/docs/adr/0002-relay-security.md).
+
+## Optional
+
+- [GitHub](https://github.com/flygpt-cc/Nini)
+- [Licença MIT](https://github.com/flygpt-cc/Nini/blob/main/LICENSE)

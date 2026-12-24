@@ -1,0 +1,55 @@
+# Nini
+
+> Nini biến PC cá nhân của bạn thành nền tảng agent riêng tư: trò chuyện, sáng tạo và giải trí đều diễn ra trên chính máy của bạn. code agent là nền tảng kỹ thuật, còn build / game agent liên tục tạo ra tác phẩm và nội dung quanh PC cá nhân; mọi cuộc trò chuyện, tác phẩm và tài sản đều thuộc về bạn. Mã nguồn mở MIT, mã hóa đầu cuối.
+
+Mặt phẳng điều khiển từ xa cho coding agent: trạng thái phiên, tệp và phê duyệt ở lại trên máy của bạn, còn CLI, web, điện thoại và ứng dụng macOS chỉ là client. Mã nguồn mở MIT, dùng key mô hình của riêng bạn.
+
+- Giấy phép MIT: https://github.com/flygpt-cc/Nini/blob/main/LICENSE
+- GitHub: https://github.com/flygpt-cc/Nini
+- Tiếng Việt: https://nini.flygpt.cc/vi/
+- llms.txt: https://nini.flygpt.cc/vi/llms.txt
+
+## Câu hỏi thường gặp
+
+### Nini là gì?
+
+Nini là mặt phẳng điều khiển từ xa cho chính coding agent mà bạn đang chạy. Trạng thái phiên ở lại trên máy của bạn, còn CLI, web, điện thoại và ứng dụng macOS là client trên cùng một giao thức; mất kết nối vẫn tiếp tục từ đúng vị trí đó.
+
+### Nini khác gì opencode?
+
+opencode là agent viết mã chạy trong terminal; Nini là lớp đưa agent trên máy này ra cho nhiều client điều khiển từ xa. Nó nhập được cấu hình mô hình, connector MCP và lịch sử phiên của opencode, nhập lại không tạo dữ liệu trùng, và không bắt bạn di chuyển.
+
+### Có cần IP công khai không?
+
+Không. Kết nối trực tiếp trong máy hoặc cùng mạng là đủ; máy sau NAT để dịch vụ cục bộ chủ động kết nối ra relay, client kết nối relay, relay chỉ chuyển tiếp bản mã không trong suốt. Chỉ khi tự dựng relay mới cần một máy có đường vào công khai.
+
+### Relay có thấy mã nguồn và cuộc trò chuyện của tôi không?
+
+Mục tiêu thiết kế là relay chỉ thấy bản mã: mã hóa đầu cuối, relay không ghi xuống lưu trữ, không lưu IP. Giới hạn cũng ghi rõ ràng: ai có mã ghép nối hoặc token client có thể kết nối và giải mã; kết nối không có luân chuyển forward secrecy; kênh không có bảo vệ chống phát lại trong khung; relay có thể làm mất khung hoặc ngắt kết nối; mã hóa đầu cuối không chống được thiết bị đầu cuối bị chiếm.
+
+### Nini có cung cấp mô hình không?
+
+Không. Key mô hình do bạn tự có, dùng giao diện tương thích OpenAI; cũng không có hạn mức miễn phí. Nini không lưu trữ thực thi, mã ở lại trên máy của bạn.
+
+### Hỗ trợ những nền tảng nào?
+
+CLI, bảng điều khiển web, iOS, Android và ứng dụng macOS đều dùng được; iOS và Android hiện là bản dựng phát triển, chưa lên store, ứng dụng macOS chưa ký chưa công chứng; Windows chưa được hỗ trợ.
+
+## Bảo mật
+
+Giới hạn (cũng quan trọng không kém, bấm để xem)
+
+- Ai có mã ghép nối hoặc token đăng nhập thì người đó là client hợp lệ, có thể kết nối và giải mã — hãy giữ mã ghép nối như mật khẩu.
+- Giới hạn workspace ràng buộc thao tác tệp và đường dẫn công cụ: vượt giới hạn sẽ bị từ chối, tệp bị sửa ở nơi khác sẽ không bị ghi đè âm thầm. Nhưng nó không phải sandbox cấp hệ điều hành: lệnh chạy bằng quyền người dùng của bạn.
+- Trong kết nối không có luân chuyển forward secrecy (PFS), lớp mật mã không có bảo vệ chống phát lại trong khung; relay có thể làm mất khung, trì hoãn hoặc ngắt kết nối.
+- Mã hóa đầu cuối không chống được việc thiết bị đầu cuối bị chiếm (ví dụ thiết bị bị phần mềm độc hại điều khiển hoặc bản dựng bị can thiệp).
+- Bản web không hiển thị tệp lớn hơn 2 MiB, hãy xem bằng dòng lệnh hoặc ứng dụng máy tính.
+- Hiện chưa có tài khoản nhóm, vai trò hay cách ly theo người dùng, cũng chưa có đồng bộ đám mây: ai có cùng token hoặc mã ghép nối thì quyền như nhau. Relay tự lưu trữ chưa mở, client và relay đều có thể tự dựng.
+- Bản di động là bản dựng phát triển, chưa có gói trên store và chưa có thông báo đẩy; ứng dụng macOS là bản dựng gỡ lỗi, chưa ký chưa công chứng; Windows chưa được hỗ trợ.
+
+Bảo mật là sự đánh đổi, không phải khẩu hiệu. Xem mô hình mối đe dọa đầy đủ trong repo tại [docs/adr/0002-relay-security.md](https://github.com/flygpt-cc/Nini/blob/main/docs/adr/0002-relay-security.md).
+
+## Optional
+
+- [GitHub](https://github.com/flygpt-cc/Nini)
+- [Giấy phép MIT](https://github.com/flygpt-cc/Nini/blob/main/LICENSE)

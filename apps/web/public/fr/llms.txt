@@ -1,0 +1,55 @@
+# Nini
+
+> Nini transforme votre PC personnel en socle d'agents privé : conversations, création et divertissement se passent tous sur votre propre machine. Un code agent sert de base, et des build / game agents créent en continu œuvres et contenus autour de votre PC personnel ; conversations, œuvres et actifs vous appartiennent. Open source sous MIT, chiffrement de bout en bout.
+
+Plan de contrôle à distance pour votre coding agent : sessions, fichiers et états d'approbation restent sur votre machine, tandis que le CLI, le web, le mobile et le bureau macOS ne sont que des clients. Open source sous MIT, clé de modèle fournie par vous.
+
+- Licence MIT: https://github.com/flygpt-cc/Nini/blob/main/LICENSE
+- GitHub: https://github.com/flygpt-cc/Nini
+- Français: https://nini.flygpt.cc/fr/
+- llms.txt: https://nini.flygpt.cc/fr/llms.txt
+
+## FAQ
+
+### Qu'est-ce que Nini ?
+
+Nini est le plan de contrôle à distance du coding agent que vous faites déjà tourner. L'état de la session reste sur votre machine, et le CLI, le web, le mobile et le bureau macOS sont tous des clients sur un même protocole ; après une coupure, vous reprenez exactement là où vous en étiez.
+
+### Quelle différence entre Nini et opencode ?
+
+opencode est un agent de codage qui tourne dans le terminal ; Nini est la couche qui expose l'agent de cette machine à plusieurs clients pour le contrôler à distance. Il peut importer la configuration de modèles, les connecteurs MCP et l'historique de sessions d'opencode ; un import répété ne crée pas de doublons, et aucune migration n'est demandée.
+
+### Faut-il une IP publique ?
+
+Non. Une connexion directe sur la machine locale ou le même sous-réseau suffit ; derrière un NAT, le service local se connecte de lui-même au relais, les clients se connectent au relais, et le relais ne fait que transmettre du chiffré opaque. Seul un relais auto-hébergé nécessite une machine avec une entrée publique.
+
+### Le relais peut-il voir mon code et mes conversations ?
+
+L'objectif de conception est que le relais ne voie que du chiffré : chiffrement de bout en bout, sans stockage ni journalisation d'IP côté relais. Les limites sont dites clairement : qui détient le code d'appairage ou le jeton client peut se connecter et déchiffrer ; pas de rotation de confidentialité persistante ; pas de protection contre le rejeu dans la trame ; le relais peut perdre des trames ou couper la connexion ; le chiffrement de bout en bout ne protège pas contre la compromission des extrémités.
+
+### Nini fournit-il des modèles ?
+
+Non. Vous fournissez votre clé de modèle via une interface compatible OpenAI ; il n'y a pas non plus de quota gratuit. Nini n'héberge pas l'exécution : le code reste sur votre machine.
+
+### Quelles plateformes sont prises en charge ?
+
+Le CLI, la console web, iOS, Android et le bureau macOS sont disponibles ; iOS et Android sont actuellement des builds de dev, non publiés en boutique, l'application macOS n'est ni signée ni notariée, et Windows n'est pas encore pris en charge.
+
+## Sécurité
+
+Notes de limites (tout aussi importantes, cliquez pour ouvrir)
+
+- Quiconque détient le code d'appairage ou le jeton de connexion est un client légitime, peut se connecter et déchiffrer — traitez le code d'appairage comme un mot de passe.
+- La limite d'espace de travail encadre les opérations de fichiers et les chemins d'outils : toute sortie est refusée, et un fichier modifié ailleurs n'est jamais écrasé silencieusement. Ce n'est toutefois pas un bac à sable au niveau du système d'exploitation : les commandes s'exécutent avec les permissions de votre utilisateur.
+- Les connexions n'ont pas de rotation de confidentialité persistante (PFS) et la couche chiffrée n'a pas de protection contre le rejeu dans une même trame ; le relais peut perdre des trames, les retarder ou couper la connexion.
+- Le chiffrement de bout en bout ne protège pas contre la compromission des extrémités (par exemple un appareil contrôlé par un logiciel malveillant ou un build altéré).
+- Le client web n'affiche pas les fichiers de plus de 2 Mio ; utilisez la ligne de commande ou le bureau pour les consulter.
+- Il n'y a actuellement ni comptes d'équipe, ni rôles, ni isolation par utilisateur, ni synchronisation cloud : quiconque possède le même jeton ou le même code d'appairage a les mêmes permissions. Le relais hébergé n'est pas encore ouvert ; le client comme le relais peuvent être auto-hébergés.
+- Les applications mobiles sont des builds de dev, sans paquet en boutique ni notifications push ; l'application macOS est un build de debug, ni signé ni notarié ; Windows n'est pas encore pris en charge.
+
+La sécurité est un compromis, pas un slogan. Le modèle de menace complet se trouve dans le dépôt [docs/adr/0002-relay-security.md](https://github.com/flygpt-cc/Nini/blob/main/docs/adr/0002-relay-security.md).
+
+## Optional
+
+- [GitHub](https://github.com/flygpt-cc/Nini)
+- [Licence MIT](https://github.com/flygpt-cc/Nini/blob/main/LICENSE)

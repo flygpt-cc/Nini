@@ -1,0 +1,55 @@
+# Nini
+
+> Nini turns your personal PC into a private agent foundation: conversations, creation and entertainment all happen on your own machine. A code agent forms the base, with build and game agents creating work and content around your personal PC; conversations, work and assets all belong to you. Open source under MIT, end-to-end encrypted.
+
+A remote control plane for your coding agent: sessions, files and approval state stay on your machine, while the CLI, web, mobile and macOS desktop are only clients. Open source under MIT, bring your own model key.
+
+- MIT License: https://github.com/flygpt-cc/Nini/blob/main/LICENSE
+- GitHub: https://github.com/flygpt-cc/Nini
+- English: https://nini.flygpt.cc/en/
+- llms.txt: https://nini.flygpt.cc/en/llms.txt
+
+## FAQ
+
+### What is Nini?
+
+Nini is a remote control plane for the coding agent you already run. Session state stays on your own machine, and the CLI, web, phone and macOS desktop are all clients on the same protocol; after a disconnect you resume from the exact point.
+
+### How is Nini different from opencode?
+
+opencode is a coding agent that runs in your terminal; Nini is the layer that exposes the agent on this machine to multiple clients for remote control. It can import opencode's model configuration, MCP connectors and session history; repeated imports do not create duplicates, and you do not have to migrate.
+
+### Do I need a public IP?
+
+No. A direct connection on the local machine or the same network segment is enough; behind NAT, the local service dials out to the relay, clients connect to the relay, and the relay only forwards opaque ciphertext. Only a self-hosted relay needs a machine with a public entry point.
+
+### Can the relay see my code and conversations?
+
+The design goal is for the relay to see only ciphertext: end-to-end encryption, with the relay storing nothing and keeping no IPs. The boundaries are stated plainly too: anyone with the pairing code or client token can connect and decrypt; connections have no forward secrecy rotation; the channel has no in-frame replay protection; the relay can drop frames or disconnect; and end-to-end encryption does not protect against endpoint compromise.
+
+### Does Nini provide models?
+
+No. You bring your own model key over an OpenAI-compatible interface; there is no free quota either. Nini does not host execution — code stays on your machine.
+
+### Which platforms are supported?
+
+The CLI, web console, iOS, Android and macOS desktop are available; iOS and Android are currently dev builds not listed in any store, the macOS app is unsigned and not notarized, and Windows is not supported yet.
+
+## Security
+
+Boundaries (just as important — click to expand)
+
+- Anyone holding the pairing code or login token is a legitimate client and can connect and decrypt — treat the pairing code like a password.
+- The workspace boundary constrains file operations and tool paths: out-of-bounds access is refused, and files changed elsewhere are never silently overwritten. It is not an operating-system sandbox, though: commands run with your user's permissions.
+- Connections have no forward secrecy (PFS) rotation, and the cipher layer has no in-frame replay protection; the relay can drop frames, delay them or close the connection.
+- End-to-end encryption does not protect against endpoint compromise (for example, a device controlled by malware or a tampered build).
+- The web client does not render files larger than 2 MiB; use the command line or the desktop app to view them.
+- There are currently no team accounts, roles or per-user isolation, and no cloud sync: anyone with the same token or pairing code has the same permissions. A hosted relay is not open yet; both client and relay can be self-hosted.
+- Mobile apps are dev builds, with no store package and no push notifications; the macOS app is a debug build, unsigned and not notarized; Windows is not supported yet.
+
+Security is a trade-off, not a slogan. See the full threat model in the repository [docs/adr/0002-relay-security.md](https://github.com/flygpt-cc/Nini/blob/main/docs/adr/0002-relay-security.md).
+
+## Optional
+
+- [GitHub](https://github.com/flygpt-cc/Nini)
+- [MIT License](https://github.com/flygpt-cc/Nini/blob/main/LICENSE)

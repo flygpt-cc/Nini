@@ -1,0 +1,55 @@
+# Nini
+
+> Nini mengubah PC peribadi anda menjadi asas ejen persendirian: perbualan, penciptaan dan hiburan semuanya berlaku di mesin anda sendiri. code agent menjadi asas teknikal, manakala build / game agent terus menghasilkan karya dan kandungan di sekeliling PC peribadi; perbualan, karya dan aset semuanya milik anda. Sumber terbuka MIT, penyulitan hujung ke hujung.
+
+Satah kawalan jauh untuk coding agent: sesi, fail dan status kelulusan kekal di mesin anda, manakala CLI, web, telefon dan desktop macOS hanyalah klien. Sumber terbuka MIT, kunci model anda sendiri.
+
+- Lesen MIT: https://github.com/flygpt-cc/Nini/blob/main/LICENSE
+- GitHub: https://github.com/flygpt-cc/Nini
+- Bahasa Melayu: https://nini.flygpt.cc/ms/
+- llms.txt: https://nini.flygpt.cc/ms/llms.txt
+
+## Soalan lazim
+
+### Apa itu Nini?
+
+Nini ialah satah kawalan jauh untuk coding agent yang sudah anda jalankan. Keadaan sesi kekal di mesin anda sendiri, manakala CLI, web, telefon dan desktop macOS ialah klien atas protokol yang sama; selepas talian terputus, ia menyambung semula dari kedudukan tepat.
+
+### Apakah beza Nini dengan opencode?
+
+opencode ialah ejen pengekodan yang berjalan dalam terminal; Nini ialah lapisan yang mendedahkan ejen di mesin ini kepada beberapa klien untuk kawalan jauh. Ia boleh mengimport konfigurasi model, penyambung MCP dan sejarah sesi opencode, import berulang tidak menghasilkan data berganda, dan tidak meminta anda berhijrah.
+
+### Perlukah IP awam?
+
+Tidak. Sambungan terus setempat atau dalam segmen rangkaian yang sama sudah cukup; mesin di belakang NAT membiarkan perkhidmatan setempat menyambung keluar ke relai, klien menyambung ke relai, dan relai hanya menghantar teks sifer legap. Hanya relai yang dihoskan sendiri memerlukan mesin dengan pintu masuk awam.
+
+### Bolehkah relai melihat kod dan perbualan saya?
+
+Sasaran reka bentuk ialah relai hanya nampak teks sifer: penyulitan hujung ke hujung, relai tidak menyimpan ke pangkalan data dan tidak merekod IP. Sempadan juga ditulis terbuka: sesiapa yang memiliki kod berpasangan atau token klien boleh menyambung dan menyahsulit; tiada putaran kerahsiaan ke hadapan dalam sambungan; tiada perlindungan main semula dalam bingkai pada saluran; relai boleh menggugurkan bingkai atau memutuskan sambungan; penyulitan hujung ke hujung tidak menghalang titik akhir dicerobohi.
+
+### Adakah Nini menyediakan model?
+
+Tidak. Kunci model ialah milik anda sendiri, melalui antara muka serasi OpenAI; tiada kuota percuma. Nini tidak mengehos pelaksanaan, kod kekal di mesin anda.
+
+### Platform apa yang disokong?
+
+CLI, konsol web, iOS, Android dan desktop macOS boleh digunakan; iOS dan Android kini binaan pembangun, belum ada di kedai aplikasi, aplikasi macOS belum ditandatangani dan belum dinotarikan; Windows belum disokong.
+
+## Keselamatan
+
+Penerangan sempadan (sama pentingnya, klik untuk lihat)
+
+- Sesiapa yang memiliki kod berpasangan atau token log masuk ialah klien sah dan boleh menyambung serta menyahsulit — simpan kod berpasangan seperti kata laluan.
+- Sempadan ruang kerja mengehadkan operasi fail dan laluan alat: keluar dari sempadan akan ditolak, dan fail yang diubah di tempat lain tidak akan ditulis ganti secara senyap. Tetapi ia bukan kotak pasir peringkat sistem pengendalian: arahan dijalankan dengan keizinan pengguna anda.
+- Dalam sambungan tiada putaran kerahsiaan ke hadapan (PFS), dan lapisan kripto tiada perlindungan main semula dalam bingkai; relai boleh menggugurkan bingkai, melengahkan atau memutuskan sambungan.
+- Penyulitan hujung ke hujung tidak menghalang titik akhir dicerobohi (contohnya peranti dikawal perisian hasad atau binaan diubah suai).
+- Bahagian web tidak memaparkan fail melebihi 2 MiB, sila lihat melalui baris arahan atau aplikasi desktop.
+- Buat masa ini tiada akaun pasukan, peranan atau pengasingan mengikut pengguna, dan tiada penyegerakan awan: sesiapa yang mendapat token atau kod berpasangan yang sama mempunyai keizinan yang sama. Relai terhos belum dibuka, klien dan relai kedua-duanya boleh dihoskan sendiri.
+- Mudah alih ialah binaan pembangun, belum ada pakej kedai dan tolakan; aplikasi macOS ialah binaan nyahpepijat, belum ditandatangani dan belum dinotarikan; Windows belum disokong.
+
+Keselamatan ialah pertukaran, bukan slogan. Model ancaman penuh ada dalam repositori di [docs/adr/0002-relay-security.md](https://github.com/flygpt-cc/Nini/blob/main/docs/adr/0002-relay-security.md).
+
+## Optional
+
+- [GitHub](https://github.com/flygpt-cc/Nini)
+- [Lesen MIT](https://github.com/flygpt-cc/Nini/blob/main/LICENSE)

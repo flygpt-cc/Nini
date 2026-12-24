@@ -1,0 +1,55 @@
+# Nini
+
+> Nini convierte tu PC personal en una base privada de agentes: conversaciones, creación y entretenimiento ocurren en tu propia máquina. Un code agent hace de base y los build / game agents crean obras y contenidos de forma continua alrededor de tu PC personal; las conversaciones, obras y activos son tuyos. Código abierto bajo MIT, cifrado de extremo a extremo.
+
+Plano de control remoto para tu coding agent: el estado de sesiones, archivos y aprobaciones se queda en tu máquina, mientras que la CLI, la web, el móvil y el escritorio macOS son solo clientes. Código abierto bajo MIT, con tu propia clave de modelo.
+
+- Licencia MIT: https://github.com/flygpt-cc/Nini/blob/main/LICENSE
+- GitHub: https://github.com/flygpt-cc/Nini
+- Español: https://nini.flygpt.cc/es/
+- llms.txt: https://nini.flygpt.cc/es/llms.txt
+
+## FAQ
+
+### ¿Qué es Nini?
+
+Nini es el plano de control remoto del coding agent que ya tienes en marcha. El estado de la sesión se queda en tu máquina, y la CLI, la web, el móvil y el escritorio macOS son clientes del mismo protocolo; tras una desconexión retomas desde el punto exacto.
+
+### ¿En qué se diferencia Nini de opencode?
+
+opencode es un agente de programación que se ejecuta en la terminal; Nini es la capa que expone el agente de esa máquina a varios clientes para controlarlo en remoto. Puede importar la configuración de modelos, los conectores MCP y el historial de sesiones de opencode, repetir la importación no genera duplicados y no te obliga a migrar.
+
+### ¿Hace falta una IP pública?
+
+No. Basta con conectar directamente en la máquina local o en la misma subred; detrás de un NAT, el servicio local sale hacia el relay, los clientes se conectan al relay y el relay solo reenvía cifrado opaco. Solo un relay autoalojado necesita una máquina con entrada pública.
+
+### ¿Puede el relay ver mi código y mis conversaciones?
+
+El objetivo de diseño es que el relay solo vea cifrado: cifrado de extremo a extremo, sin almacenamiento ni registro de IPs en el relay. Los límites también se dicen claramente: quien tenga el código de emparejamiento o el token de cliente puede conectarse y descifrar; no hay rotación de secreto perfecto hacia adelante; no hay protección contra la repetición (replay) dentro de la trama; el relay puede descartar tramas o cortar la conexión; el cifrado de extremo a extremo no protege frente a la vulneración de los extremos.
+
+### ¿Nini proporciona modelos?
+
+No. Aportas tu propia clave de modelo mediante una interfaz compatible con OpenAI; tampoco hay cuota gratuita. Nini no aloja la ejecución: el código se queda en tu máquina.
+
+### ¿Qué plataformas son compatibles?
+
+La CLI, la consola web, iOS, Android y el escritorio macOS están disponibles; iOS y Android son actualmente compilaciones de desarrollo sin publicación en tiendas, la app de macOS no está firmada ni notarizada y Windows aún no es compatible.
+
+## Seguridad
+
+Notas de límites (igual de importantes, haz clic para abrir)
+
+- Quien tenga el código de emparejamiento o el token de inicio de sesión es un cliente legítimo y puede conectarse y descifrar: trata el código de emparejamiento como una contraseña.
+- El límite del espacio de trabajo restringe las operaciones de archivos y las rutas de herramientas: lo que se sale de él se rechaza, y un archivo modificado en otro sitio no se sobrescribe de forma silenciosa. Pero no es una sandbox del sistema operativo: los comandos se ejecutan con los permisos de tu usuario.
+- Las conexiones no tienen rotación de secreto perfecto hacia adelante (PFS) y la capa de cifrado no protege contra la repetición (replay) dentro de la misma trama; el relay puede descartar tramas, retrasarlas o cortar la conexión.
+- El cifrado de extremo a extremo no protege frente a la vulneración de los extremos (por ejemplo, un dispositivo controlado por malware o una compilación manipulada).
+- El cliente web no muestra archivos de más de 2 MiB; usa la línea de comandos o el escritorio para verlos.
+- Actualmente no hay cuentas de equipo, roles ni aislamiento por usuario, ni sincronización en la nube: quien tenga el mismo token o código de emparejamiento tiene los mismos permisos. El relay alojado aún no está abierto; tanto el cliente como el relay se pueden autoalojar.
+- Las apps móviles son compilaciones de desarrollo, sin paquete en tienda ni notificaciones push; la app de macOS es una compilación de depuración, sin firmar y sin notarizar; Windows aún no es compatible.
+
+La seguridad es un equilibrio, no un eslogan. El modelo de amenazas completo está en el repositorio [docs/adr/0002-relay-security.md](https://github.com/flygpt-cc/Nini/blob/main/docs/adr/0002-relay-security.md).
+
+## Optional
+
+- [GitHub](https://github.com/flygpt-cc/Nini)
+- [Licencia MIT](https://github.com/flygpt-cc/Nini/blob/main/LICENSE)
