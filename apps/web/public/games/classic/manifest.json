@@ -64,6 +64,11 @@
       "bytes": 5789,
       "gzip": 2426
     },
+    "pong": {
+      "file": "chunks/pong-B7eUnNBt.js",
+      "bytes": 3663,
+      "gzip": 1627
+    },
     "reversi": {
       "file": "chunks/reversi-DCv3_7Yw.js",
       "bytes": 4044,
@@ -118,8 +123,8 @@
     },
     {
       "file": "app.js",
-      "bytes": 25257,
-      "gzip": 9603
+      "bytes": 25391,
+      "gzip": 9629
     },
     {
       "file": "chunks/2048-CiVcqkqA.js",
@@ -180,6 +185,11 @@
       "file": "chunks/nine-mens-morris-C3tpQMv7.js",
       "bytes": 5789,
       "gzip": 2426
+    },
+    {
+      "file": "chunks/pong-B7eUnNBt.js",
+      "bytes": 3663,
+      "gzip": 1627
     },
     {
       "file": "chunks/reversi-DCv3_7Yw.js",
