@@ -193,3 +193,19 @@ test('推理文本超过 6 行时可见高度有界（纯函数 + 固定 body to
   assert.match(rule('.reasoning-body'), /height:\s*var\(--reasoning-body-h\)/);
   assert.match(css, /--reasoning-body-h:\s*9\.6em/);
 });
+
+/* -------------------------- 5. off-screen DOM cost (2026-12-24 idle CPU) */
+
+test('离屏消息行 / 工具段跳过 layout & paint（content-visibility: auto）', () => {
+  // 1k+ 条消息的历史会话：离屏行不再每帧参与 layout/style/paint，这是桌面
+  // WKWebView 空闲 CPU（RenderLayerCompositor::updateCompositingLayers）的主因。
+  for (const selector of ['.msg', '.tool-run']) {
+    const body = rule(selector);
+    assert.match(body, /content-visibility:\s*auto/, `${selector} should skip off-screen work`);
+    assert.match(
+      body,
+      /contain-intrinsic-size:\s*auto 120px/,
+      `${selector} keeps a stable intrinsic size (auto remembers the real one)`,
+    );
+  }
+});

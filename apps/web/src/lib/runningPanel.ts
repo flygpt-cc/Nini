@@ -8,9 +8,12 @@
  *
  *   1. 计数：子代理只算 `status ∈ (running, streaming)`，后台任务只算
  *      `status === 'running'`；都为 0 时入口整体不渲染（没有「⇉ 0」）；
- *   2. 读取：会话挂载期间每 {@link RUNNING_POLL_MS} 刷新一次（T1381：面板关闭
- *      也轮询，浮标计数才能实时变化）；切会话 / dispose 即停（定时器用注入的
- *      `setTimer` / `clearTimer`，node 测试可以用假时钟断言）；
+ *   2. 读取：会话挂载期间持续轮询（T1381：面板关闭也轮询，浮标计数才能实时
+ *      变化）—— 2026-12-24 起按需选频：live 回合 / 面板打开 / 有未结束计数时
+ *      每 {@link RUNNING_POLL_MS}（2s），空闲且零计数降到
+ *      {@link RUNNING_IDLE_POLL_MS}（20s），页面隐藏时暂停定时器；切会话 /
+ *      dispose 即停（定时器用注入的 `setTimer` / `clearTimer`，node 测试可以
+ *      用假时钟断言）；
  *   3. 结束子代理是**两步**（`requestAbort` → `confirmAbort`）：这会丢掉它做到
  *      一半的东西，所以必须经过一次确认；
  *   4. 结束后台任务是**一步**（`endJob`）：job 随时可以重跑，代价只是重跑一次；
@@ -70,6 +73,13 @@ export function runningCapsForSession(
 
 /** 会话挂载期间的刷新间隔（用户要求：每 2s 一次；面板打开/关闭不影响）。 */
 export const RUNNING_POLL_MS = 2_000;
+/**
+ * 2026-12-24: idle sessions with no unfinished subagent / job poll slowly.
+ * The floating badge only changes when a turn starts (which flips `fastPoll`
+ * immediately) or a new list row appears; 2 s polling while nothing runs was
+ * pure wakeup cost (and a source of per-tick re-renders).
+ */
+export const RUNNING_IDLE_POLL_MS = 20_000;
 /** 计数从有到无时按钮淡出的时长（用户要求：150ms 淡入淡出，不跳变）。 */
 export const RUNNING_BADGE_FADE_MS = 150;
 
@@ -107,7 +117,10 @@ export function countRunning(
   children: readonly SubagentChild[],
   jobs: readonly ShellJobLike[],
 ): RunningCounts {
-  return { subagents: selectRunningChildren(children).length, jobs: selectRunningJobs(jobs).length };
+  return {
+    subagents: selectRunningChildren(children).length,
+    jobs: selectRunningJobs(jobs).length,
+  };
 }
 
 /**
@@ -225,8 +238,10 @@ function enCopy(): RunningPanelCopy {
     badgeAria: (counts, running = false) => {
       const pieces: string[] = [];
       if (running) pieces.push('Turn running');
-      if (counts.subagents > 0) pieces.push(`${counts.subagents} subagent${counts.subagents === 1 ? '' : 's'}`);
-      if (counts.jobs > 0) pieces.push(`${counts.jobs} background job${counts.jobs === 1 ? '' : 's'}`);
+      if (counts.subagents > 0)
+        pieces.push(`${counts.subagents} subagent${counts.subagents === 1 ? '' : 's'}`);
+      if (counts.jobs > 0)
+        pieces.push(`${counts.jobs} background job${counts.jobs === 1 ? '' : 's'}`);
       return pieces.length > 0 ? `${pieces.join(', ')} — open the list` : 'Open the list';
     },
     panelTitle: 'Running now',
@@ -406,6 +421,12 @@ export interface RunningPanelOptions {
   /** Capability `shell.background` — false → `listJobs` is never called. */
   jobs: boolean;
   pollMs?: number;
+  /** Slow interval used while idle with zero unfinished items (15–30 s). */
+  idlePollMs?: number;
+  /** True while a live turn or the open panel needs 2 s updates. */
+  fastPoll?: boolean;
+  /** False while the page is hidden → the timer is cleared until visible again. */
+  visible?: boolean;
   /** Interval primitives, injectable so node tests can drive a fake clock. */
   setTimer?: (fn: () => void, ms: number) => TimerHandle;
   clearTimer?: (handle: TimerHandle) => void;
@@ -430,6 +451,34 @@ export interface RunningPanelState {
   /** ids currently being ended (disables a double click). */
   ending: string[];
   polling: boolean;
+}
+
+/** Shallow equality for one row (API rows are re-parsed on every poll). */
+function shallowEqualRow(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+  const left = a as Record<string, unknown>;
+  const right = b as Record<string, unknown>;
+  const leftKeys = Object.keys(left);
+  if (leftKeys.length !== Object.keys(right).length) return false;
+  for (const key of leftKeys) {
+    if (!Object.is(left[key], right[key])) return false;
+  }
+  return true;
+}
+
+/**
+ * True when two parsed lists are field-for-field identical. Used so a poll
+ * that returns the same children / jobs keeps the previous array reference and
+ * emits nothing (no React re-render every 2 s for an unchanged list).
+ */
+export function sameRunningList<T>(left: readonly T[], right: readonly T[]): boolean {
+  if (left === right) return true;
+  if (left.length !== right.length) return false;
+  for (let index = 0; index < left.length; index += 1) {
+    if (!shallowEqualRow(left[index], right[index])) return false;
+  }
+  return true;
 }
 
 export function emptyRunningPanelState(): RunningPanelState {
@@ -457,20 +506,28 @@ export class RunningPanelController {
   private readonly subagents: boolean;
   private readonly jobs: boolean;
   private readonly pollMs: number;
+  private readonly idlePollMs: number;
   private readonly setTimer: (fn: () => void, ms: number) => TimerHandle;
   private readonly clearTimer: (handle: TimerHandle) => void;
   private readonly listeners = new Set<(state: RunningPanelState) => void>();
   private readonly ending = new Set<string>();
   private timer: TimerHandle | null = null;
+  private timerMs: number | null = null;
   private state: RunningPanelState = emptyRunningPanelState();
   private inflight: Promise<void> | null = null;
   private disposed = false;
+  private hasLoaded = false;
+  private fastPoll: boolean;
+  private visible: boolean;
 
   constructor(options: RunningPanelOptions) {
     this.sources = options.sources;
     this.subagents = options.subagents;
     this.jobs = options.jobs;
     this.pollMs = Math.max(100, Math.round(options.pollMs ?? RUNNING_POLL_MS));
+    this.idlePollMs = Math.max(this.pollMs, Math.round(options.idlePollMs ?? RUNNING_IDLE_POLL_MS));
+    this.fastPoll = options.fastPoll === true;
+    this.visible = options.visible !== false;
     this.setTimer =
       options.setTimer ?? ((fn, ms) => globalThis.setInterval(fn, ms) as unknown as TimerHandle);
     this.clearTimer =
@@ -518,19 +575,75 @@ export class RunningPanelController {
     this.emit();
   }
 
-  /** Read both enabled halves; a failed half keeps the other one's data. */
-  refresh(): Promise<void> {
+  /** Which interval the mounted session should use right now (null = paused). */
+  private pollIntervalMs(): number | null {
+    if (!this.visible) return null;
+    const busy = this.fastPoll || this.state.counts.subagents > 0 || this.state.counts.jobs > 0;
+    return busy ? this.pollMs : this.idlePollMs;
+  }
+
+  private clearPollTimer(): void {
+    if (this.timer !== null) {
+      this.clearTimer(this.timer);
+      this.timer = null;
+    }
+    this.timerMs = null;
+  }
+
+  /** (Re)arm the timer only when the required interval actually changed. */
+  private schedulePoll(): void {
+    if (!this.state.polling) return;
+    const nextMs = this.pollIntervalMs();
+    if (nextMs === null) {
+      this.clearPollTimer();
+      return;
+    }
+    if (this.timer !== null && this.timerMs === nextMs) return;
+    this.clearPollTimer();
+    this.timerMs = nextMs;
+    this.timer = this.setTimer(() => {
+      if (!this.state.polling || !this.visible) return;
+      void this.refresh();
+    }, nextMs);
+  }
+
+  /** Live turn / open panel → 2 s polling; otherwise the slow idle interval. */
+  setFastPoll(fast: boolean): void {
+    if (this.fastPoll === fast) return;
+    this.fastPoll = fast;
+    this.schedulePoll();
+  }
+
+  /** Hidden page pauses the poll; visible again re-arms it. */
+  setVisible(visible: boolean): void {
+    if (this.visible === visible) return;
+    this.visible = visible;
+    this.schedulePoll();
+  }
+
+  /**
+   * Read both enabled halves; a failed half keeps the other one's data.
+   *
+   * `manual` (first load or user-initiated retry) sets `loading: true`; routine
+   * polls keep the previous snapshot while reading and emit **nothing** when
+   * the rows are field-for-field unchanged.
+   */
+  refresh(manual = false): Promise<void> {
     if (this.disposed) return Promise.resolve();
     if (this.inflight) return this.inflight;
     if (!this.subagents && !this.jobs) return Promise.resolve();
-    this.setState({ loading: true });
+    if ((manual || !this.hasLoaded) && !this.state.loading) {
+      this.setState({ loading: true });
+    }
     const reads: Promise<void>[] = [];
     let failed = false;
+    let nextChildren: SubagentChild[] | null = null;
+    let nextJobs: ShellJobLike[] | null = null;
     if (this.subagents) {
       reads.push(
         this.sources.listChildren().then(
           (children) => {
-            if (!this.disposed) this.setState({ children });
+            nextChildren = children;
           },
           () => {
             failed = true;
@@ -542,7 +655,7 @@ export class RunningPanelController {
       reads.push(
         this.sources.listJobs().then(
           (jobs) => {
-            if (!this.disposed) this.setState({ jobs });
+            nextJobs = jobs;
           },
           () => {
             failed = true;
@@ -553,29 +666,37 @@ export class RunningPanelController {
     this.inflight = Promise.all(reads).then(() => {
       this.inflight = null;
       if (this.disposed) return;
-      this.setState({ loading: false, error: failed });
+      const childrenChanged =
+        nextChildren !== null && !sameRunningList(this.state.children, nextChildren);
+      const jobsChanged = nextJobs !== null && !sameRunningList(this.state.jobs, nextJobs);
+      const errorChanged = failed !== this.state.error;
+      const loadingChanged = this.state.loading;
+      this.hasLoaded = true;
+      if (childrenChanged || jobsChanged || errorChanged || loadingChanged) {
+        this.setState({
+          ...(childrenChanged ? { children: nextChildren as SubagentChild[] } : {}),
+          ...(jobsChanged ? { jobs: nextJobs as ShellJobLike[] } : {}),
+          loading: false,
+          error: failed,
+        });
+      }
+      this.schedulePoll();
     });
     return this.inflight;
   }
 
-  /** Start the 2 s poll (idempotent) and read once immediately. */
+  /** Start the mounted-session poll (idempotent) and read once immediately. */
   startPolling(): Promise<void> {
     if (!this.state.polling) {
-      this.timer = this.setTimer(() => {
-        if (!this.state.polling) return;
-        void this.refresh();
-      }, this.pollMs);
       this.setState({ polling: true });
+      this.schedulePoll();
     }
     return this.refresh();
   }
 
   /** Stop the poll and drop its handle — switching sessions / dispose clears the interval. */
   stopPolling(): void {
-    if (this.timer !== null) {
-      this.clearTimer(this.timer);
-      this.timer = null;
-    }
+    this.clearPollTimer();
     if (this.state.polling) this.setState({ polling: false });
   }
 

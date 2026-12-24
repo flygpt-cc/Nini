@@ -48,13 +48,7 @@ const atTail = (body: HTMLDivElement) =>
  *
  * 订阅 store 的若干切片：流式中的当前步骤还会继续增长，打开着浮层也能实时看到。
  */
-function ReasoningDetailDialog({
-  partId,
-  onClose,
-}: {
-  partId: string;
-  onClose: () => void;
-}) {
+function ReasoningDetailDialog({ partId, onClose }: { partId: string; onClose: () => void }) {
   useLang();
   const titleId = useId();
   const closeRef = useRef<HTMLButtonElement>(null);
@@ -299,7 +293,10 @@ export const ReasoningMark = memo(function ReasoningMark({
             stickRef.current = atTail(event.currentTarget);
           }}
         >
-          {text}
+          {/* 2026-12-24：收起态不挂整段文本节点（历史会话里上千条 reasoning
+              × 全文会让离屏 DOM 膨胀、每次布局都参与测量）。展开或仍在流式时
+              才挂正文；`aria-hidden={!open}` 与固定高度保持不变。 */}
+          {open || streaming ? <>{text}</> : null}
         </div>
       </div>
       {detailOpen && <ReasoningDetailDialog partId={partId} onClose={closeDetail} />}

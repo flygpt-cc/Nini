@@ -217,7 +217,7 @@ test('copy, steer chip and checkpoint mark keep their containers', () => {
   assert.match(flat, /\{marks\.map\(\(mark, index\) => \( <CheckpointMark/);
   assert.match(
     flat,
-    /<MessageRow id=\{block\.id\} steps=\{reasoningSteps\} steerIds=\{steerChildren\.get\(block\.id\) \?\? EMPTY_STEER_IDS\} \/>/,
+    /<MessageRow id=\{block\.id\} steps=\{reasoningSteps\} steerIds=\{steerChildren\.get\(block\.id\) \?\? EMPTY_STEER_IDS\} sessionHasGuest=\{sessionHasGuest\} \/>/,
   );
 
   // Hover reveal is untouched (same `.msg` ancestors).

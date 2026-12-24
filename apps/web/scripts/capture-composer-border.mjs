@@ -13,7 +13,8 @@
  *   focus    → `--indigo`（浅 rgb(75,75,224) / 深 rgb(91,91,245)），四边同时变，
  *              `box-shadow` 里出现 `0 0 0 2px` 外环 + 淡光晕
  *   has-text → 仍是 `--indigo`，但没有外环、不发光
- *   running  → 仍是 `--indigo`，`animation-name` = `composer-edge-breathe`（2.4s）
+ *   running  → 仍是 `--indigo`，静态外环 + `::before` 光晕 `animation-name` =
+ *              `composer-edge-breathe`（2.4s，opacity only）
  *
  * 截图（`apps/web/screenshots/`）：
  *   composer-border-{idle,focus,has-text,running}.png       浅色
@@ -62,14 +63,16 @@ const READ = `(() => {
   const el = document.querySelector('.composer');
   if (!el) return null;
   const s = getComputedStyle(el);
+  const before = getComputedStyle(el, '::before');
   return {
     state: el.dataset.state ?? null,
     theme: document.documentElement.dataset.theme ?? null,
     edges: [s.borderTopColor, s.borderRightColor, s.borderBottomColor, s.borderLeftColor],
     widths: [s.borderTopWidth, s.borderRightWidth, s.borderBottomWidth, s.borderLeftWidth],
     shadow: s.boxShadow,
-    animation: s.animationName,
-    duration: s.animationDuration,
+    animation: before.animationName,
+    duration: before.animationDuration,
+    cardAnimation: s.animationName,
     transition: s.transitionProperty,
     rect: [el.getBoundingClientRect().width, el.getBoundingClientRect().height].map(
       (value) => Math.round(value * 100) / 100,
@@ -237,8 +240,9 @@ async function runStates(page, theme) {
     JSON.stringify({ state: running?.state, edges: running?.edges }),
   );
   runner.check(
-    `${theme} running：光晕 2.4s 呼吸（composer-edge-breathe）+ 环不丢`,
+    `${theme} running：::before 光晕 2.4s 呼吸（opacity）+ 卡片环不丢`,
     running?.animation === 'composer-edge-breathe' &&
+      running?.cardAnimation === 'none' &&
       running?.duration === '2.4s' &&
       running.shadow.includes('0px 0px 0px 2px') &&
       /0px 0px (22px -8px|26px -6px)/.test(running.shadow),

@@ -21,7 +21,8 @@ import {
   pauseText,
   type CheckpointMarker,
 } from '../lib/checkpoint';
-import { errorCopyText, messageCopyAction } from '../lib/copySource';
+import { errorCopyText } from '../lib/copySource';
+import { deriveMessageParts, messagePartsKey } from '../lib/messageDerived';
 import { hasSessionAgentCap } from '../lib/agentCaps';
 import { compactionAnchorKey, compactionDivider, parseCompaction } from '../lib/compact';
 import { imageUnsupportedCopy } from '../lib/errorCopy';
@@ -371,7 +372,11 @@ const PartView = memo(function PartView({
       // card (image / audio / video / storyboard); a plain attachment keeps the
       // thumbnail path. `isMediaPart` is the single switch, so a part can never
       // be painted by both renderers.
-      return isMediaPart(part) ? <MediaArtifactPart part={part} /> : <ImageAttachment part={part} />;
+      return isMediaPart(part) ? (
+        <MediaArtifactPart part={part} />
+      ) : (
+        <ImageAttachment part={part} />
+      );
     default:
       return part.text && part.text.trim() ? <Markdown text={part.text} /> : null;
   }
@@ -601,6 +606,7 @@ const MessageRow = memo(function MessageRow({
   id,
   steps,
   steerIds = EMPTY_STEER_IDS,
+  sessionHasGuest,
 }: {
   id: string;
   steps: ReadonlyMap<string, number>;
@@ -610,6 +616,12 @@ const MessageRow = memo(function MessageRow({
    * under the message it belongs to is its only representation.
    */
   steerIds?: readonly string[];
+  /**
+   * T817 / §44: computed **once** in ChatView and passed down. Computing it per
+   * row selector walked every message in the session on every store write
+   * (O(N²) for 1k+ message transcripts).
+   */
+  sessionHasGuest: boolean;
 }) {
   // Role labels + relative time are copy: resubscribe so a switch updates them.
   useLang();
@@ -635,33 +647,31 @@ const MessageRow = memo(function MessageRow({
     state.activeSessionId ? state.sessions[state.activeSessionId] : undefined,
   );
   /**
-   * T817 / contract §44: does this session have any guest-authored user rows?
-   * An explicit `unknown` user row renders 「未知」 only in that case; a host-only
-   * session stays free of badges, and a legacy daemon (no `author` anywhere)
-   * cannot produce a guest, so it renders no badges at all.
+   * T817 / contract §44: sender badges need to know whether the session has
+   * any guest-authored user row. `sessionHasGuest` arrives as a prop (one scan
+   * in ChatView, memoized by message list identity) instead of being rescanned
+   * in every row's selector.
+   *
+   * `copyText` / `hasMedia`: the selector returns a **structural key** built
+   * from part ids + immutable part-object versions (see lib/messageDerived.ts);
+   * the actual scan (`deriveMessageParts`) only runs when that key changes, so
+   * a store write elsewhere in the session does not re-scan 1k messages' parts.
    */
-  const sessionHasGuest = useStore((state) => {
-    const sid = state.activeSessionId;
-    if (!sid) return false;
-    for (const mid of state.messages[sid] ?? EMPTY_IDS) {
-      const row = state.messageById[mid];
-      if (row?.role === 'user' && row.author?.kind === 'guest') return true;
-    }
-    return false;
-  });
-  const copyText = useStore((state) => {
-    const ids = state.parts[id] ?? EMPTY_IDS;
-    return messageCopyAction(ids.map((partId) => state.partById[partId]));
-  });
-  /**
-   * T797 — 这条消息里有没有媒体产物。布尔选择器：一次 token delta 不会让整段
-   * 重绘，只有「有没有媒体」真的翻了才重绘。生成入口一条消息只画一个，
-   * 不按产物重复（同一回合生成的是一组素材，不是一个一个按钮）。
-   */
-  const hasMedia = useStore((state) => {
-    const ids = state.parts[id] ?? EMPTY_IDS;
-    return ids.some((partId) => isMediaPart(state.partById[partId] ?? null));
-  });
+  const partsKey = useStore((state) =>
+    messagePartsKey(id, state.parts[id] ?? EMPTY_IDS, state.partById),
+  );
+  const derivedRef = useRef<{
+    key: string;
+    value: ReturnType<typeof deriveMessageParts>;
+  } | null>(null);
+  if (!derivedRef.current || derivedRef.current.key !== partsKey) {
+    const state = useStore.getState();
+    derivedRef.current = {
+      key: partsKey,
+      value: deriveMessageParts(state.parts[id] ?? EMPTY_IDS, state.partById),
+    };
+  }
+  const { copyText, hasMedia } = derivedRef.current.value;
   const capabilities = useStore((state) => state.server?.capabilities);
   /** T1337: this message's share link (create / copy / revoke). */
   const share = useMessageShare(sessionId ?? null, id);
@@ -821,7 +831,8 @@ const MessageRow = memo(function MessageRow({
           {usageTotal > 0 && (
             <span className="muted small">
               {message.usage?.input_tokens ?? 0} → {message.usage?.output_tokens}
-              {message.usage?.reasoning_tokens ? ` (r ${message.usage.reasoning_tokens})` : ''} tokens
+              {message.usage?.reasoning_tokens ? ` (r ${message.usage.reasoning_tokens})` : ''}{' '}
+              tokens
             </span>
           )}
           {copyText && <CopyButton text={copyText} className="msg-copy" />}
@@ -1280,6 +1291,17 @@ export function ChatView({
     () => messageIds.some((id) => messageById[id]?.role === 'user'),
     [messageIds, messageById],
   );
+  /**
+   * T817 / §44: scanned once per message-list change and passed as a prop to
+   * every MessageRow (previously each row's selector walked all messages).
+   */
+  const sessionHasGuest = useMemo(() => {
+    for (const mid of messageIds) {
+      const row = messageById[mid];
+      if (row?.role === 'user' && row.author?.kind === 'guest') return true;
+    }
+    return false;
+  }, [messageIds, messageById]);
   const echoNotice = useMemo(
     () => echoNoticeKey({ session, actorRole, connectionMode, effectiveSource, hasUserMessage }),
     [session, actorRole, connectionMode, effectiveSource, hasUserMessage],
@@ -1305,9 +1327,7 @@ export function ChatView({
    */
   const subagents = useMemo(
     () =>
-      hasSessionAgentCap(agents, session, 'sessions.subagents')
-        ? subagentSummaryOf(session)
-        : null,
+      hasSessionAgentCap(agents, session, 'sessions.subagents') ? subagentSummaryOf(session) : null,
     [agents, session],
   );
   /** True while earlier messages exist outside the loaded window (§8-7 keying). */
@@ -1748,7 +1768,9 @@ export function ChatView({
   const continuePaused = useCallback(async () => {
     if (!paused) return;
     // 在途锁：`ref` 同步判定（连点同帧只进一次），`state` 让按钮立刻变灰。
-    if (!canContinue({ paused: true, inFlight: continueLockRef.current, status: session?.status })) {
+    if (
+      !canContinue({ paused: true, inFlight: continueLockRef.current, status: session?.status })
+    ) {
       return;
     }
     setContinueInFlight(true);
@@ -2027,11 +2049,7 @@ export function ChatView({
             const turn = tailId ? noticeAt.get(tailId) : undefined;
             // `/loop`: 分隔线锚在该轮第一条消息之前（run 块用它的第一条 id）。
             const headId =
-              block.kind === 'run'
-                ? block.ids[0]
-                : block.kind === 'message'
-                  ? block.id
-                  : null;
+              block.kind === 'run' ? block.ids[0] : block.kind === 'message' ? block.id : null;
             const loopDivider = headId ? loopDividers.get(headId) : undefined;
             // §34: a checkpoint marks the message it happened on. Inside a folded
             // tool run that message has no row of its own, so its mark follows
@@ -2054,11 +2072,7 @@ export function ChatView({
               <Fragment key={block.key}>
                 {loopDivider && <LoopDivider text={loopDivider} />}
                 {compactionText && block.key === compactionAnchor && (
-                  <div
-                    className="compact-divider"
-                    data-testid="compact-divider"
-                    role="separator"
-                  >
+                  <div className="compact-divider" data-testid="compact-divider" role="separator">
                     <span>{compactionText}</span>
                   </div>
                 )}
@@ -2067,6 +2081,7 @@ export function ChatView({
                     id={block.id}
                     steps={reasoningSteps}
                     steerIds={steerChildren.get(block.id) ?? EMPTY_STEER_IDS}
+                    sessionHasGuest={sessionHasGuest}
                   />
                 ) : block.kind === 'system' ? (
                   <SystemRow id={block.id} />
@@ -2122,68 +2137,68 @@ export function ChatView({
           scroll padding and the floating buttons can clear it. */}
       <ComposerDock>
         {imageNotice && imageNotice.sessionId === session.id && imageCopy && (
-        <div className="image-turn" role="alert">
-          <div className="image-turn-text">
-            <strong>{imageCopy.title}</strong>
-            {imageCopy.scope && <span className="image-turn-scope">{imageCopy.scope}</span>}
-            <span className="muted small">{imageCopy.body}</span>
+          <div className="image-turn" role="alert">
+            <div className="image-turn-text">
+              <strong>{imageCopy.title}</strong>
+              {imageCopy.scope && <span className="image-turn-scope">{imageCopy.scope}</span>}
+              <span className="muted small">{imageCopy.body}</span>
+            </div>
+            <div className="busy-turn-actions">
+              <button type="button" className="btn" onClick={dismissImageNotice}>
+                {t('action.close')}
+              </button>
+            </div>
           </div>
-          <div className="busy-turn-actions">
-            <button type="button" className="btn" onClick={dismissImageNotice}>
-              {t('action.close')}
-            </button>
+        )}
+        {busyNotice && busyNotice.sessionId === session.id && (
+          <div className="busy-turn" role="alert">
+            <div className="busy-turn-text">
+              <strong>{t('error.sessionBusy.title')}</strong>
+              <span className="muted small">
+                {' '}
+                {t('error.sessionBusy.body', { seconds: busyNotice.seconds })}
+              </span>
+            </div>
+            <div className="busy-turn-actions">
+              <button type="button" className="btn danger" onClick={() => void retryBlockedSend()}>
+                {t('action.abortTurn')}
+              </button>
+              <button type="button" className="btn" onClick={dismissBusy}>
+                {t('action.close')}
+              </button>
+            </div>
           </div>
-        </div>
-      )}
-      {busyNotice && busyNotice.sessionId === session.id && (
-        <div className="busy-turn" role="alert">
-          <div className="busy-turn-text">
-            <strong>{t('error.sessionBusy.title')}</strong>
-            <span className="muted small">
-              {' '}
-              {t('error.sessionBusy.body', { seconds: busyNotice.seconds })}
-            </span>
-          </div>
-          <div className="busy-turn-actions">
-            <button type="button" className="btn danger" onClick={() => void retryBlockedSend()}>
-              {t('action.abortTurn')}
-            </button>
-            <button type="button" className="btn" onClick={dismissBusy}>
-              {t('action.close')}
-            </button>
-          </div>
-        </div>
-      )}
-      {/* §34: remaining token / time budget of the current turn + the
+        )}
+        {/* §34: remaining token / time budget of the current turn + the
           auto-continue switch. Hidden when the daemon does not report the
           budget fields (old service / stub / pure external adapter). */}
-      <TurnBudgetBar sessionId={session.id} />
-      {/* §34: the turn paused at the auto-continue ceiling. The transcript stays
+        <TurnBudgetBar sessionId={session.id} />
+        {/* §34: the turn paused at the auto-continue ceiling. The transcript stays
           as-is; this is the only affordance and it never fires on its own. */}
-      {pauseRecord && (
-        <div className="checkpoint-turn" role="status" data-checkpoint-exhausted="1">
-          <span className="checkpoint-turn-text">{pauseText(pauseRecord)}</span>
-          <button
-            type="button"
-            className="btn checkpoint-continue"
-            data-checkpoint-continue="1"
-            disabled={
-              !canContinue({
-                paused: true,
-                inFlight: continueInFlight,
-                status: session.status,
-              })
-            }
-            onClick={() => void continuePaused()}
-          >
-            {continueLabel()}
-          </button>
-        </div>
-      )}
-      <QuestionDock />
-      <QueueBar />
-      <EchoNotice notice={echoNotice} />
-      <Composer />
+        {pauseRecord && (
+          <div className="checkpoint-turn" role="status" data-checkpoint-exhausted="1">
+            <span className="checkpoint-turn-text">{pauseText(pauseRecord)}</span>
+            <button
+              type="button"
+              className="btn checkpoint-continue"
+              data-checkpoint-continue="1"
+              disabled={
+                !canContinue({
+                  paused: true,
+                  inFlight: continueInFlight,
+                  status: session.status,
+                })
+              }
+              onClick={() => void continuePaused()}
+            >
+              {continueLabel()}
+            </button>
+          </div>
+        )}
+        <QuestionDock />
+        <QueueBar />
+        <EchoNotice notice={echoNotice} />
+        <Composer />
       </ComposerDock>
 
       {/* T1376: bottom-left floating entry (opencode-style). Both halves zero

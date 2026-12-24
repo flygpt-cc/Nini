@@ -121,6 +121,10 @@ const styleOf = (selector, prop) =>
 const styleOfAfter = (selector, prop) =>
   `getComputedStyle(document.querySelector(${JSON.stringify(selector)}), '::after').getPropertyValue(${JSON.stringify(prop)})`;
 
+/** Read a property off the `::before` box — the running halo lives there. */
+const styleOfBefore = (selector, prop) =>
+  `getComputedStyle(document.querySelector(${JSON.stringify(selector)}), '::before').getPropertyValue(${JSON.stringify(prop)})`;
+
 async function bootDark(page, base) {
   await loadThemed(page, base, '?mock=1&lang=zh', 'dark');
 }
@@ -326,9 +330,10 @@ async function runStates({ runner, page }) {
       'esc 中断',
   );
   runner.check(
-    '运行中：光晕在呼吸（animation-name = composer-edge-breathe, 2.4s）',
-    (await evaluate(styleOf('.composer', 'animation-name'))) === 'composer-edge-breathe' &&
-      (await evaluate(styleOf('.composer', 'animation-duration'))) === '2.4s',
+    '运行中：::before 光晕在呼吸（composer-edge-breathe, 2.4s，只动 opacity）',
+    (await evaluate(styleOfBefore('.composer', 'animation-name'))) === 'composer-edge-breathe' &&
+      (await evaluate(styleOfBefore('.composer', 'animation-duration'))) === '2.4s' &&
+      (await evaluate(styleOf('.composer', 'animation-name'))) === 'none',
   );
   await shootComposer(page, 'composer-running.png');
 
@@ -340,8 +345,11 @@ async function runStates({ runner, page }) {
   runner.check(
     '减少动效：呼吸停掉，保留静态蓝边框 + 静态外环',
     (await evaluate(`(() => {
-      const s = getComputedStyle(document.querySelector('.composer'));
+      const el = document.querySelector('.composer');
+      const s = getComputedStyle(el);
+      const before = getComputedStyle(el, '::before');
       return s.animationName === 'none' &&
+        before.animationName === 'none' &&
         s.borderTopColor === 'rgb(91, 91, 245)' &&
         s.boxShadow.includes('0px 0px 0px 2px');
     })()`)) === true,

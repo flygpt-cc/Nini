@@ -2301,33 +2301,18 @@ textarea {
 .session-skeleton-row {
   height: 34px;
   border-radius: 8px;
+  /* 2026-12-24: 静态骨架条 —— 原 shimmer 每帧重绘背景，
+   * 与「空闲也不该有持续 CPU」冲突；静态渐变仍给出同样的占位感。 */
   background: linear-gradient(
     90deg,
     rgb(127 127 127 / 8%) 0%,
     rgb(127 127 127 / 16%) 50%,
     rgb(127 127 127 / 8%) 100%
   );
-  background-size: 200% 100%;
-  animation: session-skeleton-shimmer 1.4s ease-in-out infinite;
 }
 
 .session-skeleton-row.is-short {
   width: 64%;
-}
-
-@keyframes session-skeleton-shimmer {
-  0% {
-    background-position: 100% 0;
-  }
-  100% {
-    background-position: -100% 0;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .session-skeleton-row {
-    animation: none;
-  }
 }
 
 .session-group-head {
@@ -3337,6 +3322,11 @@ textarea {
   max-width: 880px;
   margin: 0 auto 14px;
   padding: 0 2px;
+  /* 2026-12-24: 1k+ 条消息的历史会话里，离屏行不再每帧参与 layout / style /
+   * paint（RenderLayerCompositor 的时间大头）。`auto` 记住实际渲染高度，
+   * 回滚时用记住的高度而不是 120px，滚动条不会在首次回滚时跳。旧内核忽略。 */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 120px;
 }
 
 .msg-user {
@@ -4137,6 +4127,9 @@ textarea {
   max-width: 880px;
   margin: 0 auto 12px;
   padding: 0 2px;
+  /* 与 `.msg` 同源：折叠工具段/纯推理段也省掉离屏布局。 */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 120px;
 }
 
 .tool-run-head {
@@ -4535,25 +4528,39 @@ textarea {
     var(--dock-shadow);
 }
 
-/* Running breathes the halo only — the border colour is flat `--indigo`, the
- * alpha drifts 0.10 ↔ 0.24 so it reads as "alive", not as an alarm. */
+/* Running: the border colour is flat `--indigo`; the static ring stays on the
+ * card, and a pseudo-element halo breathes on **opacity only**.
+ *
+ * 2026-12-24: animating `box-shadow` forced a repaint of the card every frame
+ * (compositor thread work while idle). `opacity` on an absolutely-positioned
+ * pseudo-element is compositor-only, same 2.4s rhythm, same 0.10 ↔ 0.24 halo
+ * feel (the pseudo carries the stronger 24% halo; the card keeps the 12% base
+ * + ring so reduced-motion still reads as running). */
 .composer[data-state='running'] {
+  box-shadow:
+    0 0 0 2px var(--indigo-dim),
+    0 0 22px -8px color-mix(in srgb, var(--indigo) 12%, transparent),
+    var(--dock-shadow);
+}
+
+.composer[data-state='running']::before {
+  content: '';
+  position: absolute;
+  inset: -2px;
+  border-radius: calc(var(--dock-radius) + 2px);
+  pointer-events: none;
+  box-shadow: 0 0 26px -6px color-mix(in srgb, var(--indigo) 24%, transparent);
+  opacity: 0.45;
   animation: composer-edge-breathe 2.4s ease-in-out infinite;
 }
 
 @keyframes composer-edge-breathe {
   0%,
   100% {
-    box-shadow:
-      0 0 0 2px var(--indigo-dim),
-      0 0 22px -8px color-mix(in srgb, var(--indigo) 10%, transparent),
-      var(--dock-shadow);
+    opacity: 0.45;
   }
   50% {
-    box-shadow:
-      0 0 0 2px var(--indigo-dim),
-      0 0 26px -6px color-mix(in srgb, var(--indigo) 24%, transparent),
-      var(--dock-shadow);
+    opacity: 1;
   }
 }
 
@@ -5584,24 +5591,18 @@ textarea {
   display: block;
   height: 14px;
   border-radius: 4px;
+  /* 2026-12-24: 与 `.session-skeleton-row` 同源，去掉常驻 shimmer 动画
+   * （原来的 keyframes 也随之一并删除，静态占位不变）。 */
   background: linear-gradient(
     90deg,
     rgb(127 127 127 / 8%) 0%,
     rgb(127 127 127 / 16%) 50%,
     rgb(127 127 127 / 8%) 100%
   );
-  background-size: 200% 100%;
-  animation: session-skeleton-shimmer 1.4s ease-in-out infinite;
 }
 
 .file-skeleton-row.is-short {
   width: 62%;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .file-skeleton-row {
-    animation: none;
-  }
 }
 
 .insights-skeleton {
@@ -6341,7 +6342,6 @@ kbd {
   font-size: 10.5px;
   color: var(--text-faint);
 }
-
 
 /* §23: approvals the service served from a granted scope. They fold into one
    quiet, borderless row per (turn, tool) — never a toast, never one row per
@@ -7509,6 +7509,11 @@ kbd {
       0 0 0 2px var(--indigo-dim),
       0 0 22px -8px color-mix(in srgb, var(--indigo) 12%, transparent),
       var(--dock-shadow);
+  }
+
+  .composer[data-state='running']::before {
+    animation: none;
+    opacity: 0.85;
   }
 
   .composer-send[data-tone='filled'] .composer-send-glyph,
@@ -13193,7 +13198,6 @@ code.file-link-inline {
     outline: none;
     box-shadow: var(--ring);
   }
-
 }
 
 /* ======================================== §T661 窄屏外壳：两屏栈（≤900px） */
@@ -13876,20 +13880,20 @@ code.file-link-inline {
 .federated-status-label {
   color: var(--text-muted);
 }
-.federated-status-item[data-status="ok"] .federated-status-label {
+.federated-status-item[data-status='ok'] .federated-status-label {
   color: var(--text-muted);
 }
-.federated-status-item[data-status="timeout"] .federated-status-label,
-.federated-status-item[data-status="offline"] .federated-status-label,
-.federated-status-item[data-status="error"] .federated-status-label,
-.federated-status-item[data-status="unauthorized"] .federated-status-label {
+.federated-status-item[data-status='timeout'] .federated-status-label,
+.federated-status-item[data-status='offline'] .federated-status-label,
+.federated-status-item[data-status='error'] .federated-status-label,
+.federated-status-item[data-status='unauthorized'] .federated-status-label {
   color: var(--err);
 }
-.federated-status-item[data-status="truncated"] .federated-status-label,
-.federated-status-item[data-status="exhausted"] .federated-status-label,
-.federated-status-item[data-status="unavailable"] .federated-status-label,
-.federated-status-item[data-status="unsupported"] .federated-status-label,
-.federated-status-item[data-status="stuck"] .federated-status-label {
+.federated-status-item[data-status='truncated'] .federated-status-label,
+.federated-status-item[data-status='exhausted'] .federated-status-label,
+.federated-status-item[data-status='unavailable'] .federated-status-label,
+.federated-status-item[data-status='unsupported'] .federated-status-label,
+.federated-status-item[data-status='stuck'] .federated-status-label {
   color: var(--warn);
 }
 .federated-partial,
@@ -13974,11 +13978,11 @@ code.file-link-inline {
   border-radius: 999px;
   padding: 1px 8px;
 }
-.federated-item[data-local="true"] .federated-item-host {
+.federated-item[data-local='true'] .federated-item-host {
   color: var(--text);
   border-color: var(--line-strong);
 }
-.federated-item[data-opening="true"] {
+.federated-item[data-opening='true'] {
   opacity: 0.6;
   cursor: progress;
 }
@@ -14016,7 +14020,7 @@ code.file-link-inline {
   line-height: 1.6;
   color: var(--text-muted);
 }
-.federated-switch-risk[data-risk="running"] {
+.federated-switch-risk[data-risk='running'] {
   color: var(--text);
 }
 .federated-switch-actions {

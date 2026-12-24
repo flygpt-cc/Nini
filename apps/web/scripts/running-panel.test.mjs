@@ -38,6 +38,7 @@ const build = await compileForNode(
 );
 const {
   RunningPanelController,
+  RUNNING_IDLE_POLL_MS,
   RUN_GLYPH,
   abortSubagent,
   badgeSegments,
@@ -53,6 +54,7 @@ const {
   isRunningJob,
   runningCapsForSession,
   runningPanelCopy,
+  sameRunningList,
   selectRunningChildren,
   selectRunningJobs,
 } = await build.load('runningPanel.js');
@@ -182,9 +184,7 @@ test('2 running subagents + 1 running job render `⇉ 2` `▣ 1`; all zero rende
 
   // T1382: a live main turn is itself "running" — nini and opencode alike.
   assert.equal(hasRunning(zero, true), true, 'turn running keeps the badge visible');
-  assert.deepEqual(badgeSegments(zero, true), [
-    { glyph: RUN_GLYPH, count: 0, running: true },
-  ]);
+  assert.deepEqual(badgeSegments(zero, true), [{ glyph: RUN_GLYPH, count: 0, running: true }]);
   assert.equal(badgeText(badgeSegments(zero, true)[0]), RUN_GLYPH);
   // With counts too: the running segment comes first and the counts still show.
   assert.deepEqual(badgeSegments({ subagents: 2, jobs: 1 }, true), [
@@ -516,15 +516,18 @@ test('clicking a subagent loads the read-only transcript (snapshot, then older);
 /* ------------------------------------- 9. per-agent gate + bottom-left pill */
 
 test('T1376: the running entry is a bottom-left floating pill (not in the head)', () => {
-  const chat = readFileSync(
-    path.join(webDir, 'src/components/ChatView.tsx'),
-    'utf8',
-  );
+  const chat = readFileSync(path.join(webDir, 'src/components/ChatView.tsx'), 'utf8');
   // The component is a direct child of `<section className="chat">`, after the
   // composer dock — never inside `.chat-head-actions`.
-  const head = chat.slice(chat.indexOf('<div className="chat-head-actions">'), chat.indexOf('</header>'));
+  const head = chat.slice(
+    chat.indexOf('<div className="chat-head-actions">'),
+    chat.indexOf('</header>'),
+  );
   assert.doesNotMatch(head, /<RunningTasks\s*\/>/);
-  assert.match(chat, /<\/ComposerDock>\s*\{?[\s\S]{0,200}<RunningTasks\s+turnRunning=\{turnRunning\}\s*\/>/);
+  assert.match(
+    chat,
+    /<\/ComposerDock>\s*\{?[\s\S]{0,200}<RunningTasks\s+turnRunning=\{turnRunning\}\s*\/>/,
+  );
 
   const css = readFileSync(path.join(webDir, 'src/styles/running-tasks.css'), 'utf8');
   assert.match(css, /\.chat > \.running-badge \{[\s\S]*?position: absolute/);
@@ -544,20 +547,27 @@ test('T1376: capability gating uses the session agent, not only the daemon union
   const plain = { id: 'ses_plain', agent: 'plain' };
 
   // Daemon union with no per-agent bit: core sees shell jobs, not the agent's.
-  assert.deepEqual(runningCapsForSession(['sessions.subagents', 'shell.background'], catalogue, core), {
-    subagents: true,
-    jobs: true,
-  });
   assert.deepEqual(
-    runningCapsForSession(['sessions.subagents', 'shell.background', 'sessions.jobs'], catalogue, plain),
+    runningCapsForSession(['sessions.subagents', 'shell.background'], catalogue, core),
+    {
+      subagents: true,
+      jobs: true,
+    },
+  );
+  assert.deepEqual(
+    runningCapsForSession(
+      ['sessions.subagents', 'shell.background', 'sessions.jobs'],
+      catalogue,
+      plain,
+    ),
     { subagents: false, jobs: true },
   );
 
   // Only an agent that declared `sessions.jobs` gets jobs without shell.background.
-  assert.deepEqual(
-    runningCapsForSession(['sessions.subagents', 'sessions.jobs'], catalogue, oc),
-    { subagents: true, jobs: true },
-  );
+  assert.deepEqual(runningCapsForSession(['sessions.subagents', 'sessions.jobs'], catalogue, oc), {
+    subagents: true,
+    jobs: true,
+  });
   assert.deepEqual(
     runningCapsForSession(['sessions.subagents', 'sessions.jobs'], catalogue, core),
     { subagents: true, jobs: false },
@@ -625,8 +635,142 @@ test('the empty state says nothing is running (zh + en)', async () => {
   // RunningTasks, and ChatView feeds the same `turnRunning` computed from
   // turnIsRunning (pending / sending / running), not the session's engine.
   const chatView = await readFile(path.join(webDir, 'src/components/ChatView.tsx'), 'utf8');
-  assert.match(chatView, /const turnRunning = turnIsRunning\(\{ pendingTurn, sending, status: session\.status \}\);/);
+  assert.match(
+    chatView,
+    /const turnRunning = turnIsRunning\(\{ pendingTurn, sending, status: session\.status \}\);/,
+  );
   assert.match(chatView, /<RunningTasks turnRunning=\{turnRunning\} \/>/);
   assert.doesNotMatch(componentSource, /session\.agent/);
   assert.doesNotMatch(componentSource, /agent === 'opencode'|agent === 'nini'/);
+});
+
+/* ------------------------------------- 10. idle throttle / pause / dedupe */
+
+test('2026-12-24: idle + zero counts poll slowly; live/open keeps 2s; hidden pauses', async () => {
+  const clock = fakeClock();
+  const fake = fakeSources(); // zero children, zero jobs
+  const emitted = [];
+  const controller = new RunningPanelController({
+    sources: fake.sources,
+    subagents: true,
+    jobs: true,
+    setTimer: clock.setTimer,
+    clearTimer: clock.clearTimer,
+    onChange: (state) => emitted.push(state),
+  });
+  controller.subscribe((state) => emitted.push(state));
+
+  await controller.startPolling();
+  assert.deepEqual(
+    clock.intervals(),
+    [RUNNING_IDLE_POLL_MS],
+    'idle session with nothing running uses the slow interval (15–30 s)',
+  );
+  assert.ok(RUNNING_IDLE_POLL_MS >= 15_000 && RUNNING_IDLE_POLL_MS <= 30_000);
+  assert.equal(fake.calls.children, 1, 'first read still happens immediately');
+  assert.ok(
+    emitted.some((state) => state.loading === true),
+    'first load shows loading once',
+  );
+
+  emitted.length = 0;
+  clock.tick();
+  await flush();
+  assert.equal(fake.calls.children, 2, 'slow tick still refreshes once');
+  assert.equal(emitted.length, 0, 'unchanged poll emits nothing (no loading:true churn)');
+
+  // Live turn / open panel → back to the 2 s interval.
+  controller.setFastPoll(true);
+  assert.deepEqual(clock.intervals(), [2000], 'a live turn or open panel polls every 2 s');
+  controller.setFastPoll(false);
+  assert.deepEqual(clock.intervals(), [RUNNING_IDLE_POLL_MS]);
+
+  // Hidden page pauses the timer; ticks while hidden do nothing.
+  controller.setVisible(false);
+  assert.deepEqual(clock.intervals(), [], 'hidden page clears the timer');
+  clock.tick();
+  await flush();
+  assert.equal(fake.calls.children, 2, 'no refresh while the page is hidden');
+  controller.setVisible(true);
+  assert.deepEqual(clock.intervals(), [RUNNING_IDLE_POLL_MS], 'visible again re-arms the timer');
+  controller.stopPolling();
+
+  // Routine refresh never flips loading; manual refresh (retry / open) does.
+  emitted.length = 0;
+  await controller.refresh();
+  assert.equal(
+    emitted.some((state) => state.loading === true),
+    false,
+    'a routine poll keeps the previous snapshot instead of flashing loading',
+  );
+  await controller.refresh(true);
+  assert.equal(
+    emitted.some((state) => state.loading === true),
+    true,
+    'manual refresh may show loading',
+  );
+});
+
+test('2026-12-24: a live turn / running count keeps 2s polling (T1381 behaviour preserved)', async () => {
+  const clock = fakeClock();
+  const fake = fakeSources({ children: [child('c1', 'running')], jobs: [] });
+  const controller = new RunningPanelController({
+    sources: fake.sources,
+    subagents: true,
+    jobs: true,
+    setTimer: clock.setTimer,
+    clearTimer: clock.clearTimer,
+  });
+  await controller.startPolling();
+  assert.deepEqual(clock.intervals(), [2000], 'count > 0 stays on the fast interval');
+  controller.stopPolling();
+});
+
+test('2026-12-24: unchanged children/jobs keep the same array reference and emit nothing', async () => {
+  let rows = [child('c1', 'running', { tokens: 1 })];
+  let jobRows = [job('j1', 'exited')];
+  const clock = fakeClock();
+  const states = [];
+  const controller = new RunningPanelController({
+    subagents: true,
+    jobs: true,
+    setTimer: clock.setTimer,
+    clearTimer: clock.clearTimer,
+    onChange: (state) => states.push(state),
+    sources: {
+      listChildren: async () => rows.map((row) => ({ ...row })),
+      listJobs: async () => jobRows.map((row) => ({ ...row })),
+      abortChild: async () => {},
+      endJob: async () => {},
+    },
+  });
+  assert.equal(
+    sameRunningList(
+      rows,
+      rows.map((row) => ({ ...row })),
+    ),
+    true,
+  );
+  assert.equal(sameRunningList(rows, [child('c1', 'done', { tokens: 1 })]), false);
+
+  await controller.refresh();
+  const first = controller.getSnapshot();
+  const childrenRef = first.children;
+  const jobsRef = first.jobs;
+  assert.equal(first.counts.subagents, 1);
+  assert.equal(first.counts.jobs, 0);
+  states.length = 0;
+
+  // Same fields (fresh objects from the wire parser) → no setState, refs kept.
+  await controller.refresh();
+  assert.equal(controller.getSnapshot().children, childrenRef);
+  assert.equal(controller.getSnapshot().jobs, jobsRef);
+  assert.equal(states.length, 0, 'an unchanged poll must not trigger a re-render');
+
+  // A real field change replaces the list and emits.
+  rows = [child('c1', 'done', { tokens: 2 })];
+  await controller.refresh();
+  assert.notEqual(controller.getSnapshot().children, childrenRef);
+  assert.equal(controller.getSnapshot().counts.subagents, 0);
+  assert.ok(states.length > 0, 'a changed poll emits');
 });

@@ -151,11 +151,7 @@ test('6. 悬浮标与 Composer stop 同一个 turnRunning：pending 窗口亮、
     /const turnRunning = turnIsRunning\(\{ pendingTurn, sending, status: session\.status \}\);/,
     'turnRunning 必须是 turnIsRunning 的唯一合成点',
   );
-  assert.match(
-    chatView,
-    /<RunningTasks turnRunning=\{turnRunning\} \/>/,
-    '悬浮标消费 turnRunning',
-  );
+  assert.match(chatView, /<RunningTasks turnRunning=\{turnRunning\} \/>/, '悬浮标消费 turnRunning');
   assert.doesNotMatch(chatView, /<TurnStatus/, '头部不再渲染回合标语');
   assert.doesNotMatch(chatView, /chat-stop-turn|data-chat-stop/, '头部不再有停止按钮');
   const composer = read('components', 'Composer.tsx');
@@ -166,7 +162,7 @@ test('6. 悬浮标与 Composer stop 同一个 turnRunning：pending 窗口亮、
   assert.match(component, /running: boolean;/, 'TurnStatus 的 running 必填');
   assert.match(
     component,
-    /turnStatusView\(\{ sessionStatus: status, streamingMessage, running: running \|\| activeTool \}\)/,
+    /turnStatusView\(\{\s*sessionStatus: status,\s*streamingMessage,\s*running: running \|\| activeTool,?\s*\}\)/,
   );
 
   // 行为：三个来源覆盖「提交 → 回合结束」，浮标与 Composer stop 同进同出。
@@ -249,12 +245,19 @@ test('8. preserveRunningOnStaleSnapshot: fresh snapshot wins; a stale idle read 
   assert.equal(kept.id, 's', 'other columns are preserved');
   // A snapshot that says running always wins (local may have missed turn.started).
   assert.equal(
-    preserveRunningOnStaleSnapshot({ id: 's', status: 'running' }, { id: 's', status: 'idle' }, 7, 10)
-      .status,
+    preserveRunningOnStaleSnapshot(
+      { id: 's', status: 'running' },
+      { id: 's', status: 'idle' },
+      7,
+      10,
+    ).status,
     'running',
   );
   // No local row / no claimed running: unchanged.
-  assert.equal(preserveRunningOnStaleSnapshot({ id: 's', status: 'idle' }, undefined, 7, 10).status, 'idle');
+  assert.equal(
+    preserveRunningOnStaleSnapshot({ id: 's', status: 'idle' }, undefined, 7, 10).status,
+    'idle',
+  );
   assert.equal(
     preserveRunningOnStaleSnapshot({ id: 's', status: 'error' }, localRunning, 7, 10).status,
     'error',

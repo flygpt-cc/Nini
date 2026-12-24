@@ -41,6 +41,16 @@ const build = await compileForNode(
   ],
   'nini-turn-status-',
 );
+const signalsBuild = await compileForNode(
+  [path.join(SRC, 'lib/runningSignals.ts')],
+  'nini-running-signals-',
+);
+test.after(() => {
+  build.cleanup();
+  signalsBuild.cleanup();
+});
+const signals = await signalsBuild.load('runningSignals.js');
+
 const { MESSAGES, setLang, t } = await build.load('lib/i18n.js');
 const turnStatus = await build.load('lib/turnStatus.js');
 const checkpoint = await build.load('lib/checkpoint.js');
@@ -288,4 +298,108 @@ test('a running tool keeps the header busy even if the session row missed it', (
   assert.match(runningTasks, /sessionHasActiveTool/);
   assert.match(runningTasks, /sessionHasStreamingMessage/);
   assert.match(runningTasks, /const turnLive = turnRunning \|\| streaming \|\| activeTool;/);
+});
+
+/* -------------------------------------- 2026-12-24 stale running residue */
+
+test('stale historical running flags no longer keep the run-dot lit forever', () => {
+  assert.match(component, /runningTailMessageIds\(sessionId, state\)/);
+  assert.match(component, /hasStreamingTailMessage\(sessionId, state\)/);
+
+  const message = (id, role, status, extra = {}) => ({
+    id,
+    role,
+    status,
+    ...extra,
+  });
+  const state = {
+    messages: { ses: ['u1', 'a1', 'a2', 'u2', 'a3'] },
+    messageById: {
+      u1: message('u1', 'user', 'completed'),
+      // old interrupted turn: streaming text + running tool left behind
+      a1: message('a1', 'assistant', 'streaming'),
+      a2: message('a2', 'assistant', 'completed'),
+      // the current turn opened by u2 and finished cleanly
+      u2: message('u2', 'user', 'completed'),
+      a3: message('a3', 'assistant', 'completed'),
+    },
+    parts: { a1: ['p_stream'], a2: ['p_tool'], a3: ['p_done'], u1: [], u2: [] },
+    partById: {
+      p_stream: { type: 'text', state: null },
+      p_tool: { type: 'tool', state: { status: 'running' } },
+      p_done: { type: 'text', state: null },
+    },
+  };
+  // The latest non-steer user message opens the current turn: everything
+  // before it is history and must not light the badge.
+  assert.deepEqual(signals.runningTailMessageIds('ses', state), ['a3', 'u2']);
+  assert.equal(signals.hasStreamingTailMessage('ses', state), false);
+  assert.equal(signals.hasActiveTailTool('ses', state), false);
+  // 1447-message style history: scanning is bounded by the tail constant.
+  assert.ok(signals.RUNNING_TAIL_MESSAGES > 0 && signals.RUNNING_TAIL_MESSAGES <= 20);
+
+  // A genuinely active tool in the tail still lights it (T1382: turn.started
+  // was lost, session.status stays idle, tool card is still running).
+  const liveTool = {
+    ...state,
+    parts: { ...state.parts, a3: ['p_tool'] },
+    partById: { ...state.partById, p_tool: { type: 'tool', state: { status: 'running' } } },
+  };
+  assert.equal(signals.hasActiveTailTool('ses', liveTool), true);
+  // Same for a streaming tail message.
+  const liveStream = {
+    ...state,
+    messageById: {
+      ...state.messageById,
+      a3: message('a3', 'assistant', 'streaming'),
+    },
+  };
+  assert.equal(signals.hasStreamingTailMessage('ses', liveStream), true);
+
+  // Tail bound: a very long turn still stops at RUNNING_TAIL_MESSAGES.
+  const longIds = Array.from({ length: signals.RUNNING_TAIL_MESSAGES + 5 }, (_, i) => `m${i}`);
+  const bounded = signals.runningTailMessageIds(
+    'long',
+    {
+      messages: { long: longIds },
+      messageById: Object.fromEntries(
+        longIds.map((id) => [id, message(id, 'assistant', 'completed')]),
+      ),
+      parts: {},
+      partById: {},
+    },
+    signals.RUNNING_TAIL_MESSAGES,
+  );
+  assert.equal(bounded.length, signals.RUNNING_TAIL_MESSAGES);
+  assert.equal(bounded[0], longIds[longIds.length - 1]);
+
+  // RunningTasks feeds turnLive from the same tail-scoped selectors, so a stale
+  // historical flag cannot keep a permanent run-dot: with no counts + no live
+  // signal the badge renders nothing / no running segment.
+  const runningTasks = read('components', 'RunningTasks.tsx');
+  assert.match(runningTasks, /const turnLive = turnRunning \|\| streaming \|\| activeTool;/);
+  assert.match(runningTasks, /sessionHasStreamingMessage\(sessionId, state\)/);
+  assert.match(runningTasks, /sessionHasActiveTool\(sessionId, state\)/);
+});
+
+test('user-turn boundary: steer rows belong to the running turn and do not cut the tail', () => {
+  const message = (id, role, status, extra = {}) => ({ id, role, status, ...extra });
+  const state = {
+    messages: { ses: ['u1', 'a1', 's1', 'a2'] },
+    messageById: {
+      u1: message('u1', 'user', 'completed'),
+      a1: message('a1', 'assistant', 'completed'),
+      s1: message('s1', 'user', 'completed', { data: { steer_of: 'u1' } }),
+      a2: message('a2', 'assistant', 'completed'),
+    },
+    parts: { a1: ['p1'], a2: ['p2'] },
+    partById: {
+      p1: { type: 'tool', state: { status: 'running' } },
+      p2: { type: 'text', state: null },
+    },
+  };
+  // A steer message is user-authored but does NOT open a turn: the tail keeps
+  // walking back to u1 and sees the still-running tool from this same turn.
+  assert.deepEqual(signals.runningTailMessageIds('ses', state), ['a2', 's1', 'a1', 'u1']);
+  assert.equal(signals.hasActiveTailTool('ses', state), true);
 });
