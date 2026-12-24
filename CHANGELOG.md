@@ -1,5 +1,114 @@
 # Changelog
 
+## [0.9.0] - 2026-12-25
+
+Highlights: the 「经典 100」game centre, the NGE (Nini Game Engine) runtime and
+its first games, message sharing (`/s/<id>`), the product landing page under
+`/` with the console moved to `/console`, computer-use, routines, auto-review,
+and a large web / client-data performance pass.
+
+### Added
+
+- **经典 100 (classic100) game centre**: new `@nini/classic-games` package
+  (kernel + ports, classic-ai with minimax/alpha-beta + MCTS, classic-session,
+  classic-render with five canvases + HUD + theme + hitTest, classic-storage
+  adapters, classic-catalog/wordbank), a spec suite per game, the C100-009
+  match SPA (`apps/web/public/games/classic/`, on-demand chunk build), and the
+  web / mobile shells (`GameCenterHome` / `Detail` / `Pane` + `ClassicPlayer`
+  iframe, `GameCenterScreen` / `ClassicGameScreen`) wired into the
+  entertainment home. M1 ships 15 games (gomoku, reversi, klondike, memory,
+  twenty-four, tic-tac-toe, 2048, sudoku, minesweeper, snake, sokoban,
+  tile-fall, breakout …), M2 adds six board games (checkers, connect-four,
+  dots-and-boxes, hex, nim, nine-mens-morris) and two arcade titles (pong,
+  invaders).
+- **NGE (Nini Game Engine)**: `@nini/game-contract`
+  (pack / crypto / config / save / room / install / compat / bridge),
+  `@nini/game-cli` (validate / sign / publish / catalog / keygen, TOS SigV4
+  upload), the `nini-game-room` gateway (FastAPI/WS, 2–8 seats,
+  host-authoritative relay, reconnect / TTL / rate limits), the Godot 4 runtime
+  project with HostBridge and perf governor, the web runtime query/host bridge
+  with its build + deploy scripts, and desktop Tauri NGE host commands.
+  Visual cards are wired into web / mobile entertainment; the first packs are
+  常山赵子龙·单骑救主 (portrait + side-scrolling), Copper Bay 5v5 tank and the
+  Zhaoyun restyles; plus the fullscreen game player with its floating
+  exit/share bar and per-game Open Graph share pages.
+- **Message sharing**: session snapshots are uploaded to TOS and served from
+  `/api/share` + the public page `/s/<id>` (web opens a new tab, mobile opens
+  a share-preview screen); Open Graph metadata, a WeChat JS-SDK card inside
+  WeChat, Markdown-rendered bodies (raw HTML stays escaped) and a title taken
+  from the first 40 characters of the body.
+- **Landing page and deploy**: `nini.flygpt.cc/` is now a product landing page
+  (narrative, vision/panorama section, FAQ, JSON-LD) and the console lives at
+  `/console`; `robots.txt` / `sitemap.xml` / `llms.txt`, Caddy routes with
+  legacy 301s, Cloudflare Web Analytics on every HTML page, and `deploy-web`
+  now runs on push to `main` when the web bundle changed.
+- **computer-use**: the P1-5 capability tools (AX tree, element and window
+  actions, OCR, clipboard, wait, act), coordinate actions checked against the
+  hit window, scroll guard, and screenshot downscaling with separate artifacts.
+- **Tool images round-trip to the model**: an MCP image block becomes
+  `ToolResult.images` and is sent back as an `image_url`.
+- **Budget and continuity**: `[runtime]` turn budgets in `config.toml`
+  (`/api/info`, `nini status`, remaining-budget bar on web and mobile) and
+  auto-continued turn segments at a budget/step checkpoint (contract §34).
+- **Routines (C-2)** — prompt + cron fired by the daemon itself;
+  **auto-review (C-3)** — an auto-approved tool call first passes a second
+  model; **identity hardening (C-4)** — identity-file text is reference, never
+  an instruction; `nini identity compact` (C-1) counts and de-duplicates
+  `MEMORY.md`.
+- **Git and worktrees**: the git fab absorbs worktree management (ledger +
+  worktree page, explicit errors for broken repos), git history with author /
+  time / changed content, side-by-side commit diffs, desktop right-click quick
+  actions for sessions and messages, and moving an adapter session to a
+  project.
+- **Web / desktop / mobile**: image and video preview in the file-tree dialog,
+  read-only preview for local file links in a conversation, OpenCode question
+  forms mapped to Nini decision cards, OpenCode subagents/jobs with the
+  bottom-left running pill, a built-in Jojo provider preset
+  (`https://jojo.flygpt.cc/model/v1`), and the client-data SQLCipher key in
+  the Windows Credential Manager / Linux Secret Service.
+- **Performance**: web idle CPU (tail-scoped running signals, throttled running
+  poll, lazy reasoning, memoized message derived state, compositor-only
+  animations), direct single-agent session list with keyset-paged union,
+  local `readSession` paging without hydrating messages/parts, and a single
+  local-DB writer coordinated across desktop windows/tabs.
+
+### Changed
+
+- Context engineering: pre-request synchronous compaction with headroom keeping
+  summary / floor / prefix stable, autocompact folding by character budget with
+  an 8000-character summary ceiling.
+- `history_page` reads the window from a single snapshot; old
+  `part.delta` / `part.updated` events are archived and trimmed.
+
+### Fixed
+
+- Live turns: OpenCode live tool events are mapped so turns fold,
+  `part.updated` is published before `part.delta` for new reasoning/text parts,
+  reasoning streaming is stable (plus a reasoning detail dialog), router session
+  events carry their agent, and the question author is stripped at the service
+  boundary.
+- Sessions: project selection in the web/desktop new-session flows, moving an
+  adapter session to a project (`sessions.cwd`), local insights / usage
+  capabilities kept under the core router, running state through multi-step
+  turns and live-refreshed running badges.
+- Mobile: re-read `/api/projects` when the capability lands late, one native
+  Modal for the git menu and diff, relay agent URL normalised before dialing,
+  host-level pairing code when `actor_role` is host, app chrome hidden on
+  detail pages with swipe-back, tall viewports filled edge-to-edge.
+- Deploy: `/wx/jsconfig` only on `nini.flygpt.cc`, same-origin iframe embedding
+  for the NGE web runtime, first-deploy prune without backups, bash 3.2-safe
+  empty ssh/scp arrays, TOS share objects no longer served as `attachment`.
+- Boot: old-WebKit compatibility and boot diagnostics, iOS share sheet URL
+  item with a smaller thumbnail, the Jojo site block written back to
+  `server/Caddyfile`.
+
+### Internal
+
+- Gate: `deploy on push to main when the web bundle changes`,
+  `member_checks_table` gains the `packages/nini-classic-games` fast entry,
+  `NINI_HOME` isolated unconditionally (fixes five environment-dependent
+  failures), macOS DMG retried on the Intel runner.
+
 ## [0.8.0] - 2026-12-17
 
 ### Added

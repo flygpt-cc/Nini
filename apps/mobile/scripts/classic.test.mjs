@@ -313,7 +313,7 @@ test('read models come from the shared package: ring, resume, daily, families, s
 
   // Same catalog object the web shell renders.
   assert.equal(classic.CATALOG, games.CATALOG);
-  assert.equal(classic.CATALOG.length, 15, 'M1 ships 15 live games');
+  assert.equal(classic.CATALOG.length, 23, 'M1 (15) + M2 (6 board + 2 arcade) = 23 live games');
 });
 
 test('buildLaunchMessage carries the resume envelope; localDateKey formats YYYY-MM-DD', () => {

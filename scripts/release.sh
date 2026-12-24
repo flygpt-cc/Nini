@@ -97,6 +97,10 @@ say "branch   : $BRANCH"
 say "tag      : $TAG"
 say "mode     : $([[ $DRY_RUN -eq 1 ]] && echo 'DRY RUN (no writes)' || echo 'commit + tag + push')"
 
+# Baseline of already-dirty tracked files, so the "did the bump leave an edit
+# behind?" guard below does not blame a pre-existing change (--allow-dirty).
+PRE_DIRTY="$(git diff --name-only | sort)"
+
 if [[ $DRY_RUN -eq 0 ]]; then
   if [[ $ALLOW_DIRTY -eq 0 && -n "$(git status --porcelain)" ]]; then
     die "working tree is dirty; commit/stash first or pass --allow-dirty"
@@ -164,12 +168,17 @@ for path in pyprojects:
     )
 
 # --- Node: package.json files ---------------------------------------------
+# Keep this list in sync with `VERSION_FILES` in scripts/bump-version.py: a
+# file bumped here but missing from the list is changed in the work tree and
+# never staged, so the release commit ships the old version (v0.9.0 shipped
+# `packages/nini-client-data/package.json` at 0.8.0 that way).
 for path in [
     "package.json",
     "apps/web/package.json",
     "apps/desktop/package.json",
     "apps/mobile/package.json",
     "packages/nini-sdk-ts/package.json",
+    "packages/nini-client-data/package.json",
 ]:
     first_match(path, r'"version"\s*:\s*"[^"]+"', f'"version": "{new}"')
 
@@ -354,6 +363,15 @@ fi
 git add -- "${FILES[@]}"
 if git diff --cached --quiet; then
   die "nothing staged after version bump; aborting"
+fi
+# Anything the bump edited but listed in neither FILES nor the pre-existing
+# dirty set would be left out of the release commit (v0.9.0 did exactly that
+# with packages/nini-client-data/package.json). Fail loudly instead.
+LEFT_BEHIND="$(
+  comm -13 <(printf '%s\n' "$PRE_DIRTY" | sort) <(git diff --name-only | sort)
+)"
+if [[ -n "$LEFT_BEHIND" ]]; then
+  die "version bump left unstaged edits (not in FILES): $(printf '%s' "$LEFT_BEHIND" | tr '\n' ' ')"
 fi
 git commit -m "chore(release): $TAG"
 git tag -a "$TAG" -m "Nini $TAG"

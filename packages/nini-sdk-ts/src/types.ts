@@ -125,6 +125,11 @@ export interface TurnFinishedData {
   error?: string;
   /** Contract §34: automatic continuations performed; omitted when zero/never. */
   checkpoints?: number | null;
+  /** Contract §34 rule 4: which cap ended the turn (`steps` / `tokens` / `seconds`). */
+  budget_hit?: string | null;
+  tokens_used?: number | null;
+  /** Unit follows `budget_hit`: tokens (int) or seconds (float). */
+  budget?: number | null;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -746,6 +751,13 @@ export interface TurnCheckpointData {
   auto?: boolean;
   tokens_used?: number | null;
   elapsed_ms?: number | null;
+  /** 1-based segment this checkpoint opens; `budget_hit` names what ended the previous one. */
+  segment?: number | null;
+  budget_hit?: string | null;
+  /** The cap that fired, in its own unit (steps / tokens / seconds). */
+  budget?: number | null;
+  segment_tokens_used?: number | null;
+  auto_continue_on_budget?: boolean | null;
   [key: string]: unknown;
 }
 
