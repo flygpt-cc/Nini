@@ -2265,6 +2265,15 @@ class Store(Protocol):
         self, session_id: str, offset: int, limit: int
     ) -> list[dict[str, Any]]: ...
 
+    async def messages_window_page(
+        self,
+        session_id: str,
+        *,
+        window: int,
+        limit: int,
+        before: str | None = None,
+    ) -> dict[str, Any]: ...
+
     async def message_newer_count(self, session_id: str, message_id: str) -> int | None: ...
 
     async def list_all_messages(self, session_id: str) -> list[dict[str, Any]]: ...
@@ -4710,6 +4719,120 @@ class SqliteStore:
         rows.reverse()
         return rows
 
+    async def messages_window_page(
+        self,
+        session_id: str,
+        *,
+        window: int,
+        limit: int,
+        before: str | None = None,
+    ) -> dict[str, Any]:
+        """One page of the serving window from a single SQL statement (T1396).
+
+        Counting, cursor resolution and page selection all run in the same
+        statement, so an insert/delete that lands while a page is being read
+        cannot leave the window width, the anchor offset and the returned rows
+        describing different snapshots.
+
+        ``before`` keeps the serving-window cursor contract: ``None``/``""``
+        is the newest page, an all-digit token is a seq cursor, anything else
+        is a message id. ``window`` is the newest-N serving window. Returns
+        ``{rows, total, width, base, start, end}`` where ``rows`` is
+        oldest-first, ``start``/``end`` are indices into that window and the
+        seq scale is ``base + index + 1`` (see ``RuntimeBase.history_page``).
+        """
+        window = max(1, int(window))
+        limit = max(0, int(limit))
+        if before is None or before == "":
+            kind = 0
+            token_num = 0
+            token_id = ""
+        else:
+            token = str(before).strip()
+            if token.isdigit():
+                kind = 1
+                token_num = int(token)
+                token_id = ""
+            else:
+                kind = 2
+                token_num = 0
+                token_id = token
+        sql = """
+        WITH stats(total) AS (
+            SELECT COUNT(*) FROM messages WHERE session = :sid
+        ),
+        win AS (
+            SELECT rowid AS _rid, * FROM messages
+            WHERE session = :sid
+            ORDER BY rowid DESC
+            LIMIT :window
+        ),
+        numbered AS (
+            SELECT win.*, ROW_NUMBER() OVER (ORDER BY win._rid DESC) AS _rn FROM win
+        ),
+        bounds AS (
+            SELECT total, MIN(total, :window) AS width,
+                   CASE WHEN total > :window THEN 1 ELSE 0 END AS base
+            FROM stats
+        ),
+        cursor_bounds AS (
+            SELECT total, width, base,
+                   CASE :kind
+                       WHEN 0 THEN width
+                       WHEN 1 THEN MAX(0, MIN(:toknum - 1 - base, width))
+                       ELSE COALESCE(
+                           width - (SELECT _rn FROM numbered WHERE id = :tokid),
+                           0)
+                   END AS end
+            FROM bounds
+        ),
+        page_bounds AS (
+            SELECT total, width, base, end, MAX(0, end - :limit) AS start
+            FROM cursor_bounds
+        )
+        SELECT page_bounds.total AS total, page_bounds.width AS width,
+               page_bounds.base AS base, page_bounds.start AS start,
+               page_bounds.end AS end, numbered.*
+        FROM page_bounds
+        LEFT JOIN numbered
+          ON numbered._rn >= page_bounds.width - page_bounds.end + 1
+         AND numbered._rn <= page_bounds.width - page_bounds.start
+        ORDER BY numbered._rn DESC
+        """
+        cursor = await self.db.execute(
+            sql,
+            {
+                "sid": session_id,
+                "window": window,
+                "limit": limit,
+                "kind": kind,
+                "toknum": token_num,
+                "tokid": token_id,
+            },
+        )
+        records = await cursor.fetchall()
+        await cursor.close()
+        meta: dict[str, int] | None = None
+        rows: list[dict[str, Any]] = []
+        for record in records:
+            data = dict(record)
+            if meta is None:
+                meta = {
+                    "total": int(data.get("total") or 0),
+                    "width": int(data.get("width") or 0),
+                    "base": int(data.get("base") or 0),
+                    "start": int(data.get("start") or 0),
+                    "end": int(data.get("end") or 0),
+                }
+            if data.get("id") is None:
+                continue
+            for key in ("total", "width", "base", "start", "end", "_rid", "_rn"):
+                data.pop(key, None)
+            rows.append(self._message_row(data))
+        if meta is None:  # pragma: no cover - page_bounds always yields a row
+            meta = {"total": 0, "width": 0, "base": 0, "start": 0, "end": 0}
+        return {"rows": rows, **meta}
+
     async def message_newer_count(self, session_id: str, message_id: str) -> int | None:
         """Messages of ``session_id`` newer (higher rowid) than ``message_id``.
 
@@ -6438,6 +6561,50 @@ class MemoryStore:
             return []
         start = max(0, end - int(limit))
         return [dict(self.messages[mid]) for mid in ids[start:end]]
+
+    async def messages_window_page(
+        self,
+        session_id: str,
+        *,
+        window: int,
+        limit: int,
+        before: str | None = None,
+    ) -> dict[str, Any]:
+        """In-memory twin of :meth:`SqliteStore.messages_window_page` (T1396).
+
+        No await between reading the id list and slicing it, so the page is
+        taken from one snapshot just like the single-statement SQL answer.
+        """
+        window = max(1, int(window))
+        limit = max(0, int(limit))
+        ids = [
+            mid for mid in self._message_order if self.messages[mid].get("session") == session_id
+        ]
+        total = len(ids)
+        width = min(total, window)
+        base = 1 if total > window else 0
+        window_ids = ids[-width:] if width else []
+        if before is None or before == "":
+            end = width
+        else:
+            token = str(before).strip()
+            if token.isdigit():
+                end = max(0, min(int(token) - 1 - base, width))
+            else:
+                try:
+                    end = window_ids.index(token)
+                except ValueError:
+                    end = 0
+        start = max(0, end - limit)
+        rows = [dict(self.messages[mid]) for mid in window_ids[start:end]]
+        return {
+            "rows": rows,
+            "total": total,
+            "width": width,
+            "base": base,
+            "start": start,
+            "end": end,
+        }
 
     async def message_newer_count(self, session_id: str, message_id: str) -> int | None:
         row = self.messages.get(message_id)

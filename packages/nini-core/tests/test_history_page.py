@@ -169,3 +169,143 @@ async def test_exactly_the_window_is_not_truncated(runtime) -> None:
     assert whole["oldest_seq"] == 1
     assert whole["has_more"] is False
     assert whole["truncated"] is False
+
+
+class _RacingStore:
+    """Wraps a real store and inserts an assistant row while a page is read.
+
+    The multi-statement path (count -> cursor -> slice) is raced in
+    ``count_messages``: the count is returned before the new row exists and the
+    row lands before the slice. The single-statement reader is raced just
+    before or just after its snapshot query.
+    """
+
+    def __init__(self, inner, row: dict, *, mode: str) -> None:
+        self._inner = inner
+        self._row = row
+        self.mode = mode
+        self.inserted = False
+        self.legacy_calls = 0
+
+    def __getattr__(self, name: str):
+        return getattr(self._inner, name)
+
+    async def _race(self) -> None:
+        if not self.inserted:
+            await self._inner.insert_message(self._row)
+            self.inserted = True
+
+    async def count_messages(self, session_id: str) -> int:
+        self.legacy_calls += 1
+        count = await self._inner.count_messages(session_id)
+        await self._race()
+        return count
+
+    async def messages_window_page(self, session_id: str, *, window: int, limit: int, before=None):
+        if self.mode == "before":
+            await self._race()
+        page = await self._inner.messages_window_page(
+            session_id, window=window, limit=limit, before=before
+        )
+        if self.mode == "after":
+            await self._race()
+        return page
+
+
+def _assistant_row(session: str = "ses_1", message_id: str = "msg_race") -> dict:
+    return {
+        "id": message_id,
+        "session": session,
+        "role": "assistant",
+        "content": "",
+        "data": {},
+        "created_at": "2026-12-02T00:00:59+00:00",
+    }
+
+
+async def _seed_user_prompt(runtime) -> None:
+    await runtime.store.insert_session(dict(SESSION))
+    await runtime.store.insert_message(
+        {
+            "id": "msg_user",
+            "session": "ses_1",
+            "role": "user",
+            "content": "still here",
+            "data": {},
+            "created_at": "2026-12-02T00:00:01+00:00",
+        }
+    )
+    await runtime.store.upsert_part(
+        {
+            "id": "prt_user",
+            "message_id": "msg_user",
+            "session": "ses_1",
+            "idx": 0,
+            "type": "text",
+            "text": "still here",
+            "created_at": "2026-12-02T00:00:01+00:00",
+        }
+    )
+
+
+@pytest.mark.parametrize("mode", ["before", "after"])
+async def test_latest_page_keeps_the_prompt_when_an_assistant_row_races_it(
+    runtime, mode: str
+) -> None:
+    """T1396: an insert during the read never drops the user prompt (before=None)."""
+    await _seed_user_prompt(runtime)
+    wrapper = _RacingStore(runtime.store, _assistant_row(), mode=mode)
+    runtime.store = wrapper
+
+    page = await runtime.history_page("ses_1", limit=50)
+
+    assert wrapper.inserted
+    assert wrapper.legacy_calls == 0, "history_page counted and sliced separately"
+    assert "msg_user" in ids(page), page
+    assert page["items"][0].parts[0].text == "still here"
+    assert page["oldest_seq"] == 1
+    assert page["truncated"] is False
+    assert page["has_more"] is False
+    if mode == "before":
+        # The row existed before the snapshot query: it rides the same page.
+        assert ids(page) == ["msg_user", "msg_race"]
+    else:
+        # The row landed after the snapshot: a coherent older page, no ghost.
+        assert ids(page) == ["msg_user"]
+
+
+@pytest.mark.parametrize("cursor", ["6", "msg_0005"])
+@pytest.mark.parametrize("mode", ["before", "after"])
+async def test_cursor_page_is_coherent_when_an_assistant_row_races_it(
+    runtime, cursor: str, mode: str
+) -> None:
+    """T1396: numeric and message-id cursors use the same single snapshot."""
+    await seed(runtime, 10)
+    wrapper = _RacingStore(runtime.store, _assistant_row(), mode=mode)
+    runtime.store = wrapper
+
+    page = await runtime.history_page("ses_1", limit=5, before=cursor)
+
+    assert wrapper.inserted
+    assert wrapper.legacy_calls == 0
+    assert ids(page) == [f"msg_{index:04d}" for index in range(0, 5)]
+    assert page["oldest_seq"] == 1
+    assert page["has_more"] is False
+    assert page["truncated"] is False
+
+
+async def test_a_racing_insert_at_the_window_edge_updates_truncation_and_seq(
+    runtime,
+) -> None:
+    """T1396: width/base/seq are recomputed from the same snapshot as the rows."""
+    await seed(runtime, 10)
+    wrapper = _RacingStore(runtime.store, _assistant_row(), mode="before")
+    runtime.store = wrapper
+
+    page = await runtime.history_page("ses_1", limit=3, window=10)
+
+    assert wrapper.inserted
+    assert ids(page) == ["msg_0008", "msg_0009", "msg_race"]
+    assert page["oldest_seq"] == 9
+    assert page["has_more"] is True
+    assert page["truncated"] is True
