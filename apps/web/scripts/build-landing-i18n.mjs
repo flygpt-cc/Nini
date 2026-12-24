@@ -14,6 +14,10 @@
  * Outputs (generated, committed — Vite copies `public/` verbatim into `dist/`):
  *   apps/web/public/home.html             zh-CN  (served at `/`)
  *   apps/web/public/<segment>/index.html  15 non-zh locales (served at `/<segment>/`)
+ *   apps/web/public/sitemap.xml           multilingual sitemap (16 URLs × 17 hreflang links)
+ *   apps/web/public/<segment>/llms.txt    15 non-zh llms.txt briefs built from each catalog
+ *                                         (the zh-CN brief `public/llms.txt` is hand-written
+ *                                         and carries the language index for all 16 locales)
  *
  * To translate: edit only `apps/web/i18n/landing/<code>.json`, then re-run this
  * script (no flag). Missing/extra keys, wrong array lengths, empty strings and
@@ -242,25 +246,138 @@ export function renderAll({ registry, catalogs, css } = loadSources()) {
   return pages;
 }
 
-export function writeAll(pages = renderAll()) {
+/** Date stamped into every `<lastmod>` in sitemap.xml (single value, deterministic for --check). */
+export const SITEMAP_LASTMOD = '2026-12-25';
+
+const GITHUB_URL = 'https://github.com/flygpt-cc/Nini';
+const LICENSE_URL = 'https://github.com/flygpt-cc/Nini/blob/main/LICENSE';
+const SECURITY_DOC_URL = 'https://github.com/flygpt-cc/Nini/blob/main/docs/adr/0002-relay-security.md';
+
+export function writeAll(pages = renderAll(), geo = renderGeoAll()) {
   const written = [];
-  for (const [file, html] of pages) {
+  for (const [file, content] of [...pages, ...geo]) {
     const previous = existsSync(file) ? readFileSync(file, 'utf8') : null;
-    if (previous === html) continue;
+    if (previous === content) continue;
     mkdirSync(path.dirname(file), { recursive: true });
-    writeFileSync(file, html);
+    writeFileSync(file, content);
     written.push(file);
   }
   return written;
 }
 
-export function checkAll(pages = renderAll()) {
+export function checkAll(pages = renderAll(), geo = renderGeoAll()) {
   const stale = [];
-  for (const [file, html] of pages) {
+  for (const [file, content] of [...pages, ...geo]) {
     const previous = existsSync(file) ? readFileSync(file, 'utf8') : null;
-    if (previous !== html) stale.push(file);
+    if (previous !== content) stale.push(file);
   }
   return stale;
+}
+
+// ------------------------------------------------------------------ GEO layer
+
+/**
+ * Convert catalog inline markup to Markdown: `{code}x{/code}` → `` `x` ``.
+ * (Only `{code}` pairs appear in the fields copied into llms.txt.)
+ */
+export function catalogMarkdown(value) {
+  return String(value).replaceAll('{code}', '`').replaceAll('{/code}', '`');
+}
+
+/** Multilingual sitemap: one `<url>` per locale, each listing all 16 + x-default alternates. */
+export function renderSitemap(registry) {
+  const { locales } = registry;
+  const alternates = [
+    ...locales.map(
+      (entry) =>
+        `    <xhtml:link rel="alternate" hreflang="${entry.code}" href="${SITE_ORIGIN}${entry.path}"/>`,
+    ),
+    `    <xhtml:link rel="alternate" hreflang="x-default" href="${SITE_ORIGIN}/"/>`,
+  ];
+  const urls = locales.map((entry) => {
+    const loc = `${SITE_ORIGIN}${entry.path}`;
+    const priority = entry.path === '/' ? '1.0' : '0.8';
+    return [
+      '  <url>',
+      `    <loc>${loc}</loc>`,
+      `    <lastmod>${SITEMAP_LASTMOD}</lastmod>`,
+      '    <changefreq>weekly</changefreq>',
+      `    <priority>${priority}</priority>`,
+      ...alternates,
+      '  </url>',
+    ].join('\n');
+  });
+  return [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">`,
+    ...urls,
+    '</urlset>',
+    '',
+  ].join('\n');
+}
+
+/**
+ * Per-locale llms.txt (llmstxt.org shape), built only from that locale's catalog
+ * so it follows the translation automatically: `# Nini`, `>` blockquote summary,
+ * FAQ (6 Q/A), security boundaries (7) + foot, and absolute links.
+ */
+export function renderLocaleLlms(locale, catalog) {
+  const siteUrl = `${SITE_ORIGIN}${locale.path}`;
+  const llmsUrl = `${SITE_ORIGIN}${locale.path}llms.txt`;
+  const md = catalogMarkdown;
+  const foot = md(catalog.security.foot).replace(
+    '{link}',
+    `[docs/adr/0002-relay-security.md](${SECURITY_DOC_URL})`,
+  );
+
+  const lines = [
+    '# Nini',
+    '',
+    `> ${md(catalog.meta.description)}`,
+    '',
+    md(catalog.jsonLd.appDescription),
+    '',
+    `- ${catalog.footer.links.license}: ${LICENSE_URL}`,
+    `- ${catalog.footer.links.github}: ${GITHUB_URL}`,
+    `- ${locale.name}: ${siteUrl}`,
+    `- llms.txt: ${llmsUrl}`,
+    '',
+    `## ${catalog.nav.faq}`,
+    '',
+  ];
+  for (const item of catalog.faq.items) {
+    lines.push(`### ${md(item.question)}`, '', md(item.answer), '');
+  }
+  lines.push(`## ${catalog.nav.security}`, '', md(catalog.security.boundsSummary), '');
+  for (const bound of catalog.security.bounds) {
+    lines.push(`- ${md(bound)}`);
+  }
+  lines.push('', foot, '', '## Optional', '');
+  lines.push(`- [${catalog.footer.links.github}](${GITHUB_URL})`);
+  lines.push(`- [${catalog.footer.links.license}](${LICENSE_URL})`, '');
+
+  const text = lines.join('\n');
+  if (/[{}]/.test(text)) {
+    throw new Error(`${locale.code}: unrendered placeholder left in llms.txt`);
+  }
+  if (/\b(?:undefined|null)\b/.test(text)) {
+    throw new Error(`${locale.code}: undefined/null leaked into llms.txt`);
+  }
+  return text;
+}
+
+/** Render the generated GEO files in memory: Map<absolutePath, text>. */
+export function renderGeoAll(sources = loadSources()) {
+  const { registry, catalogs } = sources;
+  const files = new Map();
+  files.set(path.join(PUBLIC_DIR, 'sitemap.xml'), renderSitemap(registry));
+  for (const locale of registry.locales) {
+    if (locale.path === '/') continue; // zh-CN brief is hand-written public/llms.txt
+    const catalog = catalogs.get(locale.code);
+    const file = path.join(PUBLIC_DIR, locale.path.slice(1, -1), 'llms.txt');
+    files.set(file, renderLocaleLlms(locale, catalog));
+  }
+  return files;
 }
 
 const invokedDirectly =
@@ -271,8 +388,9 @@ if (invokedDirectly) {
   try {
     const sources = loadSources();
     const pages = renderAll(sources);
+    const geo = renderGeoAll(sources);
     if (check) {
-      const stale = checkAll(pages);
+      const stale = checkAll(pages, geo);
       if (stale.length > 0) {
         console.error(
           `landing i18n out of sync (${stale.length} file(s)) — run: node apps/web/scripts/build-landing-i18n.mjs\n` +
@@ -281,13 +399,13 @@ if (invokedDirectly) {
         process.exit(1);
       }
       console.log(
-        `landing i18n in sync: ${pages.size} pages (${sources.registry.locales.length} locales)`,
+        `landing i18n in sync: ${pages.size} pages + ${geo.size} geo files (${sources.registry.locales.length} locales)`,
       );
     } else {
-      const written = writeAll(pages);
+      const written = writeAll(pages, geo);
       console.log(
-        `landing i18n generated: ${pages.size} pages (${sources.registry.locales.length} locales), ` +
-          `${written.length} updated`,
+        `landing i18n generated: ${pages.size} pages + ${geo.size} geo files ` +
+          `(${sources.registry.locales.length} locales), ${written.length} updated`,
       );
       for (const file of written) console.log(`  wrote ${path.relative(WEB_DIR, file)}`);
     }
