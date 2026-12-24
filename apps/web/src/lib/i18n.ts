@@ -2287,6 +2287,19 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '无法读取文件：{message}',
     en: 'Could not read the file: {message}',
   },
+  // 图片 / 视频预览（文件树点开，`previewMediaArtifact` 认出来的那些）。
+  'file.preview.kindImage': {
+    zh: '图片',
+    en: 'Image',
+  },
+  'file.preview.kindVideo': {
+    zh: '视频',
+    en: 'Video',
+  },
+  'file.preview.mediaMeta': {
+    zh: '{kind} · {size}',
+    en: '{kind} · {size}',
+  },
   // T1378 — read-only preview for local file links in a conversation.
   'file.linkPreview.title': {
     zh: '文件预览',
