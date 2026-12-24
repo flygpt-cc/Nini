@@ -168,9 +168,9 @@ tar czf - -C apps/web/dist . | ssh deploy@nini-host \
   'rm -rf /opt/nini/web/* && tar xzf - -C /opt/nini/web && find /opt/nini/web -name "._*" -delete'
 ```
 
-> 部署前请确认线上 `/opt/nini/Caddyfile` 已按本仓库 `deploy/server/Caddyfile` 更新（主机上可能
-> 还有 `jojo.flygpt.cc` 等额外站点块，**不要整文件覆盖**，只按 diff 修改 `nini.flygpt.cc` 与
-> `demo.flygpt.cc` 两段）。
+> 部署前请确认线上 `/opt/nini/Caddyfile` 已按本仓库 `deploy/server/Caddyfile` 更新。
+> 本文件已是 `/opt/nini/Caddyfile` 的完整副本（含 `jojo.flygpt.cc` 站点块）；若主机上
+> 还有别的、未回写本文件的手工站点块，**不要整文件覆盖**，先 diff 合并再校验/重载。
 
 ## DNS
 
