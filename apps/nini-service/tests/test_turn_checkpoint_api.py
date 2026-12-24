@@ -45,11 +45,17 @@ def test_checkpoint_env_overrides(tmp_path, monkeypatch):
     monkeypatch.setenv("NINI_MAX_AUTO_CONTINUES", "2")
     monkeypatch.setenv("NINI_TURN_BUDGET_SECONDS", "90")
     monkeypatch.setenv("NINI_TURN_BUDGET_TOKENS", "5000")
+    monkeypatch.setenv("NINI_AUTO_CONTINUE_ON_BUDGET", "false")
+    monkeypatch.setenv("NINI_TURN_TOTAL_SECONDS", "3600")
+    monkeypatch.setenv("NINI_TURN_TOTAL_TOKENS", "750000")
     settings = _settings(tmp_path)
     assert settings.max_iterations == 4
     assert settings.max_auto_continues == 2
     assert settings.turn_budget_seconds == 90.0
     assert settings.turn_budget_tokens == 5000
+    assert settings.auto_continue_on_budget is False
+    assert settings.turn_total_seconds == 3600.0
+    assert settings.turn_total_tokens == 750_000
 
 
 def test_zero_auto_continues_is_legal_the_other_knobs_are_not(tmp_path, monkeypatch, caplog):
@@ -80,13 +86,19 @@ def test_defaults_match_the_contract(tmp_path, monkeypatch):
         "NINI_MAX_AUTO_CONTINUES",
         "NINI_TURN_BUDGET_SECONDS",
         "NINI_TURN_BUDGET_TOKENS",
+        "NINI_AUTO_CONTINUE_ON_BUDGET",
+        "NINI_TURN_TOTAL_SECONDS",
+        "NINI_TURN_TOTAL_TOKENS",
     ):
         monkeypatch.delenv(name, raising=False)
     settings = _settings(tmp_path)
     assert settings.max_iterations == 32
-    assert settings.max_auto_continues == 3
+    assert settings.max_auto_continues == 12
     assert settings.turn_budget_seconds == 1800.0
     assert settings.turn_budget_tokens == 400_000
+    assert settings.auto_continue_on_budget is True
+    assert settings.turn_total_seconds == 7200.0
+    assert settings.turn_total_tokens == 2_000_000
 
 
 def test_core_runtime_receives_the_checkpoint_knobs(tmp_path, monkeypatch):
@@ -121,11 +133,18 @@ def test_stub_runtime_does_not_advertise_turn_checkpoint(client):
     assert info["max_auto_continues"] is None
     assert info["turn_budget_seconds"] is None
     assert info["turn_budget_tokens"] is None
+    assert info["auto_continue_on_budget"] is None
+    assert info["turn_total_seconds"] is None
+    assert info["turn_total_tokens"] is None
+    assert "turn.budget" not in info["capabilities"]
     assert info["turn"] == {
         "steps": None,
         "max_auto_continues": None,
         "budget_seconds": None,
         "budget_tokens": None,
+        "auto_continue_on_budget": None,
+        "total_seconds": None,
+        "total_tokens": None,
     }
 
 
@@ -176,11 +195,18 @@ def test_info_advertises_turn_checkpoint_with_its_numbers(core_checkpoint_live) 
         assert info["max_auto_continues"] == 2
         assert info["turn_budget_seconds"] == 1800.0
         assert info["turn_budget_tokens"] == 400_000
+        assert info["auto_continue_on_budget"] is True
+        assert info["turn_total_seconds"] == 7200.0
+        assert info["turn_total_tokens"] == 2_000_000
+        assert "turn.budget" in info["capabilities"]
         assert info["turn"] == {
             "steps": 2,
             "max_auto_continues": 2,
             "budget_seconds": 1800.0,
             "budget_tokens": 400_000,
+            "auto_continue_on_budget": True,
+            "total_seconds": 7200.0,
+            "total_tokens": 2_000_000,
         }
 
     asyncio.run(scenario())
@@ -251,3 +277,154 @@ def test_checkpoint_reaches_the_websocket_and_the_turn_finishes(core_checkpoint_
         assert finished.steps == 5
 
     asyncio.run(scenario())
+
+
+# ---------------------------------------------------------------------------
+# config.toml [runtime] budgets (env > file > defaults)
+# ---------------------------------------------------------------------------
+
+
+def _write_runtime_config(tmp_path, body: str) -> None:
+    home = tmp_path / "home"
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "config.toml").write_text(body, encoding="utf-8")
+
+
+def test_runtime_section_configures_the_budget_knobs(tmp_path, monkeypatch):
+    for name in (
+        "NINI_MAX_ITERATIONS",
+        "NINI_MAX_AUTO_CONTINUES",
+        "NINI_TURN_BUDGET_SECONDS",
+        "NINI_TURN_BUDGET_TOKENS",
+        "NINI_AUTO_CONTINUE_ON_BUDGET",
+        "NINI_TURN_TOTAL_SECONDS",
+        "NINI_TURN_TOTAL_TOKENS",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    _write_runtime_config(
+        tmp_path,
+        """
+[runtime]
+kind = "core"
+max_iterations = 12
+max_auto_continues = 0
+turn_budget_seconds = 900
+turn_budget_tokens = 250000
+auto_continue_on_budget = false
+turn_total_seconds = 3600
+turn_total_tokens = 1500000
+""",
+    )
+    settings = _settings(tmp_path)
+    assert settings.max_iterations == 12
+    assert settings.max_auto_continues == 0
+    assert settings.turn_budget_seconds == 900.0
+    assert settings.turn_budget_tokens == 250_000
+    assert settings.auto_continue_on_budget is False
+    assert settings.turn_total_seconds == 3600.0
+    assert settings.turn_total_tokens == 1_500_000
+
+
+def test_env_wins_over_config_toml_and_invalid_env_falls_back_to_file(
+    tmp_path, monkeypatch, caplog
+):
+    _write_runtime_config(
+        tmp_path,
+        """
+[runtime]
+kind = "core"
+max_iterations = 12
+max_auto_continues = 2
+turn_budget_seconds = 900
+turn_budget_tokens = 250000
+auto_continue_on_budget = false
+turn_total_seconds = 3600
+turn_total_tokens = 1500000
+""",
+    )
+    monkeypatch.setenv("NINI_MAX_ITERATIONS", "7")
+    monkeypatch.setenv("NINI_TURN_BUDGET_TOKENS", "lots")  # invalid → file value
+    monkeypatch.setenv("NINI_AUTO_CONTINUE_ON_BUDGET", "yes")
+    monkeypatch.setenv("NINI_TURN_TOTAL_TOKENS", "99")
+    with caplog.at_level("WARNING", logger="nini_service.config"):
+        settings = _settings(tmp_path)
+    assert settings.max_iterations == 7, "env wins"
+    assert settings.turn_budget_tokens == 250_000, "invalid env falls back to config.toml"
+    assert settings.auto_continue_on_budget is True, "env matches the boolean"
+    assert settings.turn_total_seconds == 3600.0, "config.toml value survives"
+    assert settings.turn_total_tokens == 99, "env wins for the total cap"
+    assert "NINI_TURN_BUDGET_TOKENS" in caplog.text
+
+
+def test_invalid_config_toml_values_warn_and_fall_back(tmp_path, monkeypatch, caplog):
+    for name in (
+        "NINI_MAX_ITERATIONS",
+        "NINI_MAX_AUTO_CONTINUES",
+        "NINI_TURN_BUDGET_SECONDS",
+        "NINI_TURN_BUDGET_TOKENS",
+        "NINI_AUTO_CONTINUE_ON_BUDGET",
+        "NINI_TURN_TOTAL_SECONDS",
+        "NINI_TURN_TOTAL_TOKENS",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    _write_runtime_config(
+        tmp_path,
+        """
+[runtime]
+kind = "core"
+max_iterations = 0
+turn_budget_seconds = -5
+turn_budget_tokens = "many"
+auto_continue_on_budget = "maybe"
+turn_total_seconds = 0
+turn_total_tokens = -1
+""",
+    )
+    with caplog.at_level("WARNING", logger="nini_service.config"):
+        settings = _settings(tmp_path)
+    assert settings.max_iterations == DEFAULT_MAX_ITERATIONS
+    assert settings.turn_budget_seconds == float(DEFAULT_TURN_BUDGET_SECONDS)
+    assert settings.turn_budget_tokens == DEFAULT_TURN_BUDGET_TOKENS
+    assert settings.auto_continue_on_budget is True
+    assert settings.turn_total_seconds == 7200.0
+    assert settings.turn_total_tokens == 2_000_000
+    assert "config.toml" in caplog.text
+
+
+def test_malformed_config_toml_does_not_stop_the_daemon(tmp_path, monkeypatch):
+    for name in (
+        "NINI_MAX_ITERATIONS",
+        "NINI_MAX_AUTO_CONTINUES",
+        "NINI_TURN_BUDGET_SECONDS",
+        "NINI_TURN_BUDGET_TOKENS",
+        "NINI_AUTO_CONTINUE_ON_BUDGET",
+        "NINI_TURN_TOTAL_SECONDS",
+        "NINI_TURN_TOTAL_TOKENS",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    _write_runtime_config(tmp_path, "[runtime\nbroken = ")
+    settings = _settings(tmp_path)
+    assert settings.max_iterations == DEFAULT_MAX_ITERATIONS
+    assert settings.turn_budget_tokens == DEFAULT_TURN_BUDGET_TOKENS
+
+
+def test_auto_continue_flag_is_forwarded_to_a_runtime_that_accepts_it(tmp_path, monkeypatch):
+    from nini_service.runtime import _instantiate
+
+    class Accepting:
+        def __init__(self, workspace=None, **kwargs):
+            self.received = kwargs
+
+    settings = Settings(
+        home=tmp_path / "home",
+        workspace=tmp_path,
+        watch_files=False,
+        auto_continue_on_budget=False,
+        turn_total_seconds=3600.0,
+        turn_total_tokens=750_000,
+    )
+    runtime = _instantiate(Accepting, settings)
+    assert runtime is not None
+    assert runtime.received["auto_continue_on_budget"] is False
+    assert runtime.received["turn_total_seconds"] == 3600.0
+    assert runtime.received["turn_total_tokens"] == 750_000

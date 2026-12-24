@@ -3693,6 +3693,35 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '继续未完成的回合',
     en: 'Continue the unfinished turn',
   },
+  // ---- §34 turn budget bar (remaining tokens / time + auto-continue) ----
+  'mobile.turnBudget.aria': {
+    zh: '本回合预算',
+    en: 'Turn budget',
+  },
+  'mobile.turnBudget.tokens': {
+    zh: '剩余 {remaining} / {budget} tokens',
+    en: '{remaining} / {budget} tokens left',
+  },
+  'mobile.turnBudget.time': {
+    zh: '剩余 {remaining} / {budget}',
+    en: '{remaining} / {budget} left',
+  },
+  'mobile.turnBudget.minutes': {
+    zh: '{minutes} 分钟',
+    en: '{minutes} min',
+  },
+  'mobile.turnBudget.seconds': {
+    zh: '{seconds} 秒',
+    en: '{seconds}s',
+  },
+  'mobile.turnBudget.autoOn': {
+    zh: '自动继续：开',
+    en: 'Auto-continue: on',
+  },
+  'mobile.turnBudget.autoOff': {
+    zh: '自动继续：关',
+    en: 'Auto-continue: off',
+  },
   // ---- iPad two-column shell (layout breakpoint at 700pt) ---------------
   'mobile.sidebar.collapse': {
     zh: '收起会话栏',

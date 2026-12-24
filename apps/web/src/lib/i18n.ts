@@ -1898,6 +1898,35 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '继续',
     en: 'Continue',
   },
+  /* §34 剩余预算条：当前回合 token / 时间预算与自动继续开关。 */
+  'turn.budget.aria': {
+    zh: '本回合预算',
+    en: 'Turn budget',
+  },
+  'turn.budget.tokens': {
+    zh: '剩余 {remaining} / {budget} tokens',
+    en: '{remaining} / {budget} tokens left',
+  },
+  'turn.budget.time': {
+    zh: '剩余 {remaining} / {budget}',
+    en: '{remaining} / {budget} left',
+  },
+  'turn.budget.minutes': {
+    zh: '{minutes} 分钟',
+    en: '{minutes} min',
+  },
+  'turn.budget.seconds': {
+    zh: '{seconds} 秒',
+    en: '{seconds}s',
+  },
+  'turn.budget.autoOn': {
+    zh: '自动继续：开',
+    en: 'Auto-continue: on',
+  },
+  'turn.budget.autoOff': {
+    zh: '自动继续：关',
+    en: 'Auto-continue: off',
+  },
   'session.title': {
     zh: '会话',
     en: 'Sessions',

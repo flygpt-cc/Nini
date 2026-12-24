@@ -200,6 +200,9 @@ def test_status_shows_the_turn_budgets(respx_mock, tmp_path: Path) -> None:
                 "max_auto_continues": 3,
                 "turn_budget_seconds": 1800.0,
                 "turn_budget_tokens": 400_000,
+                "auto_continue_on_budget": False,
+                "turn_total_seconds": 7200.0,
+                "turn_total_tokens": 2_000_000,
             },
         )
     )
@@ -215,6 +218,9 @@ def test_status_shows_the_turn_budgets(respx_mock, tmp_path: Path) -> None:
     assert t("cli.status.turnContinues", count=3) in result.stdout
     assert t("cli.status.turnTokens", tokens="400,000") in result.stdout
     assert t("cli.status.turnSeconds", minutes=30) in result.stdout
+    assert t("cli.status.turnTotalTokens", tokens="2,000,000") in result.stdout
+    assert t("cli.status.turnTotalSeconds", minutes=120) in result.stdout
+    assert t("cli.status.turnAutoContinue", state=t("cli.status.off")) in result.stdout
 
 
 def test_status_reports_rejected_token(respx_mock, tmp_path: Path) -> None:

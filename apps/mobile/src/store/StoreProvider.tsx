@@ -91,6 +91,7 @@ import {
   type FavoritesCacheStorage,
 } from '../favorites/api';
 import { t } from '../i18n';
+import { budgetFromServer, type TurnBudget } from '../sessions/turn-budget';
 import {
   errorApprovalId,
   errorCapability,
@@ -546,6 +547,12 @@ export interface StoreValue {
   /** Capability names advertised by `GET /api/info` (`null` until it answers). */
   capabilities: string[] | null;
   /**
+   * Contract §34 turn budgets + auto-continue switch from `/api/info`
+   * (`null` until it answers, and on an old service / stub / pure external
+   * adapter — the chat then hides the remaining-budget bar).
+   */
+  turnBudget: TurnBudget | null;
+  /**
    * T842 / contract §48: **this caller's** effective policy snapshot from
    * `/api/info.effective`, or `null` on a daemon that predates T834.
    */
@@ -935,6 +942,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
   const [modelSource, setModelSource] = useState('echo');
   const [providerId, setProviderId] = useState<string | null>(null);
   const [capabilities, setCapabilities] = useState<string[] | null>(null);
+  const [turnBudget, setTurnBudget] = useState<TurnBudget | null>(null);
   const [effective, setEffective] = useState<EffectivePolicy | null>(null);
   // T801 — `/api/info.actor_role`; `null` until it answers (or on an old daemon,
   // which hides the pairing tab: §49.5 says an absent role is not host/admin).
@@ -2060,6 +2068,8 @@ export function StoreProvider({ children }: PropsWithChildren) {
           ? info.capabilities.filter((item): item is string => typeof item === 'string')
           : [];
         setCapabilities(capabilities);
+        // Contract §34 budget bar: `null` on a daemon that omits the block.
+        setTurnBudget(budgetFromServer(info));
         // T842 / contract §48: the caller's own effective bits (T834). Absent
         // on an old daemon -> `null` -> the legacy inference chain below.
         const nextEffective = parseEffectivePolicy(info.effective);
@@ -2143,6 +2153,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
         effectiveRef.current = null;
         serverIdRef.current = null;
         setCapabilities(null);
+        setTurnBudget(null);
         setEffective(null);
         setActorRole(null);
       }
@@ -4603,6 +4614,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
       modelSource,
       providerId,
       capabilities,
+      turnBudget,
       effective,
       actorRole,
       refreshActorRole,
@@ -4707,6 +4719,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
       modelSource,
       providerId,
       capabilities,
+      turnBudget,
       effective,
       actorRole,
       refreshActorRole,

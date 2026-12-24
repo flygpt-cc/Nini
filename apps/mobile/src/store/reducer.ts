@@ -17,6 +17,7 @@ import type {
   EventEnvelope,
   HelloInfo,
   Message,
+  MessageCompletedPayload,
   Part,
   PermissionRequest,
   Session,
@@ -48,6 +49,7 @@ import {
   type CheckpointExhausted,
   type CheckpointRecord,
 } from './checkpoints';
+import { turnTokenCharge } from '../sessions/turn-budget';
 import {
   externalPermissionText,
   policyPermissionText,
@@ -170,6 +172,13 @@ export interface ChatState {
   checkpoints: Record<string, CheckpointRecord[]>;
   /** Contract §34: the turn of this session ended at the continuation cap. */
   checkpointExhausted: Record<string, CheckpointExhausted>;
+  /**
+   * Contract §34 budget bar: tokens charged by `message.completed` steps of the
+   * current turn (`max(0, input_tokens - cached_tokens) + output_tokens`), keyed
+   * by session and tagged with the turn's opening message id so a new user
+   * message resets it. Whole-turn checkpoints calibrate it (see turn-budget).
+   */
+  turnUsage: Record<string, { turnKey: string; tokens: number }>;
   /**
    * ADR-0007: the delivery chips of each session, acceptance order. A steer's
    * wire row is hidden from the transcript — the chip under the turn's opening
@@ -298,6 +307,7 @@ export const initialChatState: ChatState = {
   pendingTurn: {},
   checkpoints: {},
   checkpointExhausted: {},
+  turnUsage: {},
   steers: {},
   steerRetracted: {},
   steerEvicted: {},
@@ -344,6 +354,7 @@ export function dropSession(state: ChatState, sessionId: string): ChatState {
     sessionId in state.history ||
     sessionId in state.checkpoints ||
     sessionId in state.checkpointExhausted ||
+    sessionId in (state.turnUsage ?? {}) ||
     sessionId in state.steers ||
     sessionId in state.steerEvicted ||
     sessionId in state.jobs ||
@@ -367,6 +378,8 @@ export function dropSession(state: ChatState, sessionId: string): ChatState {
   delete checkpoints[sessionId];
   const checkpointExhausted = { ...state.checkpointExhausted };
   delete checkpointExhausted[sessionId];
+  const turnUsage = { ...(state.turnUsage ?? {}) };
+  delete turnUsage[sessionId];
   // ADR-0007: chips and their retraction marks die with the transcript too.
   const steers = { ...state.steers };
   delete steers[sessionId];
@@ -395,6 +408,7 @@ export function dropSession(state: ChatState, sessionId: string): ChatState {
     turnKey,
     checkpoints,
     checkpointExhausted,
+    turnUsage,
     steers,
     steerRetracted,
     steerEvicted,
@@ -703,6 +717,10 @@ export function applyEvent(state: ChatState, event: EventEnvelope): ChatState {
         ...withChips,
         turnKey: { ...withChips.turnKey, [message.session]: message.id },
         checkpointExhausted,
+        turnUsage: {
+          ...(withChips.turnUsage ?? {}),
+          [message.session]: { turnKey: message.id, tokens: 0 },
+        },
       };
     }
     case 'part.updated': {
@@ -971,8 +989,27 @@ export function applyEvent(state: ChatState, event: EventEnvelope): ChatState {
         },
       };
     }
+    case 'message.completed': {
+      // Contract §34 budget bar: each model step's `message.completed` carries
+      // the usage charged to the turn; accumulate it under the turn key. A
+      // replayed frame is already dropped by the seq guard above.
+      const data = event.data as MessageCompletedPayload;
+      const messageId = typeof data.message_id === 'string' ? data.message_id : '';
+      const sessionId = turnSession(base, event, messageId);
+      if (!sessionId) return base;
+      const charge = turnTokenCharge(data.usage);
+      if (charge <= 0) return base;
+      const key = turnKeyFor(base, sessionId);
+      const currentUsage = base.turnUsage ?? {};
+      const previous = currentUsage[sessionId];
+      const tokens =
+        previous && previous.turnKey === key ? previous.tokens + charge : charge;
+      return {
+        ...base,
+        turnUsage: { ...currentUsage, [sessionId]: { turnKey: key, tokens } },
+      };
+    }
     case 'server.heartbeat':
-    case 'message.completed':
     case 'pty.data':
     case 'pty.exit':
     case 'file.changed':

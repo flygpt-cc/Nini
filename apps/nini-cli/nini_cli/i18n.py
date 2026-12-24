@@ -1141,6 +1141,11 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
     "cli.status.turnContinues": ("自动继续 {count} 次", "auto-continue {count}x"),
     "cli.status.turnTokens": ("token 预算 {tokens}", "token budget {tokens}"),
     "cli.status.turnSeconds": ("时间预算 {minutes} 分钟", "time budget {minutes} min"),
+    "cli.status.turnTotalTokens": ("总 token 上限 {tokens}", "total token cap {tokens}"),
+    "cli.status.turnTotalSeconds": ("总时间上限 {minutes} 分钟", "total time cap {minutes} min"),
+    "cli.status.turnAutoContinue": ("自动继续 {state}", "auto-continue {state}"),
+    "cli.status.on": ("开", "on"),
+    "cli.status.off": ("关", "off"),
     # -------------------------------------------------------------- CLI: pair
     "cli.pair.code": ("配对码：{code}", "pairing code: {code}"),
     "cli.pair.adminBadge": (

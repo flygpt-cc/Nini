@@ -203,16 +203,27 @@ def _turn_cell(info: dict) -> str | None:
     "why did the turn stop" question is answerable from one screen.
 
     Reads the flat keys first (``max_iterations`` / ``max_auto_continues`` /
-    ``turn_budget_seconds`` / ``turn_budget_tokens``), falling back to the nested
-    ``turn`` object for a service that only ships that shape. ``None`` when the
-    live runtime does not implement §34 (stub / adapter).
+    ``turn_budget_seconds`` / ``turn_budget_tokens`` / ``auto_continue_on_budget``),
+    falling back to the nested ``turn`` object for a service that only ships that
+    shape. ``None`` when the live runtime does not implement §34 (stub / adapter).
     """
     nested = info.get("turn") if isinstance(info.get("turn"), dict) else {}
     steps = info.get("max_iterations", nested.get("steps"))
     continues = info.get("max_auto_continues", nested.get("max_auto_continues"))
     seconds = info.get("turn_budget_seconds", nested.get("budget_seconds"))
     tokens = info.get("turn_budget_tokens", nested.get("budget_tokens"))
-    if steps is None and continues is None and seconds is None and tokens is None:
+    auto_continue = info.get("auto_continue_on_budget", nested.get("auto_continue_on_budget"))
+    total_seconds = info.get("turn_total_seconds", nested.get("total_seconds"))
+    total_tokens = info.get("turn_total_tokens", nested.get("total_tokens"))
+    if (
+        steps is None
+        and continues is None
+        and seconds is None
+        and tokens is None
+        and auto_continue is None
+        and total_seconds is None
+        and total_tokens is None
+    ):
         return None
     parts: list[str] = []
     if isinstance(steps, int):
@@ -224,6 +235,18 @@ def _turn_cell(info: dict) -> str | None:
     if isinstance(seconds, (int, float)):
         minutes = int(round(float(seconds) / 60)) or 1
         parts.append(t("cli.status.turnSeconds", minutes=minutes))
+    if isinstance(total_tokens, int):
+        parts.append(t("cli.status.turnTotalTokens", tokens=f"{total_tokens:,}"))
+    if isinstance(total_seconds, (int, float)):
+        minutes = int(round(float(total_seconds) / 60)) or 1
+        parts.append(t("cli.status.turnTotalSeconds", minutes=minutes))
+    if isinstance(auto_continue, bool):
+        parts.append(
+            t(
+                "cli.status.turnAutoContinue",
+                state=t("cli.status.on" if auto_continue else "cli.status.off"),
+            )
+        )
     return " · ".join(parts)
 
 

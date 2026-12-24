@@ -305,7 +305,7 @@ class AgentRouter:
 
     def info(self) -> dict[str, Any]:
         """`/api/info` payload: one daemon, N agents, no single model."""
-        return {
+        payload: dict[str, Any] = {
             "name": "nini-agent-router",
             "version": ROUTER_VERSION,
             "model": None,
@@ -316,6 +316,57 @@ class AgentRouter:
             # service tests with `in`), plus the one bit that is ours.
             "capabilities": [*self.capabilities],
         }
+        # A ``transport = "core"`` profile is the built-in runtime, so its §34
+        # turn budgets are configured facts — not a guess. Before this, the
+        # router dropped them and `/api/info` answered null for every knob even
+        # though the daemon ran core behind the router.
+        core_info = self._core_info()
+        for key in (
+            "max_iterations",
+            "max_auto_continues",
+            "turn_budget_seconds",
+            "turn_budget_tokens",
+            "auto_continue_on_budget",
+            "turn_total_seconds",
+            "turn_total_tokens",
+        ):
+            value = core_info.get(key)
+            if value is not None:
+                payload[key] = value
+        return payload
+
+    def _core_info(self) -> Mapping[str, Any]:
+        """`info()` of the configured core profile, or ``{}`` when there is none.
+
+        The service attaches the in-process runtime as ``core_runtime`` the
+        moment it builds the router (before any acquire), so the budgets are
+        available on the first ``/api/info`` even while the profile is cold.
+        A started core profile in the registry is the fallback; a router with
+        no core profile stays honest and reports nothing.
+        """
+        raw = getattr(self, "core_runtime", None)
+        for runtime in (raw, self._registered_core()):
+            if runtime is None:
+                continue
+            probe = getattr(runtime, "info", None)
+            if not callable(probe):
+                continue
+            try:
+                info = probe()
+            except Exception:  # noqa: BLE001 - a broken core must not break /api/info
+                continue
+            if isinstance(info, Mapping):
+                return info
+        return {}
+
+    def _registered_core(self) -> Any:
+        spec = self.registry.core_spec()
+        if spec is None:
+            return None
+        try:
+            return self.registry.runtime(spec.id)
+        except Exception:  # noqa: BLE001 - not started / reaped
+            return None
 
     def agents(self) -> dict[str, Any]:
         """`registry.describe()` — safe to hand straight to a client."""

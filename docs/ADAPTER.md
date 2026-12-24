@@ -37,6 +37,15 @@ env = { MY_AGENT_MODE = "nini" }             # 可选
 handshake_timeout = 10.0
 request_timeout = 60.0
 restart = true
+
+# §34 预算 / 检查点参数（可选，环境变量优先，非法值告警回退，不影响启动）
+max_iterations = 32            # 检查点间隔（步）
+max_auto_continues = 12        # 自动继续次数上限；0 = 到点即停
+turn_budget_seconds = 1800     # 单回合墙钟预算（秒）
+turn_budget_tokens = 400000    # 单回合 token 预算（input_non_cached + output）
+auto_continue_on_budget = true # false = checkpoint 后停下等用户「继续」
+turn_total_seconds = 7200      # 整条任务总墙钟上限（秒）
+turn_total_tokens = 2000000    # 整条任务总 token 上限
 ```
 
 环境变量优先（便于临时试验）：
@@ -47,6 +56,7 @@ restart = true
 | `NINI_ADAPTER_CMD="my-agent --nini-adapter"` | shlex 切分成 `command` |
 | `NINI_ADAPTER_URL="ws://..."` | socket 传输 |
 | `NINI_ADAPTER_TIMEOUT` / `NINI_ADAPTER_REQUEST_TIMEOUT` | 握手 / 单次请求预算（秒） |
+| `NINI_MAX_ITERATIONS` / `NINI_MAX_AUTO_CONTINUES` / `NINI_TURN_BUDGET_SECONDS` / `NINI_TURN_BUDGET_TOKENS` / `NINI_AUTO_CONTINUE_ON_BUDGET` / `NINI_TURN_TOTAL_SECONDS` / `NINI_TURN_TOTAL_TOKENS` | §34 / T1383 预算参数，覆盖 `[runtime]` 同名键（优先级：环境变量 > `config.toml` > 默认值） |
 
 握手（一次，成功后才算接入）：
 

@@ -118,7 +118,11 @@ TS 端目前是手抄镜像（`packages/nini-sdk-ts/src/types.ts`、`apps/web/sr
 （`reason ∈ completed｜aborted｜error｜checkpoint_exhausted｜empty｜max_iterations(legacy)`）。
 `max_iterations`（默认 32，`NINI_MAX_ITERATIONS`）自契约 §34 起是**检查点间隔**而不是回合上限；
 自动继续次数由 `NINI_MAX_AUTO_CONTINUES`（默认 3，`0` = 到点即停）限制，硬上限是
-`NINI_TURN_BUDGET_SECONDS` / `NINI_TURN_BUDGET_TOKENS`。自动继续通过**回合内 system 指令**
+`NINI_TURN_BUDGET_SECONDS` / `NINI_TURN_BUDGET_TOKENS`。这些参数（外加
+`auto_continue_on_budget`（默认 `true`；`false` = checkpoint 后停下等用户）、
+`turn_total_seconds` / `turn_total_tokens`（T1383 整条任务总上限，默认 7200 s / 2,000,000 token））
+也可写在 `~/.nini/config.toml` 的 `[runtime]` 表，优先级为环境变量 > `config.toml` > 默认值，
+非法值告警回退。自动继续通过**回合内 system 指令**
 下发给模型（`packages/nini-core/nini_core/agent.py` 的 `CONTINUE_DIRECTIVE`），不新增 user
 消息、不重发上下文；到上限时引擎要求模型先给「已完成 / 剩余步骤」小结，再以
 `turn.finished{reason:"checkpoint_exhausted", checkpoints:N}` 收尾。老客户端忽略

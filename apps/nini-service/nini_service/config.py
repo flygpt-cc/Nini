@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import os
 import secrets
+import tomllib
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -28,9 +29,18 @@ DEFAULT_TOOL_OUTPUT_CHARS = 4_000
 # `nini_core.agent` on purpose: the daemon must not import nini-core just to read
 # its own configuration (an adapter runtime never loads it).
 DEFAULT_MAX_ITERATIONS = 32
-DEFAULT_MAX_AUTO_CONTINUES = 3
+DEFAULT_MAX_AUTO_CONTINUES = 12
 DEFAULT_TURN_BUDGET_SECONDS = 1800
 DEFAULT_TURN_BUDGET_TOKENS = 400_000
+#: Whole-task ceilings (T1383): across automatic continuations a single prompt
+#: may spend at most this much; reaching one stops with the total-budget reason.
+DEFAULT_TURN_TOTAL_SECONDS = 7200.0
+DEFAULT_TURN_TOTAL_TOKENS = 2_000_000
+#: Whether a budget/step checkpoint should continue the turn automatically
+#: (default) or hand back to the user at the first checkpoint. Configurable via
+#: ``~/.nini/config.toml`` ``[runtime] auto_continue_on_budget`` or
+#: ``NINI_AUTO_CONTINUE_ON_BUDGET``.
+DEFAULT_AUTO_CONTINUE_ON_BUDGET = True
 
 #: T837: max session ids memoised by one `SessionScope` (a long-lived guest `/ws`).
 DEFAULT_GUEST_SCOPE_CACHE = 2048
@@ -117,6 +127,92 @@ def _env_float(name: str, default: float) -> float:
     return _positive_float(raw.strip(), default, name)
 
 
+_TRUE_STRINGS = {"1", "true", "yes", "on"}
+_FALSE_STRINGS = {"0", "false", "no", "off"}
+
+
+def _coerce_bool(value: object, label: str) -> bool | None:
+    """Parse a boolean setting; invalid values warn and return ``None``."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        text = value.strip().lower()
+        if not text:
+            return None
+        if text in _TRUE_STRINGS:
+            return True
+        if text in _FALSE_STRINGS:
+            return False
+    log.warning("invalid %s=%r; expecting a boolean", label, value)
+    return None
+
+
+def _coerce_int_setting(value: object, *, allow_zero: bool, default: int, label: str) -> int | None:
+    """Parse one integer layer; ``None`` when missing or invalid (already logged)."""
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        log.warning("invalid %s=%r; falling back to %d", label, value, default)
+        return None
+    try:
+        parsed = int(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        log.warning("invalid %s=%r; falling back to %d", label, value, default)
+        return None
+    if parsed < 0 or (parsed == 0 and not allow_zero):
+        log.warning("invalid %s=%r; falling back to %d", label, value, default)
+        return None
+    return parsed
+
+
+def _coerce_float_setting(value: object, *, default: float, label: str) -> float | None:
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        log.warning("invalid %s=%r; falling back to %s", label, value, default)
+        return None
+    try:
+        parsed = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        log.warning("invalid %s=%r; falling back to %s", label, value, default)
+        return None
+    if parsed <= 0:
+        log.warning("invalid %s=%r; falling back to %s", label, value, default)
+        return None
+    return parsed
+
+
+def _runtime_config_table(home: Path) -> tuple[dict[str, object], str]:
+    """``[runtime]`` of ``$NINI_HOME/config.toml``, or ``{}`` when unreadable.
+
+    The daemon's budget/checkpoint knobs are configured beside the runtime in the
+    same file (`docs/ADAPTER.md`). A missing or malformed file must never stop
+    the daemon from booting: log once and keep the defaults.
+    """
+    path = home / "config.toml"
+    try:
+        raw = path.read_bytes()
+    except FileNotFoundError:
+        return {}, str(path)
+    except OSError as exc:
+        log.warning("cannot read %s (%s); using default runtime budgets", path, exc)
+        return {}, str(path)
+    try:
+        data = tomllib.loads(raw.decode("utf-8"))
+    except (tomllib.TOMLDecodeError, UnicodeDecodeError) as exc:
+        log.warning("ignoring invalid %s (%s); using default runtime budgets", path, exc)
+        return {}, str(path)
+    section = data.get("runtime") if isinstance(data, dict) else None
+    return (dict(section) if isinstance(section, dict) else {}), str(path)
+
+
+def _env_value(name: str) -> str | None:
+    raw = os.environ.get(name)
+    if raw is None or not raw.strip():
+        return None
+    return raw.strip()
+
+
 @dataclass(slots=True)
 class Settings:
     """Everything the daemon needs to know before it starts accepting traffic."""
@@ -150,6 +246,12 @@ class Settings:
     max_auto_continues: int = DEFAULT_MAX_AUTO_CONTINUES
     turn_budget_seconds: float = float(DEFAULT_TURN_BUDGET_SECONDS)
     turn_budget_tokens: int = DEFAULT_TURN_BUDGET_TOKENS
+    # Whether a budget / step checkpoint continues the turn by itself (true,
+    # default) or stops at the checkpoint and hands back to the user.
+    auto_continue_on_budget: bool = DEFAULT_AUTO_CONTINUE_ON_BUDGET
+    # T1383: whole-task ceilings across continuations (not per checkpoint).
+    turn_total_seconds: float = float(DEFAULT_TURN_TOTAL_SECONDS)
+    turn_total_tokens: int = DEFAULT_TURN_TOTAL_TOKENS
     # Remote skill catalogues, ADR-0004 §4.4: `id=url` pairs. Empty by default —
     # a stock install never touches the network to list skills. Parsed lazily by
     # `nini_core.skill_remote.sources_from_config`, which skips typos per entry rather
@@ -196,6 +298,19 @@ class Settings:
         )
         self.turn_budget_tokens = _positive_int(
             self.turn_budget_tokens, DEFAULT_TURN_BUDGET_TOKENS, "NINI_TURN_BUDGET_TOKENS"
+        )
+        if not isinstance(self.auto_continue_on_budget, bool):
+            parsed_auto = _coerce_bool(self.auto_continue_on_budget, "NINI_AUTO_CONTINUE_ON_BUDGET")
+            self.auto_continue_on_budget = (
+                parsed_auto if parsed_auto is not None else DEFAULT_AUTO_CONTINUE_ON_BUDGET
+            )
+        self.turn_total_seconds = _positive_float(
+            self.turn_total_seconds,
+            float(DEFAULT_TURN_TOTAL_SECONDS),
+            "NINI_TURN_TOTAL_SECONDS",
+        )
+        self.turn_total_tokens = _positive_int(
+            self.turn_total_tokens, DEFAULT_TURN_TOTAL_TOKENS, "NINI_TURN_TOTAL_TOKENS"
         )
         self.guest_scope_cache = _positive_int(
             self.guest_scope_cache, DEFAULT_GUEST_SCOPE_CACHE, "NINI_GUEST_SCOPE_CACHE"
@@ -287,8 +402,63 @@ class Settings:
             watch = os.environ.get("NINI_NO_WATCH", "") not in {"1", "true", "yes"}
         if watch_subdirs is None:
             watch_subdirs = parse_watch_subdirs(os.environ.get("NINI_WATCH_SUBDIRS"))
+        home_path = Path(home_value).expanduser()
+        runtime_cfg, config_label = _runtime_config_table(home_path)
+
+        # Precedence for the §34 knobs: environment > config.toml [runtime] >
+        # defaults. An invalid value at a level warns and falls through to the
+        # next one (never raises: a typo must not stop the daemon booting).
+        def _layer_int(env_name: str, cfg_key: str, *, allow_zero: bool, default: int) -> int:
+            env_raw = _env_value(env_name)
+            if env_raw is not None:
+                parsed = _coerce_int_setting(
+                    env_raw, allow_zero=allow_zero, default=default, label=env_name
+                )
+                if parsed is not None:
+                    return parsed
+            if cfg_key in runtime_cfg:
+                parsed = _coerce_int_setting(
+                    runtime_cfg.get(cfg_key),
+                    allow_zero=allow_zero,
+                    default=default,
+                    label=f"{config_label} [runtime].{cfg_key}",
+                )
+                if parsed is not None:
+                    return parsed
+            return default
+
+        def _layer_float(env_name: str, cfg_key: str, default: float) -> float:
+            env_raw = _env_value(env_name)
+            if env_raw is not None:
+                parsed = _coerce_float_setting(env_raw, default=default, label=env_name)
+                if parsed is not None:
+                    return parsed
+            if cfg_key in runtime_cfg:
+                parsed = _coerce_float_setting(
+                    runtime_cfg.get(cfg_key),
+                    default=default,
+                    label=f"{config_label} [runtime].{cfg_key}",
+                )
+                if parsed is not None:
+                    return parsed
+            return default
+
+        def _layer_bool(env_name: str, cfg_key: str, default: bool) -> bool:
+            env_raw = _env_value(env_name)
+            if env_raw is not None:
+                parsed = _coerce_bool(env_raw, env_name)
+                if parsed is not None:
+                    return parsed
+            if cfg_key in runtime_cfg:
+                parsed = _coerce_bool(
+                    runtime_cfg.get(cfg_key), f"{config_label} [runtime].{cfg_key}"
+                )
+                if parsed is not None:
+                    return parsed
+            return default
+
         return cls(
-            home=Path(home_value).expanduser(),
+            home=home_path,
             workspace=Path(workspace_value).expanduser().resolve(),
             host=host,
             port=port,
@@ -299,14 +469,45 @@ class Settings:
             context_messages=_env_int("NINI_CONTEXT_MESSAGES", DEFAULT_CONTEXT_MESSAGES),
             context_chars=_env_int("NINI_CONTEXT_CHARS", DEFAULT_CONTEXT_CHARS),
             tool_output_chars=_env_int("NINI_TOOL_OUTPUT_CHARS", DEFAULT_TOOL_OUTPUT_CHARS),
-            max_iterations=_env_int("NINI_MAX_ITERATIONS", DEFAULT_MAX_ITERATIONS),
-            max_auto_continues=_env_non_negative_int(
-                "NINI_MAX_AUTO_CONTINUES", DEFAULT_MAX_AUTO_CONTINUES
+            max_iterations=_layer_int(
+                "NINI_MAX_ITERATIONS",
+                "max_iterations",
+                allow_zero=False,
+                default=DEFAULT_MAX_ITERATIONS,
             ),
-            turn_budget_seconds=_env_float(
-                "NINI_TURN_BUDGET_SECONDS", float(DEFAULT_TURN_BUDGET_SECONDS)
+            max_auto_continues=_layer_int(
+                "NINI_MAX_AUTO_CONTINUES",
+                "max_auto_continues",
+                allow_zero=True,
+                default=DEFAULT_MAX_AUTO_CONTINUES,
             ),
-            turn_budget_tokens=_env_int("NINI_TURN_BUDGET_TOKENS", DEFAULT_TURN_BUDGET_TOKENS),
+            turn_budget_seconds=_layer_float(
+                "NINI_TURN_BUDGET_SECONDS",
+                "turn_budget_seconds",
+                float(DEFAULT_TURN_BUDGET_SECONDS),
+            ),
+            turn_budget_tokens=_layer_int(
+                "NINI_TURN_BUDGET_TOKENS",
+                "turn_budget_tokens",
+                allow_zero=False,
+                default=DEFAULT_TURN_BUDGET_TOKENS,
+            ),
+            auto_continue_on_budget=_layer_bool(
+                "NINI_AUTO_CONTINUE_ON_BUDGET",
+                "auto_continue_on_budget",
+                DEFAULT_AUTO_CONTINUE_ON_BUDGET,
+            ),
+            turn_total_seconds=_layer_float(
+                "NINI_TURN_TOTAL_SECONDS",
+                "turn_total_seconds",
+                float(DEFAULT_TURN_TOTAL_SECONDS),
+            ),
+            turn_total_tokens=_layer_int(
+                "NINI_TURN_TOTAL_TOKENS",
+                "turn_total_tokens",
+                allow_zero=False,
+                default=DEFAULT_TURN_TOTAL_TOKENS,
+            ),
             skill_remotes=os.environ.get("NINI_SKILL_REMOTES", ""),
             # `_env_float` rejects non-positive values, so a TTL of 0 (which
             # would re-fetch on every list) falls back to the documented 300 s.

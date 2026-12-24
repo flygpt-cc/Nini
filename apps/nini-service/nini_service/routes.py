@@ -1525,6 +1525,51 @@ def _supports_project_skills(runtime: Any) -> bool:
         return False
 
 
+def _turn_budget_info(runtime_info: dict[str, Any], settings: Any) -> dict[str, Any]:
+    """Contract §34 numbers as `/api/info` publishes them.
+
+    Every field stays ``None`` for a runtime that does not implement §34 (stub,
+    pure external adapter) — clients hide the budget bar when they are absent.
+    The auto-continue switch is part of the same config block: when a
+    core-backed runtime reports the four numbers but predates the flag, the
+    daemon's own configured value is the truth it applies.
+    """
+    result: dict[str, Any] = {
+        "max_iterations": runtime_info.get("max_iterations"),
+        "max_auto_continues": runtime_info.get("max_auto_continues"),
+        "turn_budget_seconds": runtime_info.get("turn_budget_seconds"),
+        "turn_budget_tokens": runtime_info.get("turn_budget_tokens"),
+        "auto_continue_on_budget": runtime_info.get("auto_continue_on_budget"),
+        "turn_total_seconds": runtime_info.get("turn_total_seconds"),
+        "turn_total_tokens": runtime_info.get("turn_total_tokens"),
+    }
+    core_backed = any(
+        result[key] is not None
+        for key in (
+            "max_iterations",
+            "max_auto_continues",
+            "turn_budget_seconds",
+            "turn_budget_tokens",
+        )
+    )
+    if core_backed:
+        configured_auto = getattr(settings, "auto_continue_on_budget", None)
+        if result["auto_continue_on_budget"] is None and isinstance(configured_auto, bool):
+            result["auto_continue_on_budget"] = configured_auto
+        # T1383 whole-task ceilings: the daemon forwards its own configured
+        # values to core, so they are the truth even for a core build that
+        # predates the fields in `info()`.
+        if result["turn_total_seconds"] is None:
+            total_seconds = getattr(settings, "turn_total_seconds", None)
+            if isinstance(total_seconds, (int, float)) and not isinstance(total_seconds, bool):
+                result["turn_total_seconds"] = float(total_seconds)
+        if result["turn_total_tokens"] is None:
+            total_tokens = getattr(settings, "turn_total_tokens", None)
+            if isinstance(total_tokens, int) and not isinstance(total_tokens, bool):
+                result["turn_total_tokens"] = total_tokens
+    return result
+
+
 @router.get("/info")
 async def info(request: Request) -> dict[str, Any]:
     settings = request.app.state.settings
@@ -1535,6 +1580,7 @@ async def info(request: Request) -> dict[str, Any]:
             runtime_info = runtime.info()
         except Exception:  # a broken runtime must not break /api/info
             runtime_info = {}
+    turn_budget = _turn_budget_info(runtime_info, settings)
     capabilities = [
         "sessions",
         "messages",
@@ -1733,6 +1779,14 @@ async def info(request: Request) -> dict[str, Any]:
     # that renders "from this agent" tabs must not discover a 501 at click time.
     if _agent_history_supported(runtime):
         capabilities.append("agents.history")
+    # Contract §34 turn budgets: a core-backed runtime reports the four numbers
+    # + the auto-continue switch, so the chat UI may draw the remaining-budget
+    # bar. A stub / pure external adapter reports null (no bit → clients hide it).
+    if (
+        turn_budget["turn_budget_seconds"] is not None
+        or turn_budget["turn_budget_tokens"] is not None
+    ):
+        capabilities.append("turn.budget")
     # Contract §36 / ADR-0007: mid-turn steer. Advertised only when the live
     # runtime accepts `delivery` *and* the steer switch is on (`NINI_STEER=off`
     # answers `queue` for every delivery), so a client that renders the steer
@@ -1816,17 +1870,24 @@ async def info(request: Request) -> dict[str, Any]:
         # one turn's hard limit, so the key keeps its name for old clients), plus
         # the automatic-continuation ceiling and the hard budgets. Every field is
         # null when the live runtime does not implement §34 (stub / adapter).
-        "max_iterations": runtime_info.get("max_iterations"),
-        # Contract §34: the same four numbers, flat, so a client (and
-        # `nini status`) can read them without knowing the nested shape.
-        "max_auto_continues": runtime_info.get("max_auto_continues"),
-        "turn_budget_seconds": runtime_info.get("turn_budget_seconds"),
-        "turn_budget_tokens": runtime_info.get("turn_budget_tokens"),
+        "max_iterations": turn_budget["max_iterations"],
+        # Contract §34: the same numbers, flat, so a client (and `nini status`)
+        # can read them without knowing the nested shape. `auto_continue_on_budget`
+        # says whether a checkpoint continues by itself or waits for a user.
+        "max_auto_continues": turn_budget["max_auto_continues"],
+        "turn_budget_seconds": turn_budget["turn_budget_seconds"],
+        "turn_budget_tokens": turn_budget["turn_budget_tokens"],
+        "auto_continue_on_budget": turn_budget["auto_continue_on_budget"],
+        "turn_total_seconds": turn_budget["turn_total_seconds"],
+        "turn_total_tokens": turn_budget["turn_total_tokens"],
         "turn": {
-            "steps": runtime_info.get("max_iterations"),
-            "max_auto_continues": runtime_info.get("max_auto_continues"),
-            "budget_seconds": runtime_info.get("turn_budget_seconds"),
-            "budget_tokens": runtime_info.get("turn_budget_tokens"),
+            "steps": turn_budget["max_iterations"],
+            "max_auto_continues": turn_budget["max_auto_continues"],
+            "budget_seconds": turn_budget["turn_budget_seconds"],
+            "budget_tokens": turn_budget["turn_budget_tokens"],
+            "auto_continue_on_budget": turn_budget["auto_continue_on_budget"],
+            "total_seconds": turn_budget["turn_total_seconds"],
+            "total_tokens": turn_budget["turn_total_tokens"],
         },
         # Present but null when every connector loaded; a string when
         # ~/.nini/mcp.json is unusable, so the desktop UI can point at the file.
