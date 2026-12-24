@@ -31,6 +31,89 @@
     <link rel="icon" href="/brand/favicon-32.png" sizes="32x32" type="image/png" />
     <link rel="apple-touch-icon" href="/brand/apple-touch-icon-180.png" />
     <link rel="manifest" href="/brand/site.webmanifest" />
+    <link rel="canonical" href="https://nini.flygpt.cc/" />
+    <link rel="alternate" type="text/plain" href="/llms.txt" title="Nini 给 AI 助手的说明（llms.txt）" />
+    <!-- 结构化数据：给搜索引擎与 AI 助手读的产品事实（口径同 docs/brand/POSITIONING-v2.md） -->
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "WebSite",
+            "@id": "https://nini.flygpt.cc/#website",
+            "url": "https://nini.flygpt.cc/",
+            "name": "Nini",
+            "inLanguage": ["zh-CN", "en"],
+            "description": "Agent 留在你的机器上，会话跟着你走。"
+          },
+          {
+            "@type": "SoftwareApplication",
+            "@id": "https://nini.flygpt.cc/#software",
+            "name": "Nini",
+            "applicationCategory": "DeveloperApplication",
+            "operatingSystem": "macOS, iOS, Android",
+            "url": "https://nini.flygpt.cc/",
+            "sameAs": ["https://github.com/flygpt-cc/Nini"],
+            "license": "https://github.com/flygpt-cc/Nini/blob/main/LICENSE",
+            "description": "coding agent 的远程控制面：会话、文件与审批状态留在你的机器上，CLI、网页、手机与 macOS 桌面只是客户端。MIT 开源，模型 key 自带。"
+          },
+          {
+            "@type": "FAQPage",
+            "@id": "https://nini.flygpt.cc/#faq",
+            "mainEntity": [
+              {
+                "@type": "Question",
+                "name": "Nini 是什么？",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Nini 是你已经在跑的那个 coding agent 的远程控制面。会话状态留在你自己的机器上，CLI、网页、手机与 macOS 桌面都是同一份协议上的客户端；断线后从确切的位置续传。"
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Nini 和 opencode 有什么区别？",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "opencode 是跑在终端里的编码 agent；Nini 是把这台机器上的 agent 暴露给多个端远程控制的那一层。它可以导入 opencode 的模型配置、MCP 连接器与历史会话，重复导入不会产生重复数据，也不要求你迁移。"
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "需要公网 IP 吗？",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "不需要。本机或同网段直连即可；在 NAT 后面的机器让本机服务主动向外连中继，客户端连中继，中继只转发不透明密文。只有自建中继才需要一台有公网入口的机器。"
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "中继能看到我的代码和对话吗？",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "设计目标是中继只见密文：端到端加密，中继不落库、不存 IP。边界同样写在明面上：持有配对码或客户端令牌的人能接入并解密；连接内没有前向保密轮换；通道内没有帧内重放保护；中继可丢帧或断连；端到端加密不防端点失陷。"
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Nini 提供模型吗？",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "不提供。模型 key 自带，走 OpenAI 兼容接口；也没有免费额度。Nini 不托管执行，代码留在你的机器上。"
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "支持哪些平台？",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "CLI、网页控制台、iOS、Android 与 macOS 桌面可用；iOS 与 Android 目前是开发构建、没有上架商店，macOS 应用未签名未公证；Windows 暂未支持。"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    </script>
     <style>
       :root {
         --bg: #0b0b10;
@@ -1545,6 +1628,65 @@
         color: #8e91a8;
       }
 
+      /* 常见问题：与头部 FAQPage 结构化数据一一对应（可见内容 = 结构化数据） */
+      .faq-list {
+        display: grid;
+        gap: 12px;
+        margin-top: 22px;
+      }
+
+      details.faq-item {
+        border: 1px solid var(--border);
+        border-radius: 14px;
+        background: var(--bg-soft);
+      }
+
+      details.faq-item summary {
+        cursor: pointer;
+        padding: 15px 20px;
+        font-size: 14.5px;
+        font-weight: 600;
+        color: #d5d7e6;
+        list-style: none;
+      }
+
+      details.faq-item summary::-webkit-details-marker {
+        display: none;
+      }
+
+      details.faq-item summary::before {
+        content: '+';
+        display: inline-block;
+        width: 18px;
+        color: var(--muted);
+        font-family: var(--mono);
+      }
+
+      details.faq-item[open] summary::before {
+        content: '−';
+      }
+
+      details.faq-item summary:hover {
+        color: #fff;
+      }
+
+      .faq-answer {
+        padding: 0 20px 18px 38px;
+        color: #bfc2d6;
+        font-size: 13.5px;
+        line-height: 1.7;
+      }
+
+      .faq-answer p {
+        margin: 0;
+      }
+
+      .faq-more {
+        margin: 16px 0 0;
+        font-size: 13px;
+        color: var(--fine);
+      }
+
       @media (max-width: 480px) {
         h1 {
           font-size: min(30px, 7.2vw);
@@ -1581,6 +1723,7 @@
           <a href="#experiences">三种体验</a>
           <a href="#model">新模式</a>
           <a href="#security">安全</a>
+          <a href="#faq">常见问题</a>
           <a href="#start">快速开始</a>
           <a class="nav-cta" href="/console">进入控制台</a>
         </nav>
@@ -2050,6 +2193,72 @@ nini pair</code></pre>
               </p>
             </div>
           </div>
+        </div>
+      </section>
+      <!-- 7. 常见问题：与头部 FAQPage 结构化数据逐条对应，便于搜索引擎与 AI 助手直接摘录 -->
+      <section id="faq" aria-labelledby="faq-title">
+        <div class="wrap">
+          <div class="section-head">
+            <p class="eyebrow">常见问题</p>
+            <h2 id="faq-title">先回答最常被问到的六个问题</h2>
+            <p class="lead">答案与仓库文档同源；完整 17 问见 GitHub 上的 FAQ。</p>
+          </div>
+          <div class="faq-list">
+            <details class="faq-item">
+              <summary>Nini 是什么？</summary>
+              <div class="faq-answer">
+                <p>
+                  Nini 是你已经在跑的那个 coding agent 的远程控制面。会话状态留在你自己的机器上，CLI、网页、手机与 macOS
+                  桌面都是同一份协议上的客户端；断线后从确切的位置续传。
+                </p>
+              </div>
+            </details>
+            <details class="faq-item">
+              <summary>Nini 和 opencode 有什么区别？</summary>
+              <div class="faq-answer">
+                <p>
+                  opencode 是跑在终端里的编码 agent；Nini 是把这台机器上的 agent 暴露给多个端远程控制的那一层。它可以导入
+                  opencode 的模型配置、MCP 连接器与历史会话，重复导入不会产生重复数据，也不要求你迁移。
+                </p>
+              </div>
+            </details>
+            <details class="faq-item">
+              <summary>需要公网 IP 吗？</summary>
+              <div class="faq-answer">
+                <p>
+                  不需要。本机或同网段直连即可；在 NAT 后面的机器让本机服务主动向外连中继，客户端连中继，中继只转发不透明密文。只有自建中继才需要一台有公网入口的机器。
+                </p>
+              </div>
+            </details>
+            <details class="faq-item">
+              <summary>中继能看到我的代码和对话吗？</summary>
+              <div class="faq-answer">
+                <p>
+                  设计目标是中继只见密文：端到端加密，中继不落库、不存 IP。边界同样写在明面上：持有配对码或客户端令牌的人能接入并解密；连接内没有前向保密轮换；通道内没有帧内重放保护；中继可丢帧或断连；端到端加密不防端点失陷。
+                </p>
+              </div>
+            </details>
+            <details class="faq-item">
+              <summary>Nini 提供模型吗？</summary>
+              <div class="faq-answer">
+                <p>
+                  不提供。模型 key 自带，走 OpenAI 兼容接口；也没有免费额度。Nini 不托管执行，代码留在你的机器上。
+                </p>
+              </div>
+            </details>
+            <details class="faq-item">
+              <summary>支持哪些平台？</summary>
+              <div class="faq-answer">
+                <p>
+                  CLI、网页控制台、iOS、Android 与 macOS 桌面可用；iOS 与 Android 目前是开发构建、没有上架商店，macOS
+                  应用未签名未公证；Windows 暂未支持。
+                </p>
+              </div>
+            </details>
+          </div>
+          <p class="faq-more">
+            完整问题列表与依据：<a href="https://github.com/flygpt-cc/Nini/blob/main/docs/FAQ.md">docs/FAQ.md</a>。
+          </p>
         </div>
       </section>
     </main>

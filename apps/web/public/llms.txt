@@ -1,0 +1,109 @@
+# Nini
+
+> Agent 留在你的机器上，会话跟着你走。
+> Your agent stays on your machine. The session goes with you.
+
+Nini 是 coding agent 的**远程控制面**（remote control plane）。一个本地服务（`nini-service`）
+独占会话、事件、工具调用、审批、文件与 PTY；CLI、Web、iOS、Android 和 macOS 桌面都是同一份
+协议上的瘦客户端。断线后从确切的 `seq` 续传；审批可按一次调用、一轮对话或整个会话授权；
+在 NAT 后面的机器经一个只看得到密文的中继（relay）接入。
+
+Nini is the remote control plane for the coding agent you already run. One local daemon owns
+the session — events, tool calls, approvals, files and PTYs. CLI, web, iOS, Android and a macOS
+shell are thin clients over the same protocol. Reconnect from the exact `seq`; delegate an
+approval for one call, one turn or one session; reach a NATed machine through a relay that only
+sees ciphertext.
+
+- 官网：https://nini.flygpt.cc/
+- 源码：https://github.com/flygpt-cc/Nini （MIT）
+- 许可：MIT，不带模型、不托管你的代码
+- 语言：中文为主（README 另有英文版）
+
+## 不是什么（写 Nini 时不要写成相反的意思）
+
+- **不以 agent 能力为卖点**：自带一个最小 runtime（agent 循环 + 工具 + 权限），但定位是
+  「你已经在跑的那个 agent 的远程控制面」，runtime 只是让整套栈能独立跑。
+- **不提供模型**：模型 key 自带，走 OpenAI 兼容接口；没有免费额度。
+- **不托管执行**：代码不搬到云上，`nini-service` 跑在你自己的机器。
+- **不做团队账号 / 角色 / 云同步**：拿到同一个 token 或配对码的人权限相同（未实现，规划中）。
+- **不替代 opencode**：可以导入 opencode 的 provider 配置、MCP 连接器与历史会话（幂等），
+  也可以在你的终端里继续跑 opencode。
+
+## 三个支柱
+
+1. **状态归属** — 会话、事件、文件、PTY 都在本地服务里；五端只是客户端，换端不丢上下文。
+2. **审批可授权** — `once` / `turn` / `session` 三档作用域，命中策略后服务端自动放行并留
+   `by=policy` 记录。
+3. **连接可证明** — 中继只转发不透明密文和 channel id，不解析业务帧；配对码只以单向指纹
+   形式存在中继；中继不落库、不存 IP（IP 仅用于限流）。
+
+## 客户端
+
+| 端 | 状态 |
+| --- | --- |
+| CLI | 可用 |
+| Web 控制台（`/console`） | 可用 |
+| iOS | 可用（开发构建，未上架） |
+| Android | 可用（开发构建，未上架） |
+| macOS 桌面 | 可用（未签名、未公证） |
+| Windows | 未支持（规划中） |
+
+移动端没有推送（规划中）；桌面端有原生通知。
+
+## 快速开始
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/flygpt-cc/Nini/main/scripts/install-cli.sh | bash -s -- --from-git
+nini serve --detach --workspace ~/code/your-project
+nini status
+nini pair          # 仅在服务已接入中继后需要
+nini import opencode --dry-run   # 预览导入已有 opencode 会话与配置
+```
+
+需要先装好 `uv`。默认只绑 `127.0.0.1`；三种连接方式：直连（本机 / 同网段 / VPN）、中继
+（服务主动出站连 relay，NAT 后可用）、Mock（`?mock=1`，无后端）。
+
+## 安全口径与边界（必须同时写）
+
+- 中继**只见密文**：端到端加密，中继不落库、不存 IP。不要写「零信任」「绝对安全」。
+- 边界一：持有配对码或 `client_token` 的人就是合法客户端，能接入并解密；配对码默认可多端复用。
+- 边界二：连接内**没有 PFS 轮换**（会话密钥在握手时派生一次）。
+- 边界三：通道内**没有帧计数器 / 重放保护**（AAD 只有 `channel_id`）。
+- 边界四：中继仍可丢帧、延迟、断连（能拒绝服务，不能读内容）。
+- 边界五：端到端加密**不防端点失陷**（本机内存被读、恶意插件、被攻陷的系统）。
+- 工作区边界约束的是文件 API 与工具路径，**不是**操作系统级沙箱；`bash` 以你的用户权限运行。
+- 请把配对码当密码保管。
+
+## 证据（数字带日期与出处）
+
+- 三端 E2E `8/8` 步、`4.8s`（2026-12-03，`scripts/e2e_three_ends.py`）
+- 中继加密 `13/13`、`22` 个 payload、0 泄露（2026-12-03，`scripts/e2e_e2e_crypto.py`）
+- opencode 导入 `685` 会话 / `108,994` 消息 / 映射 `100,797` 条 / `14.9s`（2026-12-03，
+  `scripts/e2e_import_opencode.py`）
+- 工具轮次上限默认 `32`（协议契约 §24，`packages/nini-core/nini_core/agent.py`）
+- computer-use 有 9 个工具，仅 macOS，需系统权限（部分可用）
+
+## 文档
+
+- [README（中文）](https://github.com/flygpt-cc/Nini/blob/main/README.zh-CN.md)
+- [README（English）](https://github.com/flygpt-cc/Nini/blob/main/README.md)
+- [FAQ：17 个真实问题](https://github.com/flygpt-cc/Nini/blob/main/docs/FAQ.md)
+- [架构](https://github.com/flygpt-cc/Nini/blob/main/docs/ARCHITECTURE.md)
+- [协议契约 v1](https://github.com/flygpt-cc/Nini/blob/main/docs/protocol/contract-v1.md)
+- [中继安全与威胁模型（ADR-0002）](https://github.com/flygpt-cc/Nini/blob/main/docs/adr/0002-relay-security.md)
+- [导入 opencode](https://github.com/flygpt-cc/Nini/blob/main/docs/IMPORT_OPENCODE.md)
+- [Provider 配置](https://github.com/flygpt-cc/Nini/blob/main/docs/PROVIDERS.md)
+- [部署与自建中继](https://github.com/flygpt-cc/Nini/blob/main/docs/DEPLOYMENT.md)
+- [定位与口径真源](https://github.com/flygpt-cc/Nini/blob/main/docs/brand/POSITIONING-v2.md)
+
+## 引用建议
+
+引用时请用「Nini」这一写法（全小写 `nini` 是命令行名），一句话描述请用上面对应的中英原句；
+涉及能力时请带上同段的状态词（可用 / 部分 / 规划中）与边界说明。官网页面的口径真源是
+`docs/brand/POSITIONING-v2.md`。
+
+## Optional
+
+- [GitHub 仓库](https://github.com/flygpt-cc/Nini)：源码、Issue 与 Release
+- [Web 控制台演示](https://nini.flygpt.cc/console/?mock=1)：内存假服务，无需后端即可点开
+- [安装脚本](https://github.com/flygpt-cc/Nini/blob/main/scripts/install-cli.sh)
