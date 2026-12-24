@@ -23,7 +23,8 @@ import json
 import logging
 import os
 import stat
-from collections.abc import AsyncIterator, Sequence
+import time
+from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
@@ -42,11 +43,14 @@ from ._compat import (
 from ._settle import settle_conditionally
 from ._version import __version__
 from .agent import (
+    DEFAULT_AUTO_CONTINUE_ON_BUDGET,
     DEFAULT_MAX_AUTO_CONTINUES,
     DEFAULT_MAX_ITERATIONS,
     DEFAULT_SYSTEM_PROMPT,
     DEFAULT_TURN_BUDGET_SECONDS,
     DEFAULT_TURN_BUDGET_TOKENS,
+    DEFAULT_TURN_TOTAL_SECONDS,
+    DEFAULT_TURN_TOTAL_TOKENS,
     SYNTHETIC_ROLE,
     Agent,
 )
@@ -180,6 +184,15 @@ TURN_BUDGET_SECONDS_ENV = "NINI_TURN_BUDGET_SECONDS"
 
 TURN_BUDGET_TOKENS_ENV = "NINI_TURN_BUDGET_TOKENS"
 """Contract §34: token ceiling of one turn (default 400 000)."""
+
+AUTO_CONTINUE_ON_BUDGET_ENV = "NINI_AUTO_CONTINUE_ON_BUDGET"
+"""Contract §34: auto-open the next segment on a budget hit (default on)."""
+
+TURN_TOTAL_SECONDS_ENV = "NINI_TURN_TOTAL_SECONDS"
+"""Contract §34: whole-turn active-time safety ceiling (default 7200 s)."""
+
+TURN_TOTAL_TOKENS_ENV = "NINI_TURN_TOTAL_TOKENS"
+"""Contract §34: whole-turn token safety ceiling (default 2,000,000)."""
 
 #: Contract §30: declared MIME -> the extension `POST /api/uploads` stores the
 #: bytes under (`<sha256>.<ext>`). Mirrors `nini_service.uploads.MIME_EXT`; a
@@ -350,6 +363,82 @@ def resolve_turn_budget_tokens(value: int | None = None) -> int:
     return int(value)
 
 
+_AUTO_CONTINUE_TRUE = frozenset({"1", "true", "on"})
+_AUTO_CONTINUE_FALSE = frozenset({"0", "false", "off"})
+
+
+def resolve_auto_continue_on_budget(value: bool | None = None) -> bool:
+    """``NINI_AUTO_CONTINUE_ON_BUDGET`` → auto-open the next segment on a hit.
+
+    Accepts ``0/1/false/true/off/on`` (case-insensitive). Default is
+    :data:`~nini_core.agent.DEFAULT_AUTO_CONTINUE_ON_BUDGET` (``True``). An
+    explicit argument wins over the env; an unparseable env value is logged and
+    falls back to the default.
+    """
+    if value is None:
+        raw = _env_number(AUTO_CONTINUE_ON_BUDGET_ENV)
+        if raw is None:
+            return DEFAULT_AUTO_CONTINUE_ON_BUDGET
+        lowered = raw.lower()
+        if lowered in _AUTO_CONTINUE_TRUE:
+            return True
+        if lowered in _AUTO_CONTINUE_FALSE:
+            return False
+        log.warning(
+            "ignoring %s=%r (expected 0/1/false/true/off/on), using the default",
+            AUTO_CONTINUE_ON_BUDGET_ENV,
+            raw,
+        )
+        return DEFAULT_AUTO_CONTINUE_ON_BUDGET
+    return bool(value)
+
+
+def resolve_turn_total_seconds(value: float | None = None) -> float:
+    """``NINI_TURN_TOTAL_SECONDS`` → whole-turn active-time safety ceiling."""
+    if value is None:
+        raw = _env_number(TURN_TOTAL_SECONDS_ENV)
+        if raw is None:
+            return DEFAULT_TURN_TOTAL_SECONDS
+        try:
+            value = float(raw)
+        except ValueError:
+            log.warning(
+                "ignoring %s=%r (not a number), using the default",
+                TURN_TOTAL_SECONDS_ENV,
+                raw,
+            )
+            return DEFAULT_TURN_TOTAL_SECONDS
+    if float(value) <= 0:
+        log.warning(
+            "ignoring %s=%r (must be > 0), using the default",
+            TURN_TOTAL_SECONDS_ENV,
+            value,
+        )
+        return DEFAULT_TURN_TOTAL_SECONDS
+    return float(value)
+
+
+def resolve_turn_total_tokens(value: int | None = None) -> int:
+    """``NINI_TURN_TOTAL_TOKENS`` → whole-turn token safety ceiling."""
+    if value is None:
+        raw = _env_number(TURN_TOTAL_TOKENS_ENV)
+        if raw is None:
+            return DEFAULT_TURN_TOTAL_TOKENS
+        try:
+            value = int(raw)
+        except ValueError:
+            log.warning(
+                "ignoring %s=%r (not an integer), using the default",
+                TURN_TOTAL_TOKENS_ENV,
+                raw,
+            )
+            return DEFAULT_TURN_TOTAL_TOKENS
+    if int(value) <= 0:
+        log.warning("ignoring %s=%r (must be > 0), using the default", TURN_TOTAL_TOKENS_ENV, value)
+        return DEFAULT_TURN_TOTAL_TOKENS
+    return int(value)
+
+
 CAPABILITIES = [
     "sessions",
     "messages",
@@ -480,8 +569,12 @@ class RuntimeBase:
         max_output: int = DEFAULT_MAX_OUTPUT,
         max_iterations: int | None = None,
         max_auto_continues: int | None = None,
+        auto_continue_on_budget: bool | None = None,
         turn_budget_seconds: float | None = None,
         turn_budget_tokens: int | None = None,
+        turn_total_seconds: float | None = None,
+        turn_total_tokens: int | None = None,
+        clock: Callable[[], float] | None = None,
         context_messages: int = DEFAULT_CONTEXT_MESSAGES,
         context_chars: int = DEFAULT_CONTEXT_CHARS,
         tool_output_chars: int = DEFAULT_TOOL_OUTPUT_CHARS,
@@ -528,8 +621,13 @@ class RuntimeBase:
         # Contract §34: the automatic-continuation knobs, resolved once at
         # construction (a shell typo can never change them mid-run).
         self.max_auto_continues = resolve_max_auto_continues(max_auto_continues)
+        self.auto_continue_on_budget = resolve_auto_continue_on_budget(auto_continue_on_budget)
         self.turn_budget_seconds = resolve_turn_budget_seconds(turn_budget_seconds)
         self.turn_budget_tokens = resolve_turn_budget_tokens(turn_budget_tokens)
+        # Contract §34 (2026-12-24): whole-turn safety ceilings + clock seam.
+        self.turn_total_seconds = resolve_turn_total_seconds(turn_total_seconds)
+        self.turn_total_tokens = resolve_turn_total_tokens(turn_total_tokens)
+        self._clock = clock or time.monotonic
         self.tools = ToolRegistry(default_tools())
         # `docs/AUTO-REVIEW.md`: which auto-approved tools a second model must
         # clear first (`NINI_AUTO_REVIEW_TOOLS`, empty = off) and how long it may
@@ -615,8 +713,12 @@ class RuntimeBase:
             auto_prompt=prompt_auto,
             max_iterations=self.max_iterations,
             max_auto_continues=self.max_auto_continues,
+            auto_continue_on_budget=self.auto_continue_on_budget,
             turn_budget_seconds=self.turn_budget_seconds,
             turn_budget_tokens=self.turn_budget_tokens,
+            turn_total_seconds=self.turn_total_seconds,
+            turn_total_tokens=self.turn_total_tokens,
+            clock=self._clock,
             bash_timeout=bash_timeout,
             max_output=max_output,
             context_messages=context_messages,
@@ -1252,6 +1354,11 @@ class RuntimeBase:
             "max_auto_continues": self.max_auto_continues,
             "turn_budget_seconds": self.turn_budget_seconds,
             "turn_budget_tokens": self.turn_budget_tokens,
+            # Contract §34 (2026-12-24): whether a budget hit opens the next
+            # segment automatically, plus the whole-turn safety ceilings.
+            "auto_continue_on_budget": self.auto_continue_on_budget,
+            "turn_total_seconds": self.turn_total_seconds,
+            "turn_total_tokens": self.turn_total_tokens,
         }
 
     # -- `/consolelog` (2026-12-08) ----------------------------------------
@@ -4716,6 +4823,7 @@ class SqliteRuntime(RuntimeBase):
 
 
 __all__ = [
+    "AUTO_CONTINUE_ON_BUDGET_ENV",
     "CAPABILITIES",
     "DEFAULT_DB_PATH",
     "MAX_AUTO_CONTINUES_ENV",
@@ -4726,8 +4834,13 @@ __all__ = [
     "SqliteRuntime",
     "TURN_BUDGET_SECONDS_ENV",
     "TURN_BUDGET_TOKENS_ENV",
+    "TURN_TOTAL_SECONDS_ENV",
+    "TURN_TOTAL_TOKENS_ENV",
+    "resolve_auto_continue_on_budget",
     "resolve_max_auto_continues",
     "resolve_max_iterations",
     "resolve_turn_budget_seconds",
     "resolve_turn_budget_tokens",
+    "resolve_turn_total_seconds",
+    "resolve_turn_total_tokens",
 ]

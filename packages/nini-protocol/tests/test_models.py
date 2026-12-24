@@ -688,6 +688,60 @@ def test_turn_finished_checkpoints_is_optional_and_absent_by_default() -> None:
     assert dumped["checkpoints"] == 3
 
 
+def test_turn_checkpoint_and_finished_expose_the_auto_segment_fields() -> None:
+    """Contract §34 (2026-12-24): segment/budget visibility is additive."""
+    event = Event.make(
+        "turn.checkpoint",
+        {
+            "message_id": "msg_1",
+            "step": 32,
+            "attempt": 1,
+            "segment": 2,
+            "max_auto_continues": 12,
+            "auto": True,
+            "budget_hit": "tokens",
+            "budget": 400000,
+            "tokens_used": 82000,
+            "segment_tokens_used": 41000,
+            "auto_continue_on_budget": True,
+            "elapsed_ms": 540000,
+        },
+    )
+    payload = event.payload()
+    assert isinstance(payload, TurnCheckpointData)
+    assert payload.segment == 2
+    assert payload.budget_hit == "tokens"
+    assert payload.budget == 400000
+    assert payload.segment_tokens_used == 41000
+    assert payload.auto_continue_on_budget is True
+
+    old = Event.make("turn.checkpoint", {"message_id": "msg_1", "step": 1, "attempt": 1})
+    old_dump = old.payload().model_dump()
+    for key in (
+        "segment",
+        "budget_hit",
+        "budget",
+        "segment_tokens_used",
+        "auto_continue_on_budget",
+    ):
+        assert key not in old_dump, f"{key} must stay absent for an old payload"
+
+    finished = TurnFinishedData(
+        message_id="msg_1",
+        reason="checkpoint_exhausted",
+        checkpoints=5,
+        budget_hit="total_tokens",
+        tokens_used=2_000_100,
+        budget=2_000_000,
+    ).model_dump()
+    assert finished["budget_hit"] == "total_tokens"
+    assert finished["budget"] == 2_000_000
+    assert finished["tokens_used"] == 2_000_100
+    plain = TurnFinishedData(message_id="msg_1", reason="completed").model_dump()
+    for key in ("budget_hit", "tokens_used", "budget"):
+        assert key not in plain, f"{key} stays absent when no budget fired"
+
+
 def test_pre_34_client_ignores_turn_checkpoint() -> None:
     """The compatibility promise (§34 rule 5): unknown events are tolerated."""
     event = Event.model_validate(

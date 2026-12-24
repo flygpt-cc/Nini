@@ -12,6 +12,45 @@
       "title": "Auto",
       "type": "boolean"
     },
+    "auto_continue_on_budget": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Auto Continue On Budget"
+    },
+    "budget": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Budget"
+    },
+    "budget_hit": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Budget Hit"
+    },
     "elapsed_ms": {
       "anyOf": [
         {
@@ -32,6 +71,30 @@
     "message_id": {
       "title": "Message Id",
       "type": "string"
+    },
+    "segment": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Segment"
+    },
+    "segment_tokens_used": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Segment Tokens Used"
     },
     "step": {
       "default": 0,

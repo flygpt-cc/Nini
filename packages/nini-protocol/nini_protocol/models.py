@@ -937,6 +937,14 @@ class TurnFinishedData(NiniModel):
     error: str | None = Field(default=None, exclude_if=lambda value: value is None)
     iterations: int | None = Field(default=None, exclude_if=lambda value: value is None)
     checkpoints: int | None = Field(default=None, exclude_if=lambda value: value is None)
+    # Contract §34 rule 4: which cap ended the turn, when one did. `tokens` /
+    # `seconds` are the per-segment budgets; `total_tokens` / `total_seconds`
+    # are the whole-turn safety ceilings (never reset by an auto-continuation).
+    budget_hit: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    tokens_used: int | None = Field(default=None, exclude_if=lambda value: value is None)
+    # Unit follows `budget_hit`: tokens (int) or seconds (float). Additive, so a
+    # pre-§34 client ignores all three fields and still reads `reason`.
+    budget: int | float | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class TurnCheckpointData(NiniModel):
@@ -957,6 +965,17 @@ class TurnCheckpointData(NiniModel):
     auto: bool = True
     tokens_used: int | None = Field(default=None, exclude_if=lambda value: value is None)
     elapsed_ms: int | None = Field(default=None, exclude_if=lambda value: value is None)
+    # Contract §34 (2026-12-24): accurate segment/budget visibility. `segment` is
+    # the 1-based segment this checkpoint opens; `budget_hit` names what ended
+    # the previous segment (`steps` / `tokens` / `seconds`) and `budget` is that
+    # cap in its own unit (steps / tokens / seconds). All optional, additive.
+    segment: int | None = Field(default=None, exclude_if=lambda value: value is None)
+    budget_hit: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    budget: int | float | None = Field(default=None, exclude_if=lambda value: value is None)
+    segment_tokens_used: int | None = Field(default=None, exclude_if=lambda value: value is None)
+    auto_continue_on_budget: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class PartDeltaData(NiniModel):

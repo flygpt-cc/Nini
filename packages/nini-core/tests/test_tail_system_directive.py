@@ -131,7 +131,11 @@ async def test_verified_gateway_gets_a_trailing_wire_only_system_message(tmp_pat
         assert roles(messages).count("system") == 2, f"call {index} lost its tail directive"
         assert messages[0]["content"] == base_system, f"call {index} rewrote the system prompt"
         assert messages[-1]["role"] == "system"
-        assert messages[-1]["content"] == CONTINUE_DIRECTIVE
+        # Contract §34 (2026-12-24): the directive now carries the segment's
+        # progress summary and keeps CONTINUE_DIRECTIVE verbatim at the end.
+        assert CONTINUE_DIRECTIVE in messages[-1]["content"]
+        assert "自动续段进度" in messages[-1]["content"]
+        assert "继续未完成的工作" in messages[-1]["content"]
 
     # Prefix stability is the whole point: the request after the checkpoint
     # starts with the previous request, byte for byte.
@@ -204,7 +208,8 @@ async def test_verified_gateway_keeps_skill_bodies_in_the_system_and_the_directi
     continued = next(messages for messages in calls if messages[-1]["role"] == "system")
     assert "SKILL BODY" in continued[0]["content"]
     assert CONTINUE_DIRECTIVE not in continued[0]["content"]
-    assert continued[-1]["content"] == CONTINUE_DIRECTIVE
+    assert CONTINUE_DIRECTIVE in continued[-1]["content"]
+    assert "自动续段进度" in continued[-1]["content"]
     assert WIRE_ONLY not in continued[-1]
     await runtime.stop()
 

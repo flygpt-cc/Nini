@@ -170,6 +170,7 @@ async def test_token_budget_reports_used_and_budget_on_the_wire_and_in_the_notic
         write_turns(10),
         max_iterations=8,
         max_auto_continues=3,
+        auto_continue_on_budget=False,
         turn_budget_tokens=5,  # below one step's usage (8 input + 1 output)
     )
     session = await runtime.create_session("token-budget")
@@ -197,6 +198,7 @@ async def test_seconds_budget_reports_seconds_and_minutes(tmp_path):
         write_turns(10),
         max_iterations=8,
         max_auto_continues=3,
+        auto_continue_on_budget=False,
         turn_budget_seconds=0.0001,
     )
     session = await runtime.create_session("seconds-budget")
@@ -311,6 +313,7 @@ async def test_the_closing_row_carries_the_whole_turns_raw_usage(tmp_path):
     runtime = await make_runtime(
         tmp_path,
         write_turns(1, usage=step) + [text_turn("wrapped up", usage=Usage())],
+        auto_continue_on_budget=False,
         turn_budget_tokens=1,
     )
     session = await runtime.create_session("closing-row")
@@ -342,6 +345,7 @@ async def test_the_closing_row_sums_every_round_including_the_wrap_up(tmp_path):
     runtime = await make_runtime(
         tmp_path,
         write_turns(1, usage=first) + [text_turn("wrapped up", usage=wrap)],
+        auto_continue_on_budget=False,
         turn_budget_tokens=1,
     )
     session = await runtime.create_session("closing-sum")

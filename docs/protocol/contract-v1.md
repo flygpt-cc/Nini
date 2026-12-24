@@ -1301,10 +1301,15 @@ opencode 真实库（`~/.local/share/opencode/opencode.db`，只读 `mode=ro`）
   "message_id": "msg_…",
   "step": 32,              // 本轮已执行的模型往返数
   "attempt": 1,            // 第几次自动继续（从 1 开始）
-  "max_auto_continues": 3, // 上限，attempt 超过它就不再自动继续
+  "segment": 2,            // 可选，本次检查点开启的第几段（从 2 开始）
+  "max_auto_continues": 12, // 上限，attempt 超过它就不再自动继续
   "auto": true,
-  "tokens_used": 82000,    // 可选，整回合累计
-  "elapsed_ms": 540000     // 可选
+  "budget_hit": "steps",   // 可选，触发本段的原因：steps / tokens / seconds
+  "budget": 32,            // 可选，触发上限的值（步数 / token 数 / 秒数）
+  "tokens_used": 82000,    // 可选，整回合累计（非缓存 input + output）
+  "segment_tokens_used": 41000, // 可选，刚结束那一段的 token 数
+  "auto_continue_on_budget": true, // 可选，当前自动续段开关
+  "elapsed_ms": 540000     // 可选，整回合耗时
 }
 ```
 
@@ -1312,31 +1317,54 @@ opencode 真实库（`~/.local/share/opencode/opencode.db`，只读 `mode=ro`）
 
 1. 发出 `turn.checkpoint` 后**不结束回合**：同一 `turn_id` 继续，助理消息与工具结果
    保持在同一条转录里（不新开 user 消息，不重发上下文）。
-2. `attempt <= max_auto_continues` 时自动继续；超过后引擎要求模型先给出
-   「已完成 / 剩余步骤」小结，再以 `turn.finished{reason:"checkpoint_exhausted"}` 结束。
+2. 到达 `max_iterations`（默认 32）是**检查点**，不是终点：`attempt < max_auto_continues`
+   （默认 **12**，即最多 32×13 = 416 步；3 时只有 128 步，会把仍在推进的长任务截断）时
+   自动开启下一段——重置本段步数/token/秒数计数，播报 `turn.checkpoint`，并注入一段
+   **确定性进度摘要**（已完成步数、工具调用概况、token/耗时预算、最近助理输出，并明确
+   「继续未完成的工作」）；摘要走既有的 system directive / trailing wire-only system
+   message 通道，**不新增 user 消息、不额外调用模型**，前缀不受影响。`attempt` 用尽后
+   引擎要求模型先给出「已完成 / 剩余步骤」小结，再以
+   `turn.finished{reason:"checkpoint_exhausted"}` 结束。
 3. `turn.finished` 新增可选字段 `checkpoints: N`（本回合自动继续次数）。
-4. 硬上限用资源表达：`turn_budget_seconds`（默认 1800）与 `turn_budget_tokens`
-   （默认 400000）。任一超限也走第 2 条的收尾路径，`reason:"checkpoint_exhausted"`，
-   并带可选字段 `budget_hit: "tokens" | "seconds"`、`tokens_used`、`budget`
-   （`budget` 的单位由 `budget_hit` 决定：token 数或秒数）。三个字段都可缺省，
-   老客户端忽略；`reason` 枚举不变。
+4. 硬上限用资源表达：`turn_budget_seconds`（默认 1800，**按段、按 active time**）与
+   `turn_budget_tokens`（默认 400000，**按段**）。任一超限时，若
+   `auto_continue_on_budget` 开启（默认 true）且未到 `max_auto_continues` 与总保护上限，
+   则与第 2 条一样自动开下一段并重置该段计数；否则走收尾路径，`reason:"checkpoint_exhausted"`，
+   并带可选字段 `budget_hit: "tokens" | "seconds" | "total_tokens" | "total_seconds"`、
+   `tokens_used`、`budget`（`budget` 的单位由 `budget_hit` 决定：token 数或秒数）。
+   字段都可缺省，老客户端忽略；`reason` 枚举不变。
+   - `auto_continue_on_budget=false`（`NINI_AUTO_CONTINUE_ON_BUDGET=0/false/off`）恢复旧行为：
+     预算一超就停并提示「继续」（步数检查点仍按第 2 条自动继续）。
+   - **总保护上限**（不会被自动续段重置）：`turn_total_tokens`（默认 2000000 = 5×段预算）与
+     `turn_total_seconds`（默认 7200，active time）；达到时以 `checkpoint_exhausted` 结束，
+     `budget_hit` 为 `total_tokens` / `total_seconds`，`budget` 为总上限值。
+   - 子代理按 ADR-0014 钉住的每会话预算切片（`set_turn_budget`）是**硬上限**，不会被
+     预算自动续段重置。
 5. `turn_budget_tokens` **只计真实工作量**：`input_non_cached + output`
    （`input_tokens - cached_tokens`，下限 0）。`output` 即提供方的
    `completion_tokens`，已经包含 reasoning token
    （`completion_tokens_details.reasoning_tokens` 是其子集，不能重复加）。
    缓存命中的 prompt token 便宜一个数量级，不计入预算，否则预算会提前几个数量级耗尽。
-6. 客户端：
+   `turn_total_tokens` 用同一口径，但累计整回合且不重置。
+6. **秒数预算扣除工具执行耗时**：每段墙钟减去本段工具实际执行秒数（`turn.checkpoint`
+   与 `turn.finished` 的 `elapsed_ms` 仍是整回合墙钟）。长 gate / build 等待不烧时间预算；
+   工具耗时由引擎在工具调用处统计并注入可替换时钟，便于单测。
+7. 用户显式 stop / abort 立即生效：取消当前回合任务与 scope，不再开启下一段，
+   `turn.finished{reason:"aborted"}` 的 `checkpoints` 与实际播报的 `turn.checkpoint` 数一致。
+8. 客户端：
    - 收到 checkpoint → 在对应消息后渲染一行 `↳ 已自动继续 ×N`（可点击展开细节）；
    - 收到 `checkpoint_exhausted` → 显示「继续」动作，复用同一会话上下文；
-   - 老客户端忽略该事件即回到旧行为（只是看不到标记）。
-7. 配置：`NINI_MAX_ITERATIONS`（检查点步数）、`NINI_MAX_AUTO_CONTINUES`、
-   `NINI_TURN_BUDGET_SECONDS`、`NINI_TURN_BUDGET_TOKENS`；`NINI_MAX_AUTO_CONTINUES=0`
-   等价旧行为（到达检查点即停）。`GET /api/info` 暴露 `max_iterations`、
-   `max_auto_continues`、`turn_budget_seconds`、`turn_budget_tokens`（平铺）以及等价的
-   `turn{}` 对象，`nini status` 的 `turn` 行展示同样四个数。
-8. `turn.finished` 另外**总是**带 `agent_version`（跑完该回合的引擎版本）以及 `model`
-   （该回合实际使用的模型 id，回合在首次模型调用前被 abort 时可缺省）。两者都是增量可选
-   字段，老客户端忽略即可；指标按版本分段与「模型慢还是预算紧」的排查都依赖它们。
+   - 老客户端忽略该事件即回到旧行为（只是看不到标记）；新字段全部为增量可选。
+9. 配置：`NINI_MAX_ITERATIONS`（检查点步数）、`NINI_MAX_AUTO_CONTINUES`（默认 12）、
+   `NINI_AUTO_CONTINUE_ON_BUDGET`（`0/1/false/true/off/on`，默认 on，非法值回退默认并告警）、
+   `NINI_TURN_BUDGET_SECONDS`、`NINI_TURN_BUDGET_TOKENS`、`NINI_TURN_TOTAL_SECONDS`、
+   `NINI_TURN_TOTAL_TOKENS`；`NINI_MAX_AUTO_CONTINUES=0` 等价旧行为（到达检查点即停）。
+   `GET /api/info` 暴露 `max_iterations`、`max_auto_continues`、`turn_budget_seconds`、
+   `turn_budget_tokens`、`auto_continue_on_budget`、`turn_total_seconds`、`turn_total_tokens`
+   （平铺）以及等价的 `turn{}` 对象，`nini status` 的 `turn` 行展示同样四个数。
+10. `turn.finished` 另外**总是**带 `agent_version`（跑完该回合的引擎版本）以及 `model`
+    （该回合实际使用的模型 id，回合在首次模型调用前被 abort 时可缺省）。两者都是增量可选
+    字段，老客户端忽略即可；指标按版本分段与「模型慢还是预算紧」的排查都依赖它们。
 
 ## 35. 会话重命名（增量，向后兼容）
 

@@ -29,7 +29,7 @@ import logging
 import os
 import re
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -298,11 +298,48 @@ realistic refactor before the client is told "still going"; overridable with
 behaviour (stop at the checkpoint).
 """
 
-DEFAULT_MAX_AUTO_CONTINUES = 3
+DEFAULT_MAX_AUTO_CONTINUES = 12
 """Contract §34: how many times one turn may continue itself past a checkpoint.
 
 ``0`` = the pre-§34 behaviour (a checkpoint ends the turn with
 ``checkpoint_exhausted``). Overridable with ``NINI_MAX_AUTO_CONTINUES``.
+
+Raised from 3 to 12: the reported defect (2026-12-24 RCA, session ``Nini-main``)
+is that four turns stopped at ~128 rounds (32 x (1 + 3)) with only 235k-291k of
+the 400k token budget spent — the step policy stopped a task that was still
+making progress. 12 continuations give 32 x 13 = 416 rounds before the step
+ceiling, while the token / active-time caps and the total safety guards below
+still bound a single turn.
+
+Pinned per-child caps (``set_turn_budget``, ADR-0014) stay hard: a child slice
+is never reset by an auto-continuation on budget.
+"""
+
+DEFAULT_AUTO_CONTINUE_ON_BUDGET = True
+"""Contract §34: whether an exhausted budget starts the next segment automatically.
+
+``True`` (default): hitting ``turn_budget_tokens`` / ``turn_budget_seconds``
+opens the next segment in the same turn (counters reset + progress directive)
+instead of stopping and waiting for a human to type "continue". ``False``
+restores the pre-2026-12 behaviour (the turn wraps up as
+``checkpoint_exhausted`` and asks the user to continue). Overridable with
+``NINI_AUTO_CONTINUE_ON_BUDGET`` (``0/1/false/true/off/on``).
+"""
+
+DEFAULT_TURN_TOTAL_SECONDS = 7200.0
+"""Contract §34: whole-turn active-time safety ceiling (2 h, tool time excluded).
+
+The per-segment ``turn_budget_seconds`` (30 min by default) resets on every
+auto-continuation; this ceiling does not. It stops a runaway auto-continue chain
+with ``checkpoint_exhausted`` + ``budget_hit: "total_seconds"``. Overridable
+with ``NINI_TURN_TOTAL_SECONDS``.
+"""
+
+DEFAULT_TURN_TOTAL_TOKENS = 2_000_000
+"""Contract §34: whole-turn token safety ceiling (5 x the 400k segment budget).
+
+Counted like the per-segment budget (``input_non_cached + output``) and never
+reset by an auto-continuation. Overridable with ``NINI_TURN_TOTAL_TOKENS``.
 """
 
 DEFAULT_TURN_BUDGET_SECONDS = 1800.0
@@ -508,6 +545,27 @@ TURN_NOTICES: dict[str, dict[str, str]] = {
             "Send \u201ccontinue\u201d to reset the budget, or split the task."
         ),
     },
+    # Contract §34: the whole-turn safety ceiling (never reset by auto-continue).
+    "checkpoint_exhausted_total_tokens": {
+        "zh": (
+            "{progress}，达到单回合总 token 保护上限（{used}/{budget}）。"
+            "发送「继续」会重置保护上限，或把任务拆小。"
+        ),
+        "en": (
+            "{progress} and hit the single-turn token safety ceiling ({used}/{budget}). "
+            "Send \u201ccontinue\u201d to reset it, or split the task."
+        ),
+    },
+    "checkpoint_exhausted_total_seconds": {
+        "zh": (
+            "{progress}，达到单回合总时长保护上限（{minutes} 分钟，不含工具执行）。"
+            "发送「继续」会重置保护上限，或把任务拆小。"
+        ),
+        "en": (
+            "{progress} and hit the single-turn active-time safety ceiling ({minutes} min, "
+            "tool time excluded). Send \u201ccontinue\u201d to reset it, or split the task."
+        ),
+    },
 }
 
 
@@ -556,6 +614,10 @@ def checkpoint_notice(
         kind = "checkpoint_exhausted_tokens"
     elif budget_hit == "seconds":
         kind = "checkpoint_exhausted_seconds"
+    elif budget_hit == "total_tokens":
+        kind = "checkpoint_exhausted_total_tokens"
+    elif budget_hit == "total_seconds":
+        kind = "checkpoint_exhausted_total_seconds"
     language = _locale(locale)
     progress_template = CHECKPOINT_PROGRESS["auto" if attempt > 0 else "plain"]
     progress = (progress_template.get(language) or progress_template["zh"]).format(
@@ -571,6 +633,103 @@ def checkpoint_notice(
         budget=f"{max(0, int(token_budget)):,}",
         minutes=max(1, int(round(second_budget / 60))) if second_budget else 0,
     )
+
+
+PROGRESS_TEXT_MAX_CHARS = 200
+PROGRESS_TOOL_NAMES_MAX = 4
+
+_TRIGGER_LABELS: dict[str, dict[str, str]] = {
+    "steps": {"zh": "步数检查点", "en": "step checkpoint"},
+    "tokens": {"zh": "token 预算耗尽", "en": "token budget exhausted"},
+    "seconds": {"zh": "时间预算耗尽", "en": "time budget exhausted"},
+}
+
+
+def _one_line(text: str, limit: int = PROGRESS_TEXT_MAX_CHARS) -> str:
+    collapsed = re.sub(r"\s+", " ", str(text or "")).strip()
+    if len(collapsed) <= limit:
+        return collapsed
+    return collapsed[: max(0, limit - 3)].rstrip() + "..."
+
+
+def _tool_overview(names: Mapping[str, int]) -> str:
+    items = sorted(
+        ((int(count), str(name)) for name, count in (names or {}).items() if int(count) > 0),
+        key=lambda item: (-item[0], item[1]),
+    )[:PROGRESS_TOOL_NAMES_MAX]
+    if not items:
+        return ""
+    return "(" + ", ".join(f"{name}×{count}" for count, name in items) + ")"
+
+
+def progress_directive(
+    *,
+    attempt: int,
+    segment: int,
+    steps: int,
+    segment_steps: int,
+    trigger: str | None = None,
+    tokens_used: int = 0,
+    segment_tokens_used: int = 0,
+    token_budget: int = 0,
+    active_seconds: float = 0.0,
+    second_budget: float = 0.0,
+    tool_calls: int = 0,
+    tools_ok: int = 0,
+    tool_names: Mapping[str, int] | None = None,
+    last_text: str = "",
+    locale: str | None = None,
+) -> str:
+    """Contract §34: the system-level progress summary injected on auto-continue.
+
+    Deterministic: every input is explicit (no clock, no randomness, no store
+    read), so the same segment state always renders the same bytes — that is
+    what keeps the prompt prefix cacheable and the function unit-testable. It
+    is delivered through the existing turn-directive channel (trailing wire-only
+    system message on verified gateways, 3rd system segment otherwise) and is
+    never persisted as a message: no extra ``user`` row is added.
+
+    ``CONTINUE_DIRECTIVE`` is kept verbatim at the end, so `_directive(...)`
+    consumers and the §34 promise ("the model is told to keep going in the same
+    turn") stay true while the progress block names what was done, what was
+    spent and what the last assistant text said.
+    """
+    language = _locale(locale)
+    zh = language == "zh"
+    labels = _TRIGGER_LABELS.get(str(trigger or ""))
+    trigger_label = (labels.get(language) or labels.get("zh")) if labels else str(trigger or "")
+    tool_label = _tool_overview(tool_names or {})
+    summary = _one_line(last_text)
+    minutes = max(0, int(float(active_seconds) // 60))
+    budget_minutes = max(0, int(float(second_budget) // 60)) if second_budget else 0
+    if zh:
+        trigger_text = f"，触发原因：{trigger_label}" if trigger_label else ""
+        lines = [
+            f"自动续段进度（引擎提示，不是新的用户消息）：第 {segment} 段"
+            f"（自动继续第 {attempt} 次）{trigger_text}。",
+            f"- 已完成：本段 {segment_steps} 步，累计 {steps} 步；"
+            f"工具调用本段成功 {tools_ok}/{tool_calls}{tool_label}",
+            f"- 预算：本段 token {segment_tokens_used:,}/{token_budget:,}，"
+            f"累计 {tokens_used:,}；本段用时 {minutes} 分钟"
+            f"（上限 {budget_minutes} 分钟，不含工具执行）",
+            f"- 最近输出：{summary or '（暂无文本输出）'}",
+            "- 下一步：继续未完成的工作，从上次中断处接着做，不要重复已完成的步骤。",
+        ]
+    else:
+        trigger_text = f", trigger: {trigger_label}" if trigger_label else ""
+        lines = [
+            f"Auto-continue progress (engine notice, not a new user message): "
+            f"segment {segment} (auto-continue #{attempt}){trigger_text}.",
+            f"- Done so far: {segment_steps} steps this segment, {steps} steps total; "
+            f"tool calls {tools_ok}/{tool_calls} ok this segment{tool_label}",
+            f"- Budget: {segment_tokens_used:,}/{token_budget:,} tokens this segment, "
+            f"{tokens_used:,} total; {minutes} active min this segment "
+            f"(cap {budget_minutes} min, tool time excluded)",
+            f"- Last assistant output: {summary or '(no text yet)'}",
+            "- Next: continue the unfinished work from exactly where you stopped; "
+            "do not repeat completed steps.",
+        ]
+    return "\n".join(lines) + "\n\n" + CONTINUE_DIRECTIVE
 
 
 def _usage_tokens(usage: Usage) -> int:
@@ -774,8 +933,12 @@ class Agent:
         auto_prompt: bool | None = None,
         max_iterations: int = DEFAULT_MAX_ITERATIONS,
         max_auto_continues: int = DEFAULT_MAX_AUTO_CONTINUES,
+        auto_continue_on_budget: bool = DEFAULT_AUTO_CONTINUE_ON_BUDGET,
         turn_budget_seconds: float = DEFAULT_TURN_BUDGET_SECONDS,
         turn_budget_tokens: int = DEFAULT_TURN_BUDGET_TOKENS,
+        turn_total_seconds: float = DEFAULT_TURN_TOTAL_SECONDS,
+        turn_total_tokens: int = DEFAULT_TURN_TOTAL_TOKENS,
+        clock: Callable[[], float] | None = None,
         bash_timeout: float = DEFAULT_BASH_TIMEOUT,
         max_output: int = DEFAULT_MAX_OUTPUT,
         context_messages: int = DEFAULT_CONTEXT_MESSAGES,
@@ -851,8 +1014,16 @@ class Agent:
         # Contract §34: `max_iterations` is the checkpoint interval; this is how
         # many times a turn may continue itself past one (0 = pre-§34 behaviour).
         self.max_auto_continues = max(int(max_auto_continues), 0)
+        # Contract §34 (2026-12-24): a budget hit starts the next segment in the
+        # same turn instead of handing control back to the user.
+        self.auto_continue_on_budget = bool(auto_continue_on_budget)
         self.turn_budget_seconds = max(float(turn_budget_seconds), 0.0)
         self.turn_budget_tokens = max(int(turn_budget_tokens), 0)
+        # Whole-turn safety ceilings (never reset by an auto-continuation).
+        self.turn_total_seconds = max(float(turn_total_seconds), 0.0)
+        self.turn_total_tokens = max(int(turn_total_tokens), 0)
+        # Monotonic clock seam for the budget accounting (tests inject a fake).
+        self._clock: Callable[[], float] = clock or time.monotonic
         self.bash_timeout = float(bash_timeout)
         self.max_output = int(max_output)
         self.budget = ContextBudget(
@@ -2604,8 +2775,27 @@ class Agent:
             "provider": provider,
             # Contract §29: only a prompt that waited in the §28 queue has one.
             "enqueued_at": self._pending_enqueued_at.get(session_id),
-            "started_monotonic": time.monotonic(),
+            "started_monotonic": self._clock(),
             "started_at": iso_now(),
+            # Contract §34: segments of one turn. A checkpoint (step interval or
+            # budget hit) starts the next segment and resets the per-segment
+            # counters below, while the turn-wide totals keep accumulating for the
+            # safety ceilings and for `turn.finished`.
+            "segment": 1,
+            "segment_started_monotonic": self._clock(),
+            "segment_tokens": 0,
+            "segment_tool_calls": 0,
+            "segment_tools_ok": 0,
+            "segment_tool_names": {},
+            # Tool execution seconds. `tool_seconds` belongs to the current
+            # segment; `total_tool_seconds` to the whole turn. Both are subtracted
+            # from the wall clock when the seconds budgets are checked, so a long
+            # gate/build does not burn the turn's time budget.
+            "tool_seconds": 0.0,
+            "total_tool_seconds": 0.0,
+            # Most recent non-empty assistant text of this turn, for the progress
+            # directive (bounded when rendered, never the whole response).
+            "last_text": "",
             # `None` for a root turn: `_budget_exhausted` then falls back to the
             # instance defaults, so a root session keeps contract §34 exactly.
             "budget_tokens": budget[0] if budget else None,
@@ -2763,7 +2953,11 @@ class Agent:
 
         rounds = int(turn.get("detached_rounds") or 0)
         cap = int(getattr(self.subagents, "max_detached_continues", 1))
-        affordable = rounds < cap and self._budget_exhausted(turn, tokens_used) is None
+        affordable = (
+            rounds < cap
+            and self._budget_exhausted(turn, tokens_used) is None
+            and self._total_budget_exhausted(turn, int(turn.get("tokens_used") or 0)) is None
+        )
         if not affordable:
             # Converge anyway: the children must still be resolved before
             # `turn.finished`, so the turn's cost report is complete.
@@ -2796,9 +2990,13 @@ class Agent:
         else:
             fallback = float(getattr(self.subagents, "converge_fallback", 600.0))
             budget = float(turn.get("budget_seconds") or 0.0)
-            started = float(turn.get("started_monotonic") or 0.0)
-            if budget > 0 and started:
-                timeout = max(0.0, budget - (time.monotonic() - started))
+            if budget > 0 and (
+                turn.get("segment_started_monotonic") is not None
+                or turn.get("started_monotonic") is not None
+            ):
+                # Same active-time coat as `_budget_exhausted`: tool time is not
+                # charged to the turn's wall-clock budget.
+                timeout = max(0.0, budget - self._active_seconds(turn))
             else:
                 timeout = fallback
         try:
@@ -2835,8 +3033,8 @@ class Agent:
         if reason not in TURN_REASONS:  # pragma: no cover - defensive
             log.warning("unknown turn reason %r for %s, reporting 'error'", reason, session_id)
             reason = "error"
-        started = float(turn.get("started_monotonic") or time.monotonic())
-        duration_ms = max(0, int((time.monotonic() - started) * 1000))
+        started = float(turn.get("started_monotonic") or self._clock())
+        duration_ms = max(0, int((self._clock() - started) * 1000))
         steps = int(turn.get("steps") or 0)
         data: dict[str, Any] = {
             "message_id": turn.get("message_id"),
@@ -2880,18 +3078,22 @@ class Agent:
             data["subagent_tokens"] = subagent_tokens
             data["subagent_wall_ms"] = subagent_wall_ms
         budget_hit = turn.get("budget_hit")
-        if budget_hit in {"tokens", "seconds"}:
+        if budget_hit in {"tokens", "seconds", "total_tokens", "total_seconds"}:
             data["budget_hit"] = budget_hit
             data["tokens_used"] = max(0, int(turn.get("tokens_used") or 0))
-            # `budget` is in the unit `budget_hit` names: tokens for "tokens",
-            # seconds for "seconds". ADR-0014 §2: the cap that actually fired is
-            # the one on the turn (a child's 60k/900s slice), not the engine
-            # default a root turn inherits.
-            data["budget"] = (
-                int(turn.get("budget_tokens") or self.turn_budget_tokens)
-                if budget_hit == "tokens"
-                else float(turn.get("budget_seconds") or self.turn_budget_seconds)
-            )
+            # `budget` is in the unit `budget_hit` names: tokens for "tokens" /
+            # "total_tokens", seconds for "seconds" / "total_seconds".
+            # ADR-0014 §2: the cap that actually fired is the one on the turn (a
+            # child's 60k/900s slice), not the engine default a root turn inherits.
+            # The `total_*` safety ceilings are engine-wide per-turn caps.
+            if budget_hit == "tokens":
+                data["budget"] = int(turn.get("budget_tokens") or self.turn_budget_tokens)
+            elif budget_hit == "seconds":
+                data["budget"] = float(turn.get("budget_seconds") or self.turn_budget_seconds)
+            elif budget_hit == "total_tokens":
+                data["budget"] = int(self.turn_total_tokens)
+            else:
+                data["budget"] = float(self.turn_total_seconds)
         error = turn.get("error")
         if reason == "error" and error:
             # A one-line summary, never a stack trace: the client renders it next
@@ -3104,10 +3306,14 @@ class Agent:
         # makes a turn long, so the count is what the TUI shows as "完成 · N 步".
         tool_calls_total = 0
         # Contract §34 bookkeeping: `window_steps` counts rounds since the last
-        # checkpoint, `attempt` how many automatic continuations already happened.
+        # checkpoint, `attempt` how many automatic continuations already happened,
+        # `segment_tokens` the non-cached tokens of the current segment (the
+        # per-segment budget is checked against this, while `tokens_used` is the
+        # whole-turn total reported on events and checked by the safety ceiling).
         window_steps = 0
         attempt = 0
         tokens_used = 0
+        segment_tokens = 0
         # Raw counters of the whole turn (input keeps the cache hit inside it).
         # Persisted on the wrap-up message: its own round usually reports nothing
         # (the stream may even have failed), and a synthetic row reading
@@ -3145,11 +3351,17 @@ class Agent:
             await self._flush_reasoning(
                 session_id, assistant, "".join(self._state[session_id].get("reasoning", []))
             )
-            tokens_used += _usage_tokens(usage)
+            step_tokens = _usage_tokens(usage)
+            tokens_used += step_tokens
+            segment_tokens += step_tokens
             usage_total = _add_usage(usage_total, usage)
             # Contract §34: keep the running total on the turn so `turn.finished`
             # and the wrap-up notice can report it without recomputing anything.
             turn["tokens_used"] = tokens_used
+            turn["segment_tokens"] = segment_tokens
+            if str(text or "").strip():
+                # Most recent non-empty assistant text, for the progress directive.
+                turn["last_text"] = str(text).strip()
             if not tool_calls:
                 # ADR-0024 §4: a turn is not over while it still owes detached
                 # results. One more round lets the model act on them; past that
@@ -3157,7 +3369,7 @@ class Agent:
                 # is a model call like any other: the loop top already counts it,
                 # so counting it here too made one round consume two checkpoint
                 # intervals (the checkpoint fired a full round early).
-                if await self._detach_round(session_id, turn, tokens_used):
+                if await self._detach_round(session_id, turn, segment_tokens):
                     continue
                 await self._finish_assistant_message(
                     session_id,
@@ -3170,6 +3382,13 @@ class Agent:
                 )
                 break
             tool_calls_total += len(tool_calls)
+            turn["segment_tool_calls"] = int(turn.get("segment_tool_calls") or 0) + len(tool_calls)
+            names = turn.get("segment_tool_names")
+            if not isinstance(names, dict):
+                names = {}
+                turn["segment_tool_names"] = names
+            for call in tool_calls:
+                names[call.name] = int(names.get(call.name) or 0) + 1
             # Design §4.2 write point 2: the stream asked for tools, so another
             # model request is guaranteed once they are collected — this is what
             # makes `auto` choose steer without guessing.
@@ -3190,8 +3409,44 @@ class Agent:
 
             # Contract §34 rule 4: a hard budget is checked after *every* step, so
             # a runaway turn stops mid-window instead of at the next checkpoint.
-            budget_hit = self._budget_exhausted(turn, tokens_used)
+            total_hit = self._total_budget_exhausted(turn, tokens_used)
+            if total_hit:
+                # Whole-turn safety ceiling reached: never auto-continue past it.
+                log.info(
+                    "turn %s hit the %s safety ceiling at step %s; wrapping up",
+                    turn.get("id"),
+                    total_hit,
+                    turn.get("steps"),
+                )
+                stop_cause = "checkpoint_exhausted"
+                turn["budget_hit"] = total_hit
+                break
+            budget_hit = self._budget_exhausted(turn, segment_tokens)
             if budget_hit:
+                if self._budget_auto_continue_enabled(turn) and attempt < self.max_auto_continues:
+                    # Contract §34 (2026-12-24): do not hand the turn back to the
+                    # user on a budget hit — open the next segment in the same
+                    # turn, resetting the segment counters and injecting progress.
+                    log.info(
+                        "turn %s hit the %s budget at step %s; auto-continuing as segment %s",
+                        turn.get("id"),
+                        budget_hit,
+                        turn.get("steps"),
+                        int(turn.get("segment") or 1) + 1,
+                    )
+                    attempt += 1
+                    await self._start_next_segment(
+                        session_id,
+                        turn,
+                        attempt=attempt,
+                        trigger=budget_hit,
+                        tokens_used=tokens_used,
+                        segment_tokens=segment_tokens,
+                        window_steps=window_steps,
+                    )
+                    window_steps = 0
+                    segment_tokens = 0
+                    continue
                 log.info(
                     "turn %s hit the %s budget at step %s; wrapping up",
                     turn.get("id"),
@@ -3207,11 +3462,17 @@ class Agent:
                 # message — just an event and a system-level nudge.
                 if attempt < self.max_auto_continues:
                     attempt += 1
-                    window_steps = 0
-                    await self._publish_checkpoint(
-                        session_id, turn, attempt=attempt, tokens_used=tokens_used
+                    await self._start_next_segment(
+                        session_id,
+                        turn,
+                        attempt=attempt,
+                        trigger="steps",
+                        tokens_used=tokens_used,
+                        segment_tokens=segment_tokens,
+                        window_steps=window_steps,
                     )
-                    self.set_turn_directive(session_id, CONTINUE_DIRECTIVE)
+                    window_steps = 0
+                    segment_tokens = 0
                     continue
                 stop_cause = "checkpoint_exhausted"
                 break
@@ -3233,8 +3494,36 @@ class Agent:
         await self._cancel_detached(session_id)
         await self._set_status(session_id, "idle")
 
+    def _active_seconds(self, turn: dict[str, Any], *, whole_turn: bool = False) -> float:
+        """Contract §34: active wall time, excluding tool execution time.
+
+        ``seconds`` budgets charge the time the turn spent *working* — model
+        calls and waiting — not the time a tool was running. A 13-minute gate or
+        build is work the turn is waiting on, not budget it burned (RCA
+        2026-12-24: two turns ended on the 30-minute ceiling while a long command
+        was running). ``whole_turn`` reads the turn-wide tool accumulator; the
+        default reads the current segment's (both are reset on a new segment
+        except the turn-wide total).
+        """
+        if whole_turn:
+            started = turn.get("started_monotonic")
+            tools = float(turn.get("total_tool_seconds") or 0.0)
+        else:
+            started = turn.get("segment_started_monotonic")
+            if started is None:
+                started = turn.get("started_monotonic")
+            tools = float(turn.get("tool_seconds") or 0.0)
+        if started is None:
+            return 0.0
+        return max(0.0, (self._clock() - float(started)) - tools)
+
     def _budget_exhausted(self, turn: dict[str, Any], tokens_used: int) -> str | None:
-        """Contract §34 rule 4: ``None`` or the name of the budget that ran out."""
+        """Contract §34 rule 4: ``None`` or the name of the budget that ran out.
+
+        ``tokens_used`` is the **segment** total (``turn["segment_tokens"]``): a
+        budget hit starts the next segment with this counter at zero. The
+        whole-turn safety ceiling lives in :meth:`_total_budget_exhausted`.
+        """
 
         # A subagent child carves a *smaller* budget out of the parent's turn
         # (ADR-0014 §2), so the effective caps travel on the turn itself.
@@ -3242,11 +3531,109 @@ class Agent:
         cap_seconds = float(turn.get("budget_seconds") or self.turn_budget_seconds)
         if cap_tokens > 0 and tokens_used > cap_tokens:
             return "tokens"
-        if cap_seconds > 0:
-            started = float(turn.get("started_monotonic") or 0.0)
-            if started and time.monotonic() - started > cap_seconds:
-                return "seconds"
+        if cap_seconds > 0 and self._active_seconds(turn) > cap_seconds:
+            return "seconds"
         return None
+
+    def _total_budget_exhausted(self, turn: dict[str, Any], tokens_used: int) -> str | None:
+        """Contract §34: whole-turn safety ceiling — never reset by a new segment.
+
+        ``tokens_used`` is the whole-turn total. Returns ``"total_tokens"`` /
+        ``"total_seconds"`` or ``None``. When hit the turn wraps up with
+        ``checkpoint_exhausted`` and that reason on the wire.
+        """
+        cap_tokens = int(self.turn_total_tokens)
+        cap_seconds = float(self.turn_total_seconds)
+        if cap_tokens > 0 and tokens_used > cap_tokens:
+            return "total_tokens"
+        if cap_seconds > 0 and self._active_seconds(turn, whole_turn=True) > cap_seconds:
+            return "total_seconds"
+        return None
+
+    def _budget_auto_continue_enabled(self, turn: dict[str, Any]) -> bool:
+        """Whether a budget hit may open the next segment of this turn."""
+        if not self.auto_continue_on_budget:
+            return False
+        # ADR-0014 §2: a pinned per-child slice is a hard safety cap, not a
+        # segment budget — auto-continuing on it would let a child spend many
+        # times the slice its parent granted.
+        if turn.get("budget_tokens") is not None or turn.get("budget_seconds") is not None:
+            return False
+        return True
+
+    def _continuation_directive(
+        self,
+        turn: dict[str, Any],
+        *,
+        attempt: int,
+        trigger: str | None,
+        tokens_used: int,
+        segment_tokens_used: int,
+        steps: int,
+        segment_steps: int,
+    ) -> str:
+        """The deterministic progress summary for the segment about to start."""
+        return progress_directive(
+            attempt=attempt,
+            segment=int(turn.get("segment") or 1) + 1,
+            steps=steps,
+            segment_steps=segment_steps,
+            trigger=trigger,
+            tokens_used=tokens_used,
+            segment_tokens_used=segment_tokens_used,
+            token_budget=int(turn.get("budget_tokens") or self.turn_budget_tokens),
+            active_seconds=self._active_seconds(turn),
+            second_budget=float(turn.get("budget_seconds") or self.turn_budget_seconds),
+            tool_calls=int(turn.get("segment_tool_calls") or 0),
+            tools_ok=int(turn.get("segment_tools_ok") or 0),
+            tool_names=turn.get("segment_tool_names") or {},
+            last_text=str(turn.get("last_text") or ""),
+        )
+
+    async def _start_next_segment(
+        self,
+        session_id: str,
+        turn: dict[str, Any],
+        *,
+        attempt: int,
+        trigger: str | None,
+        tokens_used: int,
+        segment_tokens: int,
+        window_steps: int,
+    ) -> None:
+        """Contract §34: open the next segment of the same turn.
+
+        Resets the per-segment counters (steps/seconds/tokens), publishes
+        ``turn.checkpoint`` and injects the progress summary as a system-level
+        directive (no new user message, no extra model call). The whole-turn
+        totals (``tokens_used``, ``total_tool_seconds``) keep accumulating for
+        the safety ceilings and for ``turn.finished``.
+        """
+        directive = self._continuation_directive(
+            turn,
+            attempt=attempt,
+            trigger=trigger,
+            tokens_used=tokens_used,
+            segment_tokens_used=segment_tokens,
+            steps=int(turn.get("steps") or 0),
+            segment_steps=window_steps,
+        )
+        turn["segment"] = int(turn.get("segment") or 1) + 1
+        turn["segment_started_monotonic"] = self._clock()
+        turn["segment_tokens"] = 0
+        turn["tool_seconds"] = 0.0
+        turn["segment_tool_calls"] = 0
+        turn["segment_tools_ok"] = 0
+        turn["segment_tool_names"] = {}
+        await self._publish_checkpoint(
+            session_id,
+            turn,
+            attempt=attempt,
+            tokens_used=tokens_used,
+            segment_tokens=segment_tokens,
+            trigger=trigger,
+        )
+        self.set_turn_directive(session_id, directive)
 
     async def _publish_checkpoint(
         self,
@@ -3255,6 +3642,8 @@ class Agent:
         *,
         attempt: int,
         tokens_used: int,
+        segment_tokens: int | None = None,
+        trigger: str | None = None,
     ) -> None:
         """Broadcast ``turn.checkpoint`` (contract §34).
 
@@ -3262,7 +3651,7 @@ class Agent:
         failed publish must not end the turn — the loop keeps going, the client
         merely misses one marker.
         """
-        started = float(turn.get("started_monotonic") or time.monotonic())
+        started = float(turn.get("started_monotonic") or self._clock())
         # Bookkeeping for `turn.finished.checkpoints`: the count is what the turn
         # did, no matter how it ends (completed / exhausted / aborted / error).
         turn["checkpoints"] = attempt
@@ -3270,11 +3659,23 @@ class Agent:
             "message_id": turn.get("message_id"),
             "step": int(turn.get("steps") or 0),
             "attempt": attempt,
+            "segment": int(turn.get("segment") or 1),
             "max_auto_continues": self.max_auto_continues,
             "auto": True,
+            "auto_continue_on_budget": self.auto_continue_on_budget,
             "tokens_used": tokens_used,
-            "elapsed_ms": max(0, int((time.monotonic() - started) * 1000)),
+            "elapsed_ms": max(0, int((self._clock() - started) * 1000)),
         }
+        if segment_tokens is not None:
+            data["segment_tokens_used"] = max(0, int(segment_tokens))
+        if trigger:
+            data["budget_hit"] = trigger
+            if trigger == "steps":
+                data["budget"] = self.max_iterations
+            elif trigger == "tokens":
+                data["budget"] = int(turn.get("budget_tokens") or self.turn_budget_tokens)
+            elif trigger == "seconds":
+                data["budget"] = float(turn.get("budget_seconds") or self.turn_budget_seconds)
         try:
             await self.bus.publish("turn.checkpoint", session_id, data)
         except Exception:  # noqa: BLE001 - a marker must never kill a live turn
@@ -3326,19 +3727,32 @@ class Agent:
             )
         except Exception as exc:  # noqa: BLE001 - the turn must still close
             log.warning("wrap-up round failed for %s: %s", session_id, exc)
-        tokens_used += _usage_tokens(usage)
+        wrap_tokens = _usage_tokens(usage)
+        tokens_used += wrap_tokens
         turn["tokens_used"] = tokens_used
+        turn["segment_tokens"] = int(turn.get("segment_tokens") or 0) + wrap_tokens
         # The closing row reports the whole turn, not just this (often empty) round.
         turn_usage = _add_usage(usage_total or Usage(), usage)
         if not str(text).strip():
             # A silent wrap-up would reproduce the §29 defect ("… and then nothing").
+            hit = turn.get("budget_hit")
+            token_budget = (
+                int(self.turn_total_tokens)
+                if hit == "total_tokens"
+                else int(turn.get("budget_tokens") or self.turn_budget_tokens)
+            )
+            second_budget = (
+                float(self.turn_total_seconds)
+                if hit == "total_seconds"
+                else float(turn.get("budget_seconds") or self.turn_budget_seconds)
+            )
             notice = checkpoint_notice(
                 attempt=attempt,
                 steps=int(turn.get("steps") or 0),
-                budget_hit=turn.get("budget_hit"),
+                budget_hit=hit,
                 tokens_used=tokens_used,
-                token_budget=self.turn_budget_tokens,
-                second_budget=self.turn_budget_seconds,
+                token_budget=token_budget,
+                second_budget=second_budget,
             )
             await self._append_notice(session_id, assistant, notice, kind="checkpoint_exhausted")
             text = notice
@@ -5635,7 +6049,19 @@ class Agent:
             )
             return
 
+        # Contract §34 (2026-12-24): wall time a tool spends running is excluded
+        # from the turn's seconds budgets (a 13-min gate must not burn the 30-min
+        # budget). Measured around the tool call itself, never around the
+        # permission dialog: waiting on a human is not tool execution either.
+        tool_started = self._clock()
         result = await self.tools.execute(call.name, call.arguments, ctx)
+        tool_elapsed = max(0.0, self._clock() - tool_started)
+        turn_ctx = self._turn_ctx.get(session_id)
+        if turn_ctx is not None and tool_elapsed > 0.0:
+            turn_ctx["tool_seconds"] = float(turn_ctx.get("tool_seconds") or 0.0) + tool_elapsed
+            turn_ctx["total_tool_seconds"] = (
+                float(turn_ctx.get("total_tool_seconds") or 0.0) + tool_elapsed
+            )
         # T807: automatic ledger observation, from the tool's own structured
         # result (never from the model's write-up). Runs for failures too, so a
         # non-zero `bash` exit is remembered as a dead end rather than retried.
@@ -5648,6 +6074,7 @@ class Agent:
             turn_ctx = self._turn_ctx.get(session_id)
             if turn_ctx is not None:
                 turn_ctx["tools_ok"] = int(turn_ctx.get("tools_ok") or 0) + 1
+                turn_ctx["segment_tools_ok"] = int(turn_ctx.get("segment_tools_ok") or 0) + 1
         state: dict[str, Any] = {
             "status": status,
             "output": result.output,

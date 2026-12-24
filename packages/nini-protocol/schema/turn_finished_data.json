@@ -17,6 +17,33 @@
   "additionalProperties": true,
   "description": "``turn.finished`` — the last event of a turn (contract §29).\n\n``duration_ms`` covers the whole turn including tool execution; ``steps`` is\nthe number of model rounds (the \"N 步\" a TUI shows). ``error`` is a one-line\nsummary and only present for ``reason=\"error\"``. ``iterations`` echoes the\n``max_iterations`` limit when that budget was the reason. ``checkpoints`` is\nthe number of automatic continuations this turn performed (contract §34),\nabsent (not ``0``) for turns that never reached a checkpoint.",
   "properties": {
+    "budget": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Budget"
+    },
+    "budget_hit": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Budget Hit"
+    },
     "checkpoints": {
       "anyOf": [
         {
@@ -69,6 +96,18 @@
       "default": 0,
       "title": "Steps",
       "type": "integer"
+    },
+    "tokens_used": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Tokens Used"
     }
   },
   "required": [
