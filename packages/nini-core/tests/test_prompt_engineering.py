@@ -437,6 +437,66 @@ async def test_tool_hint_reaches_part_state_event_and_transcript(tmp_path: Path)
         await runtime.stop()
 
 
+# -- failed-call output ---------------------------------------------------
+@pytest.mark.asyncio
+async def test_failed_tool_output_reaches_the_model(tmp_path: Path) -> None:
+    """A failing call keeps what it printed: `exit code 1` alone gave the model
+    nothing to act on (the hint said "read the output", the output was dropped).
+    Wire shape: `error\nOutput:\n<output>\nHint: <hint>`.
+    """
+    provider = EchoProvider(
+        [
+            tool_turn(call("bash", {"command": "echo boom >&2; exit 1"})),
+            text_turn("done"),
+        ]
+    )
+    runtime, provider = await _runtime(tmp_path, provider=provider)
+    try:
+        session = await runtime.create_session("failed-output")
+        await _prompt(runtime, session.id, "run it")
+        assert len(provider.calls) == 2
+        tool_messages = [
+            message
+            for message in provider.calls[1]
+            if message.get("role") == "tool" and message.get("tool_call_id")
+        ]
+        assert tool_messages
+        content = str(tool_messages[-1].get("content") or "")
+        lines = content.splitlines()
+        assert lines[0].startswith("exit code 1"), content
+        assert lines[1] == "Output:", content
+        assert "boom" in content
+        assert content.count("\nOutput:\n") == 1
+        assert content.index("\nOutput:\n") < content.index("\nHint: ")
+    finally:
+        await runtime.stop()
+
+
+@pytest.mark.asyncio
+async def test_timed_out_command_keeps_partial_output(tmp_path: Path) -> None:
+    provider = EchoProvider(
+        [
+            tool_turn(call("bash", {"command": "echo partial; sleep 5", "timeout_s": 0.3})),
+            text_turn("done"),
+        ]
+    )
+    runtime, provider = await _runtime(tmp_path, provider=provider)
+    try:
+        session = await runtime.create_session("timeout-output")
+        await _prompt(runtime, session.id, "run it")
+        tool_messages = [
+            message
+            for message in provider.calls[1]
+            if message.get("role") == "tool" and message.get("tool_call_id")
+        ]
+        content = str(tool_messages[-1].get("content") or "")
+        assert content.startswith("command timed out after 0.3s"), content
+        assert "\nOutput:\npartial" in content, content
+        assert "sleep" in content.split("\nHint: ", 1)[1]
+    finally:
+        await runtime.stop()
+
+
 # -- compaction prompt ----------------------------------------------------
 def test_summary_system_has_nine_sections_and_r6_rules() -> None:
     for heading in (

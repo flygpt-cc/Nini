@@ -4981,6 +4981,16 @@ class Agent:
                                 content = _denied_message(state)
                             elif state.get("status") == "error":
                                 content = self._as_text(state.get("error")) or "Tool failed."
+                                # The error line alone is not enough to act on: a
+                                # failing `bash` keeps what it printed (pytest tail,
+                                # compiler error, lines before a timeout) in
+                                # `state.output`, and dropping it left the model with
+                                # "exit code 1" plus a hint telling it to "read the
+                                # output" — which it could not. Send the output after
+                                # the error line (error + hint stay first).
+                                failed = self._as_text(state.get("output")).strip()
+                                if failed:
+                                    content = f"{content}\nOutput:\n{failed}"
                                 hint = self._as_text(state.get("hint"))
                                 if hint:
                                     content = f"{content}\nHint: {hint}"

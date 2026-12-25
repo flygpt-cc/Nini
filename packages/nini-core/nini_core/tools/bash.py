@@ -35,8 +35,8 @@ class BashTool(Tool):
     name = "bash"
     description = (
         "Run a shell command in the workspace (optional cwd, timeout_s; default 30s). "
-        "Output: combined stdout/stderr; meta has exit_code/cwd. Fails timeout (killed) "
-        "or exit_code on non-zero exit; read output before retrying."
+        "Output: combined stdout/stderr; meta has exit_code/cwd. Fails timeout (killed, "
+        "output so far kept) or exit_code on non-zero exit; read output before retrying."
     )
     # The tool already owns a deadline (`timeout_s`, handed to the process and
     # enforced by killing the process group); a second, coarser one on top would
@@ -47,7 +47,7 @@ class BashTool(Tool):
         "properties": {
             "command": {"type": "string", "description": "Shell command to execute."},
             "cwd": {"type": "string", "description": "Working directory inside workspace."},
-            "timeout_s": {"type": "number", "description": "Timeout in seconds."},
+            "timeout_s": {"type": "number", "description": "Timeout in seconds (default 30)."},
         },
         "required": ["command"],
     }

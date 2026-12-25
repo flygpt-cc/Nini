@@ -54,7 +54,7 @@ __all__ = [
 
 #: Integer prompt version. Bump on any change to the base text, variants or
 #: tool guidance (see docs/PROMPT.md "Versions").
-PROMPT_VERSION = 2
+PROMPT_VERSION = 3
 
 DEFAULT_PROFILE = "default"
 PROFILES = ("default", "anthropic", "gpt", "gemini", "deepseek", "qwen", "kimi")
@@ -148,8 +148,10 @@ TOOL_GUIDANCE: dict[str, str] = {
         "`edit`: exact `old_string` → `new_string`; pass `replace_all=true` when the match repeats."
     ),
     "bash": (
-        "`bash`: run shell commands in the workspace; set `timeout_s` for long jobs "
-        "and read the output before retrying."
+        "`bash`: run shell commands in the workspace; pass `timeout_s` for slow jobs "
+        "(default 30s; a timeout still returns the output so far) and read the output "
+        "before retrying; do not poll with `sleep` — rerun once with a bigger "
+        "`timeout_s` or delegate a long job with `task` `detach=true`."
     ),
     "grep": (
         "`grep`: regex search; pass `glob` or `path` to narrow and `literal=true` for plain text."
@@ -157,8 +159,9 @@ TOOL_GUIDANCE: dict[str, str] = {
     "glob": "`glob`: list files by pattern (e.g. `**/*.py`); returns relative paths.",
     "skill": "`skill`: load a skill body by name from the Skills index.",
     "task": (
-        "`task`: delegate self-contained work; use `tasks[]` for parallel subagents "
-        "and reconcile their summaries."
+        "`task`: delegate self-contained work; use `tasks[]` for parallel subagents, "
+        "`detach=true` to keep a long job running while you continue, and reconcile "
+        "their summaries."
     ),
     "question": (
         "`question`: ask the user only decisions they must make; put the recommended option first."

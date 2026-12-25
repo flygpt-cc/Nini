@@ -161,7 +161,7 @@ code (`nini_core.tools.base.ERROR_HINTS`):
 | `not_found` | check spelling with `glob`; copy `old_string` exactly for `edit` |
 | `bad_arguments` | check the schema: required args, types, non-empty values |
 | `binary_file` | not text; inspect with `bash` (`file`, `xxd`) |
-| `timeout` | narrow the work, raise `timeout_s`, split into smaller steps |
+| `timeout` | output before the deadline is kept; rerun once with a larger `timeout_s`, no `sleep` polling, or split the work |
 | `ambiguous_match` | add context or pass `replace_all=true` |
 | `is_directory` | list with `glob`/`ls`, then read a file inside it |
 | `bad_pattern` | fix the regex or pass `literal=true` |
@@ -177,6 +177,10 @@ The hint is additive and backward compatible:
 - the persisted tool part carries `state.hint` and the `tool.result` event
   includes `hint` when present;
 - the model sees it in the tool message after the error: `…\nHint: …`;
+- a failed call's output is sent with it, so a non-zero `bash` exit or a timed-out
+  command keeps its stdout/stderr: the wire message is
+  `error\nOutput:\n<output so far>\nHint: <hint>` (error and hint stay first, the
+  output block is omitted when empty);
 - `error` and `code` keep their existing shapes, so existing clients and tests
   are unaffected.
 
@@ -205,7 +209,7 @@ the six preservation rules:
 
 | Constant | Location | Bump when |
 | --- | --- | --- |
-| `PROMPT_VERSION` | `nini_core.prompts` | base prompt, model-family addenda or tool guidance change (currently `2`: the `<system-update>` note) |
+| `PROMPT_VERSION` | `nini_core.prompts` | base prompt, model-family addenda or tool guidance change (currently `3`: `bash`/`task` guidance — `timeout_s`, no `sleep` polling, `detach=true`) |
 | `COMPACTION_PROMPT_VERSION` | `nini_core.autocompact` | summary rules / section template change |
 
 ## Observability
@@ -216,10 +220,10 @@ never prompt text or identity file contents:
 ```json
 {
   "prompt": {
-    "prompt_version": 2,
+    "prompt_version": 3,
     "profile": "default",
-    "base_chars": 1717,
-    "tool_guidance_chars": 966,
+    "base_chars": 1819,
+    "tool_guidance_chars": 1200,
     "environment_chars": 89,
     "compaction_prompt_version": 3,
     "auto": true
