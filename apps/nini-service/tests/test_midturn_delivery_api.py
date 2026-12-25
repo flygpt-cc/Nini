@@ -175,7 +175,7 @@ def test_steer_on_live_turn_answers_200_accepted(steer_live) -> None:
         ) as api:
             text = _slow_turn(server)
             sid = (await api.post("/api/sessions", json={"title": "steer"})).json()["id"]
-            await api.post(f"/api/sessions/{sid}/prompt", json={"text": text})
+            opener = (await api.post(f"/api/sessions/{sid}/prompt", json={"text": text})).json()
 
             steer = await api.post(
                 f"/api/sessions/{sid}/prompt",
@@ -185,7 +185,11 @@ def test_steer_on_live_turn_answers_200_accepted(steer_live) -> None:
             body = steer.json()
             assert body["delivered"] == "steer"
             assert body["delivery_state"] == "accepted"
-            assert body["turn_id"].startswith("turn_")
+            # §36.5: `turn_id` is the opening user message of the live turn
+            # (`msg_…`), not a `turn_…` id and not the steer's own message.
+            assert body["turn_id"].startswith("msg_")
+            assert body["turn_id"] == opener["message_id"]
+            assert body["turn_id"] != body["message_id"]
             assert body["message_id"].startswith("msg_")
             # `delivered:"steer"` never pretends "already injected": no `step`,
             # no `consumed` in the receipt (§5).
@@ -541,5 +545,49 @@ def test_relayed_client_delivers_delivery_verbatim(steer_live) -> None:
             )
             assert bad["status"] == 422, bad  # the same pydantic model, no bypass
             await _call_rpc(ws, "abort", f"/api/sessions/{sid}/abort")
+
+    asyncio.run(scenario())
+
+
+# ------------------------------------------------------------------ 9) §36.5 steer_of is the opener
+def test_steer_row_and_receipt_name_the_opening_message(steer_live) -> None:
+    """The chip only attaches when every surface names the turn **opener** msg id.
+
+    §36.5: `data.steer_of` (and the §36.2 receipt `turn_id`) are the opening
+    user *message* id (`msg_…`), never the runtime's `turn_…` id. `apps/web`
+    groups rows into chips on that id (`ChatView.tsx` `steerIds`), so a
+    `turn_…` here renders no chip at all — the defect this test pins.
+
+    `turn.steered` is not awaited here: the echo provider answers a turn in a
+    single model call, so no step boundary exists and the steer settles as
+    `queued{no_boundary}`. The event's `turn_id` is asserted in
+    `packages/nini-core/tests/test_midturn_steer.py`
+    (`test_steer_injected_at_next_step_boundary_and_confirmed`), which drives
+    a two-step tool turn.
+    """
+    server = steer_live
+
+    async def scenario() -> None:
+        async with httpx.AsyncClient(
+            base_url=server.http, headers=server.headers, timeout=60
+        ) as api:
+            text = _slow_turn(server)
+            sid = (await api.post("/api/sessions", json={"title": "chip"})).json()["id"]
+            opener = (await api.post(f"/api/sessions/{sid}/prompt", json={"text": text})).json()
+
+            steer = await api.post(
+                f"/api/sessions/{sid}/prompt",
+                json={"text": "on second thought", "delivery": "steer"},
+            )
+            assert steer.status_code == 200, steer.text
+            accepted = steer.json()
+            assert accepted["delivered"] == "steer"
+            assert accepted["turn_id"] == opener["message_id"]
+
+            messages = (await api.get(f"/api/sessions/{sid}/messages?limit=50")).json()["items"]
+            row = next(m for m in messages if m["id"] == accepted["message_id"])
+            assert row["data"]["steer_of"] == opener["message_id"]
+            assert row["data"]["steer_of"] == accepted["turn_id"]
+            await api.post(f"/api/sessions/{sid}/abort")
 
     asyncio.run(scenario())

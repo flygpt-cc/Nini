@@ -3231,6 +3231,14 @@ export const useStore = create<WebStore>()((set, get) => {
         removeLocalOutbound(localId);
         // The intent moved to the FIFO: no message row, no outbox row.
         settlePromptLocal(entry);
+        if (delivery === 'auto') {
+          // 服务端按 `prompt.delivery.policy` 选了排队：说出来，否则用户按 Enter
+          // 以为插话了，消息却没有上屏（「发了没反应」）。
+          get().notify(
+            t('queue.autoQueued', { position: result.position ?? 1 }),
+            'info',
+          );
+        }
         const item: QueueItem = {
           queue_id: result.queue_id ?? `${sessionId}:${Date.now().toString(36)}`,
           position: result.position ?? 1,

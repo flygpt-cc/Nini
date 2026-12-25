@@ -2791,10 +2791,13 @@ class AgentRouter:
           it was before §36 existed (same kwargs, same order);
         * the owning agent accepts ``delivery`` → forwarded verbatim, so a steer
           reaches the core agent that can actually cut in;
-        * an explicit ``delivery`` on an agent that cannot take it is refused
-          with :class:`DeliveryUnsupported` (→ 409) — **never** silently turned
-          into a queued prompt, which would tell the user "you cut in" while the
-          message sits at the back of a queue;
+        * an explicit ``steer``/``break`` on an agent that cannot take it is
+          refused with :class:`DeliveryUnsupported` (→ 409) — **never** silently
+          turned into a queued prompt, which would tell the user "you cut in"
+          while the message sits at the back of a queue;
+        * ``delivery:"auto"`` on such an agent is *not* a refusal: it is the
+          plain "deliver this" the clients send on Enter, so it degrades to the
+          §28 ``queue=True`` when the agent speaks §28 (2026-12-25 收口);
         * ``delivery:"queue"`` on an agent that only speaks §28 is the same
           request in its old spelling, so it is forwarded as ``queue=True``.
 
@@ -2852,6 +2855,15 @@ class AgentRouter:
                     # §36's `queue` spelling is §28 verbatim: an agent that only
                     # speaks §28 still gets the message.
                     kwargs["queue"] = True
+                elif delivery == "auto":
+                    # 2026-12-25 收口: `auto` is "deliver this, you choose" —
+                    # it promises no steer, so an agent that only speaks §28
+                    # answers with its queue (a busy session on an agent with
+                    # no queue at all is still `session_busy` → 409). Refusing
+                    # here would 409 every plain Enter once a session is routed
+                    # to an agent the §36 capability bit could not see.
+                    if will_handle(prompt, "queue"):
+                        kwargs["queue"] = True
                 else:
                     raise DeliveryUnsupported(
                         f"agent {runtime.agent_id!r} cannot be steered "

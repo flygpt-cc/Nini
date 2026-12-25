@@ -2942,6 +2942,11 @@ class RuntimeBase:
         ``delivered:"steer"`` + ``delivery_state``, ``delivered:"turn"`` for the
         degrade, and ``aborted``/``queued_next`` for break.
 
+        ``auto`` never raises :class:`SessionBusy`: when a turn is running or a
+        queue item is waiting the prompt takes the §28 queue path and answers
+        ``{"queued": True, ...}`` instead, so a plain Enter can never be lost
+        to a 409 (the turn can start between the phase read and the busy check).
+
         Idempotency covers **every** mode: ``steer`` claims the same prompt key
         as §28 and break (§6.1 — ``delivery`` may not bypass §3's dedupe), so a
         replayed steer answers with the first ``message_id`` and writes nothing.
@@ -3067,7 +3072,13 @@ class RuntimeBase:
         await self._wait_out_closing_tail(session_id)
         waiting = self._prompt_queues.get(session_id)
         running = self.agent.is_running(session_id)
-        if (queue and (running or waiting)) or (waiting and not running):
+        # 2026-12-25 收口: `auto` is the client saying "deliver this" — the
+        # server's answer to "busy" is the **queue**, never `409 session_busy`.
+        # The phase `_resolve_delivery` read and `is_running` here are a few ms
+        # apart (a turn can start or end in that gap), and a plain Enter must
+        # not disappear into a 409 because of it.
+        auto_queue = mode == "auto" and bool(running or waiting)
+        if (queue and (running or waiting)) or (waiting and not running) or auto_queue:
             return await self._enqueue_prompt(
                 session_id,
                 text,
@@ -3093,6 +3104,21 @@ class RuntimeBase:
                 return message_id
         try:
             if self.agent.is_running(session_id):
+                if mode == "auto":
+                    # Same window as above, re-read after the claim's await:
+                    # `auto` answers a busy session with the queue, never 409.
+                    if key is not None:
+                        await self.store.release_prompt_key(session_id, key, message_id)
+                    return await self._enqueue_prompt(
+                        session_id,
+                        text,
+                        normalized_attachments,
+                        key,
+                        skill_append,
+                        skill_roots,
+                        priority=priority,
+                        author=author,
+                    )
                 info = self.agent.running_info(session_id)
                 raise SessionBusy(session_id, running_ms=int(info.get("running_ms") or 0))
             await self._insert_user_message(

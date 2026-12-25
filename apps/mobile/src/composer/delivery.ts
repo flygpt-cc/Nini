@@ -5,7 +5,9 @@
  * The App has no `ctrl` key, so the same three intents are spread over two
  * gestures and one button:
  *
- *   running + tap send (with a draft)   → `delivery:"steer"`  (Enter on TUI)
+ *   running + tap send (with a draft)   → `delivery:"auto"`   (Enter on TUI;
+ *                                          2026-12-25 收口：服务端按回合计
+ *                                          阶段解析成 steer 或 queue)
  *   running + long-press send            → `delivery:"queue"`  (ctrl+Enter)
  *   Stop (with a draft)                  → `delivery:"break"`  (esc)
  *   Stop (nothing typed)                 → today's abort
@@ -74,7 +76,8 @@ export function stopAction(input: { capable: boolean; hasDraft: boolean }): 'bre
 export function deliveryForAction(action: ComposerAction): DeliveryMode | undefined {
   switch (action) {
     case 'steer':
-      return 'steer';
+      // 2026-12-25 收口：客户端只表达意图，`auto` 由服务端按回合阶段解析。
+      return 'auto';
     case 'queue':
       return 'queue';
     case 'break':

@@ -299,6 +299,13 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '已按「{scope}」授权自动放行 {tool} ×{count}',
     en: 'Auto-allowed {tool} ×{count} ({scope})',
   },
+  /* 2026-12-25: the gutter left of the 880px column is only ~87px wide at a
+     1360 window — the full sentence wraps to four lines there, so the row
+     shows this short form instead (the full text stays in its `title`). */
+  'approval.policyShort': {
+    zh: '{tool} ×{count}',
+    en: '{tool} ×{count}',
+  },
   'approval.scopeName.turn': {
     zh: '本回合',
     en: 'this turn',
@@ -318,6 +325,10 @@ export const MESSAGES: Record<string, Entry> = {
   'approval.policyMore': {
     zh: '… +{n} 类工具',
     en: '… +{n} tool kinds',
+  },
+  'approval.policyMoreShort': {
+    zh: '+{n} 类',
+    en: '+{n} kinds',
   },
   'approval.policyRecent': {
     zh: '最近 {n} 次',
@@ -1007,6 +1018,12 @@ export const MESSAGES: Record<string, Entry> = {
   'queue.full': {
     zh: '队列已满（{n} 条）',
     en: 'The queue is full ({n})',
+  },
+  // 排队策略收口到服务端后：客户端按 Enter / 点发送都用 `delivery:"auto"`，
+  // 由服务端决定插话还是排队。服务端选了排队时要明说，否则「发了没上屏」看起来像没反应。
+  'queue.autoQueued': {
+    zh: '已排队 · 第 {position} 位，当前回合结束后发送',
+    en: 'Queued at position {position} — it sends when this turn ends',
   },
   'queue.promoteGone': {
     zh: '这条已不在队列中',

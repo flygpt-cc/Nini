@@ -65,6 +65,7 @@ const {
   permissionKeyAction,
   policyNoticeText,
   policyScopeName,
+  policyShortText,
   policySummaryText,
   turnApprovalLabel,
 } = await import(pathToFileURL(path.join(outDir, 'apps/web/src/lib/permissionScope.js')).href);
@@ -150,6 +151,16 @@ test('the aggregated summary names the scope, the tool and the count', () => {
   assert.equal(policyScopeName(undefined, 'once'), '单次');
   // A zero / NaN count still reads as one approval, never "×0".
   assert.equal(policySummaryText('write', 'session', 0), '已按「本会话」授权自动放行 write ×1');
+});
+
+test('the narrow-gutter short form is 「tool ×N」 for the same tool/count', () => {
+  // 2026-12-25: 空白不足 240px 时 CSS 用短标签替换整句（完整句子留在 title），
+  // 所以短标签必须和整句用同一个工具名与同一个「至少 1」的计数口径。
+  assert.equal(policyShortText('bash', 5), 'bash ×5');
+  assert.equal(policyShortText('*', 2), '全部工具 ×2');
+  assert.equal(policyShortText(undefined, 1), '该操作 ×1');
+  assert.equal(policyShortText('write', 0), 'write ×1');
+  assert.equal(policyShortText('write', Number.NaN), 'write ×1');
 });
 
 test('turn label counts from 1 and handles a cold store', () => {

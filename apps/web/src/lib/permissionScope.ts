@@ -121,6 +121,12 @@ export function policySummaryText(
   });
 }
 
+/** 「bash ×5」 — the short form shown when the gutter is too narrow for the sentence. */
+export function policyShortText(tool: string | undefined, count: number): string {
+  const n = Number.isFinite(count) && count > 0 ? Math.floor(count) : 1;
+  return t('approval.policyShort', { tool: policyToolName(tool), count: n });
+}
+
 /** 「本回合第 N 个审批」 (N = 1 for the first request of a turn). */
 export function turnApprovalLabel(count: number): string {
   const n = Number.isFinite(count) && count > 0 ? Math.floor(count) : 1;

@@ -186,7 +186,7 @@ def test_steer_on_a_core_session_is_forwarded_and_accepted(multi_agent) -> None:
             ).json()
             assert created["agent"] == "nini"
             sid = created["id"]
-            await api.post(f"/api/sessions/{sid}/prompt", json={"text": text})
+            opener = (await api.post(f"/api/sessions/{sid}/prompt", json={"text": text})).json()
 
             steer = await api.post(
                 f"/api/sessions/{sid}/prompt",
@@ -196,7 +196,11 @@ def test_steer_on_a_core_session_is_forwarded_and_accepted(multi_agent) -> None:
             body = steer.json()
             assert body["delivered"] == "steer"
             assert body["delivery_state"] == "accepted"
-            assert body["turn_id"].startswith("turn_")
+            # §36.5: `turn_id` is the opening *user message* of the live turn
+            # (`msg_…`), never a `turn_…` id and never the steer's own id.
+            assert body["turn_id"].startswith("msg_")
+            assert body["turn_id"] == opener["message_id"]
+            assert body["turn_id"] != body["message_id"]
             await api.post(f"/api/sessions/{sid}/abort")
 
     asyncio.run(scenario())
