@@ -171,78 +171,11 @@ export function ClassicGameScreen({
   const loading = !ready && errorText === null;
 
   return (
-    <View testID="classic-game-screen" style={styles.root}>
-      {errorText !== null ? (
-        <View style={[styles.stage, styles.centered, { paddingTop: insets.top + spacing.lg }]}>
-          <Text testID="classic-game-error" style={styles.errorTitle}>
-            {errorText}
-          </Text>
-          <View style={styles.row}>
-            <Pressable
-              testID="classic-game-retry"
-              style={({ pressed }) => [styles.button, pressed ? styles.pressed : null]}
-              onPress={retry}
-              accessibilityRole="button"
-              accessibilityLabel={t('classic.player.retry')}
-            >
-              <Text style={styles.buttonText}>{t('classic.player.retry')}</Text>
-            </Pressable>
-            <Pressable
-              testID="classic-game-open-browser"
-              style={({ pressed }) => [styles.button, pressed ? styles.pressed : null]}
-              onPress={openExternal}
-              accessibilityRole="button"
-              accessibilityLabel={t('classic.player.openBrowser')}
-            >
-              <Text style={styles.buttonText}>{t('classic.player.openBrowser')}</Text>
-            </Pressable>
-          </View>
-        </View>
-      ) : (
-        <WebView
-          key={attempt}
-          ref={webviewRef as never}
-          testID="classic-game-webview"
-          style={styles.webview}
-          source={{ uri: url }}
-          originWhitelist={[allowedOrigin]}
-          javaScriptEnabled
-          domStorageEnabled
-          allowsInlineMediaPlayback
-          mediaPlaybackRequiresUserAction={false}
-          scrollEnabled={false}
-          bounces={false}
-          overScrollMode="never"
-          setSupportMultipleWindows={false}
-          onMessage={onMessage}
-          onLoadStart={() => {
-            failedRef.current = false;
-            setErrorText(null);
-          }}
-          onError={(event) => {
-            failedRef.current = true;
-            setErrorText(event.nativeEvent.description || t('classic.player.error'));
-          }}
-          onHttpError={(event) => {
-            failedRef.current = true;
-            setErrorText(t('classic.player.httpError', { status: event.nativeEvent.statusCode }));
-          }}
-          onShouldStartLoadWithRequest={(request) => {
-            if (!/^https?:\/\//i.test(request.url)) return true;
-            if (/^https?:\/\//i.test(request.url) && request.url.startsWith(allowedOrigin)) return true;
-            void Linking.openURL(request.url).catch(() => undefined);
-            return false;
-          }}
-        />
-      )}
-
-      {loading ? (
-        <View pointerEvents="none" style={styles.loading}>
-          <ActivityIndicator color="#e8ecf4" />
-          <Text style={styles.loadingText}>{t('classic.player.loading')}</Text>
-        </View>
-      ) : null}
-
+    <View testID="classic-game-screen" style={[styles.root, { paddingBottom: insets.bottom }]}>
+      {/* The topbar is in the document flow, not an absolute overlay: the WebView
+          starts at its lower edge, so the page's logical y=0 is the top of the
+          playfield. (It used to float over the WebView and hide the first ~107px
+          of the page, which is where the HUD rows live.) */}
       <View testID="classic-game-topbar" style={[styles.topbar, { paddingTop: insets.top }]}>
         <Pressable
           testID="classic-game-back"
@@ -258,6 +191,80 @@ export function ClassicGameScreen({
           {t('classic.player.frameTitle', { title: entry.titleZh })}
         </Text>
       </View>
+
+      <View style={styles.stage}>
+        {errorText !== null ? (
+          <View style={[styles.stage, styles.centered, { paddingTop: spacing.lg }]}>
+            <Text testID="classic-game-error" style={styles.errorTitle}>
+              {errorText}
+            </Text>
+            <View style={styles.row}>
+              <Pressable
+                testID="classic-game-retry"
+                style={({ pressed }) => [styles.button, pressed ? styles.pressed : null]}
+                onPress={retry}
+                accessibilityRole="button"
+                accessibilityLabel={t('classic.player.retry')}
+              >
+                <Text style={styles.buttonText}>{t('classic.player.retry')}</Text>
+              </Pressable>
+              <Pressable
+                testID="classic-game-open-browser"
+                style={({ pressed }) => [styles.button, pressed ? styles.pressed : null]}
+                onPress={openExternal}
+                accessibilityRole="button"
+                accessibilityLabel={t('classic.player.openBrowser')}
+              >
+                <Text style={styles.buttonText}>{t('classic.player.openBrowser')}</Text>
+              </Pressable>
+            </View>
+          </View>
+        ) : (
+          <WebView
+            key={attempt}
+            ref={webviewRef as never}
+            testID="classic-game-webview"
+            style={styles.webview}
+            source={{ uri: url }}
+            originWhitelist={[allowedOrigin]}
+            javaScriptEnabled
+            domStorageEnabled
+            allowsInlineMediaPlayback
+            mediaPlaybackRequiresUserAction={false}
+            scrollEnabled={false}
+            bounces={false}
+            overScrollMode="never"
+            setSupportMultipleWindows={false}
+            onMessage={onMessage}
+            onLoadStart={() => {
+              failedRef.current = false;
+              setErrorText(null);
+            }}
+            onError={(event) => {
+              failedRef.current = true;
+              setErrorText(event.nativeEvent.description || t('classic.player.error'));
+            }}
+            onHttpError={(event) => {
+              failedRef.current = true;
+              setErrorText(t('classic.player.httpError', { status: event.nativeEvent.statusCode }));
+            }}
+            onShouldStartLoadWithRequest={(request) => {
+              if (!/^https?:\/\//i.test(request.url)) return true;
+              if (/^https?:\/\//i.test(request.url) && request.url.startsWith(allowedOrigin))
+                return true;
+              void Linking.openURL(request.url).catch(() => undefined);
+              return false;
+            }}
+          />
+        )}
+
+        {loading ? (
+          <View pointerEvents="none" style={styles.loading}>
+            <ActivityIndicator color="#e8ecf4" />
+            <Text style={styles.loadingText}>{t('classic.player.loading')}</Text>
+          </View>
+        ) : null}
+      </View>
     </View>
   );
 }
@@ -266,7 +273,12 @@ const makeStyles = (palette: Palette) =>
   StyleSheet.create({
     root: { flex: 1, backgroundColor: '#10131a' },
     stage: { flex: 1 },
-    centered: { alignItems: 'center', justifyContent: 'center', gap: spacing.sm, paddingHorizontal: spacing.lg },
+    centered: {
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: spacing.sm,
+      paddingHorizontal: spacing.lg,
+    },
     webview: { flex: 1, backgroundColor: '#10131a' },
     row: { flexDirection: 'row', gap: spacing.sm },
     button: {
@@ -293,16 +305,12 @@ const makeStyles = (palette: Palette) =>
     },
     loadingText: { color: '#e8ecf4', fontSize: 13 },
     topbar: {
-      position: 'absolute',
-      top: 0,
-      left: 0,
-      right: 0,
       flexDirection: 'row',
       alignItems: 'center',
       gap: spacing.xs,
       paddingHorizontal: spacing.sm,
       paddingBottom: spacing.xs,
-      backgroundColor: 'rgba(16,19,26,0.72)',
+      backgroundColor: '#10131a',
     },
     backButton: {
       minHeight: 44,
