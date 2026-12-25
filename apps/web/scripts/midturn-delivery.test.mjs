@@ -257,7 +257,7 @@ test("without prompt.steer a busy Enter sends today's body (no delivery) and no 
 /* 2. capability + busy → steer + pending chip                                 */
 /* -------------------------------------------------------------------------- */
 
-test('with prompt.steer a busy Enter sends delivery:steer and shows 已受理', async () => {
+test('with prompt.steer a busy Enter sends delivery:auto and the server steers → 已受理', async () => {
   resetStore({ capabilities: ['prompt.steer'], status: 'running' });
   promptReply = {
     status: 200,
@@ -269,13 +269,14 @@ test('with prompt.steer a busy Enter sends delivery:steer and shows 已受理', 
     },
   };
 
+  // 2026-12-25 收口：客户端只表达意图（`auto`），steer/queue 由服务端按回合阶段决定。
   const decision = steer.resolveComposerEnter({ key: 'Enter', busy: true, supportsSteer: true });
-  assert.equal(decision.delivery, 'steer');
+  assert.equal(decision.delivery, 'auto');
   const outcome = await useStore.getState().sendPrompt('look at the logs', undefined, {
     delivery: decision.delivery,
   });
   assert.equal(outcome, 'sent');
-  assert.equal(lastPromptBody().delivery, 'steer');
+  assert.equal(lastPromptBody().delivery, 'auto');
 
   const message = useStore.getState().messageById.msg_s1;
   assert.equal(message?.data?.steer_state, 'pending');

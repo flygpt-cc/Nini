@@ -188,7 +188,8 @@ test('without prompt.steer: send / long-press / stop and the body are byte-ident
 
 test('a busy tap on send steers the running turn', async () => {
   assert.equal(composerAction({ capable: true, running: true, hasDraft: true }), 'steer');
-  assert.equal(deliveryForAction('steer'), 'steer');
+  // 2026-12-25 收口：steer 动作在线上发 `delivery:"auto"`，由服务端按回合阶段解析。
+  assert.equal(deliveryForAction('steer'), 'auto');
   // The slot shows a brand `↵` (not `■`) once there is something to steer with.
   const visual = composerVisual({ running: true, hasText: true, sendable: true, steer: true });
   assert.equal(visual.primary, 'steer');
@@ -205,14 +206,14 @@ test('a busy tap on send steers the running turn', async () => {
   });
   const outcome = await sendPromptWithQueue(client, 's1', 'look', {
     clientRequestId: 'k2',
-    delivery: 'steer',
+    delivery: 'auto',
   });
   assert.equal(outcome.kind, 'steer');
   assert.equal(outcome.messageId, 'msg_st');
   assert.equal(outcome.turnId, 'msg_turn');
   assert.equal(
     bodyOf(client.calls[0]),
-    '{"text":"look","client_request_id":"k2","delivery":"steer"}',
+    '{"text":"look","client_request_id":"k2","delivery":"auto"}',
   );
   assert.equal('queue' in client.calls[0].body, false);
   assert.equal(draftAccepted(outcome), true, 'the composer may clear a steered draft');

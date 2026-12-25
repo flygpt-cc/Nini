@@ -1008,6 +1008,12 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '队列已满（{n} 条）',
     en: 'The queue is full ({n})',
   },
+  // 排队策略收口到服务端后：客户端按 Enter / 点发送都用 `delivery:"auto"`，
+  // 由服务端决定插话还是排队。服务端选了排队时要明说，否则「发了没上屏」看起来像没反应。
+  'queue.autoQueued': {
+    zh: '已排队 · 第 {position} 位，当前回合结束后发送',
+    en: 'Queued at position {position} — it sends when this turn ends',
+  },
   'queue.promoteGone': {
     zh: '这条已不在队列中',
     en: 'That prompt is no longer in the queue',

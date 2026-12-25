@@ -20,8 +20,12 @@
 /** The five states the service writes to `messages.data.steer_state` (§4.3). */
 export type SteerState = 'pending' | 'inflight' | 'consumed' | 'queued' | 'discarded';
 
-/** The `delivery` dimension (contract §36). `auto` is resolved server-side. */
-export type Delivery = 'steer' | 'queue' | 'break';
+/**
+ * The `delivery` dimension (contract §36). `auto` is the default intent: the
+ * client says "deliver this" and the server decides steer vs queue from the
+ * turn phase and what the agent can do — the policy lives in one place.
+ */
+export type Delivery = 'auto' | 'steer' | 'queue' | 'break';
 
 /** Turn phase the client tracks to pick the `tools` suffix (§4.3). */
 export type TurnPhase = 'idle' | 'thinking' | 'tools' | 'generating';
@@ -70,12 +74,18 @@ export interface ComposerKeyDecision {
 }
 
 /**
- * Enter semantics (§8 Web column):
+ * Enter semantics (§8 Web column, 2026-12-25 收口到服务端):
  *
- * - idle (or no `prompt.steer`): the existing send, byte for byte;
- * - busy + steer-capable: `Enter` → steer, `ctrl+Enter` → queue;
- * - `Alt/⌘+Enter` keeps its §28 *priority* meaning (a queue that jumps ahead),
- *   which is a subset of `queue` and never a steer.
+ * - no `prompt.steer` capability: the existing send, byte for byte, no
+ *   `delivery` key (an old runtime cannot resolve it);
+ * - capable + plain `Enter`: `delivery:"auto"` **whatever `busy` says** — the
+ *   server picks steer (tools/streaming) or queue (subagent / busy-but-no-steer
+ *   / an agent that cannot steer) or an ordinary turn (idle). The client no
+ *   longer guesses the strategy from a client-side `busy` flag, which is what
+ *   made a busy-vs-idle race on the phone mean "409 and my message vanished";
+ * - `ctrl+Enter` (`prompt.queue`): explicit `delivery:"queue"` — the override;
+ * - `Alt/⌘+Enter`: explicit queue + §28 `priority` (jump the FIFO). `delivery`
+ *   wins over `queue`/`priority` on the wire, so it is sent as `queue`.
  *
  * `Shift+Enter` and non-Enter keys return `none` so the caller's default
  * (newline, menu navigation) still runs.
@@ -83,12 +93,12 @@ export interface ComposerKeyDecision {
 export function resolveComposerEnter(input: ComposerKeyInput): ComposerKeyDecision {
   if (input.key !== 'Enter' || input.shiftKey) return { action: 'none' };
   const canQueue = input.supportsQueue !== false;
-  if (input.busy && input.supportsSteer) {
+  if (input.supportsSteer) {
     if (input.ctrlKey && canQueue) return { action: 'submit', delivery: 'queue' };
     if ((input.metaKey || input.altKey) && canQueue) {
       return { action: 'submit', delivery: 'queue', priority: true };
     }
-    return { action: 'submit', delivery: 'steer' };
+    return { action: 'submit', delivery: 'auto' };
   }
   // Today's behaviour, untouched: no `delivery` key on the wire.
   return {
