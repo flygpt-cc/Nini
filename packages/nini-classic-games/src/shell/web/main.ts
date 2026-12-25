@@ -232,8 +232,13 @@ const LOADERS: Record<string, () => Promise<LoadedGame>> = {
 
 // ------------------------------------------------------------------ settings
 
-const PORTRAIT = { w: 360, h: 640 };
-const LANDSCAPE = { w: 640, h: 360 };
+/**
+ * The logical (game) coordinate space is the CSS-pixel viewport (see `resize`),
+ * so 1 logical unit = 1 CSS px on a phone. On a wide screen (the web shell on a
+ * desktop) the logical width is capped here and the render scale takes over,
+ * so the board never grows past a sane size.
+ */
+const MAX_LOGICAL_W = 520;
 /** Fixed step for real-time games (ticks per second = 1000 / STEP_MS). */
 const STEP_MS = 16;
 const AI_DELAY_MS = 120;
@@ -271,10 +276,11 @@ let errorText = '';
 let tickable = false;
 let dirty = true;
 let ops: DrawOp[] = [];
-let logical = PORTRAIT;
+let logical = { w: 360, h: 640 };
 let viewW = 1;
 let viewH = 1;
 let dpr = 1;
+let paintedSecond = -1;
 let toast: { text: string; until: number } | null = null;
 let aiTimer = 0;
 
@@ -453,8 +459,14 @@ function command(name: string): void {
 function resize(): void {
   viewW = Math.max(1, document.documentElement.clientWidth || window.innerWidth);
   viewH = Math.max(1, document.documentElement.clientHeight || window.innerHeight);
-  dpr = Math.min(3, window.devicePixelRatio || 1);
-  logical = viewW >= viewH ? LANDSCAPE : PORTRAIT;
+  // dpr is capped at 2: at 3 a 393×852 iPhone gets a 1179×2556 backing store
+  // that is repainted in full for every frame (the "很卡" report).
+  dpr = Math.min(2, window.devicePixelRatio || 1);
+  // The logical space is the viewport itself (no fixed 360×640 box that got
+  // letterboxed inside the WebView); a wide screen caps the logical width and
+  // lets fitViewport's scale carry the rest.
+  const unit = Math.max(1, viewW / MAX_LOGICAL_W);
+  logical = { w: viewW / unit, h: viewH / unit };
   canvas.width = Math.round(viewW * dpr);
   canvas.height = Math.round(viewH * dpr);
   dirty = true;
@@ -547,6 +559,7 @@ function paint(): void {
       score: sessionOutcome(loaded.spec, session)?.score,
       timeText: elapsedText(),
     };
+    paintedSecond = Math.floor(clock.now() / 1000);
   } else {
     view = { kind: 'text', lines: [{ text: errorText || '加载中…' }], keyboard: 'none' };
     hud = { title: '经典 100', paused: false, canUndo: false, canHint: false };
@@ -637,7 +650,9 @@ function frame(t: number): void {
     if (ticked.ticks.length > 0 || session !== before) dirty = true;
     if (session.finished) endGame();
   }
-  if (session && session.paused) dirty = true; // the HUD clock still ticks
+  // The HUD clock changes once a second: repaint on the second boundary only
+  // (the paused screen used to force a full repaint every frame for this).
+  if (session && !session.finished && Math.floor(clock.now() / 1000) !== paintedSecond) dirty = true;
   if (toast) dirty = true;
   if (dirty) paint();
   window.requestAnimationFrame(frame);

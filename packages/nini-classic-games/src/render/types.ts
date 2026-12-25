@@ -61,9 +61,12 @@ export interface HudState {
 }
 
 export interface RenderOptions {
-  /** Logical viewport width (portrait 360 / landscape 640). */
+  /**
+   * Logical viewport width. The web shell passes the CSS-pixel viewport (capped
+   * at 520 on a wide screen), so 1 unit = 1 CSS px on a phone.
+   */
   width: number;
-  /** Logical viewport height (portrait 640 / landscape 360). */
+  /** Logical viewport height — same space as `width`. */
   height: number;
   /** Palette family key — picks the accent colour. */
   family: string;
