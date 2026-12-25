@@ -165,6 +165,12 @@ export async function runContinueOnce<T>(
 const JUMP_VISIBLE_AT = 240;
 /** Scrolling this close to the top pulls the previous page. */
 const LOAD_OLDER_AT = 120;
+/**
+ * 2026-12-25: §23 的授权摘要放在 880px 消息栏左侧的空白里。空白窄于这个值
+ * 就退回流内（窄窗 / 手机端原样），宽度上限则让长句在空白里换行而不是溢出。
+ */
+const POLICY_GUTTER_MIN = 120;
+const POLICY_GUTTER_MAX = 260;
 
 /** The row at the top of the scroll port (what the user is reading). */
 function visibleAnchor(element: HTMLElement): { id: string; offset: number } | null {
@@ -1611,6 +1617,39 @@ export function ChatView({
    * (nothing else would).
    */
   const [dismissedPauseAt, setDismissedPauseAt] = useState<number | null>(null);
+
+  /**
+   * 2026-12-25: §23 的授权摘要（「已按「本会话」授权自动放行 …」）是会话级的备注，
+   * 不是对话内容，不该占对话行高。宽屏时它被绝对定位进 880px 消息栏左边的空白
+   * （见 index.css 的 `.policy-summary`）：这里只负责量「消息栏左侧还剩多少空白」，
+   * 写成 `data-policy-float` + `--policy-gutter`。空白不够（窄窗 / 手机端）就把属性
+   * 去掉，摘要退回原来的流内布局。量 `.msg` 的真实行盒而不是写死断点，消息栏宽度
+   * 改了、侧栏开合、字号变大都能自己跟上。
+   */
+  useEffect(() => {
+    const element = scrollerRef.current;
+    if (!element) return;
+    const measure = () => {
+      const row = element.querySelector<HTMLElement>('.msg');
+      const style = getComputedStyle(element);
+      const left = element.getBoundingClientRect().left + (parseFloat(style.paddingLeft) || 0);
+      const gutter = row ? Math.floor(row.getBoundingClientRect().left - left) : 0;
+      if (gutter < POLICY_GUTTER_MIN) {
+        delete element.dataset.policyFloat;
+        element.style.removeProperty('--policy-gutter');
+        return;
+      }
+      element.dataset.policyFloat = '1';
+      element.style.setProperty(
+        '--policy-gutter',
+        `${Math.min(gutter - 10, POLICY_GUTTER_MAX)}px`,
+      );
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [session?.id, messageIds.length]);
 
   /**
    * Pin to the tail after two frames: images/fonts/markdown can grow the

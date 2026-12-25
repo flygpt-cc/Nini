@@ -61,14 +61,20 @@ export function PolicySummary({ notices }: { notices: PolicyNotice[] }) {
   const hidden = notices.length - shown.length;
   return (
     <div className="policy-summary" role="status">
-      {shown.map((notice) => (
-        <SummaryRow key={notice.id} notice={notice} />
-      ))}
-      {hidden > 0 && (
-        <div className="policy-notice policy-more" data-policy-more={hidden}>
-          {t('approval.policyMore', { n: hidden })}
-        </div>
-      )}
+      {/* 2026-12-25: the rows live in `.policy-float`, absolutely positioned in
+          the blank gutter left of the 880px column — see `.policy-summary` in
+          index.css. The outer box stays in the transcript for DOM order (it
+          follows the turn's last row) but takes zero height. */}
+      <div className="policy-float">
+        {shown.map((notice) => (
+          <SummaryRow key={notice.id} notice={notice} />
+        ))}
+        {hidden > 0 && (
+          <div className="policy-notice policy-more" data-policy-more={hidden}>
+            {t('approval.policyMore', { n: hidden })}
+          </div>
+        )}
+      </div>
     </div>
   );
 }

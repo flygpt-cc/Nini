@@ -6345,12 +6345,53 @@ kbd {
 
 /* §23: approvals the service served from a granted scope. They fold into one
    quiet, borderless row per (turn, tool) — never a toast, never one row per
-   event. Clicking a row reveals the last few timestamps + scopes. */
+   event. Clicking a row reveals the last few timestamps + scopes.
+
+   2026-12-25: a granted scope is a side note on the *session* grant, not
+   conversation content — it used to sit in the flow and cost 1–4 lines of the
+   transcript per turn (用户截图: 每轮后面几行「已按「本会话」授权自动放行 …」把消息往下
+   挤). While the transcript has a real gutter left of the 880px column
+   (`.chat-scroll[data-policy-float]`, measured by ChatView — not a container
+   query: `container-type` would become the containing block for the
+   `position: fixed` dialogs/overlays that live inside the transcript), the
+   anchor below stays in the flow at 0px height and the rows are absolutely
+   positioned into that gutter, so they never push a line of the transcript
+   down. Without a gutter (narrow window / phone layout) the old in-flow rows
+   stay exactly as they were. */
 .policy-summary {
   display: flex;
   flex-direction: column;
   gap: 1px;
   margin: 2px 0 6px;
+  max-width: 880px;
+  margin-left: auto;
+  margin-right: auto;
+}
+
+.policy-float {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  align-items: flex-start;
+}
+
+.chat-scroll[data-policy-float] .policy-summary {
+  position: relative;
+  height: 0;
+  margin: 0 auto;
+}
+
+.chat-scroll[data-policy-float] .policy-float {
+  position: absolute;
+  top: 0;
+  right: 100%;
+  z-index: 2;
+  align-items: flex-end;
+  width: max-content;
+  /* `--policy-gutter` = gutter − margin − breathing room, capped at 260px by
+     ChatView so a long row wraps instead of running off the column. */
+  max-width: var(--policy-gutter, 240px);
+  margin-right: 10px;
 }
 
 .policy-row {
@@ -6362,7 +6403,6 @@ kbd {
   display: inline-flex;
   align-items: baseline;
   gap: 6px;
-  align-self: flex-start;
   margin: 0;
   padding: 1px 2px;
   border: none;

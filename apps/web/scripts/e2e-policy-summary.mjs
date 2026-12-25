@@ -310,11 +310,65 @@ async function runScenario({ runner, page }) {
     JSON.stringify(folded),
   );
   runner.check('第二回合只显示 3 类工具行', all.length === 1 + 3, JSON.stringify(all));
+
+  // 2026-12-25: 授权摘要是会话级备注，不占对话行高。默认 1360 窗口里消息栏左侧
+  // 只剩 ~87px 空白（< 120 的下限），此时保留旧的流内布局；再拉宽窗口后空白够宽，
+  // 摘要锚点收成 0 高、行绝对定位进空白栏，且不侵入 880px 消息列。
+  // 右侧面板（400px）此时是开着的：chat 列宽 = 窗口 - 258(侧栏) - 400(面板)，
+  // 1960 窗口 → 列宽 1302 → 内容宽 1254 → 左侧空白 187px ≥ 120。
+  const LAYOUT_QUERY = `(() => {
+    const scroller = document.querySelector('.chat-scroll');
+    const anchor = document.querySelector('.policy-summary');
+    if (!scroller || !anchor) return null;
+    const box = anchor.getBoundingClientRect();
+    const float = anchor.querySelector('.policy-float');
+    const row = document.querySelector('.chat-scroll .msg');
+    return {
+      float: scroller.dataset.policyFloat === '1',
+      anchorHeight: Math.round(box.height),
+      anchorLeft: Math.round(box.left),
+      floatRight: float ? Math.round(float.getBoundingClientRect().right) : null,
+      floatWidth: float ? Math.round(float.getBoundingClientRect().width) : null,
+      rowLeft: row ? Math.round(row.getBoundingClientRect().left) : null,
+      scrollerLeft: Math.round(scroller.getBoundingClientRect().left),
+    };
+  })()`;
+  const narrow = await evaluate(`${LAYOUT_QUERY}`);
+  runner.check(
+    '1360 窗口（空白不足）：摘要留在流内',
+    Boolean(narrow && narrow.float === false && narrow.anchorHeight > 0),
+    JSON.stringify(narrow),
+  );
+  await page.send('Emulation.setDeviceMetricsOverride', {
+    width: 1960,
+    height: 900,
+    deviceScaleFactor: 1,
+    mobile: false,
+  });
+  const wide = await waitFor(
+    `(() => {
+      const m = ${LAYOUT_QUERY};
+      return m && m.float && m.anchorHeight === 0 ? m : null;
+    })()`,
+    5000,
+  );
+  runner.check(
+    '1960 窗口（空白够宽）：摘要在空白栏里（锚点 0 高，行不越过消息列左缘）',
+    Boolean(
+      wide &&
+        wide.floatRight !== null &&
+        wide.rowLeft !== null &&
+        wide.floatRight <= wide.anchorLeft &&
+        wide.floatRight <= wide.rowLeft &&
+        wide.floatWidth > 0,
+    ),
+    JSON.stringify(wide),
+  );
 }
 
 async function main() {
   /** T1181: assertions this script prints on a clean pass; summary() fails on drift. */
-  const EXPECTED_CHECKS = 13;
+  const EXPECTED_CHECKS = 15;
   const runner = createRunner().expect(EXPECTED_CHECKS);
   const state = { service: null, staticServer: null, chrome: null, cdp: null };
 
