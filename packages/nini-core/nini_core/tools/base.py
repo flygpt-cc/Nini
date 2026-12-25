@@ -52,8 +52,9 @@ ERROR_HINTS: dict[str, str] = {
         "This is not a text file; inspect it with bash (file, xxd/hexdump) instead of read."
     ),
     "timeout": (
-        "Narrow the command or output, raise timeout_s for bash, or split the work "
-        "into smaller steps."
+        "The output printed before the deadline is kept above; rerun once with a "
+        "larger timeout_s instead of polling with sleep, or split the work into "
+        "smaller steps."
     ),
     "ambiguous_match": (
         "old_string matches more than once; add surrounding context or pass replace_all=true."
