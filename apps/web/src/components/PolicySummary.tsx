@@ -1,7 +1,7 @@
 import { useState } from 'react';
 
 import { t } from '../lib/i18n';
-import { policyScopeName, policySummaryText } from '../lib/permissionScope';
+import { policyScopeName, policyShortText, policySummaryText } from '../lib/permissionScope';
 import type { PolicyNotice } from '../lib/types';
 
 /** One row per tool; more than three tool kinds fold into a `… +N 类工具` line. */
@@ -15,6 +15,7 @@ function stamp(iso: string): string {
 
 function SummaryRow({ notice }: { notice: PolicyNotice }) {
   const [open, setOpen] = useState(false);
+  const full = policySummaryText(notice.tool, notice.scope, notice.count);
   return (
     <div className="policy-row">
       <button
@@ -27,10 +28,13 @@ function SummaryRow({ notice }: { notice: PolicyNotice }) {
         data-count={notice.count}
         aria-expanded={open}
         onClick={() => setOpen((value) => !value)}
-        title={t('approval.policyRecent', { n: notice.recent.length })}
+        title={`${full} · ${t('approval.policyRecent', { n: notice.recent.length })}`}
       >
-        <span className="policy-text">
-          {policySummaryText(notice.tool, notice.scope, notice.count)}
+        {/* Both forms are in the DOM; `data-policy-float="compact"` swaps the
+            sentence for 「bash ×5」 when the gutter is too narrow for it. */}
+        <span className="policy-text">{full}</span>
+        <span className="policy-text policy-text-short">
+          {policyShortText(notice.tool, notice.count)}
         </span>
         <span className="policy-caret" aria-hidden="true">
           {open ? '▾' : '▸'}
@@ -71,7 +75,10 @@ export function PolicySummary({ notices }: { notices: PolicyNotice[] }) {
         ))}
         {hidden > 0 && (
           <div className="policy-notice policy-more" data-policy-more={hidden}>
-            {t('approval.policyMore', { n: hidden })}
+            <span className="policy-text">{t('approval.policyMore', { n: hidden })}</span>
+            <span className="policy-text policy-text-short">
+              {t('approval.policyMoreShort', { n: hidden })}
+            </span>
           </div>
         )}
       </div>

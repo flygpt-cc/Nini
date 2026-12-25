@@ -6419,6 +6419,21 @@ kbd {
   color: var(--text);
 }
 
+/* 2026-12-25: 1360 窗口的空白只有 ~77px，一句话会折成四行、把空白栏撑成正文的
+   一大块。ChatView 量出来写 `data-policy-float="compact"` 时只显示「bash ×5」，
+   完整句子仍然在按钮的 `title` 里（悬停可见）。 */
+.policy-text-short {
+  display: none;
+}
+
+.chat-scroll[data-policy-float='compact'] .policy-text {
+  display: none;
+}
+
+.chat-scroll[data-policy-float='compact'] .policy-text-short {
+  display: inline;
+}
+
 .policy-caret {
   color: var(--text-faint);
   font-size: 10px;

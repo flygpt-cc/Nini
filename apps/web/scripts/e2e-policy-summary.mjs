@@ -311,11 +311,12 @@ async function runScenario({ runner, page }) {
   );
   runner.check('第二回合只显示 3 类工具行', all.length === 1 + 3, JSON.stringify(all));
 
-  // 2026-12-25: 授权摘要是会话级备注，不占对话行高。默认 1360 窗口里消息栏左侧
-  // 只剩 ~87px 空白（< 120 的下限），此时保留旧的流内布局；再拉宽窗口后空白够宽，
-  // 摘要锚点收成 0 高、行绝对定位进空白栏，且不侵入 880px 消息列。
-  // 右侧面板（400px）此时是开着的：chat 列宽 = 窗口 - 258(侧栏) - 400(面板)，
-  // 1960 窗口 → 列宽 1302 → 内容宽 1254 → 左侧空白 187px ≥ 120。
+  // 2026-12-25: 授权摘要是会话级备注，不占对话行高。量消息栏左侧还剩多少空白
+  // （`--policy-gutter` = gutter − 10，ChatView 按实测宽度决定 data-policy-float）：
+  //   · 右侧面板开着时 chat 列 = 窗口 − 258(侧栏) − 400(面板)，空白 ≈ (窗口−1586)/2；
+  //   · 1360 → 空白 0：连短标签都放不下，退回旧的流内布局（锚点有高度）；
+  //   · 1900 → 空白 ~157：浮进空白栏但显示短标签「bash ×5」（锚点 0 高）；
+  //   · 2200 → 空白 260+：浮进空白栏并显示完整一句，且不侵入 880px 消息列。
   const LAYOUT_QUERY = `(() => {
     const scroller = document.querySelector('.chat-scroll');
     const anchor = document.querySelector('.policy-summary');
@@ -323,39 +324,82 @@ async function runScenario({ runner, page }) {
     const box = anchor.getBoundingClientRect();
     const float = anchor.querySelector('.policy-float');
     const row = document.querySelector('.chat-scroll .msg');
+    const scrollerLeft = Math.round(scroller.getBoundingClientRect().left);
+    const rowLeft = row ? Math.round(row.getBoundingClientRect().left) : null;
+    const visible = (el) => {
+      if (!el) return '';
+      const style = getComputedStyle(el);
+      return style.display === 'none' ? '' : el.textContent.trim();
+    };
+    const button = anchor.querySelector('.policy-row .policy-notice');
     return {
-      float: scroller.dataset.policyFloat === '1',
+      mode: scroller.dataset.policyFloat ?? null,
       anchorHeight: Math.round(box.height),
       anchorLeft: Math.round(box.left),
       floatRight: float ? Math.round(float.getBoundingClientRect().right) : null,
       floatWidth: float ? Math.round(float.getBoundingClientRect().width) : null,
-      rowLeft: row ? Math.round(row.getBoundingClientRect().left) : null,
-      scrollerLeft: Math.round(scroller.getBoundingClientRect().left),
+      rowLeft,
+      scrollerLeft,
+      gutter: rowLeft === null ? null : rowLeft - scrollerLeft,
+      visibleText: Array.from(anchor.querySelectorAll('.policy-text')).map(visible).filter(Boolean),
+      title: button ? button.getAttribute('title') : null,
     };
   })()`;
+  const resize = (width) =>
+    page.send('Emulation.setDeviceMetricsOverride', {
+      width,
+      height: 900,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+
   const narrow = await evaluate(`${LAYOUT_QUERY}`);
   runner.check(
-    '1360 窗口（空白不足）：摘要留在流内',
-    Boolean(narrow && narrow.float === false && narrow.anchorHeight > 0),
+    '1360 窗口（空白 0）：连短标签都放不下，摘要留在流内',
+    Boolean(narrow && narrow.mode === null && narrow.anchorHeight > 0),
     JSON.stringify(narrow),
   );
-  await page.send('Emulation.setDeviceMetricsOverride', {
-    width: 1960,
-    height: 900,
-    deviceScaleFactor: 1,
-    mobile: false,
-  });
-  const wide = await waitFor(
+
+  // 空白只够短标签：仍然浮在空白栏、锚点 0 高，文字换成「bash ×5」。
+  await resize(1900);
+  const compact = await waitFor(
     `(() => {
       const m = ${LAYOUT_QUERY};
-      return m && m.float && m.anchorHeight === 0 ? m : null;
+      return m && m.mode === 'compact' && m.anchorHeight === 0 ? m : null;
     })()`,
     5000,
   );
   runner.check(
-    '1960 窗口（空白够宽）：摘要在空白栏里（锚点 0 高，行不越过消息列左缘）',
+    '1900 窗口（空白只够短标签）：浮在空白栏，显示「bash ×5」短标签，锚点 0 高',
+    Boolean(
+      compact &&
+        compact.visibleText.length === 1 &&
+        compact.visibleText[0] === 'bash ×5' &&
+        compact.floatWidth > 0 &&
+        compact.floatRight <= compact.anchorLeft,
+    ),
+    JSON.stringify(compact),
+  );
+  runner.check(
+    '短标签的完整文案仍留在 title 里',
+    Boolean(compact && String(compact.title).includes('已按「本会话」授权自动放行 bash ×5')),
+    JSON.stringify(compact),
+  );
+
+  await resize(2200);
+  const wide = await waitFor(
+    `(() => {
+      const m = ${LAYOUT_QUERY};
+      return m && m.mode === '1' && m.anchorHeight === 0 ? m : null;
+    })()`,
+    5000,
+  );
+  runner.check(
+    '2200 窗口（空白够宽）：摘要在空白栏里显示完整一句（锚点 0 高，行不越过消息列左缘）',
     Boolean(
       wide &&
+        wide.visibleText.length === 1 &&
+        wide.visibleText[0] === '已按「本会话」授权自动放行 bash ×5' &&
         wide.floatRight !== null &&
         wide.rowLeft !== null &&
         wide.floatRight <= wide.anchorLeft &&
@@ -368,7 +412,7 @@ async function runScenario({ runner, page }) {
 
 async function main() {
   /** T1181: assertions this script prints on a clean pass; summary() fails on drift. */
-  const EXPECTED_CHECKS = 15;
+  const EXPECTED_CHECKS = 17;
   const runner = createRunner().expect(EXPECTED_CHECKS);
   const state = { service: null, staticServer: null, chrome: null, cdp: null };
 
