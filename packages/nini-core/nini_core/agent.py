@@ -1173,9 +1173,12 @@ class Agent:
         # ``idle`` is implicit (nothing in the map), the rest is written by the
         # three write points documented in §4.2 and exposed via `running_info`.
         self._phase: dict[str, str] = {}
-        # One dict per *accepted* steer: {id, steer_of, state, turn_task,
-        # submitted_step, requested_at, timer}. The in-memory state is the
-        # authority; ``messages.data.steer_state`` is its projection (§6.4).
+        # One dict per *accepted* steer: {id, steer_of, turn_id, state,
+        # turn_task, submitted_step, requested_at, timer}. ``steer_of`` is the
+        # §36.5 anchor (the opening user message id); ``turn_id`` is the live
+        # ``turn_…`` id `_settle_steers` joins on and is never persisted. The
+        # in-memory state is the authority; ``messages.data.steer_state`` is
+        # its projection (§6.4).
         self._steer_boxes: dict[str, list[dict[str, Any]]] = {}
         # Live 90 s boundary timers, kept referenced so they are not GC'd.
         self._steer_timers: set[asyncio.Task[None]] = set()
@@ -2085,6 +2088,19 @@ class Agent:
             info = self.running_info(session_id)
             raise SessionBusy(session_id, running_ms=int(info.get("running_ms") or 0))
 
+        # Contract §36.5: `data.steer_of` names the *user message that opened
+        # the turn*, not the turn id (`turn_…`). The transcript folds a steer
+        # under its turn by that message id (`_transcript` turn_key_map /
+        # context.py turn_key) and the web/mobile chip is mounted on
+        # `steer_of` — a turn id matches no message row, so the steer was
+        # invisible in the UI. `turn["message_id"]` is what `start()` recorded;
+        # the store lookup mirrors the `turn.started` fallback for a direct
+        # `start()` with no message id.
+        turn_ctx = self._turn_ctx.get(session_id) or {}
+        anchor = turn_ctx.get("message_id") or await self._latest_user_message_id(session_id)
+        if not anchor:  # pragma: no cover - defensive: a turn always has an opener
+            log.warning("no opening user message for turn %s; steering_of falls back", turn_id)
+            anchor = turn_id
         submitted_step = self.current_step(session_id)
         await self._insert_user_message(
             session_id,
@@ -2092,7 +2108,7 @@ class Agent:
             normalized_attachments,
             message_id,
             extra_data={
-                "steer_of": turn_id,
+                "steer_of": anchor,
                 "step": submitted_step,
                 "steer_state": "pending",
             },
@@ -2101,7 +2117,12 @@ class Agent:
         )
         item: dict[str, Any] = {
             "id": message_id,
-            "steer_of": turn_id,
+            # Contract §36.5: the persisted / published anchor (the opening
+            # user message id) — see `anchor` above.
+            "steer_of": anchor,
+            # The live turn's own id: the in-process join key `_settle_steers`
+            # filters on (`_take_steers(session, turn["id"])`); never persisted.
+            "turn_id": turn_id,
             "state": "pending",
             # Design §6.5.4: the handle is the retire signal, and it stays valid
             # after `_forget` pops `_tasks`.
@@ -2125,7 +2146,9 @@ class Agent:
         return {
             "message_id": message_id,
             "delivered": "steer",
-            "turn_id": turn_id,
+            # Contract §36.2: `turn_id` is a `msg_…` (the opened turn's user
+            # message id), the same id the row's `steer_of` carries.
+            "turn_id": anchor,
             "delivery_state": item["state"],
         }
 
@@ -2142,8 +2165,10 @@ class Agent:
         """Move this turn's pending steers to ``inflight`` before the transcript.
 
         Design §6.2/§6.4: called at the loop top, *before* :meth:`_transcript`,
-        so the rebuilt wire carries them. Only ``steer_of == turn_id`` items are
-        taken — a leftover of an earlier turn can never enter this wire.
+        so the rebuilt wire carries them. ``turn_id`` is the live ``turn_…`` id
+        and the filter is on the box item's own ``turn_id`` (its ``steer_of``
+        is the §36.5 opener ``msg_…`` anchor, so it can never match) — a
+        leftover of an earlier turn can never enter this wire.
         """
 
         return await self._settle_steers(session_id, "inflight", turn_id=turn_id)
@@ -2182,7 +2207,7 @@ class Agent:
         for item in list(self._steer_boxes.get(session_id) or []):
             if message_ids is not None and item["id"] not in message_ids:
                 continue
-            if turn_id is not None and item.get("steer_of") != turn_id:
+            if turn_id is not None and item.get("turn_id", item.get("steer_of")) != turn_id:
                 continue
             if item["state"] not in legal:
                 continue
@@ -4864,11 +4889,11 @@ class Agent:
         is skipped, and only the newest visible user of the newest turn's group
         carries images.
         """
-        # Design §7.6 ②: a steer row's `data.steer_of` names the *turn* it joined.
-        # 1a stamps it with the turn id (`turn_…`); the protected set groups on the
-        # opening *message* id (`msg_…`), so translate the current turn's id to the
-        # message that opened it before deriving `turn_key`. A steer of an older,
-        # unknown turn keeps its raw `steer_of` and therefore degrades to the
+        # Design §7.6 ② / contract §36.5: a steer row's `data.steer_of` names the
+        # *turn* it joined, by the id of the user message that opened it
+        # (`msg_…`). Rows written by 1a carry the runtime `turn_…` instead, so
+        # translate today's turn id to its opening message id first; anything
+        # still unmatched keeps its raw `steer_of` and degrades to the
         # single-index protection (it cannot borrow today's opening question).
         turn_key_map: dict[str, str] = {}
         if turn is not None:

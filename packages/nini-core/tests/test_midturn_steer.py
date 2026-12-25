@@ -109,13 +109,23 @@ async def test_steer_accepted_while_turn_runs(tmp_path):
 
     assert accepted["delivered"] == "steer"
     assert accepted["delivery_state"] == "pending"
-    assert accepted["turn_id"] == agent.running_info(session.id)["turn_id"]
     assert accepted["message_id"]
+
+    # Contract §36.2 / §36.5: the receipt's `turn_id` and the row's `steer_of`
+    # are the **opening user message id** (`msg_…`), not the live turn id
+    # (`turn_…`). The transcript folds a steer under its turn by that message
+    # id and both clients mount the chip on `steer_of`; a turn id matches no
+    # message row, so the steered message was invisible on screen.
+    rows = await runtime.store.list_messages(session.id, limit=50)
+    opener = next(row for row in rows if row["role"] == "user")
+    assert accepted["turn_id"] == opener["id"]
+    assert accepted["turn_id"].startswith("msg_")
+    assert accepted["turn_id"] != agent.running_info(session.id)["turn_id"]
 
     row = await runtime.store.get_message(accepted["message_id"])
     assert row["role"] == "user"
     assert row["content"] == "先去改 README"
-    assert row["data"]["steer_of"] == accepted["turn_id"]
+    assert row["data"]["steer_of"] == opener["id"]
     assert row["data"]["steer_state"] == "pending"
     assert row["data"]["step"] == 1
     # It looks like a normal user message in history (text + parts).
@@ -242,6 +252,17 @@ async def test_steer_injected_at_next_step_boundary_and_confirmed(tmp_path):
     assert len(steered) == 1
     assert steered[0]["message_id"] == accepted["message_id"]
     assert steered[0]["turn_id"] == accepted["turn_id"]
+    # §36.5: the event's `turn_id` is the opening user message id (`msg_…`),
+    # the same anchor the row's `steer_of` and the receipt carry.
+    first_user = next(
+        row
+        for row in await runtime.store.list_messages(session.id, limit=50)
+        if row["role"] == "user"
+    )
+    assert first_user["id"].startswith("msg_")
+    assert steered[0]["turn_id"] == first_user["id"]
+    row_data = (await runtime.store.get_message(accepted["message_id"]))["data"]
+    assert row_data["steer_of"] == first_user["id"]
     # §6.3: submitted at step 1, read by the model at step 2.
     assert steered[0]["step"] == 2
     assert steered[0]["submitted_step"] == 1
