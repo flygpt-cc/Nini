@@ -1284,6 +1284,7 @@ Entries are grouped by the commit that introduced them (short hash in parenthese
 
 ### Added
 
+- **routines 的 24H 保活**（`b30c3394`）：`nini_service/keepawake.py` 的 `SleepGuard` 在有 `enabled` 例程时持 OS 休眠断言（macOS `caffeinate -i -w <daemon pid>`、Linux `systemd-inhibit --what=idle:sleep --mode=block`，其它平台 no-op + INFO），全部禁用/删除后释放；`RoutineScheduler` 在启动、每次 tick 与 `stop()` 里按「有无 enabled 例程」同步，路由无需手工通知；子进程 `start_new_session` + macOS `-w <pid>` 绑 daemon 生命周期，spawn 失败只 WARNING。测试 `tests/test_keepawake.py`（conftest autouse 屏蔽真实断言）；文档 `docs/ROUTINES.md`「Staying awake (the 24H contract)」、`docs/adr/0009-routines-24h-execution.md` 决策 9。
 - **routines 的查询与 CLI 面**（`a65e255d`）：`GET /api/routines/{id}/runs` 的 run ledger（`limit` 默认 50、上限 200，未知 id 404；每条 run 带 `status` / `error` / `session_id`），`/api/info` 的 `capabilities` 新增 `routines` 与 `routines.scheduler`（后者只在 `routines_tick_s > 0` 且 tick loop 真在跑时出现），目标会话已有 running loop 时记一条 `skipped` run 而不排队；CLI 新增 `nini routine ls/add/rm/run/runs/enable/disable`（`add` 必须带 `--yes`，退出码 0/1/2，`--json` 打印路由原始载荷）。文档见 `docs/ROUTINES.md`、`docs/CLI.md`、`docs/adr/0009-routines-24h-execution.md`。
 - remote skill catalogues (ADR-0004 §4.4): `@skill:` can now resolve skills served
   over http(s). Configure with `NINI_SKILL_REMOTES` as `id=url` pairs; `NINI_SKILL_REMOTE_TTL`
