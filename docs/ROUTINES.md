@@ -2,7 +2,8 @@
 
 Status: implementation, 2026-12-25. Code: `packages/nini-core/nini_core/schedule.py`
 (the cron subset), `apps/nini-service/nini_service/routines_api.py` (store,
-scheduler, `/api/routines`).
+scheduler, `/api/routines`), `apps/nini-service/nini_service/keepawake.py`
+(the sleep assertion behind the 24H contract).
 
 ## Why
 
@@ -122,6 +123,37 @@ comparison against `last_fired_at` is sound. Writing it as UTC by accident would
 push `last_fired_at` hours into the future on any non-UTC machine and silently
 delay every routine; `test_routines.py` pins the slot math with a fake clock for
 that reason.
+
+## Staying awake (the 24H contract)
+
+A routine only fires if the machine is awake at its slot. The daemon cannot run
+code on a sleeping laptop, but it can refuse to *offer* to sleep while it has
+work queued, and that is what `keepawake.SleepGuard` does:
+
+| Platform | Holder |
+| --- | --- |
+| macOS | `caffeinate -i -w <daemon pid>` (`PreventUserIdleSystemSleep`; exits with us) |
+| Linux | `systemd-inhibit --what=idle:sleep --who=nini --why="enabled routines" --mode=block sleep infinity` |
+| anything else, or the binary is missing | no-op, one `INFO` line: 24H firing is then **not** guaranteed |
+
+The guard is a child process, spawned detached (`start_new_session`, stdio to
+`/dev/null`) and terminated on release, so a crashed or `SIGKILL`ed daemon
+cannot leave an assertion behind on macOS (`-w <pid>` ties it to our lifetime).
+
+**When it is held.** `RoutineScheduler` calls `keepawake.sync(enabled)` — "are
+there enabled routines?" — on boot (before the first tick, so a laptop closed in
+the first 20 s is still covered), on every tick, and with `false` on `stop()`.
+State, not callers, is the ref-count: a routine created in the console raises
+the assertion within one tick and the last one disabled or deleted drops it,
+with no route having to remember to tell the guard. `acquire`/`release` are
+idempotent; an assertion whose holder died (`caffeinate` killed, systemd gone)
+is re-armed on the next sync.
+
+**What it is not.** No `sudo`, no power-management writes, no "keep the display
+on", no assertion while every routine is disabled or the table is empty —
+battery cost only when a routine is actually armed. A failed spawn (busy box,
+`ENOENT`, sandbox) is logged at `WARNING` and swallowed: a missing back-end
+must never keep the daemon from booting, and never takes the scheduler down.
 
 ## The API
 

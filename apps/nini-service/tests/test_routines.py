@@ -24,6 +24,7 @@ from fastapi.testclient import TestClient
 from nini_service.app import create_app
 from nini_service.config import Settings
 from nini_service.guest_policy import required_capabilities
+from nini_service.keepawake import SleepGuard
 from nini_service.routines_api import RoutineScheduler, RoutineStore
 from nini_service.runtime_stub import MemoryRuntime
 
@@ -532,3 +533,144 @@ async def test_an_old_routines_db_gains_the_acknowledged_column(tmp_path, worksp
         assert await store.list_runs("rtn_old") == []
     finally:
         await store.stop()
+
+
+class _SoftRuntime:
+    """A runtime that never touches a session: the keep-awake tests only care
+    about whether the OS assertion is held, not about what fires."""
+
+    async def create_session(self, **_: Any) -> Any:  # pragma: no cover - unused
+        raise AssertionError("a keep-awake test must not fire a routine")
+
+
+class _RecordingGuard:
+    """Stands in for `keepawake.SleepGuard`; records every `sync(enabled)`."""
+
+    def __init__(self) -> None:
+        self.calls: list[bool] = []
+
+    def sync(self, enabled: bool) -> None:
+        self.calls.append(enabled)
+
+
+@pytest.mark.asyncio
+async def test_the_scheduler_holds_and_drops_the_sleep_assertion(tmp_path, workspace) -> None:
+    app = _make_app(tmp_path, workspace)
+    store: RoutineStore = app.state.routines
+    await store.start()
+    try:
+        store.clock = lambda: datetime(2026, 12, 23, 8, 0, 0)
+        created = await store.create(
+            {
+                "name": "24h",
+                "schedule": "0 4 * * *",
+                "prompt": "x",
+                "cwd": None,
+                "model": None,
+                "enabled": 1,
+            }
+        )
+        guard = _RecordingGuard()
+        scheduler = RoutineScheduler(
+            store,
+            _SoftRuntime(),
+            tick_s=3600,
+            clock=lambda: datetime(2026, 12, 23, 8, 5, 0),
+            keepawake=guard,
+        )
+        # Boot with an enabled routine: the assertion is held immediately, not
+        # one tick later (a laptop closed in the first 20 s would still sleep).
+        await scheduler.start()
+        assert guard.calls == [True]
+        # A tick with nothing due still re-asserts "enabled" — idempotent, the
+        # guard is what stops it from stacking holders.
+        assert await scheduler.tick() == []
+        assert guard.calls == [True, True]
+        # The console disables it: the next tick drops the assertion.
+        await store.update(created["id"], {"enabled": 0})
+        assert await scheduler.tick() == []
+        assert guard.calls[-1] is False
+        await scheduler.stop()
+        assert guard.calls[-1] is False
+    finally:
+        await store.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_scheduler_with_no_enabled_routine_never_holds(tmp_path, workspace) -> None:
+    app = _make_app(tmp_path, workspace)
+    store: RoutineStore = app.state.routines
+    await store.start()
+    try:
+        store.clock = lambda: datetime(2026, 12, 23, 8, 0, 0)
+        await store.create(
+            {
+                "name": "paused",
+                "schedule": "0 4 * * *",
+                "prompt": "x",
+                "cwd": None,
+                "model": None,
+                "enabled": 0,
+            }
+        )
+        guard = _RecordingGuard()
+        scheduler = RoutineScheduler(
+            store,
+            _SoftRuntime(),
+            tick_s=3600,
+            clock=lambda: datetime(2026, 12, 23, 8, 5, 0),
+            keepawake=guard,
+        )
+        await scheduler.start()
+        assert await scheduler.tick() == []
+        await scheduler.stop()
+        # Never True: a daemon whose routines are all disabled costs no battery.
+        assert guard.calls and not any(guard.calls)
+    finally:
+        await store.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_broken_guard_cannot_take_the_scheduler_down(tmp_path, workspace) -> None:
+    app = _make_app(tmp_path, workspace)
+    store: RoutineStore = app.state.routines
+    await store.start()
+    try:
+        store.clock = lambda: datetime(2026, 12, 23, 8, 0, 0)
+        await store.create(
+            {
+                "name": "loud",
+                "schedule": "0 4 * * *",
+                "prompt": "x",
+                "cwd": None,
+                "model": None,
+                "enabled": 1,
+            }
+        )
+
+        class Angry:
+            def sync(self, enabled: bool) -> None:
+                raise RuntimeError("no caffeinate here")
+
+        scheduler = RoutineScheduler(
+            store,
+            _SoftRuntime(),
+            tick_s=3600,
+            clock=lambda: datetime(2026, 12, 23, 8, 5, 0),
+            keepawake=Angry(),
+        )
+        await scheduler.start()
+        assert await scheduler.tick() == []
+        await scheduler.stop()
+    finally:
+        await store.stop()
+
+
+@pytest.mark.asyncio
+async def test_the_daemon_wires_the_guard_and_the_scheduler_together(tmp_path, workspace) -> None:
+    app = _make_app(tmp_path, workspace)
+    guard = app.state.sleep_guard
+    assert isinstance(guard, SleepGuard)
+    # The app-level guard is the one the scheduler syncs — a second, unattached
+    # guard would hold nothing and the 24H contract would silently be a lie.
+    assert app.state.routine_scheduler.keepawake is guard

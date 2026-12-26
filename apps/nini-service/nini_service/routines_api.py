@@ -487,11 +487,15 @@ class RoutineScheduler:
         publish: Publisher | None = None,
         tick_s: float = 20.0,
         clock: Callable[[], datetime] = datetime.now,
+        keepawake: Any | None = None,
     ) -> None:
         self.store = store
         self.runtime = runtime
         self.publish = publish
         self.tick_s = tick_s
+        # `keepawake.SleepGuard`: holds the OS sleep assertion while at least one
+        # routine is enabled (docs/ROUTINES.md). None in tests that do not care.
+        self.keepawake = keepawake
         self.clock = clock  # naive local wall clock, what the schedule reads
         self._task: asyncio.Task[None] | None = None
         self._stopping = asyncio.Event()
@@ -502,6 +506,9 @@ class RoutineScheduler:
             return
         self._stopping.clear()
         self._task = asyncio.create_task(self._loop(), name="nini-routines")
+        # The first tick is one `tick_s` away; if a routine is already enabled
+        # the assertion must be held from boot, not 20 s later.
+        await self._refresh_keepawake()
 
     async def stop(self) -> None:
         self._stopping.set()
@@ -510,6 +517,8 @@ class RoutineScheduler:
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await task
+        # Nothing will fire once the loop is gone; do not keep the box awake.
+        self._sync_keepawake(False)
 
     async def _loop(self) -> None:
         while not self._stopping.is_set():
@@ -523,12 +532,33 @@ class RoutineScheduler:
             except Exception:  # noqa: BLE001 - one bad tick must not end the loop
                 log.exception("routines: tick failed")
 
+    # ---------------------------------------------------------------- keepawake
+    async def _refresh_keepawake(self) -> None:
+        if self.keepawake is None:
+            return
+        try:
+            enabled = bool(await self.store.list(enabled_only=True))
+        except Exception:  # noqa: BLE001 - a bad read must not stop the loop
+            log.exception("routines: could not read enabled routines for the sleep assertion")
+            return
+        self._sync_keepawake(enabled)
+
+    def _sync_keepawake(self, enabled: bool) -> None:
+        if self.keepawake is None:
+            return
+        try:
+            self.keepawake.sync(enabled)
+        except Exception:  # noqa: BLE001 - same: never take the scheduler down
+            log.exception("routines: sleep assertion sync failed")
+
     # ------------------------------------------------------------------- firing
     async def tick(self, now_local: datetime | None = None) -> list[dict[str, Any]]:
         """Fire every enabled routine whose latest slot is newer than its last run."""
         moment = now_local or self.clock()
         fired: list[dict[str, Any]] = []
-        for routine in await self.store.list(enabled_only=True):
+        enabled = await self.store.list(enabled_only=True)
+        self._sync_keepawake(bool(enabled))
+        for routine in enabled:
             try:
                 slot = _latest_slot(routine["schedule"], moment)
             except ValueError:

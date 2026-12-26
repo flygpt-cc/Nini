@@ -195,6 +195,22 @@ def offline_relay(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def no_real_sleep_assertion(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No test may hold a real OS sleep assertion on the runner box.
+
+    `RoutineScheduler` syncs a `keepawake.SleepGuard` on every boot and tick;
+    with an enabled routine present that would spawn `caffeinate -i` (macOS) or
+    `systemd-inhibit ... sleep infinity` (Linux) and keep a developer machine or
+    CI runner awake for the length of the suite. The back-end is deliberately
+    resolved through a module-level lookup so this one patch covers every guard
+    built inside a test (`tests/test_keepawake.py` injects its own fake).
+    """
+    import nini_service.keepawake as keepawake
+
+    monkeypatch.setattr(keepawake, "_default_command", lambda: None)
+
+
+@pytest.fixture(autouse=True)
 def deterministic_pty_shell(monkeypatch: pytest.MonkeyPatch) -> None:
     """Pin the PTY shell so tests do not inherit the developer's shell profile.
 

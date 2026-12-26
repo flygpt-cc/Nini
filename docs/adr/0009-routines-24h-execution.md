@@ -3,7 +3,7 @@
 - 状态：Accepted
 - 日期：2026-12-26
 - 关系：规范正文在 [`docs/ROUTINES.md`](../ROUTINES.md)；能力位遵守 §21.8「没有位就不画入口」（见 `docs/API.md`）；审批沿用 `/loop` 的全放行语义
-- 范围：`apps/nini-service/nini_service/routines_api.py`（路由 + 存储 + tick 调度）、`routes.py` 的 `/api/info` 能力位、`apps/nini-cli/nini_cli/commands/routine_cmd.py`
+- 范围：`apps/nini-service/nini_service/routines_api.py`（路由 + 存储 + tick 调度）、`apps/nini-service/nini_service/keepawake.py`（休眠断言）、`routes.py` 的 `/api/info` 能力位、`apps/nini-cli/nini_cli/commands/routine_cmd.py`
 
 ## 背景
 
@@ -32,12 +32,18 @@ nini 产品内：daemon 自己就是那个常驻进程。
    但 `routines.scheduler` 缺席，客户端就能说「这条例程不会自己跑」而不是替 daemon 许愿。
 8. **CLI 直连路由**：`nini routine ls/add/rm/run/runs/enable/disable` 用同一个 bearer token 打
    `/api/routines`，不等 Python SDK 学会它（同 `nini search` 的做法）。
+9. **保活做进 daemon（`SleepGuard`）**：只要有 `enabled` 例程，daemon 就持一个 OS 休眠断言
+   （macOS `caffeinate -i -w <pid>`；Linux `systemd-inhibit --what=idle:sleep --mode=block`），
+   全部禁用/删除后释放。状态而非调用方计数：`RoutineScheduler` 在启动、每次 tick、`stop()` 里
+   `keepawake.sync(enabled)`，路由不需要记得通知。断言是平台子进程（不引第三方依赖、不用 sudo、
+   不写电源策略），spawn 失败只记 `WARNING` 不影响 daemon 启动；其余平台 no-op 并打一行 INFO。
 
 ## 后果
 
 - 24H 执行的可靠性 = daemon 的可靠性：tick loop 随服务一起起，重启后处于 `paused` 的例程不会被
   偷偷当成「在跑」。
-- 机器休眠是外部变量（`pmset` 的 standby / powernap），不在 daemon 能保证的范围里；错过的槽位按
-  决策 3 只补一次。
+- 机器休眠靠决策 9 的断言顶住：有 `enabled` 例程时不让系统空闲休眠；但**合盖 / 手动睡眠 /
+  断电 / 非 macOS-Linux 平台**仍在保证范围外，错过的槽位按决策 3 只补一次。
+- 断言的代价是有例程时机器不休眠（耗电）；这正是「只在真有 enabled 例程时才持」的原因。
 - 桌面端 / Web / 移动端还没有入口（`docs/CLI.md` 能力矩阵记 `TODO(N24)`）；能力位已经先给出来，
   谁先画入口谁就照 `capabilities.routines` 判断。
