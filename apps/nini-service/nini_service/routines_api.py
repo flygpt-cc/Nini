@@ -71,13 +71,32 @@ CREATE TABLE IF NOT EXISTS routines (
     updated_at TEXT NOT NULL,
     last_fired_at TEXT,
     last_session_id TEXT,
-    last_error TEXT
+    last_error TEXT,
+    acknowledged INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS routine_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    routine_id TEXT NOT NULL,
+    fired_at TEXT NOT NULL,
+    session_id TEXT,
+    status TEXT NOT NULL,
+    mode TEXT NOT NULL,
+    detail TEXT
+);
+CREATE INDEX IF NOT EXISTS routine_runs_by_routine
+    ON routine_runs (routine_id, id DESC);
 """
+
+#: How many runs one routine keeps in its ledger. The ledger is a *notice*
+#: outlet ("did my 08:00 run actually do anything?"), not an archive: the
+#: session it names keeps the transcript, this only keeps the receipt.
+RUNS_KEEP = 200
+#: Default page for `GET /api/routines/{id}/runs`.
+RUNS_PAGE = 50
 
 _COLUMNS = (
     "id, name, schedule, prompt, cwd, model, enabled, created_at, updated_at, "
-    "last_fired_at, last_session_id, last_error"
+    "last_fired_at, last_session_id, last_error, acknowledged"
 )
 
 #: `publish(action, routine_id, session_id)` — the app wires this to the event
@@ -117,7 +136,20 @@ def _wire(row: tuple[Any, ...]) -> dict[str, Any]:
         "lastFiredAt": row[9],
         "lastSessionId": row[10],
         "lastError": row[11],
+        "acknowledged": bool(row[12]),
         "nextFireAt": _next_fire(schedule) if row[6] else None,
+    }
+
+
+def _wire_run(row: tuple[Any, ...]) -> dict[str, Any]:
+    return {
+        "id": row[0],
+        "routineId": row[1],
+        "firedAt": row[2],
+        "sessionId": row[3],
+        "status": row[4],
+        "mode": row[5],
+        "detail": row[6],
     }
 
 
@@ -136,6 +168,10 @@ class RoutineIn(BaseModel):
     cwd: str | None = None
     model: str | None = None
     enabled: bool = True
+    #: `True` = "I know this fires while I am not watching, and every tool call
+    #: it makes is approved for me". Required by `POST /api/routines`: without it
+    #: the run is stuck at the first tool call, i.e. not a 24H routine at all.
+    acknowledged: bool = False
 
 
 class RoutinePatch(BaseModel):
@@ -147,6 +183,7 @@ class RoutinePatch(BaseModel):
     cwd: str | None = None
     model: str | None = None
     enabled: bool | None = None
+    acknowledged: bool | None = None
 
 
 def _clean(value: dict[str, Any]) -> dict[str, Any]:
@@ -179,10 +216,22 @@ def _clean(value: dict[str, Any]) -> dict[str, Any]:
         "cwd": _optional(value.get("cwd")),
         "model": _optional(value.get("model")),
         "enabled": 1 if value.get("enabled", True) else 0,
+        "acknowledged": 1 if value.get("acknowledged", False) else 0,
     }
 
 
 # --------------------------------------------------------------------- store
+async def _migrate(conn: aiosqlite.Connection) -> None:
+    """Add columns a pre-existing `routines.db` predates (`CREATE IF NOT EXISTS`
+    does not touch an existing table). Idempotent, so it runs on every open."""
+    async with conn.execute("PRAGMA table_info(routines)") as cur:
+        have = {row[1] for row in await cur.fetchall()}
+    if "acknowledged" not in have:
+        await conn.execute(
+            "ALTER TABLE routines ADD COLUMN acknowledged INTEGER NOT NULL DEFAULT 0"
+        )
+
+
 class RoutineStore:
     """Routines in `settings.home / "routines.db"` (its own file, like favourites)."""
 
@@ -209,6 +258,7 @@ class RoutineStore:
             conn = await aiosqlite.connect(self.db_path)
             try:
                 await conn.executescript(_SCHEMA)
+                await _migrate(conn)
                 await conn.execute("PRAGMA journal_mode=WAL")
                 await conn.commit()
             except BaseException:
@@ -272,7 +322,8 @@ class RoutineStore:
             routine_id = _uuid()
             await conn.execute(
                 "INSERT INTO routines (id, name, schedule, prompt, cwd, model, enabled, "
-                "created_at, updated_at, last_fired_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "created_at, updated_at, last_fired_at, acknowledged) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     routine_id,
                     cleaned["name"],
@@ -285,6 +336,7 @@ class RoutineStore:
                     stamp,
                     # Starts at the next slot: never backfills slots from before it existed.
                     stamp,
+                    cleaned.get("acknowledged", 0),
                 ),
             )
             await conn.commit()
@@ -297,7 +349,8 @@ class RoutineStore:
         async with self._lock:
             conn = await self._db()
             async with conn.execute(
-                "SELECT name, schedule, prompt, cwd, model, enabled FROM routines WHERE id = ?",
+                "SELECT name, schedule, prompt, cwd, model, enabled, acknowledged "
+                "FROM routines WHERE id = ?",
                 (routine_id,),
             ) as cur:
                 row = await cur.fetchone()
@@ -310,6 +363,7 @@ class RoutineStore:
                 "cwd": row[3],
                 "model": row[4],
                 "enabled": bool(row[5]),
+                "acknowledged": bool(row[6]),
             }
             for key, value in patch.items():
                 if key in merged:
@@ -317,7 +371,7 @@ class RoutineStore:
             cleaned = _clean(merged)
             await conn.execute(
                 "UPDATE routines SET name = ?, schedule = ?, prompt = ?, cwd = ?, model = ?, "
-                "enabled = ?, updated_at = ? WHERE id = ?",
+                "enabled = ?, acknowledged = ?, updated_at = ? WHERE id = ?",
                 (
                     cleaned["name"],
                     cleaned["schedule"],
@@ -325,6 +379,7 @@ class RoutineStore:
                     cleaned["cwd"],
                     cleaned["model"],
                     cleaned["enabled"],
+                    cleaned["acknowledged"],
                     _stamp(self.clock()),
                     routine_id,
                 ),
@@ -338,6 +393,7 @@ class RoutineStore:
         async with self._lock:
             conn = await self._db()
             cur = await conn.execute("DELETE FROM routines WHERE id = ?", (routine_id,))
+            await conn.execute("DELETE FROM routine_runs WHERE routine_id = ?", (routine_id,))
             await conn.commit()
             removed = cur.rowcount > 0
             await cur.close()
@@ -365,6 +421,46 @@ class RoutineStore:
             )
             await conn.commit()
         return await self.get(routine_id)
+
+    async def record_run(
+        self,
+        routine_id: str,
+        *,
+        fired_at: str,
+        session_id: str | None,
+        status: str,
+        mode: str,
+        detail: str | None = None,
+    ) -> dict[str, Any]:
+        """Append one receipt to the routine's ledger and trim it to `RUNS_KEEP`."""
+        async with self._lock:
+            conn = await self._db()
+            await conn.execute(
+                "INSERT INTO routine_runs (routine_id, fired_at, session_id, status, mode, detail) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (routine_id, fired_at, session_id, status, mode, detail),
+            )
+            await conn.execute(
+                "DELETE FROM routine_runs WHERE routine_id = ? AND id NOT IN "
+                "(SELECT id FROM routine_runs WHERE routine_id = ? ORDER BY id DESC LIMIT ?)",
+                (routine_id, routine_id, RUNS_KEEP),
+            )
+            await conn.commit()
+        runs = await self.list_runs(routine_id, limit=1)
+        return runs[0]
+
+    async def list_runs(self, routine_id: str, *, limit: int = RUNS_PAGE) -> list[dict[str, Any]]:
+        """Newest first — the ledger is read as "what happened lately"."""
+        limit = max(1, min(int(limit), RUNS_KEEP))
+        async with self._lock:
+            conn = await self._db()
+            async with conn.execute(
+                "SELECT id, routine_id, fired_at, session_id, status, mode, detail "
+                "FROM routine_runs WHERE routine_id = ? ORDER BY id DESC LIMIT ?",
+                (routine_id, limit),
+            ) as cur:
+                rows = await cur.fetchall()
+        return [_wire_run(tuple(row)) for row in rows]
 
     @staticmethod
     async def _count(conn: aiosqlite.Connection) -> int:
@@ -450,11 +546,43 @@ class RoutineScheduler:
     async def fire(
         self, routine_id: str, *, fired_at: datetime | None = None
     ) -> dict[str, Any] | None:
-        """Run one routine now: a **new session** plus its prompt as a host turn."""
+        """Run one routine now: a **new session**, then either the supervised
+        loop or the prompt as a plain turn.
+
+        An acknowledged routine on a loop-capable runtime starts the same
+        all-approvals loop `POST /api/sessions/{id}/loop` starts. That is the
+        point of an unattended run: a plain turn parks at its first tool call
+        waiting for an approval nobody is there to give. The acknowledgement is
+        the one taken at create time; the loop also requires it, and
+        `acknowledged=True` here only forwards that existing confirmation.
+
+        A previous run whose loop is still `running` makes this slot *skip*
+        rather than stack a second loop on top of it. Skipped or not, the slot
+        is consumed (`last_fired_at` moves) so the tick loop does not retry it,
+        and the skip is written to the run ledger.
+        """
         routine = await self.store.get(routine_id)
         if routine is None:
             return None
         moment = fired_at or self.clock()
+        stamp = _stamp(moment)
+        use_loop = bool(routine.get("acknowledged")) and _loop_capable(self.runtime)
+        mode = "loop" if use_loop else "prompt"
+        previous = routine.get("lastSessionId")
+        if use_loop and previous and await self._loop_running(previous):
+            await self.store.record_run(
+                routine_id,
+                fired_at=stamp,
+                session_id=previous,
+                status="skipped",
+                mode=mode,
+                detail=f"loop still running in {previous}",
+            )
+            updated = await self.store.mark_fired(
+                routine_id, fired_at=stamp, session_id=previous, error=None
+            )
+            await self._notify("skipped", routine_id, previous)
+            return updated
         try:
             session = await self.runtime.create_session(
                 title=f"routine: {routine['name']}",
@@ -462,31 +590,80 @@ class RoutineScheduler:
                 model=routine.get("model"),
             )
             session_id = getattr(session, "id", None) or str(session)
-            await self.runtime.prompt(session_id, routine["prompt"])
+            if use_loop:
+                await self.runtime.start_loop(session_id, routine["prompt"], acknowledged=True)
+            else:
+                await self.runtime.prompt(session_id, routine["prompt"])
             updated = await self.store.mark_fired(
                 routine_id,
-                fired_at=_stamp(moment),
+                fired_at=stamp,
                 session_id=session_id,
                 error=None,
             )
+            await self.store.record_run(
+                routine_id,
+                fired_at=stamp,
+                session_id=session_id,
+                status="ok",
+                mode=mode,
+            )
         except Exception as exc:  # noqa: BLE001 - a routine is never fatal
             log.warning("routines: %s failed", routine_id, exc_info=True)
+            detail = f"{type(exc).__name__}: {exc}"[:500]
             updated = await self.store.mark_fired(
                 routine_id,
-                fired_at=_stamp(moment),
+                fired_at=stamp,
                 session_id=None,
-                error=f"{type(exc).__name__}: {exc}"[:500],
+                error=detail,
+            )
+            await self.store.record_run(
+                routine_id,
+                fired_at=stamp,
+                session_id=None,
+                status="failed",
+                mode=mode,
+                detail=detail,
             )
             await self._notify("failed", routine_id, None)
             return updated
         await self._notify("fired", routine_id, updated.get("lastSessionId") if updated else None)
         return updated
 
+    async def _loop_running(self, session_id: str) -> bool:
+        """True when `session_id` still carries a `running` loop. A probe that
+        cannot answer counts as "not running": the fire must not be blocked by
+        a runtime that cannot report."""
+        hook = getattr(self.runtime, "loop_status", None)
+        if not callable(hook):
+            return False
+        with contextlib.suppress(Exception):
+            state = await hook(session_id)
+            return bool(state) and state.get("status") == "running"
+        return False
+
     async def _notify(self, action: str, routine_id: str, session_id: str | None) -> None:
         if self.publish is None:
             return
         with contextlib.suppress(Exception):
             await self.publish(action, routine_id, session_id)
+
+
+def _loop_capable(runtime: Any) -> bool:
+    """True when the live runtime can really serve ``/loop``.
+
+    The same probe `routes._supports_loop` runs, repeated here so this module
+    never imports the router: a multi-agent router reports `loop_supported`
+    from its connected agents, and only without such a hook does a callable
+    `start_loop` decide. A bare double or a pure-ACP daemon is not loop-capable,
+    and a routine must not claim a bypass the daemon cannot grant.
+    """
+    probe = getattr(runtime, "loop_supported", None)
+    if probe is not None:
+        try:
+            return bool(probe() if callable(probe) else probe)
+        except Exception:  # noqa: BLE001 - a capability probe must never blow up
+            return False
+    return callable(getattr(runtime, "start_loop", None))
 
 
 def _stamp(moment: datetime) -> str:
@@ -566,7 +743,22 @@ async def list_routines(request: Request) -> dict[str, Any]:
 
 @router.post("/routines")
 async def create_routine(request: Request, body: RoutineIn) -> dict[str, Any]:
+    """Create a routine — but only after the one-time acknowledgement.
+
+    A routine fires when nobody is watching, so an un-acknowledged one is not a
+    24H routine at all: its first tool call parks forever waiting for an
+    approval. The gate is here so the 422 names the field instead of letting a
+    routine look armed while it can never finish.
+    """
     store: RoutineStore = request.app.state.routines
+    if not body.acknowledged:
+        raise ApiError(
+            422,
+            "routine_acknowledgement_required",
+            "acknowledged: must be true — a routine runs unsupervised and every "
+            "tool call it makes is approved on your behalf",
+            details={"field": "acknowledged"},
+        )
     created = await store.create(_clean(body.model_dump()))
     await _publish(request, "created", created["id"])
     return {"ok": True, "routine": created}
@@ -609,6 +801,21 @@ async def run_routine(request: Request, routine_id: str) -> dict[str, Any]:
         "sessionId": fired.get("lastSessionId"),
         "error": fired.get("lastError"),
     }
+
+
+@router.get("/routines/{routine_id}/runs")
+async def list_routine_runs(
+    request: Request, routine_id: str, limit: int = RUNS_PAGE
+) -> dict[str, Any]:
+    """The run ledger — the *notice* outlet.
+
+    Answers 'did my 08:00 run do anything, and where is the session it opened'.
+    """
+    store: RoutineStore = request.app.state.routines
+    if await store.get(routine_id) is None:
+        raise not_found(f"unknown routine {routine_id}")
+    runs = await store.list_runs(routine_id, limit=limit)
+    return {"items": runs, "total": len(runs)}
 
 
 def seconds_until_next_slot(schedule: str, *, at_local: datetime | None = None) -> float | None:

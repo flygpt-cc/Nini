@@ -747,6 +747,49 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
         "AGENTS.md 项目指令：init/validate。",
         "AGENTS.md project instructions: init / validate.",
     ),
+    "cli.help.routine": (
+        "定时例程：到点开新会话执行 prompt（ls/add/rm/run/runs…）。",
+        "Routines: on schedule open a new session and run a prompt "
+        "(ls/add/enable/disable/run/runs/rm).",
+    ),
+    "cli.routine.ackRequired": (
+        "首次创建需要确认：加 --yes（之后每次触发都会沿用当前会话的全放行策略）。",
+        "First create needs an explicit acknowledgement: pass --yes "
+        "(each fire reuses the session's full-access policy).",
+    ),
+    "cli.routine.badBody": (
+        "服务端返回了无法解析的响应。",
+        "The service returned an unreadable response.",
+    ),
+    "cli.routine.badName": ("需要一个非空的 --name。", "A non-empty --name is required."),
+    "cli.routine.created": (
+        "已创建例程 {id}（{name}）：{schedule}，下次 {next}。",
+        "Created routine {id} ({name}): {schedule}, next {next}.",
+    ),
+    "cli.routine.empty": ("还没有任何例程。", "No routines yet."),
+    "cli.routine.enabled": ("例程 {id} 现在是 {state}。", "Routine {id} is now {state}."),
+    "cli.routine.failed": (
+        "请求失败（HTTP {status}）：{detail}",
+        "Request failed (HTTP {status}): {detail}",
+    ),
+    "cli.routine.fireFailed": (
+        "例程 {id} 触发失败：{error}",
+        "Routine {id} failed to fire: {error}",
+    ),
+    "cli.routine.fired": (
+        "例程 {id} 已触发，会话 {session}。",
+        "Routine {id} fired, session {session}.",
+    ),
+    "cli.routine.lastError": ("例程 {id} 上次错误：{error}", "Routine {id} last error: {error}"),
+    "cli.routine.missing": ("没有这个例程：{id}", "No such routine: {id}"),
+    "cli.routine.noRuns": ("例程 {id} 还没有运行记录。", "Routine {id} has no runs yet."),
+    "cli.routine.off": ("关闭", "off"),
+    "cli.routine.on": ("开启", "on"),
+    "cli.routine.removed": ("已删除例程 {id}。", "Removed routine {id}."),
+    "cli.routine.unauthorized": (
+        "service 拒绝了请求（401）：token 失效或缺失。",
+        "The service rejected the request (401): token missing or stale.",
+    ),
     "cli.skill.created": ("已创建 skill：{path}", "Created skill: {path}"),
     "cli.skill.next": (
         "下一步：编辑 {path}，然后运行 `nini skill validate`。",

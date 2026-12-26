@@ -1,6 +1,6 @@
 # Routines — a prompt plus a cron plan, fired by the daemon
 
-Status: implementation, 2026-12-24. Code: `packages/nini-core/nini_core/schedule.py`
+Status: implementation, 2026-12-25. Code: `packages/nini-core/nini_core/schedule.py`
 (the cron subset), `apps/nini-service/nini_service/routines_api.py` (store,
 scheduler, `/api/routines`).
 
@@ -14,7 +14,7 @@ prompt — and every firing is an ordinary host turn in a brand-new session.
 ## The row
 
 ```
-{ id, name, schedule, prompt, cwd?, model?, enabled,
+{ id, name, schedule, prompt, cwd?, model?, enabled, acknowledged,
   createdAt, updatedAt,
   lastFiredAt, lastSessionId, lastError }
 ```
@@ -27,6 +27,7 @@ prompt — and every firing is an ordinary host turn in a brand-new session.
 | `cwd` | optional; the session's working directory (a bad one shows up as `lastError`, never as a failed write) |
 | `model` | optional; the model the session opens with |
 | `enabled` | `0` keeps the row but the scheduler skips it |
+| `acknowledged` | `true` is required at create: "I know this runs while I am away and its tool calls are approved for me". A row whose `acknowledged` is `0` runs as a plain turn, never a loop |
 
 At most **100** rows (`ROUTINES_LIMIT`); the 101st create is `409 routines_full`
 with `details.limit`. There is no silent drop.
@@ -76,10 +77,34 @@ Two consequences fall out of comparing the *latest* slot only:
   (the latest slot), not three times.
 
 `fire(routine_id)` is the whole run: open a new session titled `routine: <name>`
-(`runtime.create_session`), send the prompt as a host turn
-(`runtime.prompt`), then record `last_fired_at`, `last_session_id`,
-`last_error`. A routine never reuses yesterday's context, and its session shows
-up in the normal session list.
+(`runtime.create_session`), then — for an **acknowledged** routine on a
+loop-capable runtime — start the same supervised, all-approvals loop
+`POST /api/sessions/{id}/loop` starts (`runtime.start_loop(session_id, prompt,
+acknowledged=True)`). This is what makes an unattended run finish: a plain turn
+parks at its first tool call waiting for an approval nobody is there to give.
+Otherwise the prompt goes in as an ordinary host turn (`runtime.prompt`). Then
+`last_fired_at`, `last_session_id`, `last_error` are recorded. A routine never
+reuses yesterday's context, and its session shows up in the normal session list.
+
+"loop-capable" is the probe `routes._supports_loop` runs, repeated as
+`_loop_capable(runtime)`: a `loop_supported` hook (a router reports it from its
+connected agents) decides when present, else a callable `start_loop`. A runtime
+that cannot start a loop is not claimed to; the run degrades to a plain turn.
+
+**A busy previous run is skipped, not stacked.** If the previous run's session
+still carries a `running` loop (`runtime.loop_status`), the slot does not open a
+second session: `last_fired_at` still moves (the slot is consumed, so the tick
+does not retry it every 20s), `last_session_id` still points at the running
+session, and the skip is written to the ledger with `status: "skipped"` and
+`detail: "loop still running in <session>"`. A runtime that cannot report loop
+status counts as "not running" — a probe that cannot answer never blocks a fire.
+
+Every attempt lands in the **run ledger** (`routine_runs`, one row per firing):
+`{id, routineId, firedAt, sessionId, status, mode, detail}` with `status` one of
+`ok | failed | skipped` and `mode` one of `loop | prompt`. The ledger keeps the
+newest `RUNS_KEEP` (200) rows per routine; the session it names keeps the
+transcript. This is the *notice* outlet: `GET /api/routines/{id}/runs` answers
+"did my 08:00 run actually do anything, and where is the session it opened".
 
 A **failed** run still moves `last_fired_at` and stores the error text
 (`lastError = "<ExceptionType>: <message>"`, ≤ 500 chars). It has to: a run that
@@ -109,25 +134,63 @@ lets the host through is deliberate. `test_routines_are_host_only` asserts
 | Method | Path | Answer |
 | --- | --- | --- |
 | `GET` | `/api/routines` | `{items, total}` ordered by `createdAt, id` |
-| `POST` | `/api/routines` | `{ok, routine}`; `422` names the field, `409 routines_full` |
+| `POST` | `/api/routines` | `{ok, routine}`; **`422 routine_acknowledgement_required`** when `acknowledged` is not `true` (`details.field`), other `422` names the field, `409 routines_full` |
 | `PATCH` | `/api/routines/{id}` | `{ok, routine}`; only supplied keys move (`exclude_unset`); unknown id → `404` |
 | `DELETE` | `/api/routines/{id}` | `{ok, removed}` (deleting an absent id is `removed: false`, not `404`) |
 | `POST` | `/api/routines/{id}/run` | `{ok, routine, sessionId, error}` — the explicit "do it now" button |
+| `GET` | `/api/routines/{id}/runs` | `{items, total}` newest first (`?limit=`, default 50, capped at 200); unknown id → `404` |
 
 `…/run` shares the scheduler's `fire()` path, so `last_session_id` / `last_error`
-mean the same thing either way; `ok` is `lastError is None` and a failed run is
-still a `200` (the write happened) with `error` filled in.
+and the ledger row mean the same thing either way; `ok` is `lastError is None`
+and a failed or skipped run is still a `200` (the write happened) with `error`
+filled in.
+
+`POST /api/routines` is **gated on the one-time acknowledgement**. A routine
+runs unsupervised, so an un-acknowledged create is refused with
+`422 routine_acknowledgement_required` instead of letting a routine look armed
+while its first tool call parks forever. That single confirmation at create time
+is what the loop later reuses; there is no per-run approval.
+
+`GET /api/info` advertises the feature so a client can decide whether to render
+it (§21.8 — no bit, no entry):
+
+* `routines` — the CRUD, `…/run` and `…/runs` endpoints exist on this daemon;
+* `routines.scheduler` — `settings.routines_tick_s > 0`, i.e. routines fire on
+  their own. With `routines_tick_s = 0` the endpoints still work but nothing
+  fires by itself, and the bit is absent so a client can say so instead of
+  promising a 24H routine the daemon never runs.
 
 Every write publishes `routines.changed` with `action =
 created|updated|deleted|fired|failed` on the shared stream when one exists. A
 daemon without a stream (a test app, a bare double) still serves the write; a
 publish that raises is logged, never propagated (`publisher_for`).
 
+## The CLI
+
+`nini routine` (`apps/nini-cli/nini_cli/commands/routine_cmd.py`) is the
+terminal path to the same routes — it talks to them directly with the bearer
+token instead of waiting for the Python SDK to learn `/api/routines`:
+
+| Command | Route |
+| --- | --- |
+| `nini routine ls [--json]` | `GET /api/routines` |
+| `nini routine add NAME SCHEDULE PROMPT --yes [--cwd C] [--model M] [--disabled] [--json]` | `POST /api/routines` (sends `acknowledged: true`) |
+| `nini routine rm ID [--json]` | `DELETE /api/routines/{id}` |
+| `nini routine run ID [--json]` | `POST /api/routines/{id}/run` |
+| `nini routine runs ID [--limit N] [--json]` | `GET /api/routines/{id}/runs` |
+| `nini routine enable ID [--json]` / `disable ID` | `PATCH /api/routines/{id}` |
+
+`add` refuses to send without `--yes` (exit `2`, nothing on the wire) — the
+acknowledgement is the create-time confirmation the firing path reuses. Exit
+codes: `0` ok, `1` no daemon / HTTP error / the run did not start, `2` usage.
+`--json` prints the route payload verbatim, so `runs --json` is the scriptable
+notice outlet.
+
 ## What is deliberately not here
 
 * **No timezone per routine.** The schedule reads the machine's local clock.
   One daemon runs on one machine, and "08:00 where the machine stands" is the
   only reading that stays true across a trip or a DST shift.
-* **No per-routine history table.** The last attempt's timestamp, session id and
-  error are on the row; the full record of a run is the session it opened.
+* **No archive of past runs.** The ledger keeps the newest 200 receipts per
+  routine and nothing more; the full record of a run is the session it opened.
 * **No guest path.** See above.

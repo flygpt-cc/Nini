@@ -72,6 +72,7 @@ _COMMANDS: tuple[tuple[str, str, str, str, bool], ...] = (
     ("skill", "nini_cli.commands.skill_cmd", "app", "cli.help.skill", True),
     ("agents", "nini_cli.commands.agents_cmd", "app", "cli.help.agents", True),
     ("config", "nini_cli.commands.config_cmd", "app", "cli.help.config", True),
+    ("routine", "nini_cli.commands.routine_cmd", "app", "cli.help.routine", True),
 )
 
 #: Every subcommand, in `nini --help` order — the contract the tests pin.
