@@ -1284,6 +1284,7 @@ Entries are grouped by the commit that introduced them (short hash in parenthese
 
 ### Added
 
+- **routines 的查询与 CLI 面**（`a65e255d`）：`GET /api/routines/{id}/runs` 的 run ledger（`limit` 默认 50、上限 200，未知 id 404；每条 run 带 `status` / `error` / `session_id`），`/api/info` 的 `capabilities` 新增 `routines` 与 `routines.scheduler`（后者只在 `routines_tick_s > 0` 且 tick loop 真在跑时出现），目标会话已有 running loop 时记一条 `skipped` run 而不排队；CLI 新增 `nini routine ls/add/rm/run/runs/enable/disable`（`add` 必须带 `--yes`，退出码 0/1/2，`--json` 打印路由原始载荷）。文档见 `docs/ROUTINES.md`、`docs/CLI.md`、`docs/adr/0009-routines-24h-execution.md`。
 - remote skill catalogues (ADR-0004 §4.4): `@skill:` can now resolve skills served
   over http(s). Configure with `NINI_SKILL_REMOTES` as `id=url` pairs; `NINI_SKILL_REMOTE_TTL`
   (default 300 s) bounds how long a fetched catalogue is reused and
