@@ -822,6 +822,8 @@ MUST_STAY_HOST_ONLY: frozenset[str] = frozenset(
         "prompt.dequeued",
         "prompt.queued",
         "provider.retried",
+        "review.decided",
+        "routines.changed",
         "shell.exited",
         "shell.output",
         "shell.started",
