@@ -163,6 +163,13 @@ instruction to spend the owner's model quota, so the allow-list carve-out that
 lets the host through is deliberate. `test_routines_are_host_only` asserts
 `required_capabilities(...) is None` for every method.
 
+The capability bits are about the daemon, not the caller: `routines` and
+`routines.scheduler` in `/api/info.capabilities` are byte-identical for host
+and guest (T824), and are advertised to a guest as well. Seeing the bit grants
+nothing — a guest's `effective` matrix carries no routines bit, and
+`GET /api/routines` answers `403 guest_forbidden`
+(`test_guests_see_the_routines_bits_but_still_get_no_route`).
+
 | Method | Path | Answer |
 | --- | --- | --- |
 | `GET` | `/api/routines` | `{items, total}` ordered by `createdAt, id` |

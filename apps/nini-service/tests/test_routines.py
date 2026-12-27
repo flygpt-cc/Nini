@@ -157,6 +157,32 @@ def test_routines_are_host_only(tmp_path, workspace) -> None:
         assert required_capabilities(method, path) is None
 
 
+@pytest.mark.asyncio
+async def test_guests_see_the_routines_bits_but_still_get_no_route(
+    tmp_path: Path, workspace: Path
+) -> None:
+    """Decision: advertise the bits to every actor, deny the route to guests.
+
+    `/api/info.capabilities` describes *the daemon* and stays byte-identical for
+    host and guest (T824), so `routines` / `routines.scheduler` reach a guest
+    too. The routes themselves stay host-only (no `ROUTE_RULES` entry), and the
+    guest's own `effective` matrix carries no routines bit: `GET /api/routines`
+    is a `403 guest_forbidden`.
+    """
+    from test_guest_policy import guest_harness
+
+    async with guest_harness(workspace, tmp_path / "home") as b:
+        info = await b.rpc("GET", "/api/info")
+        assert info["status"] == 200, info
+        caps = info["body"]["capabilities"]
+        assert "routines" in caps and "routines.scheduler" in caps
+        effective = info["body"]["effective"]["capabilities"]
+        assert not any(cap.startswith("routines") for cap in effective), effective
+        denied = await b.rpc("GET", "/api/routines")
+        assert denied["status"] == 403, denied
+        assert denied["body"]["code"] == "guest_forbidden", denied
+
+
 def test_info_advertises_routines_and_the_scheduler(tmp_path, workspace) -> None:
     """§21.8: no bit ⇒ no entry. Both bits appear on a daemon with a running tick."""
     app = _make_app(tmp_path, workspace)
