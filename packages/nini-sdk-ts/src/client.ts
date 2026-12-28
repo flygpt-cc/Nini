@@ -614,6 +614,29 @@ export class NiniClient {
     );
   }
 
+  /**
+   * T1401: `GET /api/files/link-preview?media=true` — the base64 bytes of a
+   * whitelisted image behind a chat file link. A daemon that predates the flag
+   * ignores it and answers the *text* preview shape, so callers must check
+   * `encoding === 'base64'` (see `LocalFilePreview`) before drawing it.
+   */
+  fileLinkMedia(
+    path: string,
+    options: RequestOptions & { session?: string | null } = {},
+  ): Promise<FileContent> {
+    const query = new URLSearchParams({ path, media: 'true' });
+    if (options.session) query.set('session', options.session);
+    const requestOptions: RequestOptions = {};
+    if (options.signal) requestOptions.signal = options.signal;
+    if (options.cache !== undefined) requestOptions.cache = options.cache;
+    return this.transport.request<FileContent>(
+      'GET',
+      `/api/files/link-preview?${query.toString()}`,
+      undefined,
+      requestOptions.signal || requestOptions.cache !== undefined ? requestOptions : undefined,
+    );
+  }
+
   /** `PUT /api/files/content`; a stale `expected_hash` rejects with status 409. */
   async writeFile(input: WriteFileInput): Promise<WriteFileResult> {
     this.assertWritable();

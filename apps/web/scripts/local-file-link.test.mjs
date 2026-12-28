@@ -128,7 +128,15 @@ test('5. previewKindForPath maps extensions to renderers', () => {
   assert.equal(link.previewKindForPath('/a/b/compose.yml'), 'code');
   assert.equal(link.previewKindForPath('/a/b/deploy.sh'), 'code');
   assert.equal(link.previewKindForPath('/a/b/README'), 'text');
-  assert.equal(link.previewKindForPath('/a/b/photo.png'), 'unsupported');
+  // T1401: raster images render in an <img>; svg stays text (scriptable), and
+  // pdf/zip stay unsupported.
+  assert.equal(link.previewKindForPath('/a/b/photo.png'), 'image');
+  assert.equal(link.previewKindForPath('/a/b/photo.JPG'), 'image');
+  assert.equal(link.previewKindForPath('/a/b/photo.jpeg'), 'image');
+  assert.equal(link.previewKindForPath('/a/b/anim.gif'), 'image');
+  assert.equal(link.previewKindForPath('/a/b/photo.webp'), 'image');
+  assert.equal(link.previewKindForPath('/a/b/icon.ico'), 'image');
+  assert.equal(link.previewKindForPath('/a/b/logo.svg'), 'code');
   assert.equal(link.previewKindForPath('/a/b/report.pdf'), 'unsupported');
   assert.equal(link.previewKindForPath('/a/b/archive.zip'), 'unsupported');
 });
@@ -170,6 +178,55 @@ test('7. fileLinkPreviewUrl + fetchLinkPreview use /api/files/link-preview', asy
   assert.equal(calls[0].requestUrl, url);
 });
 
+test('7b. media=true asks for base64 image bytes and verifies the answer shape', async () => {
+  const mediaUrl = sessionPath.fileLinkPreviewUrl({ path: '/a/b/shot.png', media: true });
+  assert.equal(mediaUrl, `/api/files/link-preview?path=${encodeURIComponent('/a/b/shot.png')}&media=true`);
+  // No `media` unless asked: the plain preview URL stays unchanged.
+  assert.equal(
+    sessionPath.fileLinkPreviewUrl({ path: EXAMPLE, session: 'ses_1' }),
+    `/api/files/link-preview?path=${encodeURIComponent(EXAMPLE)}&session=ses_1`,
+  );
+
+  const client = (answer) => ({
+    transport: {
+      request() {
+        return Promise.resolve(answer);
+      },
+    },
+  });
+  const image = {
+    path: '/a/b/shot.png',
+    mime: 'image/png',
+    size: 4,
+    hash: 'h',
+    encoding: 'base64',
+    content: 'iVBORw0K',
+  };
+  assert.deepEqual(await sessionPath.fetchLinkMedia(client(image), { path: '/a/b/shot.png' }), {
+    path: '/a/b/shot.png',
+    mime: 'image/png',
+    size: 4,
+    hash: 'h',
+    content: 'iVBORw0K',
+  });
+  // An old daemon ignores `media=true` and answers the text shape → null, so the
+  // dialog shows "unsupported" instead of a broken <img>.
+  assert.equal(
+    await sessionPath.fetchLinkMedia(client({ path: EXAMPLE, content: '# hi\n', hash: 'h', size: 5 }), {
+      path: EXAMPLE,
+    }),
+    null,
+  );
+  // Non-image mime is refused as well.
+  assert.equal(
+    await sessionPath.fetchLinkMedia(
+      client({ path: 'x', mime: 'application/pdf', encoding: 'base64', content: 'AAA', size: 2 }),
+      { path: 'x' },
+    ),
+    null,
+  );
+});
+
 /* ------------------------------------------------------ 4. static pins */
 
 test('8. HTML preview is sandboxed (no scripts) and markdown preview disables recursion', () => {
@@ -182,6 +239,11 @@ test('8. HTML preview is sandboxed (no scripts) and markdown preview disables re
   assert.match(dialog, /event\.key === 'Escape'/);
   assert.match(dialog, /data-testid="link-preview-code"/);
   assert.match(dialog, /data-testid="link-preview-unsupported"/);
+  // T1401: image preview renders an <img> from a data: URL, never innerHTML.
+  assert.match(dialog, /data-testid="link-preview-image"/);
+  assert.match(dialog, /<img className="link-preview-image" src=\{imageSrc\}/);
+  assert.match(dialog, /data-testid="link-preview-image"/);
+  assert.match(dialog, /src=\{imageSrc\}/);
   assert.match(dialog, /data-testid="link-preview-error"/);
   assert.match(dialog, /disableFileLinks/);
   assert.doesNotMatch(dialog, /dangerouslySetInnerHTML/);

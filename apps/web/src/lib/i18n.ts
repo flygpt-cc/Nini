@@ -2334,6 +2334,11 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '文件过大，无法预览（上限 4 MiB）',
     en: 'File is too large to preview (limit 4 MiB)',
   },
+  // T1401 — image links use the raw-byte cap (10 MiB), not the text cap.
+  'file.linkPreview.tooLargeImage': {
+    zh: '图片过大，无法预览（上限 10 MiB）',
+    en: 'Image is too large to preview (limit 10 MiB)',
+  },
   'file.linkPreview.notFound': {
     zh: '文件不存在或已被移动',
     en: 'The file does not exist or was moved',
@@ -2381,6 +2386,14 @@ export const MESSAGES: Record<string, Entry> = {
   'file.linkPreview.kind.text': {
     zh: '文本',
     en: 'Text',
+  },
+  'file.linkPreview.kind.image': {
+    zh: '图片',
+    en: 'Image',
+  },
+  'file.linkPreview.imageMeta': {
+    zh: '{mime} · {size}',
+    en: '{mime} · {size}',
   },
   'file.linkPreview.kind.unsupported': {
     zh: '不支持',

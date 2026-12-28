@@ -7,7 +7,10 @@
  *   - html → sandboxed `<iframe srcDoc>` with `sandbox=""` (no scripts, no
  *     same-origin access) plus a source toggle;
  *   - code / scripts / JSON / YAML / plain text → monospace `<pre>` with copy;
- *   - known binary extensions → an explicit "unsupported" message before any
+ *   - raster images (png/jpg/gif/webp/bmp/avif/ico) → `<img>` from the base64
+ *     body of `?media=true` (T1401); a daemon without the flag, or a file over
+ *     the raw-byte limit, degrades to a readable message;
+ *   - other binary extensions → an explicit "unsupported" message before any
  *     request; server failures map to readable copy (413 too large, 404
  *     missing, 403 forbidden, 422 not text, other failed).
  */
@@ -20,7 +23,9 @@ import type { FileContent } from '@nini/sdk-ts';
 import { t } from '../lib/i18n';
 import { previewErrorKind, previewKindForPath } from '../lib/localFileLink';
 import { LocalFileLinkContext } from '../lib/localFileLinkContext';
-import { fetchLinkPreview } from '../lib/sessionPath';
+import { fetchLinkMedia, fetchLinkPreview } from '../lib/sessionPath';
+import type { LinkMedia } from '../lib/sessionPath';
+import { formatBytes } from '../lib/upload';
 import { useLang } from '../lib/useLang';
 import { useStore } from '../store/useStore';
 import { CopyButton } from './CopyButton';
@@ -28,10 +33,11 @@ import { Markdown } from './Markdown';
 
 type ErrorKind = 'tooLarge' | 'notFound' | 'forbidden' | 'invalid' | 'failed';
 
-function errorCopy(kind: ErrorKind | null, detail: string | null): string {
+function errorCopy(kind: ErrorKind | null, detail: string | null, image: boolean): string {
   switch (kind) {
     case 'tooLarge':
-      return t('file.linkPreview.tooLarge');
+      // The text cap is 4 MiB, an image's is 10 MiB — say the one that applied.
+      return t(image ? 'file.linkPreview.tooLargeImage' : 'file.linkPreview.tooLarge');
     case 'notFound':
       return t('file.linkPreview.notFound');
     case 'forbidden':
@@ -56,6 +62,10 @@ export function LinkPreviewDialog({
   const kind = previewKindForPath(path);
 
   const [file, setFile] = useState<FileContent | null>(null);
+  const [media, setMedia] = useState<LinkMedia | null>(null);
+  // A daemon that predates `?media=true` (or refuses the type) answers no
+  // image → show the same "unsupported" copy instead of a broken <img>.
+  const [notMedia, setNotMedia] = useState(false);
   const [loading, setLoading] = useState(kind !== 'unsupported');
   const [errorKind, setErrorKind] = useState<ErrorKind | null>(null);
   const [errorDetail, setErrorDetail] = useState<string | null>(null);
@@ -63,6 +73,8 @@ export function LinkPreviewDialog({
 
   useEffect(() => {
     setFile(null);
+    setMedia(null);
+    setNotMedia(false);
     setErrorKind(null);
     setErrorDetail(null);
     setHtmlView('rendered');
@@ -77,23 +89,31 @@ export function LinkPreviewDialog({
       return;
     }
     const controller = new AbortController();
-    setLoading(true);
-    fetchLinkPreview(transport, {
+    const target = {
       path,
       session: activeSessionId ?? null,
       signal: controller.signal,
-    })
-      .then((result) => {
-        if (controller.signal.aborted) return;
-        setFile(result);
-        setLoading(false);
-      })
-      .catch((cause: unknown) => {
-        if (controller.signal.aborted) return;
-        setErrorKind(previewErrorKind(cause));
-        setErrorDetail(cause instanceof Error ? cause.message : String(cause));
-        setLoading(false);
-      });
+    };
+    setLoading(true);
+    const request: Promise<void> =
+      kind === 'image'
+        ? fetchLinkMedia(transport, target).then((result) => {
+            if (controller.signal.aborted) return;
+            if (result) setMedia(result);
+            else setNotMedia(true);
+            setLoading(false);
+          })
+        : fetchLinkPreview(transport, target).then((result) => {
+            if (controller.signal.aborted) return;
+            setFile(result);
+            setLoading(false);
+          });
+    request.catch((cause: unknown) => {
+      if (controller.signal.aborted) return;
+      setErrorKind(previewErrorKind(cause));
+      setErrorDetail(cause instanceof Error ? cause.message : String(cause));
+      setLoading(false);
+    });
     return () => controller.abort();
   }, [path, kind, transport, activeSessionId]);
 
@@ -111,7 +131,20 @@ export function LinkPreviewDialog({
   const text = file?.content ?? '';
   const lines = text ? text.split('\n').length : 0;
   const bytes = text ? new TextEncoder().encode(text).length : 0;
-  const ready = !loading && errorKind === null && kind !== 'unsupported';
+  const unsupported = kind === 'unsupported' || notMedia;
+  const ready = !loading && errorKind === null && !unsupported;
+  const imageSrc = media ? `data:${media.mime};base64,${media.content}` : null;
+  const kindKey = kind === 'image' && notMedia ? 'unsupported' : kind;
+  const meta = loading
+    ? t('file.linkPreview.loading')
+    : ready
+      ? kind === 'image' && media
+        ? t('file.linkPreview.imageMeta', {
+            mime: media.mime,
+            size: formatBytes(media.size),
+          })
+        : t('file.preview.meta', { lines, bytes })
+      : t(`file.linkPreview.kind.${kindKey}`);
 
   return (
     <div
@@ -131,11 +164,7 @@ export function LinkPreviewDialog({
             {path}
           </span>
           <span className="file-preview-meta" data-testid="link-preview-kind">
-            {loading
-              ? t('file.linkPreview.loading')
-              : ready
-                ? t('file.preview.meta', { lines, bytes })
-                : t(`file.linkPreview.kind.${kind}`)}
+            {meta}
           </span>
           {ready && text && <CopyButton text={text} code />}
           {ready && kind === 'html' && (
@@ -169,9 +198,9 @@ export function LinkPreviewDialog({
             </p>
           ) : errorKind ? (
             <p className="folder-error link-preview-error" role="alert" data-testid="link-preview-error">
-              {errorCopy(errorKind, errorDetail)}
+              {errorCopy(errorKind, errorDetail, kind === 'image')}
             </p>
-          ) : kind === 'unsupported' ? (
+          ) : unsupported ? (
             <p className="muted link-preview-status" data-testid="link-preview-unsupported">
               {t('file.linkPreview.unsupported')}
             </p>
@@ -197,6 +226,12 @@ export function LinkPreviewDialog({
                   srcDoc={text}
                   data-testid="link-preview-html-frame"
                 />
+              )}
+            </div>
+          ) : kind === 'image' ? (
+            <div className="link-preview-image-wrap" data-testid="link-preview-image">
+              {imageSrc && (
+                <img className="link-preview-image" src={imageSrc} alt={path} />
               )}
             </div>
           ) : (

@@ -11,6 +11,7 @@ the whole file into memory.
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import os
 import shutil
@@ -50,6 +51,21 @@ RAW_MEDIA_TYPES = {
     "srt": "application/x-subrip",
 }
 RAW_DEFAULT_MEDIA_TYPE = "application/octet-stream"
+# T1401: images a chat link preview may inline. A strict whitelist on purpose —
+# the bytes are base64'd into a JSON response, so only types every client can
+# actually draw in an `<img>` / RN `<Image>` are eligible (png/jpg/gif/webp/bmp/
+# avif/ico). SVG is text and stays on the text route; pdf/audio/video keep their
+# dedicated `/api/files/raw` transport instead of a base64 body.
+LINK_IMAGE_TYPES = {
+    "png": "image/png",
+    "jpg": "image/jpeg",
+    "jpeg": "image/jpeg",
+    "gif": "image/gif",
+    "webp": "image/webp",
+    "bmp": "image/bmp",
+    "avif": "image/avif",
+    "ico": "image/x-icon",
+}
 IGNORED_DIRS = {".git", ".venv", "node_modules", "__pycache__", ".pytest_cache", ".ruff_cache"}
 # Directories the `@` completion never walks into. The tree above keeps a smaller
 # set on purpose (it only prunes dot-directories); search prunes by *name* at any
@@ -424,20 +440,16 @@ class FileService:
             "size": len(data),
         }
 
-    def read_link_preview(self, path: str | None, *, allow_outside: bool = False) -> dict[str, Any]:
-        """Read-only preview for a file link found in a conversation message.
+    def _resolve_link_file(
+        self, path: str | None, *, allow_outside: bool = False
+    ) -> tuple[Path, os.stat_result]:
+        """Resolve + scope-check the target of a chat file link (T1378/T1401).
 
-        Unlike :meth:`read` a host user may preview an absolute path *outside*
-        every registered root (a chat reply can link anywhere on the machine),
-        including ``~/`` paths expanded with `~`. ``allow_outside`` is only true
-        for the host: a guest stays inside its scoped root (the same containment
-        as :meth:`resolve`, out of scope is `403 path_escape`).
-
-        Symlinks are resolved before every check. The daemon's private home is
-        refused through :meth:`is_private`; directories / non-regular files and
-        non-UTF-8 files are `422`; a file above the text limit is an explicit
-        `413` (not the historical `422` of `read`) so the client can tell
-        "too big to preview" from "not text".
+        Shared by the text (:meth:`read_link_preview`) and image
+        (:meth:`read_link_media`) link previews so the two can never drift on
+        containment: absolute host paths may sit outside every root
+        (`allow_outside`), a guest stays inside its scoped root, the daemon's
+        private home is always refused, and symlinks are resolved first.
         """
         raw = (path or "").strip()
         if not raw:
@@ -474,6 +486,25 @@ class FileService:
             stat = resolved.stat()
         except OSError as exc:
             raise ApiError(500, "file_unreadable", f"{raw!r} could not be read: {exc}") from None
+        return resolved, stat
+
+    def read_link_preview(self, path: str | None, *, allow_outside: bool = False) -> dict[str, Any]:
+        """Read-only preview for a file link found in a conversation message.
+
+        Unlike :meth:`read` a host user may preview an absolute path *outside*
+        every registered root (a chat reply can link anywhere on the machine),
+        including ``~/`` paths expanded with `~`. ``allow_outside`` is only true
+        for the host: a guest stays inside its scoped root (the same containment
+        as :meth:`resolve`, out of scope is `403 path_escape`).
+
+        Symlinks are resolved before every check. The daemon's private home is
+        refused through :meth:`is_private`; directories / non-regular files and
+        non-UTF-8 files are `422`; a file above the text limit is an explicit
+        `413` (not the historical `422` of `read`) so the client can tell
+        "too big to preview" from "not text".
+        """
+        resolved, stat = self._resolve_link_file(path, allow_outside=allow_outside)
+        raw = (path or "").strip()
         if stat.st_size > MAX_FILE_BYTES:
             raise ApiError(
                 413,
@@ -505,6 +536,66 @@ class FileService:
         return {
             "path": str(resolved),
             "content": content,
+            "hash": _hash(data),
+            "size": len(data),
+        }
+
+    def read_link_media(self, path: str | None, *, allow_outside: bool = False) -> dict[str, Any]:
+        """Read-only *image* preview for a chat file link (T1401).
+
+        Same containment as :meth:`read_link_preview` (the shared
+        :meth:`_resolve_link_file`), but the answer carries the bytes of an image
+        instead of UTF-8 text: ``{path, mime, size, hash, encoding: "base64",
+        content}``. A chat link can point anywhere on the host, so no `/api/files/raw`
+        token/`?root=` round trip is possible — the JSON body is the one transport
+        both the web and the phone can render from.
+
+        Only whitelisted image extensions (:data:`LINK_IMAGE_TYPES`) are bytes
+        here; anything else is `422 not_media` so a client shows "unsupported"
+        rather than downloading an arbitrary binary. The ceiling is
+        :data:`MAX_RAW_BYTES` (10 MiB, the same as the raw pipe — base64 inflates
+        it ~4/3); above it is an explicit `413 file_too_large`.
+        """
+        resolved, stat = self._resolve_link_file(path, allow_outside=allow_outside)
+        raw = (path or "").strip()
+        ext = resolved.suffix.lower().lstrip(".")
+        mime = LINK_IMAGE_TYPES.get(ext)
+        if mime is None:
+            raise ApiError(
+                422,
+                "not_media",
+                f"{raw!r} is not a previewable image",
+                details={"extension": ext},
+            )
+        if stat.st_size > MAX_RAW_BYTES:
+            raise ApiError(
+                413,
+                "file_too_large",
+                f"{raw!r} is {stat.st_size} bytes; images are capped at {MAX_RAW_BYTES} bytes",
+                details={"size": stat.st_size, "limit": MAX_RAW_BYTES},
+            )
+        try:
+            data = resolved.read_bytes()
+        except PermissionError:
+            raise ApiError(
+                403,
+                "forbidden_path",
+                f"{raw!r} exists but is not readable by the daemon",
+            ) from None
+        except OSError as exc:
+            raise ApiError(500, "file_unreadable", f"{raw!r} could not be read: {exc}") from None
+        if len(data) > MAX_RAW_BYTES:
+            raise ApiError(
+                413,
+                "file_too_large",
+                f"{raw!r} is {len(data)} bytes; images are capped at {MAX_RAW_BYTES} bytes",
+                details={"size": len(data), "limit": MAX_RAW_BYTES},
+            )
+        return {
+            "path": str(resolved),
+            "content": base64.b64encode(data).decode("ascii"),
+            "encoding": "base64",
+            "mime": mime,
             "hash": _hash(data),
             "size": len(data),
         }
