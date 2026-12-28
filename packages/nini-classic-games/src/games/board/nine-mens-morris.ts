@@ -310,7 +310,7 @@ export function nmmAi(state: NmmState, level: Difficulty, seed: number): NmmActi
       if (nmmThreats(state.points, opp) > 0) score += 3;
     } else if (a.kind === 'place' || a.kind === 'move') {
       const points = state.points.slice();
-      let at = -1;
+      let at: number;
       if (a.kind === 'place') {
         points[a.index] = me;
         at = a.index;

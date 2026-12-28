@@ -200,8 +200,16 @@ function withWindow(stub, run) {
 
 test('openSharePage returns false when there is no window (or no window.open)', () => {
   assert.equal(openSharePage(PUBLIC_URL), false, 'node: no window → nothing opened');
-  assert.equal(withWindow({}, () => openSharePage(PUBLIC_URL)), false, 'no window.open → false');
-  assert.equal(withWindow({ open: () => ({}) }, () => openSharePage('  ')), false, 'blank url');
+  assert.equal(
+    withWindow({}, () => openSharePage(PUBLIC_URL)),
+    false,
+    'no window.open → false',
+  );
+  assert.equal(
+    withWindow({ open: () => ({}) }, () => openSharePage('  ')),
+    false,
+    'blank url',
+  );
 });
 
 test('openSharePage opens the public page in a new tab and severs the opener handle', () => {

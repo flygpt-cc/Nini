@@ -58,8 +58,6 @@ const withBoard = (stones, turn, mode = 'solo', difficulty = 2) => {
   return s;
 };
 
-const sorted = (a) => [...a].sort((x, y) => x - y);
-
 test('create: 225 empty cells, black to move, no outcome yet', () => {
   const s = newState('vs-ai', 2);
   assert.equal(s.cells.length, GM_CELLS);

@@ -144,7 +144,9 @@ async function startNgeServer({ port, runtimeDir }) {
     }
     try {
       const data = await readFile(filePath);
-      res.writeHead(200, { 'content-type': MIME[path.extname(filePath)] || 'application/octet-stream' });
+      res.writeHead(200, {
+        'content-type': MIME[path.extname(filePath)] || 'application/octet-stream',
+      });
       res.end(data);
     } catch {
       res.writeHead(500).end('dist missing — run pnpm -C apps/web build');
@@ -224,7 +226,11 @@ async function openRecordedPage(cdp, { url, viewport, preloadScript, logs, mobil
     sessionId,
   );
   if (mobile) {
-    await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 }, sessionId);
+    await cdp.send(
+      'Emulation.setTouchEmulationEnabled',
+      { enabled: true, maxTouchPoints: 5 },
+      sessionId,
+    );
   }
   if (preloadScript) {
     await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: preloadScript }, sessionId);
@@ -494,7 +500,9 @@ const main = async () => {
     throw new Error('apps/web/dist is missing — run: pnpm -C apps/web build');
   }
   if (!existsSync(path.join(RUNTIME_DIR, 'index.html'))) {
-    throw new Error(`NGE Web export missing at ${RUNTIME_DIR} — run apps/nini-game-runtime/scripts/build-web-runtime.sh`);
+    throw new Error(
+      `NGE Web export missing at ${RUNTIME_DIR} — run apps/nini-game-runtime/scripts/build-web-runtime.sh`,
+    );
   }
   await mkdir(OUT, { recursive: true });
 
@@ -506,12 +514,18 @@ const main = async () => {
   const logs = {};
   const cdp = await connectCdp(chrome.wsUrl, (message) => {
     const sessionId = message.sessionId || 'global';
-    const bucket = (logs[sessionId] = logs[sessionId] || { errors: [], exceptions: [], console: [] });
+    const bucket = (logs[sessionId] = logs[sessionId] || {
+      errors: [],
+      exceptions: [],
+      console: [],
+    });
     if (message.method === 'Runtime.exceptionThrown') {
       const details = message.params?.exceptionDetails;
       bucket.exceptions.push(details?.exception?.description || details?.text || 'exception');
     } else if (message.method === 'Runtime.consoleAPICalled') {
-      const text = (message.params?.args || []).map((arg) => arg.value ?? arg.description ?? '').join(' ');
+      const text = (message.params?.args || [])
+        .map((arg) => arg.value ?? arg.description ?? '')
+        .join(' ');
       bucket.console.push({ type: message.params?.type, text });
       if (message.params?.type === 'error') bucket.errors.push(text);
     } else if (message.method === 'Log.entryAdded') {
@@ -561,7 +575,13 @@ const main = async () => {
   const maxTapPeak = (runs) => Math.max(0, ...runs.map((run) => run.helperCtx?.peak ?? 0));
   const maxTapRms = (runs) => Math.max(0, ...runs.map((run) => run.helperCtx?.rms ?? 0));
   const tapSummary = (runs) =>
-    JSON.stringify(runs.map((run) => ({ state: run.helperCtx?.state, peak: run.helperCtx?.peak, rms: run.helperCtx?.rms })));
+    JSON.stringify(
+      runs.map((run) => ({
+        state: run.helperCtx?.state,
+        peak: run.helperCtx?.peak,
+        rms: run.helperCtx?.rms,
+      })),
+    );
 
   try {
     /* ------------------------------------------------------------ A. standalone */
@@ -696,7 +716,8 @@ const main = async () => {
     );
     // Third-party analytics (Cloudflare beacon) is blocked by CORS from a
     // local 127.0.0.1 origin; it is not the game — do not count it as fatal.
-    const IGNORED_CONSOLE = /WARNING:|_print_warning|GL_INVALID_OPERATION|cloudflareinsights\.com|cdn-cgi\/rum/;
+    const IGNORED_CONSOLE =
+      /WARNING:|_print_warning|GL_INVALID_OPERATION|cloudflareinsights\.com|cdn-cgi\/rum/;
     const standaloneFatal = standaloneLogs.errors.filter((line) => !IGNORED_CONSOLE.test(line));
     check(
       'A4 standalone page logs no fatal console error',
@@ -725,10 +746,15 @@ const main = async () => {
     );
     check(
       'B1 entertainment home shows the landscape card「常山赵子龙·单骑救主」',
-      Boolean(card) && card.text.includes('常山赵子龙') && card.text.includes('单骑救主') && card.cards >= 3,
+      Boolean(card) &&
+        card.text.includes('常山赵子龙') &&
+        card.text.includes('单骑救主') &&
+        card.cards >= 3,
       card ? `cards=${card.cards} text="${card.text.slice(0, 40)}"` : 'timeout',
     );
-    await host.evaluate(`document.querySelector('[data-testid="entertainment-visual-${PACK_ID}"]').click()`);
+    await host.evaluate(
+      `document.querySelector('[data-testid="entertainment-visual-${PACK_ID}"]').click()`,
+    );
     const opened = await host.waitFor(
       `(() => {
         const player = document.querySelector('[data-testid="nge-player"]');
@@ -826,11 +852,18 @@ const main = async () => {
     );
     check(
       'B5 host replied host.hello (web) + host.launch {packId: zhaoyun-rescue, mode: play}',
-      outbound.some((item) => item.t === 'host.hello' && item.msg.protocol === 'nini.hostbridge/1' && item.msg.host === 'web') &&
+      outbound.some(
+        (item) =>
+          item.t === 'host.hello' &&
+          item.msg.protocol === 'nini.hostbridge/1' &&
+          item.msg.host === 'web',
+      ) &&
         outbound.some(
-          (item) => item.t === 'host.launch' && item.msg.packId === PACK_ID && item.msg.mode === 'play',
+          (item) =>
+            item.t === 'host.launch' && item.msg.packId === PACK_ID && item.msg.mode === 'play',
         ),
-      outbound.map((item) => `${item.t}(${item.msg.packId || item.msg.host || ''})`).join(',') || 'none',
+      outbound.map((item) => `${item.t}(${item.msg.packId || item.msg.host || ''})`).join(',') ||
+        'none',
     );
     const s0 = running?.state || {};
     check(
@@ -852,10 +885,20 @@ const main = async () => {
         s0.logicalHeight === 720 &&
         s0.fontLoaded === true,
       JSON.stringify({
-        phase: s0.phase, hp: s0.hp, maxHp: s0.maxHp, progress: s0.progress, kills: s0.kills,
-        player: s0.player, hasBaby: s0.hasBaby, hasSword: s0.hasSword, bossHp: s0.bossHp,
-        result: s0.result, orientation: s0.orientation, fontLoaded: s0.fontLoaded,
-        audioUnlocked: s0.audioUnlocked, bgmPlaying: s0.bgmPlaying,
+        phase: s0.phase,
+        hp: s0.hp,
+        maxHp: s0.maxHp,
+        progress: s0.progress,
+        kills: s0.kills,
+        player: s0.player,
+        hasBaby: s0.hasBaby,
+        hasSword: s0.hasSword,
+        bossHp: s0.bossHp,
+        result: s0.result,
+        orientation: s0.orientation,
+        fontLoaded: s0.fontLoaded,
+        audioUnlocked: s0.audioUnlocked,
+        bgmPlaying: s0.bgmPlaying,
       }),
     );
 
@@ -866,8 +909,20 @@ const main = async () => {
     })()`);
     const clickX = frameRect.x + frameRect.width / 2;
     const clickY = frameRect.y + frameRect.height * 0.45;
-    await host.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: clickX, y: clickY, button: 'left', clickCount: 1 });
-    await host.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: clickX, y: clickY, button: 'left', clickCount: 1 });
+    await host.send('Input.dispatchMouseEvent', {
+      type: 'mousePressed',
+      x: clickX,
+      y: clickY,
+      button: 'left',
+      clickCount: 1,
+    });
+    await host.send('Input.dispatchMouseEvent', {
+      type: 'mouseReleased',
+      x: clickX,
+      y: clickY,
+      button: 'left',
+      clickCount: 1,
+    });
     const audioOn = await host.waitFor(
       `(() => {
         const states = window.__zh.states;
@@ -893,7 +948,8 @@ const main = async () => {
       })()`,
       15000,
     );
-    const ctxRunning = Array.isArray(audioOn?.ctxStates) &&
+    const ctxRunning =
+      Array.isArray(audioOn?.ctxStates) &&
       audioOn.ctxStates.some((ctx) => typeof ctx === 'object' && ctx.state === 'running');
     check(
       'B7 first user gesture unlocks Web audio (AudioContext running, audioUnlocked + bgmPlaying, event audio_unlocked)',
@@ -1026,7 +1082,9 @@ const main = async () => {
     await sleep(65);
     const sfxProbeDuring = await host.evaluate(AUDIO_PROBE_EXPR);
     await keyEvent(host, 'keyUp', KEYS.space);
-    const newSfx = (sfxProbeDuring?.sources || []).slice(sfxSourcesBefore).filter((item) => !item.loop);
+    const newSfx = (sfxProbeDuring?.sources || [])
+      .slice(sfxSourcesBefore)
+      .filter((item) => !item.loop);
     const attackSfx = newSfx.find((item) => item.sfxKey === 'attack') || newSfx[0] || null;
     const sfxPlaysAfter = sfxProbeDuring?.helper?.sfxPlays ?? 0;
     check(
@@ -1066,8 +1124,15 @@ const main = async () => {
 
     // Shift dodge → dodge event.
     await tapKey(host, KEYS.shift, 70);
-    const dodged = await host.waitFor(`window.__zh.events.some((item) => item.name === 'dodge')`, 5000);
-    check('B10 Shift dodge dispatches a dodge event', Boolean(dodged), dodged ? 'dodge event seen' : 'timeout');
+    const dodged = await host.waitFor(
+      `window.__zh.events.some((item) => item.name === 'dodge')`,
+      5000,
+    );
+    check(
+      'B10 Shift dodge dispatches a dodge event',
+      Boolean(dodged),
+      dodged ? 'dodge event seen' : 'timeout',
+    );
 
     // P pause / resume, M mute / unmute (state + events).
     await tapKey(host, KEYS.p, 70);
@@ -1083,8 +1148,13 @@ const main = async () => {
     const frozen = await sleep(500).then(() => host.evaluate(latestStateExpr));
     check(
       'B11 P pauses the simulation (phase paused, progress frozen, paused event)',
-      Boolean(paused) && frozen && Math.abs(frozen.progress - paused.progress) < 0.001 && paused.events.includes('paused'),
-      paused ? `progress=${paused.progress} later=${frozen?.progress} events=${paused.events.slice(-4).join(',')}` : 'timeout',
+      Boolean(paused) &&
+        frozen &&
+        Math.abs(frozen.progress - paused.progress) < 0.001 &&
+        paused.events.includes('paused'),
+      paused
+        ? `progress=${paused.progress} later=${frozen?.progress} events=${paused.events.slice(-4).join(',')}`
+        : 'timeout',
     );
     // T1344 — pause must silence the browser output (bgmGain -> 0, source kept
     // for resume); wait for the 2048-sample analyser window to flush first.
@@ -1096,7 +1166,11 @@ const main = async () => {
       pausedPeak < 0.001 &&
         pausedAudio.length >= 3 &&
         pausedAudio.every(
-          (run) => run.helperCtx && run.helperCtx.hasTap && run.helperCtx.peak < 0.001 && run.helperCtx.rms < 0.001,
+          (run) =>
+            run.helperCtx &&
+            run.helperCtx.hasTap &&
+            run.helperCtx.peak < 0.001 &&
+            run.helperCtx.rms < 0.001,
         ),
       `helperCtx=${tapSummary(pausedAudio)} bgmPlaying=${pausedAudio[0]?.helper?.bgmPlaying}`,
     );
@@ -1110,7 +1184,11 @@ const main = async () => {
       })()`,
       5000,
     );
-    check('B12 P resumes (phase playing, resumed event)', Boolean(resumed), resumed ? 'playing' : 'timeout');
+    check(
+      'B12 P resumes (phase playing, resumed event)',
+      Boolean(resumed),
+      resumed ? 'playing' : 'timeout',
+    );
     const resumedAudio = await sampleAudio(host, 5, 90);
     const resumedPeak = maxTapPeak(resumedAudio);
     const resumedRms = maxTapRms(resumedAudio);
@@ -1159,7 +1237,11 @@ const main = async () => {
         mutedPeak < 0.001 &&
         mutedAudio.length >= 3 &&
         mutedAudio.every(
-          (run) => run.helperCtx && run.helperCtx.hasTap && run.helperCtx.peak < 0.001 && run.helperCtx.rms < 0.001,
+          (run) =>
+            run.helperCtx &&
+            run.helperCtx.hasTap &&
+            run.helperCtx.peak < 0.001 &&
+            run.helperCtx.rms < 0.001,
         ) &&
         mutedAudio.every((run) => run.helper?.bgmPlaying === false),
       `helperCtx=${tapSummary(mutedAudio)} bgmPlaying=${mutedAudio[0]?.helper?.bgmPlaying}`,
@@ -1214,7 +1296,9 @@ const main = async () => {
         ? `player ${JSON.stringify(beforeTouch.player)} → ${JSON.stringify(duringTouch.player)} progress=${duringTouch.progress}`
         : 'no state',
     );
-    const attacksBefore = await host.evaluate(`window.__zh.events.filter((e) => e.name === 'attack').length`);
+    const attacksBefore = await host.evaluate(
+      `window.__zh.events.filter((e) => e.name === 'attack').length`,
+    );
     // ATTACK_CENTER=(1108,540), ATTACK_RADIUS=78 (landscape).
     const atkPt = await touchPoint(1108, 540);
     await host.send('Input.dispatchTouchEvent', {
@@ -1230,7 +1314,9 @@ const main = async () => {
     check(
       'B15 touch 刺 attack button dispatches an attack event',
       Boolean(touchAttack),
-      touchAttack ? `attack events ${attacksBefore} → ${await host.evaluate(`window.__zh.events.filter((e) => e.name === 'attack').length`)}` : 'timeout',
+      touchAttack
+        ? `attack events ${attacksBefore} → ${await host.evaluate(`window.__zh.events.filter((e) => e.name === 'attack').length`)}`
+        : 'timeout',
     );
     await shoot(cdp, host.sessionId, 't1343-player-landscape-running.png');
 
@@ -1242,7 +1328,8 @@ const main = async () => {
       if (reveal) reveal.click();
       return Boolean(document.querySelector('[data-testid="nge-player-close"]'));
     })()`);
-    if (!closeReady) await host.waitFor(`!!document.querySelector('[data-testid="nge-player-close"]')`, 3000);
+    if (!closeReady)
+      await host.waitFor(`!!document.querySelector('[data-testid="nge-player-close"]')`, 3000);
     await host.evaluate(`document.querySelector('[data-testid="nge-player-close"]').click()`);
     const closed = await host.waitFor(
       `(() => {
@@ -1266,8 +1353,13 @@ const main = async () => {
       hostLogs.exceptions.length === 0,
       hostLogs.exceptions.slice(0, 3).join(' | ') || 'none',
     );
-    const fatalErrors = [...standaloneFatal, ...hostLogs.errors.filter((line) => !IGNORED_CONSOLE.test(line))];
-    const audioErrors = fatalErrors.filter((line) => /audio|audiocontext|notallowed|play\(\)/i.test(line));
+    const fatalErrors = [
+      ...standaloneFatal,
+      ...hostLogs.errors.filter((line) => !IGNORED_CONSOLE.test(line)),
+    ];
+    const audioErrors = fatalErrors.filter((line) =>
+      /audio|audiocontext|notallowed|play\(\)/i.test(line),
+    );
     check(
       'B18 no fatal console error and no audio error in host/iframe',
       fatalErrors.length === 0 && audioErrors.length === 0,
@@ -1305,7 +1397,9 @@ const main = async () => {
   }
 
   const failed = results.filter((item) => !item.ok).length;
-  log(`\nT1343 capture: ${results.length - failed} passed, ${failed} failed, ${results.length} total`);
+  log(
+    `\nT1343 capture: ${results.length - failed} passed, ${failed} failed, ${results.length} total`,
+  );
   return failed === 0 ? 0 : 1;
 };
 

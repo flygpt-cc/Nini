@@ -130,7 +130,10 @@ test('4/5 live turn: the floating running badge segment breathes (no header stop
   assert.match(badge, /data-testid="running-badge"/);
   assert.match(badge, /data-running=\{turnLive \? '1' : '0'\}/);
   // The running segment borrows the one shared `.run-dot` breath.
-  assert.match(runningTasks, /className=\{clsx\('running-badge-glyph', segment\.running && 'run-dot'\)\}/);
+  assert.match(
+    runningTasks,
+    /className=\{clsx\('running-badge-glyph', segment\.running && 'run-dot'\)\}/,
+  );
   assert.match(runningTasks, /badgeSegments\(counts, turnLive\)/);
   // T1382: the removed header visuals stay removed — no Stop button, no
   // TurnStatus slogan, and no list-row dot.

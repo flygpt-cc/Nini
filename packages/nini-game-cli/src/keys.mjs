@@ -17,7 +17,7 @@ export function loadKeyFile(filePath) {
   try {
     raw = JSON.parse(readFileSync(filePath, 'utf8'));
   } catch (error) {
-    throw new Error(`cannot parse key file ${filePath}: ${error.message}`);
+    throw new Error(`cannot parse key file ${filePath}: ${error.message}`, { cause: error });
   }
   const entries = Array.isArray(raw?.keys) ? raw.keys : [raw];
   const keys = entries.map((entry, index) => {

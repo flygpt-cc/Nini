@@ -169,7 +169,7 @@ async function cmdSign(positional, options, io) {
   try {
     payload = JSON.parse(readFileSync(target, 'utf8'));
   } catch (error) {
-    throw new Error(`cannot parse ${target}: ${error.message}`);
+    throw new Error(`cannot parse ${target}: ${error.message}`, { cause: error });
   }
   const document = contract.signDocument(payload, privateKeyPem);
   const out = `${target}.sig`;
@@ -217,7 +217,7 @@ async function cmdPublish(positional, options, io) {
     try {
       existing = JSON.parse(readFileSync(catalogIn, 'utf8'));
     } catch (error) {
-      throw new Error(`cannot parse --catalog-in: ${error.message}`);
+      throw new Error(`cannot parse --catalog-in: ${error.message}`, { cause: error });
     }
     const verified = verifySignedCatalog(contract, existing, trustedKeys);
     if (!verified.ok) {
@@ -344,7 +344,7 @@ async function cmdCatalog(positional, options, io) {
   try {
     document = JSON.parse(readFileSync(file, 'utf8'));
   } catch (error) {
-    throw new Error(`cannot parse catalog: ${error.message}`);
+    throw new Error(`cannot parse catalog: ${error.message}`, { cause: error });
   }
   const trustedKeys = trustedKeysFrom(requireKeyFile(options));
   const verified = verifySignedCatalog(contract, document, trustedKeys, {

@@ -388,7 +388,7 @@ const relayRequests = [];
 let fakeTos;
 let fakeRelay;
 let caddyContainer = null;
-let caddyPort = null;
+let caddyPort;
 
 function fakeTosServer() {
   return new Promise((resolveServer) => {

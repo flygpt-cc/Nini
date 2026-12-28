@@ -12,7 +12,6 @@ export function catalogPackUrl({ publicBase, prefix = 'games/', manifest, packHa
 }
 
 export function buildCatalogEntry({
-  contract,
   manifest,
   packHash,
   publicBase,

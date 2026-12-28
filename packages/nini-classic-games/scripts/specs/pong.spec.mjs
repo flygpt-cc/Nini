@@ -8,7 +8,6 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { hashState } from '../../src/kernel/hash.ts';
-import { createRng } from '../../src/kernel/rng.ts';
 import {
   PG_AI_EVERY,
   PG_COLS,
@@ -37,8 +36,6 @@ const stepBall = (state) => {
   assert.equal(step.invalid, undefined, 'a tick is always legal while playing');
   return step;
 };
-
-const advanceBall = (state) => stepBall(state).state;
 
 test('create: 30x15 board, centred ball and paddles, difficulty only changes the clocks', () => {
   const s = newState('solo', 2);

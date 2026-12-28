@@ -103,7 +103,7 @@ export function mctsSearch<S, M>(
     let node = root;
     while (node.untried.length === 0 && node.children.length > 0) node = descend(node);
     if (node.untried.length > 0) node = descend(node);
-    let result = playout(node.state);
+    const result = playout(node.state);
     for (let cur: Node<S, M> | null = node; cur !== null; cur = null) {
       cur.visits += 1;
       cur.value += result;

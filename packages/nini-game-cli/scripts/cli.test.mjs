@@ -10,7 +10,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { loadContract } from '../src/contract.mjs';
-import { run, sha256Hex, writePackDir } from './_helpers.mjs';
+import { run, writePackDir } from './_helpers.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const pkgRoot = path.resolve(here, '..');

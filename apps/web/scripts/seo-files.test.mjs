@@ -212,9 +212,7 @@ test('sitemap.xml: multilingual urlset — 16 canonical URLs, each with 16 hrefl
     );
 
     const links = [
-      ...block.matchAll(
-        /<xhtml:link rel="alternate" hreflang="([^"]+)" href="([^"]+)"\/>/g,
-      ),
+      ...block.matchAll(/<xhtml:link rel="alternate" hreflang="([^"]+)" href="([^"]+)"\/>/g),
     ];
     assert.equal(links.length, 17, `block ${i}: 16 locales + x-default`);
     const byTag = new Map(links.map(([, code, href]) => [code, href]));
@@ -241,7 +239,11 @@ test('sitemap.xml: multilingual urlset — 16 canonical URLs, each with 16 hrefl
   // no-slash variants, no console / share pages, only the canonical host.
   assert.equal(locs[0], `${SITE}/`);
   for (const loc of locs) {
-    assert.match(loc, /^https:\/\/nini\.flygpt\.cc\/(?:[a-z]+(?:-[a-z]+)?\/)?$/, `canonical loc: ${loc}`);
+    assert.match(
+      loc,
+      /^https:\/\/nini\.flygpt\.cc\/(?:[a-z]+(?:-[a-z]+)?\/)?$/,
+      `canonical loc: ${loc}`,
+    );
     assert.ok(!loc.endsWith('index.html'), `no explicit index.html: ${loc}`);
     assert.ok(!loc.endsWith('home.html'), `no /home.html: ${loc}`);
   }
@@ -270,13 +272,19 @@ test('llms.txt follows the llmstxt.org shape: H1, blockquote summary, H2 section
     summaryBlock.push(lines[i]);
   }
   const summary = summaryBlock.join('\n');
-  assert.ok(summary.includes('Agent 留在你的机器上，会话跟着你走。'), 'Chinese positioning sentence');
+  assert.ok(
+    summary.includes('Agent 留在你的机器上，会话跟着你走。'),
+    'Chinese positioning sentence',
+  );
   assert.ok(
     summary.includes('Your agent stays on your machine. The session goes with you.'),
     'English positioning sentence',
   );
   const h2 = lines.filter((l) => l.startsWith('## ')).map((l) => l.slice(3).trim());
-  assert.ok(h2.length >= 6, 'sections: what it is not, pillars, clients, quick start, security, docs');
+  assert.ok(
+    h2.length >= 6,
+    'sections: what it is not, pillars, clients, quick start, security, docs',
+  );
   for (const expected of ['不是什么', '快速开始', '安全口径与边界', '文档']) {
     assert.ok(
       h2.some((title) => title.includes(expected)),
@@ -297,7 +305,9 @@ test('llms.txt indexes all 16 languages: native name, page URL and llms.txt URL'
   const section = llms.split(/^## Languages \/ 多语言$/m)[1].split(/^## /m)[0];
   const rows = section
     .split('\n')
-    .filter((line) => line.startsWith('| ') && !line.startsWith('| 语言') && !/^\|\s*-+/.test(line));
+    .filter(
+      (line) => line.startsWith('| ') && !line.startsWith('| 语言') && !/^\|\s*-+/.test(line),
+    );
   assert.equal(rows.length, 16, '16 language rows');
   for (const locale of locales) {
     const pageUrl = `${SITE}${locale.path}`;
@@ -337,7 +347,16 @@ test('llms.txt states the boundaries and never the banned hype words', () => {
     if (!/零信任|绝对安全/.test(line)) continue;
     assert.ok(/不要写/.test(line), `banned word outside a negation: ${line.trim()}`);
   }
-  for (const word of ['最好', '最强', '无缝', '革命', '颠覆', 'game-changer', 'seamless', 'best-in-class']) {
+  for (const word of [
+    '最好',
+    '最强',
+    '无缝',
+    '革命',
+    '颠覆',
+    'game-changer',
+    'seamless',
+    'best-in-class',
+  ]) {
     assert.ok(!new RegExp(word, 'i').test(llms), `banned marketing word in llms.txt: ${word}`);
   }
 });
@@ -349,10 +368,7 @@ test('llms.txt and the landing page agree on the one-line pitch', () => {
   assert.ok(llms.includes(pitchZh), 'llms.txt pitch');
   // The hero splits the pitch across two lines/spans, so compare whitespace-free.
   const squash = (s) => s.replace(/\s+/g, '');
-  assert.ok(
-    squash(home.replace(/<[^>]+>/g, '')).includes(squash(pitchZh)),
-    'home.html pitch',
-  );
+  assert.ok(squash(home.replace(/<[^>]+>/g, '')).includes(squash(pitchZh)), 'home.html pitch');
 });
 
 test('per-locale llms.txt (15 non-zh): llmstxt shape + catalog FAQ, bounds and absolute links', () => {
@@ -376,10 +392,7 @@ test('per-locale llms.txt (15 non-zh): llmstxt shape + catalog FAQ, bounds and a
     );
 
     // FAQ: localized section heading + all 6 catalog Q/A.
-    assert.ok(
-      lines.includes(`## ${catalog.nav.faq}`),
-      `${locale.code}: FAQ heading uses nav.faq`,
-    );
+    assert.ok(lines.includes(`## ${catalog.nav.faq}`), `${locale.code}: FAQ heading uses nav.faq`);
     assert.equal(catalog.faq.items.length, 6, `${locale.code}: 6 FAQ items in the catalog`);
     for (const item of catalog.faq.items) {
       assert.ok(
@@ -482,7 +495,11 @@ test('every locale page JSON-LD is localized: url / inLanguage / description / F
       catalog.jsonLd.websiteDescription,
       `${locale.code}: WebSite.description from catalog`,
     );
-    assert.equal(byType.SoftwareApplication.url, pageUrl, `${locale.code}: SoftwareApplication.url`);
+    assert.equal(
+      byType.SoftwareApplication.url,
+      pageUrl,
+      `${locale.code}: SoftwareApplication.url`,
+    );
     assert.equal(
       byType.SoftwareApplication.description,
       catalog.jsonLd.appDescription,
@@ -512,12 +529,7 @@ test('every locale page JSON-LD is localized: url / inLanguage / description / F
 });
 
 test('none of the SEO / GEO files leak credentials or internal hostnames', () => {
-  const haystack = [
-    robots,
-    sitemap,
-    llms,
-    ...localeLlms.values(),
-  ].join('\n');
+  const haystack = [robots, sitemap, llms, ...localeLlms.values()].join('\n');
   for (const pattern of [
     /sk-[A-Za-z0-9]{16,}/,
     /token["'=: ]+[A-Za-z0-9_-]{20,}/i,

@@ -9,16 +9,12 @@ import test from 'node:test';
 
 import {
   KL_ORDER,
-  KL_RANKS,
-  KL_SUITS,
   klCanFound,
   klCanStack,
   klCandidates,
   klDrawCount,
   klIsRed,
-  klRank,
   klReplay,
-  klSuit,
   klondike,
   klTableauRunLen,
 } from '../../src/index.ts';
@@ -33,7 +29,6 @@ const SPADE = 0;
 const HEART = 1;
 const DIAMOND = 2;
 const CLUB = 3;
-const name = (c) => `${KL_RANKS[klRank(c)]}${KL_SUITS[klSuit(c)]}`;
 
 const newState = (difficulty = 2) => klondike.create(SEED, { mode: 'solo', difficulty });
 
