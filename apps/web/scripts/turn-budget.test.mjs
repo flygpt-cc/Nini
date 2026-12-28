@@ -261,7 +261,10 @@ test('7. ChatView renders the budget bar in the dock and keeps the T1382 chrome'
   const dockAt = chatView.lastIndexOf('<ComposerDock>');
   const barAt = chatView.indexOf('<TurnBudgetBar');
   const composerAt = chatView.lastIndexOf('<Composer />');
-  assert.ok(dockAt >= 0 && barAt > dockAt && composerAt > barAt, 'bar lives in the dock, above the composer');
+  assert.ok(
+    dockAt >= 0 && barAt > dockAt && composerAt > barAt,
+    'bar lives in the dock, above the composer',
+  );
   // T1382: the head no longer paints TurnStatus or a stop button.
   assert.ok(!chatView.includes('<TurnStatus'), 'no header TurnStatus');
   assert.ok(!chatView.includes('head-stop'), 'no header stop button');

@@ -65,7 +65,10 @@ function es5Problems(source, label) {
     problems.push(`${what} at ${label}:${line + 1}`);
   };
   const visit = (node) => {
-    if (ts.isVariableDeclarationList(node) && (node.flags & (ts.NodeFlags.Let | ts.NodeFlags.Const))) {
+    if (
+      ts.isVariableDeclarationList(node) &&
+      node.flags & (ts.NodeFlags.Let | ts.NodeFlags.Const)
+    ) {
       note(node, 'let/const');
     }
     if (ts.isArrowFunction(node)) note(node, 'arrow function');
@@ -81,7 +84,11 @@ function es5Problems(source, label) {
     if (ts.isObjectBindingPattern(node) || ts.isArrayBindingPattern(node)) {
       note(node, 'destructuring');
     }
-    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node) || ts.isExportAssignment(node)) {
+    if (
+      ts.isImportDeclaration(node) ||
+      ts.isExportDeclaration(node) ||
+      ts.isExportAssignment(node)
+    ) {
       note(node, 'module syntax');
     }
     if (ts.isAwaitExpression(node) || ts.isYieldExpression(node)) note(node, 'await/yield');
@@ -145,7 +152,10 @@ test('vite build target is pinned to Safari 14 / ES2020 (not Vite 8 default)', (
 
 test('every inline script in index.html is ES5 syntax', () => {
   const scripts = inlineScripts(indexHtml);
-  assert.ok(scripts.length >= 3, `expected lang + theme + diagnostic inline scripts, got ${scripts.length}`);
+  assert.ok(
+    scripts.length >= 3,
+    `expected lang + theme + diagnostic inline scripts, got ${scripts.length}`,
+  );
   scripts.forEach((source, index) => {
     const problems = es5Problems(source, `index.html<script#${index + 1}>`);
     assert.deepEqual(problems, [], `non-ES5 syntax in inline script:\n${problems.join('\n')}`);
@@ -170,7 +180,11 @@ test('index.html bootstrap wires diagnostics, watchdog and desktop log bridge', 
   // The panel must come before the lang/theme scripts so it exists even if a
   // later script or the bundle never runs.
   const firstInline = inlineScripts(indexHtml)[0];
-  assert.match(firstInline, /__NINI_DIAG__/, 'diagnostic bootstrap must be the first inline script');
+  assert.match(
+    firstInline,
+    /__NINI_DIAG__/,
+    'diagnostic bootstrap must be the first inline script',
+  );
 });
 
 test('index.html loads the Cloudflare beacon in browsers only, never in the desktop shell', () => {
@@ -286,10 +300,7 @@ test('polyfills install the missing APIs without replacing native ones', () => {
     nativeSandbox,
   );
   vm.runInContext(transpiled, nativeSandbox);
-  const preserved = vm.runInContext(
-    `({ value: [1, 2].at(0), spy: __nativeSpy })`,
-    nativeSandbox,
-  );
+  const preserved = vm.runInContext(`({ value: [1, 2].at(0), spy: __nativeSpy })`, nativeSandbox);
   assert.equal(preserved.value, 'native');
   assert.equal(preserved.spy, 1);
 
@@ -376,9 +387,7 @@ test('remarkGfmCompat strips lookbehind transforms and keeps autolinks working',
   assert.ok(Array.isArray(bag.micromarkExtensions) && bag.micromarkExtensions.length > 0);
 
   const render = (text) =>
-    renderToStaticMarkup(
-      React.createElement(Markdown, { remarkPlugins: [remarkGfmCompat] }, text),
-    );
+    renderToStaticMarkup(React.createElement(Markdown, { remarkPlugins: [remarkGfmCompat] }, text));
   const html = render('visit https://example.com/a and mail a@b.com.');
   assert.match(html, /<a href="https:\/\/example\.com\/a">https:\/\/example\.com\/a<\/a>/);
   assert.match(html, /<a href="mailto:a@b\.com">a@b\.com<\/a>/);

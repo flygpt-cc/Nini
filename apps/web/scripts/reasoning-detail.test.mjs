@@ -111,7 +111,10 @@ test('5. 文本完整返回（不截断），缺省文本为空串', () => {
   const long = Array.from({ length: 120 }, (_, index) => `第 ${index + 1} 行推理`).join('\n');
   const sources = [
     message('u1', 'user', [textPart('u1-t')]),
-    message('a1', 'assistant', [{ id: 'r1', type: 'reasoning', text: long }, { id: 'r2', type: 'reasoning' }]),
+    message('a1', 'assistant', [
+      { id: 'r1', type: 'reasoning', text: long },
+      { id: 'r2', type: 'reasoning' },
+    ]),
   ];
   const items = reasoning.turnReasoningItems(sources, 'r1');
   assert.equal(items.length, 2);

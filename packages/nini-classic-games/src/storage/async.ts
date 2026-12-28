@@ -25,7 +25,7 @@ export interface AsyncHydratedStore extends StoragePort {
 export async function hydrateAsyncStorageStore(backend: AsyncStorageBackend): Promise<AsyncHydratedStore> {
   const data = new Map<string, unknown>();
   const pending: Promise<void>[] = [];
-  let keys: string[] = [];
+  let keys: string[];
   try {
     keys = [...(await backend.getAllKeys())];
   } catch {

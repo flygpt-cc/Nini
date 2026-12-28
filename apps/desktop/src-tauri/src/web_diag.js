@@ -26,10 +26,11 @@
   window.__NINI_DESKTOP_DIAG_INSTALLED__ = true;
 
   function sliceText(value, limit) {
-    var text = '';
+    var text;
     try {
       text = String(value === null || value === undefined ? '' : value);
     } catch (error) {
+      void error;
       text = '';
     }
     if (text.length > limit) text = text.slice(0, limit) + '…';
@@ -51,7 +52,9 @@
       ) {
         return window.__TAURI__.core.invoke;
       }
-    } catch (error) {}
+    } catch (error) {
+      void error;
+    }
     return null;
   }
 
@@ -66,7 +69,9 @@
       if (result && typeof result.catch === 'function') {
         result.catch(function () {});
       }
-    } catch (error) {}
+    } catch (error) {
+      void error;
+    }
   }
 
   window.__NINI_DESKTOP_WEB_LOG__ = function (level, message) {
@@ -96,11 +101,14 @@
         parts.push(errorMessage(error.reason, depth + 1));
       }
       if (!parts.length && error.stack) parts.push(String(error.stack));
-    } catch (nested) {}
+    } catch (nested) {
+      void nested;
+    }
     if (parts.length) return parts.join(' | ');
     try {
       return String(error);
     } catch (stringError) {
+      void stringError;
       return '未知错误（无法转为文本）';
     }
   }
@@ -205,7 +213,9 @@
                 String(event.colno || 0)
               : '';
           window.__NINI_DIAG__('window.error', where ? message + ' @ ' + where : message);
-        } catch (error) {}
+        } catch (error) {
+          void error;
+        }
       },
       true
     );
@@ -215,7 +225,9 @@
         var reason =
           event && event.reason ? event.reason : '未知 Promise 拒绝（unhandledrejection）';
         window.__NINI_DIAG__('unhandledrejection', reason);
-      } catch (error) {}
+      } catch (error) {
+        void error;
+      }
     });
   }
 
@@ -230,7 +242,9 @@
           '页面脚本在 8 秒内没有完成首屏渲染：前端 bundle 可能未加载、解析失败或与当前 WebKit 不兼容'
         )
       );
-    } catch (error) {}
+    } catch (error) {
+      void error;
+    }
   }, 8000);
 
   reportToDesktop(

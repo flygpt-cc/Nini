@@ -204,10 +204,7 @@ test('full-screen iframe loads the runtime pack on a black page with a noscript 
       html,
       /<p class="rotate-hint" role="status">请横屏游玩 · Rotate to landscape<\/p>/,
     );
-    assert.match(
-      html,
-      /\.rotate-hint \{[^}]*pointer-events: none;[^}]*display: none;/,
-    );
+    assert.match(html, /\.rotate-hint \{[^}]*pointer-events: none;[^}]*display: none;/);
     assert.match(
       html,
       /@media \(orientation: portrait\) and \(max-width: 900px\) \{[^}]*\.rotate-hint \{\s*display: block;/,

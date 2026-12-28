@@ -123,7 +123,13 @@ const LOG_ENTRY = {
   date: '2026-12-22T10:30:00+08:00',
   subject: 'third: rename and binary',
   files: [
-    { path: 'renamed file.txt', status: 'renamed', additions: 1, deletions: 0, old_path: 'old.txt' },
+    {
+      path: 'renamed file.txt',
+      status: 'renamed',
+      additions: 1,
+      deletions: 0,
+      old_path: 'old.txt',
+    },
     { path: '中文 文件.txt', status: 'added', additions: 2, deletions: 0, old_path: null },
     { path: 'data.bin', status: 'added', additions: null, deletions: null, old_path: null },
   ],
@@ -238,9 +244,7 @@ globalThis.window = {
 globalThis.fetch = fakeFetch;
 globalThis.WebSocket = FakeWebSocket;
 
-const lib = await import(
-  pathToFileURL(path.join(buildDir, 'apps/web/src/lib/gitPanel.js')).href
-);
+const lib = await import(pathToFileURL(path.join(buildDir, 'apps/web/src/lib/gitPanel.js')).href);
 const { useStore } = await import(
   pathToFileURL(path.join(buildDir, 'apps/web/src/store/useStore.js')).href
 );
@@ -602,7 +606,11 @@ test('the history tab is lazy and the diff lives in its own window', () => {
   assert.match(commitWindow, /data-side=/, 'T1367: left/right cells are addressable');
   assert.match(commitWindow, /git\.commit\.old/, 'T1367: old column header is translated');
   assert.match(commitWindow, /git\.commit\.new/, 'T1367: new column header is translated');
-  assert.doesNotMatch(commitWindow, /classifyDiff/, 'T1367: unified single-column path is replaced');
+  assert.doesNotMatch(
+    commitWindow,
+    /classifyDiff/,
+    'T1367: unified single-column path is replaced',
+  );
   assert.match(commitWindow, /diff-line/, 'reuses the diff line styling');
   assert.match(commitWindow, /beginDrag/, 'can be dragged');
   assert.match(commitWindow, /beginResize/, 'can be resized');
@@ -610,7 +618,11 @@ test('the history tab is lazy and the diff lives in its own window', () => {
   assert.match(commitWindow, /commit\.files/, 'lists the changed files');
   assert.match(commitWindow, /clearGitCommit/, 'closing clears the commit');
   assert.match(layout, /<GitCommitWindow \/>/, 'mounted once at the layout level');
-  assert.match(diffWindow, /data-testid="git-diff-window"/, 'the existing diff window is untouched');
+  assert.match(
+    diffWindow,
+    /data-testid="git-diff-window"/,
+    'the existing diff window is untouched',
+  );
   assert.match(libSource, /export function parseGitLog/, 'log parser');
   assert.match(libSource, /export function parseGitCommit/, 'commit parser');
   assert.match(libSource, /export function formatGitTime/, 'time formatter');

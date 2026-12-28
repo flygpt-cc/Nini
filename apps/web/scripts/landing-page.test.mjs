@@ -379,9 +379,9 @@ test('JSON-LD describes only what the page visibly says (WebSite / SoftwareAppli
   // Structured-data FAQ must match the visible FAQ: same count, same questions.
   // (Marking up questions the page does not show is a search-engine violation.)
   const faqNode = graph.find((node) => node['@type'] === 'FAQPage');
-  const visible = [...html.matchAll(/<details class="faq-item">\s*<summary>([\s\S]*?)<\/summary>/g)].map(
-    (m) => m[1].replace(/<[^>]+>/g, '').trim(),
-  );
+  const visible = [
+    ...html.matchAll(/<details class="faq-item">\s*<summary>([\s\S]*?)<\/summary>/g),
+  ].map((m) => m[1].replace(/<[^>]+>/g, '').trim());
   const marked = faqNode.mainEntity.map((q) => q.name);
   assert.ok(visible.length >= 5, 'visible FAQ rendered');
   assert.deepEqual(marked, visible, 'FAQPage questions must equal the visible FAQ');

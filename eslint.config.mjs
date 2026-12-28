@@ -61,4 +61,15 @@ export default tseslint.config(
       '@typescript-eslint/no-require-imports': 'off',
     },
   },
+
+  {
+    // `web_diag.js` is not a Node script: `web_diag.rs` embeds it with
+    // `include_str!` and injects it into the Tauri webview as an
+    // initialization script, so it runs in the browser and talks to `window`
+    // / `document`.
+    files: ['apps/desktop/src-tauri/src/*.js'],
+    languageOptions: {
+      globals: { ...globals.browser },
+    },
+  },
 );

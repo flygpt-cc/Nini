@@ -254,7 +254,7 @@ function applyMove(state: KlState, action: KlAction, events: GameEvent[]): StepR
   if (from.zone === 'foundation' && to.zone === 'foundation') return { state, events, invalid: true };
 
   const next = cloneState(state);
-  let moved: number[] = [];
+  let moved: number[];
   if (from.zone === 'waste') {
     const c = next.waste.pop();
     if (c === undefined) return { state, events, invalid: true };

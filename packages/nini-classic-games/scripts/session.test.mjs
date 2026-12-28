@@ -192,7 +192,7 @@ test('finishSession: null while running, idempotency key + score on win', () => 
   assert.equal(again.finishedAt, 9999);
 });
 
-const winAt = (seed, now = 1) => {
+const winAt = (seed) => {
   const s = start({ seed });
   // guess.game picks the target directly, so one action always wins.
   return actSession(guess, s, { kind: 'pick', value: seed % 10 }).session;

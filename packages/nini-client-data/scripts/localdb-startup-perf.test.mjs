@@ -36,7 +36,6 @@ const {
   HOST0,
   MemoryStorage,
   NodeSqlExecutor,
-  QueryEngine,
   SqliteStorage,
   createLocalWebLayer,
 } = pkg;

@@ -94,16 +94,19 @@ for (const file of walkFiles(assetsDir, '.js')) {
   totalBytes += Buffer.byteLength(source);
   const findings = [];
   const lookbehindLiteral = source.match(/\/(\?<[=!])/g);
-  if (lookbehindLiteral) findings.push(`${lookbehindLiteral.length} regex lookbehind literal(s) (Safari 16.4+)`);
+  if (lookbehindLiteral)
+    findings.push(`${lookbehindLiteral.length} regex lookbehind literal(s) (Safari 16.4+)`);
   const staticBlocks = source.match(/\bstatic\s*\{/g);
   if (staticBlocks) findings.push(`${staticBlocks.length} class static block(s) (Safari 16.4+)`);
   const privateFields = source.match(/#[A-Za-z_$][\w$]*\s*=/g);
-  if (privateFields) findings.push(`${privateFields.length} private field declaration(s) (Safari 14.1+)`);
+  if (privateFields)
+    findings.push(`${privateFields.length} private field declaration(s) (Safari 14.1+)`);
   const regexV = source.match(/\/[^\n/]+\/[dgimsuy]*v[dgimsuy]*\s*[;,)\]]/g);
   if (regexV) findings.push(`${regexV.length} regex v flag(s) (Safari 17+)`);
   const topAwait = topLevelAwaitCount(source);
   if (topAwait > 0) findings.push(`${topAwait} top-level await(s) (Safari 15+)`);
-  const lookbehindStrings = (source.match(/\(\?<[=!]/g) || []).length - (lookbehindLiteral || []).length;
+  const lookbehindStrings =
+    (source.match(/\(\?<[=!]/g) || []).length - (lookbehindLiteral || []).length;
   if (lookbehindStrings > 0) {
     notes.push(
       `${name}: ${lookbehindStrings} lookbehind pattern string(s) inside RegExp(...) — ` +
@@ -120,15 +123,21 @@ for (const file of cssFiles) {
   const name = path.relative(distDir, file);
   const dvh = (source.match(/\b\d+(?:\.\d+)?dvh\b/g) || []).length;
   const vh = (source.match(/\b\d+(?:\.\d+)?vh\b/g) || []).length;
-  notes.push(`${name}: ${(Buffer.byteLength(source) / 1024).toFixed(1)} KB, ${dvh} dvh usage(s), ${vh} vh usage(s)`);
+  notes.push(
+    `${name}: ${(Buffer.byteLength(source) / 1024).toFixed(1)} KB, ${dvh} dvh usage(s), ${vh} vh usage(s)`,
+  );
 }
 
-notes.push(`total JS: ${(totalBytes / 1024 / 1024).toFixed(2)} MB (${walkFiles(assetsDir, '.js').length} files)`);
+notes.push(
+  `total JS: ${(totalBytes / 1024 / 1024).toFixed(2)} MB (${walkFiles(assetsDir, '.js').length} files)`,
+);
 
 for (const note of notes) console.log(`[legacy-bundle] ${note}`);
 if (problems.length > 0) {
   for (const problem of problems) console.error(`[legacy-bundle] FAIL ${problem}`);
-  console.error(`[legacy-bundle] FAILED — ${problems.length} Safari 16.4+/compat finding(s) in ${distDir}`);
+  console.error(
+    `[legacy-bundle] FAILED — ${problems.length} Safari 16.4+/compat finding(s) in ${distDir}`,
+  );
   process.exit(1);
 }
 console.log(`[legacy-bundle] PASS — no Safari 16.4+ exclusive syntax found in ${distDir}`);

@@ -112,9 +112,18 @@ const FINISH = {
   stats: { cleared: true, achievements: ['ttt-first-win'], dailyDate: TODAY },
 };
 
-const hello = (gameId = GAME) => ({ protocol: games.HOSTBRIDGE_PROTOCOL, type: 'hello', gameId, version: 1 });
+const hello = (gameId = GAME) => ({
+  protocol: games.HOSTBRIDGE_PROTOCOL,
+  type: 'hello',
+  gameId,
+  version: 1,
+});
 const save = (envelope = SAVE) => ({ protocol: games.HOSTBRIDGE_PROTOCOL, type: 'save', envelope });
-const finish = (result = FINISH) => ({ protocol: games.HOSTBRIDGE_PROTOCOL, type: 'finish', result });
+const finish = (result = FINISH) => ({
+  protocol: games.HOSTBRIDGE_PROTOCOL,
+  type: 'finish',
+  result,
+});
 const exit = () => ({ protocol: games.HOSTBRIDGE_PROTOCOL, type: 'exit' });
 
 /* ------------------------------------------------------------------- 1. URL */
@@ -211,27 +220,59 @@ test('handleClassicGameMessage rejects a wrong origin / schema / gameId', () => 
   });
   // wrong protocol / unknown type / malformed envelope
   assert.deepEqual(
-    host.handleClassicGameMessage({ ...hello(), protocol: 'classic.hostbridge/2' }, ORIGINS[0], ORIGINS, ctx),
+    host.handleClassicGameMessage(
+      { ...hello(), protocol: 'classic.hostbridge/2' },
+      ORIGINS[0],
+      ORIGINS,
+      ctx,
+    ),
     { kind: 'rejected', reason: 'schema' },
   );
-  assert.deepEqual(host.handleClassicGameMessage({ protocol: 'classic.hostbridge/1', type: 'eval' }, ORIGINS[0], ORIGINS, ctx), {
-    kind: 'rejected',
-    reason: 'schema',
-  });
-  assert.deepEqual(host.handleClassicGameMessage({ ...save(), envelope: { ...SAVE, state: undefined } }, ORIGINS[0], ORIGINS, ctx), {
-    kind: 'rejected',
-    reason: 'schema',
-  });
+  assert.deepEqual(
+    host.handleClassicGameMessage(
+      { protocol: 'classic.hostbridge/1', type: 'eval' },
+      ORIGINS[0],
+      ORIGINS,
+      ctx,
+    ),
+    {
+      kind: 'rejected',
+      reason: 'schema',
+    },
+  );
+  assert.deepEqual(
+    host.handleClassicGameMessage(
+      { ...save(), envelope: { ...SAVE, state: undefined } },
+      ORIGINS[0],
+      ORIGINS,
+      ctx,
+    ),
+    {
+      kind: 'rejected',
+      reason: 'schema',
+    },
+  );
   // another game's message must not touch this game's save / progress
-  assert.deepEqual(host.handleClassicGameMessage(save({ ...SAVE, gameId: 'gomoku' }), ORIGINS[0], ORIGINS, ctx), {
-    kind: 'rejected',
-    reason: 'game',
-  });
+  assert.deepEqual(
+    host.handleClassicGameMessage(save({ ...SAVE, gameId: 'gomoku' }), ORIGINS[0], ORIGINS, ctx),
+    {
+      kind: 'rejected',
+      reason: 'game',
+    },
+  );
   assert.equal(store.load(games.KEYS.save('gomoku')), null);
-  assert.deepEqual(host.handleClassicGameMessage(finish({ ...FINISH, gameId: 'gomoku' }), ORIGINS[0], ORIGINS, ctx), {
-    kind: 'rejected',
-    reason: 'game',
-  });
+  assert.deepEqual(
+    host.handleClassicGameMessage(
+      finish({ ...FINISH, gameId: 'gomoku' }),
+      ORIGINS[0],
+      ORIGINS,
+      ctx,
+    ),
+    {
+      kind: 'rejected',
+      reason: 'game',
+    },
+  );
   assert.equal(store.load(games.KEYS.progress), null);
 });
 
@@ -247,7 +288,13 @@ test('end-to-end: launch → save → finish → progress updated once (idempote
 
   const saved = host.handleClassicGameMessage(save(), ORIGINS[0], ORIGINS, ctx);
   assert.equal(saved.kind, 'save');
-  assert.deepEqual(host.saveFor(store, games.CATALOG.find((e) => e.id === GAME)), SAVE);
+  assert.deepEqual(
+    host.saveFor(
+      store,
+      games.CATALOG.find((e) => e.id === GAME),
+    ),
+    SAVE,
+  );
 
   const first = host.handleClassicGameMessage(finish(), ORIGINS[0], ORIGINS, ctx);
   assert.equal(first.kind, 'finish');
@@ -269,7 +316,9 @@ test('end-to-end: launch → save → finish → progress updated once (idempote
   assert.equal(repeat.applied, false);
   assert.deepEqual(repeat.progress, first.progress, 'a retried finish never double-counts');
 
-  assert.deepEqual(host.handleClassicGameMessage(exit(), ORIGINS[0], ORIGINS, ctx), { kind: 'exit' });
+  assert.deepEqual(host.handleClassicGameMessage(exit(), ORIGINS[0], ORIGINS, ctx), {
+    kind: 'exit',
+  });
 });
 
 /* ---------------------------------------------------------- 4. projections */
@@ -298,7 +347,11 @@ test('gameCardStatus: new < played < cleared, and a live save wins as "saved"', 
   });
 
   // played but not cleared (a draw)
-  const drawn = games.applyFinish(empty, { ...FINISH, idempotencyKey: 'draw-1', outcome: { result: 'draw' }, stats: {} }, TODAY).progress;
+  const drawn = games.applyFinish(
+    empty,
+    { ...FINISH, idempotencyKey: 'draw-1', outcome: { result: 'draw' }, stats: {} },
+    TODAY,
+  ).progress;
   assert.equal(host.gameCardStatus(drawn, GAME, null).state, 'played');
 });
 
@@ -340,7 +393,10 @@ test('dailyChallenge: same date → same 3 games, completion only counts for tod
   const empty = host.readProgress(store, TODAY);
   const a = host.dailyChallenge(TODAY, empty);
   const b = host.dailyChallenge(TODAY, empty);
-  assert.deepEqual(a.entries.map((e) => e.id), b.entries.map((e) => e.id));
+  assert.deepEqual(
+    a.entries.map((e) => e.id),
+    b.entries.map((e) => e.id),
+  );
   assert.equal(a.done, 0);
   assert.equal(a.entries.length, Math.min(games.DAILY_COUNT, games.CATALOG.length));
 
@@ -361,10 +417,19 @@ test('familySections + filterCatalog', () => {
   assert.equal(sections[0].title, '棋类');
   assert.ok(sections[0].entries.some((e) => e.id === GAME));
   const order = sections.map((s) => s.family);
-  assert.deepEqual(order, [...order].sort((x, y) => games.FAMILY_ORDER.indexOf(x) - games.FAMILY_ORDER.indexOf(y)));
+  assert.deepEqual(
+    order,
+    [...order].sort((x, y) => games.FAMILY_ORDER.indexOf(x) - games.FAMILY_ORDER.indexOf(y)),
+  );
 
-  assert.equal(host.filterCatalog(games.CATALOG, 'tac').some((e) => e.id === GAME), true);
-  assert.equal(host.filterCatalog(games.CATALOG, '井字棋').some((e) => e.id === GAME), true);
+  assert.equal(
+    host.filterCatalog(games.CATALOG, 'tac').some((e) => e.id === GAME),
+    true,
+  );
+  assert.equal(
+    host.filterCatalog(games.CATALOG, '井字棋').some((e) => e.id === GAME),
+    true,
+  );
   assert.equal(host.filterCatalog(games.CATALOG, 'zzz-nothing').length, 0);
   assert.equal(host.filterCatalog(games.CATALOG, '   ').length, games.CATALOG.length);
 });
