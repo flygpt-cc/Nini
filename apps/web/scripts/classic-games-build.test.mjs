@@ -31,6 +31,20 @@ const TOTAL_GZIP_MAX = 500 * 1024;
 
 // Same level as the build script (level 9), so the bytes are comparable.
 const gz = (buf) => gzipSync(buf, { level: 9 }).length;
+// gzip bytes depend on the zlib build behind `node:zlib`: CI's Node 24 gives
+// 9659 for app.js where the local toolchain (manifest.json was generated there)
+// gives 9728. So the manifest's gzip figure is only comparable within a small
+// slack. The raw byte count is exact (the check above) and still catches content
+// drift; this keeps the gzip check meaningful without pinning a zlib version.
+const gzipSlack = (expected) => Math.max(64, Math.round(expected * 0.03));
+const assertGzipMatches = (label, expected, buf) => {
+  const actual = gz(buf);
+  const slack = gzipSlack(expected);
+  assert.ok(
+    Math.abs(actual - expected) <= slack,
+    `${label}: manifest gzip ${expected} vs ${actual} recomputed on this node (slack ±${slack})`,
+  );
+};
 const read = (rel) => readFileSync(path.join(root, rel));
 const manifest = () => JSON.parse(read('manifest.json').toString('utf8'));
 
@@ -71,7 +85,7 @@ test('manifest.json reports the files that are actually on disk (raw and gzip by
     assert.ok(existsSync(file), `manifest lists ${entry.file} which is missing`);
     const buf = readFileSync(file);
     assert.equal(entry.bytes, statSync(file).size, `${entry.file} raw bytes`);
-    assert.equal(entry.gzip, gz(buf), `${entry.file} gzip bytes`);
+    assertGzipMatches(`${entry.file} gzip bytes`, entry.gzip, buf);
     onDisk.delete(entry.file);
   }
   assert.deepEqual([...onDisk], [], 'every built js/css/html file is listed in the manifest');
@@ -85,7 +99,7 @@ test('size budget: each game chunk is < 8KB gzip and the whole artifact is < 500
     const g = m.games[id];
     assert.ok(g.file.startsWith('chunks/'), `${id}: the game is its own on-demand chunk (${g.file})`);
     const buf = read(g.file);
-    assert.equal(g.gzip, gz(buf), `${id}: manifest gzip matches the file`);
+    assertGzipMatches(`${id}: manifest gzip matches the file`, g.gzip, buf);
     assert.ok(g.gzip < GAME_GZIP_MAX, `${id}: ${g.gzip} bytes gzip >= ${GAME_GZIP_MAX} (the GameSpec module budget)`);
   }
   const total = m.files.reduce((n, f) => n + f.gzip, 0);

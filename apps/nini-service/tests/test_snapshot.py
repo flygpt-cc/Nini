@@ -25,10 +25,28 @@ def wait_for_messages(
     raise AssertionError(f"expected {count} messages, got {len(messages)}")
 
 
+def wait_for_last_seq(client: TestClient, session_id: str, timeout: float = 5.0) -> dict:
+    """Wait until the local event log has caught up with the session.
+
+    The stub runtime's events reach the local log through an async pump
+    (`nini_service.app._pump_events`), so a snapshot taken right after a create
+    can still report `last_seq: 0` on a loaded runner. Poll instead of racing it.
+    """
+    deadline = time.monotonic() + timeout
+    body: dict = {}
+    while time.monotonic() < deadline:
+        body = client.get(f"/api/sessions/{session_id}/snapshot").json()
+        if body.get("last_seq", 0) >= 1:
+            return body
+        time.sleep(0.02)
+    raise AssertionError(f"expected last_seq >= 1, got {body.get('last_seq')!r}")
+
+
 def test_snapshot_returns_everything_in_one_call(client: TestClient, app) -> None:
     session = client.post("/api/sessions", json={"title": "cold"}).json()
     client.post(f"/api/sessions/{session['id']}/prompt", json={"text": "warm up"})
     messages = wait_for_messages(client, session["id"], 2)
+    wait_for_last_seq(client, session["id"])
 
     response = client.get(f"/api/sessions/{session['id']}/snapshot")
     assert response.status_code == 200
@@ -65,6 +83,7 @@ def test_snapshot_falls_back_to_list_messages(client: TestClient, app, monkeypat
     session = client.post("/api/sessions", json={"title": "legacy"}).json()
     client.post(f"/api/sessions/{session['id']}/prompt", json={"text": "no snapshot method"})
     wait_for_messages(client, session["id"], 2)
+    wait_for_last_seq(client, session["id"])
 
     body = client.get(f"/api/sessions/{session['id']}/snapshot").json()
     assert body["session"]["id"] == session["id"]
@@ -79,12 +98,13 @@ def test_snapshot_last_seq_connects_to_ws(live) -> None:
             session = (await api.post("/api/sessions", json={"title": "resume"})).json()
             await api.post(f"/api/sessions/{session['id']}/prompt", json={"text": "before"})
             deadline = time.monotonic() + 5
+            snapshot: dict = {}
             while time.monotonic() < deadline:
                 items = (await api.get(f"/api/sessions/{session['id']}/messages")).json()["items"]
-                if len(items) >= 2:
+                snapshot = (await api.get(f"/api/sessions/{session['id']}/snapshot")).json()
+                if len(items) >= 2 and snapshot["last_seq"] >= 1:
                     break
                 await asyncio.sleep(0.02)
-            snapshot = (await api.get(f"/api/sessions/{session['id']}/snapshot")).json()
             assert snapshot["last_seq"] >= 1
             assert len(snapshot["messages"]) == 2
             prompt = await api.post(f"/api/sessions/{session['id']}/prompt", json={"text": "after"})
