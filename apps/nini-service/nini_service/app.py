@@ -44,6 +44,7 @@ from nini_service.guest_policy_api import router as guest_policy_router
 from nini_service.identity_api import router as identity_router
 from nini_service.imports import ImportManager
 from nini_service.insights_api import router as insights_router
+from nini_service.keepawake import SleepGuard
 from nini_service.local_workspaces_api import router as local_workspaces_router
 from nini_service.logs_api import router as logs_router
 from nini_service.mcp_api import McpFacade, config_path
@@ -139,11 +140,13 @@ def create_app(
     app.state.routines = RoutineStore(settings.routines_path)
     # Built here (not in the lifespan) so a route still works under a test
     # client that never runs startup hooks; the lifespan starts/stops the loop.
+    app.state.sleep_guard = SleepGuard()
     app.state.routine_scheduler = RoutineScheduler(
         app.state.routines,
         runtime,
         publish=publisher_for(stream),
         tick_s=settings.routines_tick_s,
+        keepawake=app.state.sleep_guard,
     )
     # R2.1: `?root=` on `/api/files/*` resolves through the same set; without
     # it (no parameter) the service is the workspace one, exactly as before.

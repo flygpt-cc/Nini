@@ -33,6 +33,7 @@
 | computer-use | ✅ `nini mcp add computer-use` | 待做（屏幕预览窗口） | ✅ 经 MCP | ✅ 经 MCP |
 | 通知 | ⚠️ 无系统通知；脚本侧用退出码与 `--json` 判定结果 | ✅ `src-tauri/src/notify.rs`：`permission.requested` / `message.completed` 系统横幅 | ⚠️ 仅页面内 `Toasts`；`TODO(N24)` 浏览器通知 | `TODO(N24)` 无推送 |
 | 自动化 | ✅ `run --json` / `--no-input` / `--yes`、退出码、管道、`nini doctor` | `TODO(N24)` ADR-0003 要求「复制等价 CLI 命令」，当前未实现 | `TODO(N24)` | `TODO(N24)` |
+| 例程（`/api/routines`，见 [`ROUTINES.md`](ROUTINES.md)） | ✅ `nini routine ls` / `add` / `rm` / `run` / `runs` / `enable` / `disable`（`add` 必须带 `--yes`；`--json` 打印路由原始载荷；host-only，需要 daemon 的 `routines` 位） | `TODO(N24)` 无入口 | `TODO(N24)` | `TODO(N24)` |
 
 ## 逐项说明
 
@@ -607,6 +608,26 @@ python scripts/migrate_v5.py --apply --yes --target /tmp/merged/nini.db
 - CLI：`--json`（NDJSON）、`--no-input`、`--yes`、非零退出码、管道、`nini doctor` 诊断。
 - 桌面端：ADR-0003 要求把当前操作「翻译」成可复制的 CLI 命令，当前未实现 → `TODO(N24)`。
 - Web / 移动端：无脚本化出口 → `TODO(N24)`。
+
+### 例程（`nini routine`）
+
+服务端契约见 [`ROUTINES.md`](ROUTINES.md)：一条例程 = `{name, schedule, prompt}`，daemon 的 tick 循环
+到点**新建会话**、把 prompt 当普通回合跑一遍，并把这次触发记进 run ledger。
+
+```console
+$ nini routine ls                                     # 名称 / 计划 / 下次触发 / 上次错误
+$ nini routine add 日报 "0 8 * * *" "汇总昨天的提交" --yes   # 首次创建必须 --yes（一次确认）
+$ nini routine runs rtn_… [--limit 20] [--json]       # run ledger，最新在前（通知出口）
+$ nini routine run rtn_…                              # 立刻触发一次（与 tick 走同一条路）
+$ nini routine disable rtn_… / enable rtn_…           # 只停用不删除
+$ nini routine rm rtn_…
+```
+
+- 权限：host-only（没有 `ROUTE_RULES` 条目 = 访客 deny），这是本机主人对自己模型额度的长期指令。
+- `add` 不带 `--yes` 直接退 `2`，**不发请求**；`--yes` 就是那次「之后沿用全放行」的确认。
+- 退出码：`0` 成功、`1` 没 daemon / HTTP 错误 / 这次触发没起来、`2` 用法错误。
+- `--json` 打印路由载荷原文；脚本侧判结果看退出码 + `runs --json`。
+- 别的端没有入口（v1）：`/api/info` 的 `routines` 位不在就不该画入口（§21.8）。
 
 ## 语言与文案（i18n）
 
