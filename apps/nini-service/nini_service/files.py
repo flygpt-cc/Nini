@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import mimetypes
 import os
 import shutil
 import subprocess
@@ -598,6 +599,100 @@ class FileService:
             "mime": mime,
             "hash": _hash(data),
             "size": len(data),
+        }
+
+    def read_link_share_file(
+        self,
+        path: str | None,
+        *,
+        allow_outside: bool = False,
+        max_bytes: int,
+        text_max_bytes: int,
+    ) -> dict[str, Any]:
+        """Resolve one chat-linked file for a **public read-only share** (T1402).
+
+        Same containment as the two link previews (shared
+        :meth:`_resolve_link_file`): a host may share an absolute host path,
+        a guest only inside its scoped root, the daemon's private home is never
+        servable. `max_bytes` caps the whole file (the shared page embeds the
+        bytes inline, so a huge file would be a huge HTML object); a text file
+        larger than `text_max_bytes` is *cut* instead of refused, with
+        ``truncated`` telling the page to say so.
+
+        Answer: ``{path, name, size, kind: "image" | "text", mime, encoding,
+        content, truncated}`` — ``encoding`` is ``"base64"`` for an image and
+        ``"utf-8"`` for text. Anything that is neither a whitelisted image
+        (:data:`LINK_IMAGE_TYPES`) nor UTF-8 text is `422 not_media`: a public
+        page must not be a file drop for arbitrary binaries.
+        """
+        resolved, stat = self._resolve_link_file(path, allow_outside=allow_outside)
+        raw = (path or "").strip()
+        ext = resolved.suffix.lower().lstrip(".")
+        mime = LINK_IMAGE_TYPES.get(ext)
+        if stat.st_size > max_bytes:
+            raise ApiError(
+                413,
+                "file_too_large",
+                f"{raw!r} is {stat.st_size} bytes; a shared file is capped at {max_bytes} bytes",
+                details={"size": stat.st_size, "limit": max_bytes},
+            )
+        try:
+            data = resolved.read_bytes()
+        except PermissionError:
+            raise ApiError(
+                403,
+                "forbidden_path",
+                f"{raw!r} exists but is not readable by the daemon",
+            ) from None
+        except OSError as exc:
+            raise ApiError(500, "file_unreadable", f"{raw!r} could not be read: {exc}") from None
+        if len(data) > max_bytes:
+            raise ApiError(
+                413,
+                "file_too_large",
+                f"{raw!r} is {len(data)} bytes; a shared file is capped at {max_bytes} bytes",
+                details={"size": len(data), "limit": max_bytes},
+            )
+        if mime is not None:
+            return {
+                "path": str(resolved),
+                "name": resolved.name,
+                "size": len(data),
+                "kind": "image",
+                "mime": mime,
+                "encoding": "base64",
+                "content": base64.b64encode(data).decode("ascii"),
+                "truncated": False,
+            }
+        total = len(data)
+        truncated = total > text_max_bytes
+        if truncated:
+            data = data[:text_max_bytes]
+        try:
+            text = data.decode("utf-8", errors="ignore" if truncated else "strict")
+        except UnicodeDecodeError:
+            raise ApiError(
+                422,
+                "not_media",
+                f"{raw!r} is neither a previewable image nor UTF-8 text",
+                details={"extension": ext},
+            ) from None
+        guessed = mimetypes.guess_type(resolved.name)[0] or "text/plain"
+        if not guessed.startswith("text/") and guessed not in (
+            "application/json",
+            "application/xml",
+            "application/javascript",
+        ):
+            guessed = "text/plain"
+        return {
+            "path": str(resolved),
+            "name": resolved.name,
+            "size": total,
+            "kind": "text",
+            "mime": guessed,
+            "encoding": "utf-8",
+            "content": text,
+            "truncated": truncated,
         }
 
     # ------------------------------------------------------------------ raw

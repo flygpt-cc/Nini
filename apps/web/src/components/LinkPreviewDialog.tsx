@@ -29,6 +29,7 @@ import { formatBytes } from '../lib/upload';
 import { useLang } from '../lib/useLang';
 import { useStore } from '../store/useStore';
 import { CopyButton } from './CopyButton';
+import { FileShareButton } from './FileShareButton';
 import { Markdown } from './Markdown';
 
 type ErrorKind = 'tooLarge' | 'notFound' | 'forbidden' | 'invalid' | 'failed';
@@ -167,6 +168,8 @@ export function LinkPreviewDialog({
             {meta}
           </span>
           {ready && text && <CopyButton text={text} code />}
+          {/* T1402 — publish the linked file as a public read-only page. */}
+          {ready && <FileShareButton path={path} />}
           {ready && kind === 'html' && (
             <button
               type="button"

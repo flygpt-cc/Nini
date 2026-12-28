@@ -18,6 +18,7 @@ import { formatFileSize, type MediaArtifact, type MediaCapabilities } from '../l
 import type { MediaOrigin } from '../lib/mediaRuntime';
 import { useLang } from '../lib/useLang';
 import { CopyButton } from './CopyButton';
+import { FileShareButton } from './FileShareButton';
 import { MediaArtifact as MediaArtifactView } from './MediaArtifact';
 
 /** 图片 / 视频预览要的全部东西：产物描述 + 能力位 + 字节来源。 */
@@ -98,6 +99,8 @@ export function FilePreviewDialog({
               {t('file.preview.edit')}
             </button>
           )}
+          {/* T1402 — publish this file as a public read-only page. */}
+          {!loading && !error && <FileShareButton path={path} />}
           <button
             type="button"
             className="icon-btn file-preview-close"

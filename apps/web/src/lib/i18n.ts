@@ -8245,6 +8245,28 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '分享服务返回了无法识别的结果',
     en: 'The share service returned an unreadable response',
   },
+  // T1402 — file shares (`POST /api/share { file_path }`).
+  'share.creating': { zh: '生成中…', en: 'Creating…' },
+  'share.error.fileNotFound': {
+    zh: '这个文件不存在或已被删除，无法分享',
+    en: 'This file no longer exists, so it cannot be shared',
+  },
+  'share.error.fileForbidden': {
+    zh: '这个文件不在可分享的范围内（越出允许的目录或无读取权限）',
+    en: 'This file is outside what the daemon is allowed to share',
+  },
+  'share.error.fileTooLarge': {
+    zh: '文件太大，生成不了分享页',
+    en: 'The file is too large to publish a share page for',
+  },
+  'share.error.fileUnsupported': {
+    zh: '只能分享图片或文本文件',
+    en: 'Only images and text files can be shared',
+  },
+  'share.error.fileUnreadable': {
+    zh: '文件读取失败，无法分享',
+    en: 'The file could not be read, so it cannot be shared',
+  },
   'share.error.failed': { zh: '分享失败：{message}', en: 'Share failed: {message}' },
   'share.error.failedGeneric': {
     zh: '分享失败，请稍后重试',

@@ -37,8 +37,14 @@ const build = await compileForNode(
 );
 const share = await build.load('lib/shareLink.js');
 const i18n = await build.load('lib/i18n.js');
-const { openSharePage, parseShareLink, shareCreateRequest, shareErrorMessage, shareRevokeRequest } =
-  share;
+const {
+  openSharePage,
+  parseShareLink,
+  shareCreateRequest,
+  shareErrorMessage,
+  shareFileRequest,
+  shareRevokeRequest,
+} = share;
 const { setLang, t } = i18n;
 
 test.after(() => build.cleanup());
@@ -323,4 +329,83 @@ test('ChatView shows the public page in a new tab after POST /api/share', () => 
   assert.ok(openIndex > setLinkIndex, 'the tab opens from the created link');
   assert.match(chatView, /if \(!openSharePage\(parsed\.url\)\) notify\(t\('share\.openBlocked'\)/);
   assert.doesNotMatch(chatView, /window\.open\(/, 'opening stays in lib/shareLink');
+});
+
+/* ------------------------------------------------- 5. file share (T1402) */
+
+test('shareFileRequest posts file_path to /api/share, session_id only when known', () => {
+  assert.deepEqual(shareFileRequest('/Users/jerry/work/report.pdf', 'ses_abc'), {
+    method: 'POST',
+    path: '/api/share',
+    body: { file_path: '/Users/jerry/work/report.pdf', session_id: 'ses_abc' },
+  });
+  // No session (a file preview opened from the file panel): path alone is enough.
+  assert.deepEqual(shareFileRequest('docs/notes.md'), {
+    method: 'POST',
+    path: '/api/share',
+    body: { file_path: 'docs/notes.md' },
+  });
+  // A blank/whitespace session id would be 422 from the daemon; drop it instead.
+  assert.deepEqual(shareFileRequest('  a.png  ', '   ').body, { file_path: 'a.png' });
+  assert.throws(() => shareFileRequest('   '), /empty file_path/, 'blank path never reaches the daemon');
+});
+
+test('file share error codes have readable Chinese and English copy', () => {
+  setLang('zh');
+  for (const code of ['file_not_found', 'file_not_shareable', 'share_too_large']) {
+    const zh = shareErrorMessage({ code, message: '' });
+    setLang('en');
+    const en = shareErrorMessage({ code, message: '' });
+    setLang('zh');
+    assert.ok(zh && zh !== code, `${code} has zh copy`);
+    assert.ok(en && en !== code && en !== zh, `${code} has en copy`);
+  }
+});
+
+const fileShareButton = readFileSync(
+  path.join(srcDir, 'components', 'FileShareButton.tsx'),
+  'utf8',
+);
+const filePreviewDialog = readFileSync(
+  path.join(srcDir, 'components', 'FilePreviewDialog.tsx'),
+  'utf8',
+);
+const linkPreviewDialog = readFileSync(
+  path.join(srcDir, 'components', 'LinkPreviewDialog.tsx'),
+  'utf8',
+);
+
+test('FileShareButton rides transport.request through lib/shareLink (no fetch/TOS)', () => {
+  assert.match(fileShareButton, /from '\.\.\/lib\/shareLink'/);
+  assert.match(fileShareButton, /shareFileRequest\(path, sessionId\)/);
+  assert.match(fileShareButton, /parseShareLink\(/);
+  assert.match(fileShareButton, /shareErrorMessage\(/);
+  assert.match(fileShareButton, /shareRevokeRequest\(/);
+  assert.match(fileShareButton, /openSharePage\(/);
+  assert.match(fileShareButton, /\.transport\.request<unknown>\(\s*req\.method,\s*req\.path,\s*req\.body/);
+  assert.doesNotMatch(fileShareButton, /\bfetch\(/);
+  assert.doesNotMatch(fileShareButton, /tos\.|X-Tos|s3\./i);
+  assert.doesNotMatch(fileShareButton, /window\.open\(/);
+  for (const id of [
+    'file-share-button',
+    'file-share-bar',
+    'file-share-url',
+    'file-share-copy',
+    'file-share-revoke',
+    'file-share-close',
+    'file-share-error',
+  ]) {
+    assert.ok(fileShareButton.includes(`data-testid="${id}"`), `testid ${id}`);
+  }
+  assert.match(fileShareButton, /from '\.\.\/lib\/clipboard'/);
+  assert.match(fileShareButton, /copyText\(link\.url\)/);
+  assert.match(fileShareButton, /setLink\(null\)/);
+  assert.doesNotMatch(fileShareButton, /activeSessionId\?\.[^)]*\)\s*;\s*$/m, 'no ad-hoc session fetch');
+});
+
+test('both preview dialogs render FileShareButton with the file path', () => {
+  assert.match(filePreviewDialog, /import \{ FileShareButton \} from '\.\/FileShareButton'/);
+  assert.match(filePreviewDialog, /<FileShareButton path=\{path\} \/>/);
+  assert.match(linkPreviewDialog, /import \{ FileShareButton \} from '\.\/FileShareButton'/);
+  assert.match(linkPreviewDialog, /<FileShareButton path=\{path\} \/>/);
 });
