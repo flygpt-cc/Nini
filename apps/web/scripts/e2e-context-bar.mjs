@@ -8,7 +8,8 @@
  * 单元测试（`context-bar.test.mjs`）钉的是规则与 store；这里钉的是**真实组件**
  * 在真浏览器里的一条完整路径：
  *
- *   A. 头部只剩标题 / 状态 / 操作：没有项目行、agent 徽章、模型按钮；
+ *   A. 头部只剩标题 / 面板标签（T1382 起没有回合状态文案）：没有项目行、
+ *      agent 徽章、模型按钮；
  *   B. 输入框下方渲染三项：`nini · apps/web`、agent、模型；
  *   C. 点项目 chip → 选另一个项目 → 二次确认弹窗（「后续回合将从该目录运行」），
  *      取消 → 一个 PATCH 都不发；
@@ -391,6 +392,8 @@ const CHIPS = `(() => {
       hasLocation: Boolean(head && head.querySelector('[data-testid="chat-location"]')),
       hasBadge: Boolean(head && head.querySelector('.agent-badge')),
       hasModel: Boolean(head && head.querySelector('.model-trigger')),
+      // T1382 把回合状态从头部整段删掉（只留左下角运行徽章）；这里量它没回来。
+      hasTurnStatus: Boolean(head && head.querySelector('.turn-status, .chat-sub')),
     },
   };
 })()`;
@@ -450,12 +453,14 @@ async function main() {
       chips.bar && !chips.head.hasLocation && !chips.head.hasBadge && !chips.head.hasModel,
       JSON.stringify(chips.head),
     );
+    // T1382：头部不再画回合口号（模型输出中 / 回合进行中 / 空闲），活回合只由
+    // 左下角运行徽章表达 —— 所以这里钉的是「头部没有状态文案」，不是某个状态词。
     runner.check(
-      'A. 头部只剩标题与状态（没有模型名、没有路径、没有 agent）',
+      'A. 头部只有标题与面板标签（T1382 起没有回合状态文案 / 模型名 / 路径 / agent）',
       typeof chips.headText === 'string' &&
-        chips.headText.includes('空闲') &&
-        !/nini|apps\/web|alpha-1|Claude/.test(chips.headText),
-      JSON.stringify(chips.headText),
+        !chips.head.hasTurnStatus &&
+        !/空闲|运行中|模型输出中|回合进行中|nini|apps\/web|alpha-1|Claude/.test(chips.headText),
+      JSON.stringify({ headText: chips.headText, hasTurnStatus: chips.head.hasTurnStatus }),
     );
 
     // B. three chips, project = 项目名 · 相对路径.

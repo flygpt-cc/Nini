@@ -567,10 +567,27 @@ async function runDirectScenario({ runner, page, service, webBase }) {
     }
     return null;
   })();
+  // Resume from the *durable* cursor, not from the applied seq: the local layer
+  // flushes through a write-behind batch (`persisted_seq`), so a reload right
+  // after the last frame may announce a `since` a batch behind `last_seq`. The
+  // service replays everything after `since`, and the console dedupes by seq, so
+  // `since <= lastSeq` is the correct contract — a gap (`since > lastSeq`) or a
+  // blind full replay (`since === 0`) after a durable cursor exists are the bugs.
   runner.check(
-    '重连 WS 以 since=last_seq 补发',
-    Boolean(reloaded) && reloaded.since === seqBefore,
+    '重连 WS 以 durable cursor 补发（since ≤ last_seq，不跳事件）',
+    Boolean(reloaded) && reloaded.since >= 0 && reloaded.since <= seqBefore,
     `ws=${JSON.stringify(reloaded)} lastSeq=${seqBefore}`,
+  );
+  // The replay that follows must be applied at most once: an event already in
+  // the transcript cannot push the cursor past what the service actually sent.
+  await sleep(800);
+  const seqAfterReplay = Number(
+    (await evaluate(`document.querySelector('.pill-seq')?.textContent || '0'`)).replace(/\D+/g, ''),
+  );
+  runner.check(
+    '补发的事件不会二次应用（seq 不回退也不虚增）',
+    seqAfterReplay === seqBefore,
+    `seq=${seqAfterReplay} before=${seqBefore}`,
   );
   void webBase;
 }
@@ -624,7 +641,7 @@ async function runMockScenario({ runner, page }) {
 
 async function main() {
   /** T1181: assertions this script prints on a clean pass; summary() fails on drift. */
-  const EXPECTED_CHECKS = 39;
+  const EXPECTED_CHECKS = 40;
   const runner = createRunner().expect(EXPECTED_CHECKS);
   const state = { service: null, staticServer: null, chrome: null, cdp: null };
 

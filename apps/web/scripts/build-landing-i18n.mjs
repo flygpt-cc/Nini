@@ -253,10 +253,16 @@ const GITHUB_URL = 'https://github.com/flygpt-cc/Nini';
 const LICENSE_URL = 'https://github.com/flygpt-cc/Nini/blob/main/LICENSE';
 const SECURITY_DOC_URL = 'https://github.com/flygpt-cc/Nini/blob/main/docs/adr/0002-relay-security.md';
 
+// The pages are written with LF. A Windows checkout whose `core.autocrlf=true`
+// (the GitHub `windows-latest` runner) leaves CRLF on disk — that is the same
+// page, not an out-of-sync one. Normalise before comparing so `--check` is a
+// real signal on every platform instead of a 32-file false positive.
+const normalizeEol = (text) => text.replaceAll('\r\n', '\n');
+
 export function writeAll(pages = renderAll(), geo = renderGeoAll()) {
   const written = [];
   for (const [file, content] of [...pages, ...geo]) {
-    const previous = existsSync(file) ? readFileSync(file, 'utf8') : null;
+    const previous = existsSync(file) ? normalizeEol(readFileSync(file, 'utf8')) : null;
     if (previous === content) continue;
     mkdirSync(path.dirname(file), { recursive: true });
     writeFileSync(file, content);
@@ -268,7 +274,7 @@ export function writeAll(pages = renderAll(), geo = renderGeoAll()) {
 export function checkAll(pages = renderAll(), geo = renderGeoAll()) {
   const stale = [];
   for (const [file, content] of [...pages, ...geo]) {
-    const previous = existsSync(file) ? readFileSync(file, 'utf8') : null;
+    const previous = existsSync(file) ? normalizeEol(readFileSync(file, 'utf8')) : null;
     if (previous !== content) stale.push(file);
   }
   return stale;

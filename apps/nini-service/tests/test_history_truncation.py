@@ -15,12 +15,30 @@ tests pin the honest answers instead:
 
 from __future__ import annotations
 
+import time
 from datetime import UTC, datetime, timedelta
 
 from fastapi.testclient import TestClient
 from nini_service.models import Message, Part
 
 LONG = 3000
+
+
+def wait_for_last_seq(client: TestClient, session_id: str, timeout: float = 5.0) -> dict:
+    """Wait until the local event log has caught up with the session.
+
+    The stub runtime's events reach the local log through an async pump
+    (`nini_service.app._pump_events`), so a snapshot taken right after a create
+    can still report `last_seq: 0` on a loaded runner. Poll instead of racing it.
+    """
+    deadline = time.monotonic() + timeout
+    body: dict = {}
+    while time.monotonic() < deadline:
+        body = client.get(f"/api/sessions/{session_id}/snapshot").json()
+        if body.get("last_seq", 0) >= 1:
+            return body
+        time.sleep(0.02)
+    raise AssertionError(f"expected last_seq >= 1, got {body.get('last_seq')!r}")
 
 
 def seed(client: TestClient, app, count: int) -> str:
@@ -158,6 +176,7 @@ def test_window_runtime_stops_at_the_window_and_says_so(client: TestClient, app)
 
 def test_snapshot_without_limit_reports_the_oldest_row_it_carries(client: TestClient, app) -> None:
     session_id = seed(client, app, LONG)
+    wait_for_last_seq(client, session_id)
 
     body = client.get(f"/api/sessions/{session_id}/snapshot").json()
 
