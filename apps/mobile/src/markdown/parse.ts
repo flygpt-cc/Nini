@@ -107,7 +107,7 @@ export type InlineToken =
 
 /* --------------------------------------------------------- local file links */
 
-export type PreviewKind = 'markdown' | 'html' | 'code' | 'text' | 'unsupported';
+export type PreviewKind = 'markdown' | 'html' | 'image' | 'code' | 'text' | 'unsupported';
 export type PreviewErrorKind = 'tooLarge' | 'notFound' | 'forbidden' | 'invalid' | 'failed';
 
 interface BareFilePath {
@@ -193,6 +193,13 @@ const CODE_EXTS = new Set([
   'diff',
   'patch',
 ]);
+/**
+ * T1401: raster images a chat link can draw inline. Mirrors the daemon's
+ * `LINK_IMAGE_TYPES` whitelist (`apps/nini-service/nini_service/files.py`) and
+ * the web dialog's `IMAGE_EXTS` — `svg` stays text (scriptable), `tif/tiff`
+ * and `heic` stay unsupported (not renderable by RN `Image` with a data URL).
+ */
+const IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'avif', 'ico']);
 const BINARY_EXTS = new Set([
   'png',
   'jpg',
@@ -387,6 +394,7 @@ export function previewKindForPath(path: string | null | undefined): PreviewKind
   const ext = extensionOf(path);
   if (MARKDOWN_EXTS.has(ext)) return 'markdown';
   if (HTML_EXTS.has(ext)) return 'html';
+  if (IMAGE_EXTS.has(ext)) return 'image';
   if (BINARY_EXTS.has(ext)) return 'unsupported';
   if (CODE_EXTS.has(ext)) return 'code';
   return 'text';

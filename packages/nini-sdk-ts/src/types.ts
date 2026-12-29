@@ -544,6 +544,12 @@ export interface FileContent {
   path: string;
   content: string;
   hash: string;
+  /** T1401: `'base64'` on `?media=true` image answers (content is base64 bytes). */
+  encoding?: string;
+  /** MIME type chosen by the daemon's image whitelist (`?media=true` only). */
+  mime?: string;
+  /** Raw byte length before base64 (`?media=true` only). */
+  size?: number;
   [key: string]: unknown;
 }
 
