@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import os
 import stat
+from pathlib import Path
 from typing import Any
 
 import typer
@@ -90,9 +91,12 @@ async def _status(cfg: Config) -> int:
         # The relay line never affects the exit code (v1.2 §14).
         relay_status = None
 
+    # Where the daemon's data would live: the same resolution `nini serve` uses.
+    home = _workspace_home()
     pairs: list[tuple[str, str]] = [
         ("service", f"{health.get('name') or 'nini-service'} {health.get('version') or '?'}"),
         ("endpoint", cfg.service_url),
+        ("home", str(home)),
     ]
     project = _project_cell(cfg)
     if project:
@@ -115,7 +119,7 @@ async def _status(cfg: Config) -> int:
                 ("server id", str(info.get("server_id") or "?")),
                 ("workspace", str(info.get("workspace") or "?")),
                 ("last seq", str(last_seq) if last_seq is not None else "—"),
-                ("db", _db_path(info)),
+                ("db", _db_cell(info, home)),
             ]
         )
         truncated = _context_cell(info)
@@ -124,6 +128,9 @@ async def _status(cfg: Config) -> int:
         turn_cell = _turn_cell(info)
         if turn_cell:
             pairs.append(("turn", turn_cell))
+    nested = _nested_home_cell(home)
+    if nested:
+        pairs.append(("warning", nested))
     pairs.append(("relay", _relay_cell(relay_status)))
     pairs.append(("token", _token_state()))
     pid = _pid_state()
@@ -314,12 +321,39 @@ def _workspace_home():
     return nini_home()
 
 
-def _db_path(info: dict) -> str:
+def _db_cell(info: dict, home: Path) -> str:
+    """``db`` row: path plus how many sessions it holds (``missing`` when unreadable).
+
+    The count is what makes "0 sessions" visible instead of a path that merely
+    looks right — the failure mode of a silently created empty database.
+    """
+    from nini_cli.projects import db_sessions
+
     explicit = info.get("db_path") or info.get("db")
     if isinstance(explicit, str) and explicit:
-        return explicit
-    candidate = _workspace_home() / "nini.db"
-    return str(candidate) if candidate.exists() else f"{candidate} (default, missing)"
+        candidate = Path(explicit)
+        count = db_sessions(candidate)
+        if count is None:
+            return explicit  # the daemon named it: show it verbatim, no guess
+        return f"{explicit} ({t('cli.status.dbSessions', count=count)})"
+    candidate = home / "nini.db"
+    count = db_sessions(candidate)
+    if count is None:
+        return f"{candidate} (default, missing)"
+    return f"{candidate} ({t('cli.status.dbSessions', count=count)})"
+
+
+def _nested_home_cell(home: Path) -> str | None:
+    """One warning row when ``home`` is an empty outer home over a data home."""
+    from nini_cli.projects import nested_home_conflict
+
+    conflict = nested_home_conflict(home)
+    if conflict is None:
+        return None
+    nested = ", ".join(
+        t("cli.status.nestedDb", path=path, count=count) for path, count in conflict.nested
+    )
+    return f"[yellow]{t('cli.status.nestedHome', nested=nested)}[/yellow]"
 
 
 def _relay_cell(status: dict | None) -> str:

@@ -959,6 +959,29 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
         "The database at {path} is empty, but other databases with data exist: {others}. "
         "Check NINI_HOME — this run will not switch automatically.",
     ),
+    # Nested legacy home (incident 2026-12-29): the outer home is the one the
+    # desktop/CLI resolve, the real database sits one `workspaces/<name>` deeper.
+    "cli.serve.nestedHome.body": (
+        "检测到嵌套的旧数据目录，拒绝启动（否则会静默新建一个空库）。\n"
+        "  当前 home：{home}\n"
+        "  当前数据库：{db}（{sessions}）\n"
+        "  带数据的嵌套库：{nested}",
+        "nested legacy data directory detected — refusing to start "
+        "(it would silently create an empty database).\n"
+        "  current home: {home}\n"
+        "  current db: {db} ({sessions})\n"
+        "  nested databases with sessions: {nested}",
+    ),
+    "cli.serve.nestedHome.nested": ("{path}（{count} 个会话）", "{path} ({count} sessions)"),
+    "cli.serve.nestedHome.count": ("{count} 个会话", "{count} sessions"),
+    "cli.serve.nestedHome.missing": ("不存在或为空", "missing or empty"),
+    "cli.serve.nestedHome.hint": (
+        "用数据所在目录启动：`NINI_HOME={start_home} nini serve`；或先把该库迁移到 {home}。"
+        "确认要用新的空库时加 `--allow-nested-home` 或设置 NINI_ALLOW_NESTED_HOME=1。",
+        "start with the directory that holds the data: `NINI_HOME={start_home} nini serve`; "
+        "or migrate that database into {home} first. To use the fresh empty database on "
+        "purpose, pass `--allow-nested-home` or set NINI_ALLOW_NESTED_HOME=1.",
+    ),
     "cli.serve.started": (
         "nini-service 已启动 —— pid {pid}，{url}",
         "nini-service started — pid {pid}, {url}",
@@ -1174,6 +1197,16 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
     "cli.status.probeTimeout": (
         "{seconds} 秒内没有响应",
         "no answer within {seconds}s",
+    ),
+    # `db` row: the session count makes an accidentally empty database visible.
+    "cli.status.dbSessions": ("{count} 个会话", "{count} sessions"),
+    # Nested legacy home (incident 2026-12-29): `serve` would build an empty db.
+    "cli.status.nestedDb": ("{path}（{count} 个会话）", "{path} ({count} sessions)"),
+    "cli.status.nestedHome": (
+        "发现嵌套数据：{nested} —— 当前 home 的库没有会话，"
+        "`nini serve` 会新建空库（加 `--allow-nested-home` 才会这样启动）",
+        "nested data found: {nested} — the current home's database has no sessions, "
+        "so `nini serve` would create an empty one (only with `--allow-nested-home`)",
     ),
     "cli.status.context": (
         "{title}：丢弃 {dropped} 条消息 · 截断 {truncated} 条",
