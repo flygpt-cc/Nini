@@ -81,6 +81,7 @@ export function SessionsScreen({
     projects,
     projectFilterVisible,
     selectedProjectId,
+    localSeedIgnoresProjectFilter,
     selectProject,
     sessionAgentFilter,
     selectSessionAgentFilter,
@@ -332,6 +333,7 @@ export function SessionsScreen({
         hydrated={sessionsHydrated}
         loadMoreError={sessionLoadMoreError}
         projectVisible={projectFilterVisible}
+        notice={localSeedIgnoresProjectFilter ? t('mobile.sessions.offlineProjectNotice') : null}
         emptyTitle={empty.title}
         emptyBody={empty.body}
       />

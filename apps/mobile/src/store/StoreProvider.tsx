@@ -184,8 +184,10 @@ import type { PromptAttachment } from '../uploads/attachment';
 import { bootMobileLocal, type MobileLocalRuntime, type MobileLocalStatus } from '../local/boot';
 import {
   localSeedAllowed,
+  localSeedIgnoresProjectFilter as localSeedIgnoresProjectFilterNow,
   nextPersistedAnchor,
   planLocalBoot,
+  projectFilterAllowsLocalSeed,
   sameConnectionTarget,
   shouldResetSessionListForServer,
   type ConnectionTarget,
@@ -633,6 +635,13 @@ export interface StoreValue {
   /** The scoped project (`null` = 全部项目). */
   selectedProjectId: string | null;
   /**
+   * T1409 — the list is offline and the local seed is standing in under a
+   * picked project: local rows have no `project_id`, so the visible rows are
+   * **every** project's cache. The list shows a one-line notice from this
+   * (`localSeedIgnoresProjectFilter`, pure).
+   */
+  localSeedIgnoresProjectFilter: boolean;
+  /**
    * Pick 全部项目 (`null`) or one project. Clears the loaded rows, resets the
    * cursor and pulls the new scope's first page; the pick is persisted.
    */
@@ -995,6 +1004,15 @@ export function StoreProvider({ children }: PropsWithChildren) {
   // `projects.list`: the rows of `GET /api/projects` and the scoped pick.
   const [projects, setProjects] = useState<ProjectInfo[]>([]);
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
+  /**
+   * T1409 — the live phase / project pick behind refs, so an in-flight local
+   * seed read re-checks the **current** gate before it paints (the connection
+   * can come back, or a project can be picked, while the read is awaiting).
+   */
+  const phaseRef = useRef<ConnectionPhase>(phase);
+  phaseRef.current = phase;
+  const selectedProjectIdRef = useRef<string | null>(selectedProjectId);
+  selectedProjectIdRef.current = selectedProjectId;
   // `404 project_not_found`: the list screen shows this once, then dismisses.
   const [projectNotice, setProjectNotice] = useState<string | null>(null);
   // Foreground + pending permission: highlight the bar (no APNs in V1).
@@ -3778,9 +3796,13 @@ export function StoreProvider({ children }: PropsWithChildren) {
    * `/api/agents` published the default one.
    *
    * Two gates that are *not* about the agent filter:
-   *   - `selectedProjectId !== null` still skips: local rows carry no
-   *     `project_id` (the schema has none), so a project-filtered list is the
-   *     service's answer — out of scope for this card;
+   *   - `selectedProjectId !== null` skips while **online** (and while a dial
+   *     is `connecting` / `reconnecting`): local rows carry no `project_id`
+   *     (the schema has none), so a project-filtered list is the service's
+   *     answer. T1409: only when the connection is *down* (`offline` /
+   *     `error`) is this gate relaxed — that first page will never arrive, so
+   *     the local library (unfiltered) is the only list the user can get; the
+   *     screen says so (`localSeedIgnoresProjectFilter`);
    *   - the list must still be empty: these rows are only a first paint, and the
    *     network page merges over them by id (`updated_at` / `pinned_at` stay the
    *     service's);
@@ -3799,7 +3821,9 @@ export function StoreProvider({ children }: PropsWithChildren) {
     const runtimeServer = localServerRef.current;
     if (!local || local.status !== 'open' || !local.layer) return;
     if (!anchorUsableRef.current) return;
-    if (selectedProjectId !== null) return;
+    // T1409: a project filter blocks the seed only while the service may still
+    // answer it — offline (`offline` / `error`) the unfiltered local rows win.
+    if (!projectFilterAllowsLocalSeed({ phase, selectedProjectId })) return;
     if (Object.keys(state.sessions).length > 0) return;
     const catalogueSettled = agents !== null || agentsError !== undefined;
     if (isMultiAgent(capabilities) && !catalogueSettled) return;
@@ -3826,6 +3850,17 @@ export function StoreProvider({ children }: PropsWithChildren) {
       ) {
         return;
       }
+      // T1409: the gate can close while the read is in flight (the link came
+      // back — the service's scoped page is on its way; or a project was
+      // picked). Re-check the live phase/pick before painting.
+      if (
+        !projectFilterAllowsLocalSeed({
+          phase: phaseRef.current,
+          selectedProjectId: selectedProjectIdRef.current,
+        })
+      ) {
+        return;
+      }
       const sessions = sessionsFromLocalRows(rows).filter(
         (session) => !deletedRef.current.has(session.id),
       );
@@ -3841,6 +3876,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
   }, [
     localData.status,
     localData.serverId,
+    phase,
     selectedProjectId,
     sessionAgentFilter,
     state.sessions,
@@ -4641,6 +4677,13 @@ export function StoreProvider({ children }: PropsWithChildren) {
       // now that the daemon authorises by channel pairing.
       canAddProject: canAddProjectNow(capabilities),
       selectedProjectId,
+      // T1409 — derived from the same pure gate the seed effect uses (an
+      // offline list seeded under a picked project shows every project's rows).
+      localSeedIgnoresProjectFilter: localSeedIgnoresProjectFilterNow({
+        phase,
+        selectedProjectId,
+        localOpen: localData.status === 'open',
+      }),
       selectProject,
       addProject,
       projectNotice,

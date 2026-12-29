@@ -78,6 +78,7 @@ export function SessionsSidebar({
     projects,
     projectFilterVisible,
     selectedProjectId,
+    localSeedIgnoresProjectFilter,
     selectProject,
     agents,
     sessionAgentFilter,
@@ -259,6 +260,7 @@ export function SessionsSidebar({
           compact
           inset={spacing.sm + 2}
           projectVisible={projectFilterVisible}
+          notice={localSeedIgnoresProjectFilter ? t('mobile.sessions.offlineProjectNotice') : null}
           emptyTitle={empty.title}
           emptyBody={empty.body}
         />
