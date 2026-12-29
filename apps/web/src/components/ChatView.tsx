@@ -101,6 +101,7 @@ import {
   type ShareLink,
 } from '../lib/shareLink';
 import { downloadTurn, messageTurnDocument } from '../lib/messageExport';
+import { steerAnchors } from '../lib/steer';
 import { ImageLightbox } from './ImageLightbox';
 import { Markdown } from './Markdown';
 import { MediaArtifactPart } from './MediaArtifactPart';
@@ -1393,19 +1394,26 @@ export function ChatView({
    * (`data.steer_of` → the user message that opened the turn), never on a user
    * row of its own. A locally withdrawn steer disappears from here (it still
    * breaks the run in `group()`, which happens upstream of this map).
+   *
+   * `steerAnchors` (lib/steer.ts) owns the fallback: a legacy row whose
+   * `steer_of` is a `turn_…` id, or one whose opener is paged out, hangs under
+   * the nearest preceding non-steer user message instead of going invisible;
+   * with no such message it is an `orphan` rendered at the transcript tail.
    */
-  const steerChildren = useMemo(() => {
-    const map = new Map<string, string[]>();
+  const steerAnchored = useMemo(() => {
+    const rows = [];
     for (const id of messageIds) {
       const message = messageById[id];
-      const parent = message?.data?.steer_of;
-      if (!parent || steerRetracted?.[id]) continue;
-      const list = map.get(parent);
-      if (list) list.push(id);
-      else map.set(parent, [id]);
+      if (!message || steerRetracted?.[id]) continue;
+      rows.push(message);
     }
-    return map;
-  }, [messageIds, messageById, steerRetracted]);
+    const anchorable = new Set<string>();
+    for (const block of blocks) {
+      if (block.kind === 'message') anchorable.add(block.id);
+    }
+    return steerAnchors(rows, anchorable);
+  }, [messageIds, messageById, steerRetracted, blocks]);
+  const steerChildren = steerAnchored.children;
 
   /**
    * `/loop` 转录分隔（设计 §5）：`loop.round` 一条「第 N 轮 · 0→1 · 12s」，
@@ -2156,6 +2164,11 @@ export function ChatView({
           <BreakMark key={`break-tail-${index}`} info={info} />
         ))}
         {loopFinish && <LoopDivider text={loopFinish.text} />}
+        {/* §4.1 fallback: a steer with no anchorable message in the loaded
+            window still shows its chip — at the tail, never dropped. */}
+        {steerAnchored.orphan.map((steerId) => (
+          <SteerChipLine key={steerId} messageId={steerId} />
+        ))}
         {evictedCount > 0 && <EvictedMark count={evictedCount} />}
         {history?.loading && messageIds.length > 0 && (
           <div className="muted small chat-paging" aria-live="polite">
