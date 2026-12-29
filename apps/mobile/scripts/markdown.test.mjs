@@ -231,7 +231,14 @@ test('T1378: preview kinds and error mapping', () => {
   assert.equal(previewKindForPath('/a/b/run.sh'), 'code');
   assert.equal(previewKindForPath('/a/b/data.json'), 'code');
   assert.equal(previewKindForPath('/a/b/README'), 'text');
-  assert.equal(previewKindForPath('/a/b/a.png'), 'unsupported');
+  // T1401: images render (png/jpg/gif/webp/bmp/avif/ico); svg stays text,
+  // tif/heic stay unsupported.
+  assert.equal(previewKindForPath('/a/b/a.png'), 'image');
+  assert.equal(previewKindForPath('/a/b/photo.JPG'), 'image');
+  assert.equal(previewKindForPath('/a/b/anim.gif'), 'image');
+  assert.equal(previewKindForPath('/a/b/pic.svg'), 'code');
+  assert.equal(previewKindForPath('/a/b/raw.heic'), 'unsupported');
+  assert.equal(previewKindForPath('/a/b/scan.tiff'), 'unsupported');
   assert.equal(previewKindForPath('/a/b/a.pdf'), 'unsupported');
   assert.equal(previewErrorKind({ status: 413 }), 'tooLarge');
   assert.equal(previewErrorKind({ code: 'file_too_large' }), 'tooLarge');

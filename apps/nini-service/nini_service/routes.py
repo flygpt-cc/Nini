@@ -1632,6 +1632,11 @@ async def info(request: Request) -> dict[str, Any]:
         # "sync favourites across devices" (an older daemon has no such route,
         # and the web client keeps its localStorage list instead).
         "favorites",
+        # Routines (`docs/ROUTINES.md`): `GET/POST/PATCH/DELETE /api/routines`,
+        # `POST …/run` and the `GET …/runs` ledger. §21.8: a client that does
+        # not see this bit renders no routine entry at all — an older daemon
+        # answers 404 on every one of those paths.
+        "routines",
         # R2.1: `/api/files/*` accepts `?root=<abs path>` from the same set.
         "files.roots",
         # Remote restart: `POST /api/service/restart` (any paired client may ask
@@ -1644,6 +1649,13 @@ async def info(request: Request) -> dict[str, Any]:
         "agent.echo",
         "agents.builtin",
     ]
+    # A routine only fires by itself while the scheduler loop is running
+    # (`settings.routines_tick_s > 0`). The CRUD and `…/run` still work without
+    # it, so this is a second, honest bit: a client should say "automatic
+    # firing is off" instead of promising a 24H routine the daemon never runs.
+    scheduler = getattr(request.app.state, "routine_scheduler", None)
+    if settings.routines_tick_s > 0 and scheduler is not None:
+        capabilities.append("routines.scheduler")
     # Background shell jobs: advertised only when the daemon really serves them
     # (`/api/shell/jobs` 404s otherwise — an adapter owns its own terminal, §25).
     if getattr(request.app.state, "shelljobs", None) is not None:
@@ -4421,9 +4433,17 @@ async def file_link_preview(
     path: str,
     root: str | None = None,
     session: str | None = None,
+    media: bool = False,
 ) -> dict[str, Any]:
-    """Read-only preview for a local file link clicked in a conversation."""
+    """Read-only preview for a local file link clicked in a conversation.
+
+    `media=true` (T1401) answers the bytes of a whitelisted image as base64
+    (`{path, mime, size, hash, encoding, content}`) so a chat link to a png/jpg
+    renders instead of "unsupported"; every other type stays a text preview.
+    """
     service, allow_outside = await _link_preview_service(request, root, session)
+    if media:
+        return service.read_link_media(path, allow_outside=allow_outside)
     return service.read_link_preview(path, allow_outside=allow_outside)
 
 

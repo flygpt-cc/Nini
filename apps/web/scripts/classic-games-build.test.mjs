@@ -31,6 +31,20 @@ const TOTAL_GZIP_MAX = 500 * 1024;
 
 // Same level as the build script (level 9), so the bytes are comparable.
 const gz = (buf) => gzipSync(buf, { level: 9 }).length;
+// gzip bytes depend on the zlib build behind `node:zlib`: CI's Node 24 gives
+// 9659 for app.js where the local toolchain (manifest.json was generated there)
+// gives 9728. So the manifest's gzip figure is only comparable within a small
+// slack. The raw byte count is exact (the check above) and still catches content
+// drift; this keeps the gzip check meaningful without pinning a zlib version.
+const gzipSlack = (expected) => Math.max(64, Math.round(expected * 0.03));
+const assertGzipMatches = (label, expected, buf) => {
+  const actual = gz(buf);
+  const slack = gzipSlack(expected);
+  assert.ok(
+    Math.abs(actual - expected) <= slack,
+    `${label}: manifest gzip ${expected} vs ${actual} recomputed on this node (slack ±${slack})`,
+  );
+};
 const read = (rel) => readFileSync(path.join(root, rel));
 const manifest = () => JSON.parse(read('manifest.json').toString('utf8'));
 
@@ -38,14 +52,18 @@ const jsFiles = () => {
   const out = ['app.js'];
   const chunks = path.join(root, 'chunks');
   if (existsSync(chunks)) {
-    for (const name of readdirSync(chunks)) if (name.endsWith('.js')) out.push(path.join('chunks', name));
+    for (const name of readdirSync(chunks))
+      if (name.endsWith('.js')) out.push(path.join('chunks', name));
   }
   return out;
 };
 
 test('the SPA artifact exists and the html loads the local module + stylesheet', () => {
   for (const rel of ['index.html', 'app.js', 'app.css', 'manifest.json']) {
-    assert.ok(existsSync(path.join(root, rel)), `${OUT}/${rel} must exist — run: pnpm -C apps/web run build:classic`);
+    assert.ok(
+      existsSync(path.join(root, rel)),
+      `${OUT}/${rel} must exist — run: pnpm -C apps/web run build:classic`,
+    );
   }
   const html = read('index.html').toString('utf8');
   assert.match(html, /<script type="module" src="\.\/app\.js"><\/script>/);
@@ -53,8 +71,16 @@ test('the SPA artifact exists and the html loads the local module + stylesheet',
   assert.match(html, /<canvas id="board"/);
   assert.match(html, /name="viewport"/);
   // No remote script/style/font: the SPA is offline-first.
-  assert.equal(/<(script|link|img|iframe)[^>]+(src|href)="(https?:)?\/\//i.test(html), false, 'no remote subresource');
-  assert.equal(/@import\s+url|url\(\s*['"]?https?:/i.test(read('app.css').toString('utf8')), false, 'no remote css import');
+  assert.equal(
+    /<(script|link|img|iframe)[^>]+(src|href)="(https?:)?\/\//i.test(html),
+    false,
+    'no remote subresource',
+  );
+  assert.equal(
+    /@import\s+url|url\(\s*['"]?https?:/i.test(read('app.css').toString('utf8')),
+    false,
+    'no remote css import',
+  );
 });
 
 test('manifest.json reports the files that are actually on disk (raw and gzip bytes)', () => {
@@ -64,14 +90,23 @@ test('manifest.json reports the files that are actually on disk (raw and gzip by
   assert.equal(m.css, 'app.css');
   assert.ok(Array.isArray(m.files) && m.files.length >= 4);
   // The report does not list itself: its own byte count would be self-referential.
-  assert.equal(m.files.some((f) => f.file === 'manifest.json'), false, 'manifest.json must not list itself');
-  const onDisk = new Set(['app.js', 'app.css', 'index.html', ...jsFiles().filter((f) => f !== 'app.js')]);
+  assert.equal(
+    m.files.some((f) => f.file === 'manifest.json'),
+    false,
+    'manifest.json must not list itself',
+  );
+  const onDisk = new Set([
+    'app.js',
+    'app.css',
+    'index.html',
+    ...jsFiles().filter((f) => f !== 'app.js'),
+  ]);
   for (const entry of m.files) {
     const file = path.join(root, entry.file);
     assert.ok(existsSync(file), `manifest lists ${entry.file} which is missing`);
     const buf = readFileSync(file);
     assert.equal(entry.bytes, statSync(file).size, `${entry.file} raw bytes`);
-    assert.equal(entry.gzip, gz(buf), `${entry.file} gzip bytes`);
+    assertGzipMatches(`${entry.file} gzip bytes`, entry.gzip, buf);
     onDisk.delete(entry.file);
   }
   assert.deepEqual([...onDisk], [], 'every built js/css/html file is listed in the manifest');
@@ -83,10 +118,16 @@ test('size budget: each game chunk is < 8KB gzip and the whole artifact is < 500
   assert.ok(ids.length >= 1, 'at least one game is built');
   for (const id of ids) {
     const g = m.games[id];
-    assert.ok(g.file.startsWith('chunks/'), `${id}: the game is its own on-demand chunk (${g.file})`);
+    assert.ok(
+      g.file.startsWith('chunks/'),
+      `${id}: the game is its own on-demand chunk (${g.file})`,
+    );
     const buf = read(g.file);
-    assert.equal(g.gzip, gz(buf), `${id}: manifest gzip matches the file`);
-    assert.ok(g.gzip < GAME_GZIP_MAX, `${id}: ${g.gzip} bytes gzip >= ${GAME_GZIP_MAX} (the GameSpec module budget)`);
+    assertGzipMatches(`${id}: manifest gzip matches the file`, g.gzip, buf);
+    assert.ok(
+      g.gzip < GAME_GZIP_MAX,
+      `${id}: ${g.gzip} bytes gzip >= ${GAME_GZIP_MAX} (the GameSpec module budget)`,
+    );
   }
   const total = m.files.reduce((n, f) => n + f.gzip, 0);
   assert.ok(total < TOTAL_GZIP_MAX, `whole artifact ${total} bytes gzip >= ${TOTAL_GZIP_MAX}`);
@@ -96,7 +137,11 @@ test('single writer: no bundle writes storage (no localStorage, no nini.classic.
   for (const rel of jsFiles()) {
     const text = read(rel).toString('utf8');
     for (const token of ['localStorage', 'sessionStorage', 'indexedDB', 'nini.classic.']) {
-      assert.equal(text.includes(token), false, `${rel} must not mention ${token} — the host is the single writer`);
+      assert.equal(
+        text.includes(token),
+        false,
+        `${rel} must not mention ${token} — the host is the single writer`,
+      );
     }
   }
 });
@@ -104,7 +149,14 @@ test('single writer: no bundle writes storage (no localStorage, no nini.classic.
 test('zero network: no fetch / XMLHttpRequest / eval / remote import in any bundle', () => {
   for (const rel of jsFiles()) {
     const text = read(rel).toString('utf8');
-    for (const token of ['fetch(', 'XMLHttpRequest', 'WebSocket(', 'eval(', 'new Function(', 'document.cookie']) {
+    for (const token of [
+      'fetch(',
+      'XMLHttpRequest',
+      'WebSocket(',
+      'eval(',
+      'new Function(',
+      'document.cookie',
+    ]) {
       assert.equal(text.includes(token), false, `${rel} must not contain ${token}`);
     }
     // Every module specifier is relative and local.
@@ -120,10 +172,20 @@ test('every registered game has an on-demand chunk (catalog and loader map agree
   const m = manifest();
   for (const spec of GAMES) {
     const id = spec.meta.id;
-    assert.ok(m.games[id], `no built chunk for registered game ${id} — run: pnpm -C apps/web run build:classic`);
-    assert.match(m.games[id].file, new RegExp(`^chunks/${id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}-[A-Za-z0-9_-]+\\.js$`));
+    assert.ok(
+      m.games[id],
+      `no built chunk for registered game ${id} — run: pnpm -C apps/web run build:classic`,
+    );
+    assert.match(
+      m.games[id].file,
+      new RegExp(`^chunks/${id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}-[A-Za-z0-9_-]+\\.js$`),
+    );
   }
-  assert.deepEqual(Object.keys(m.games).sort(), GAMES.map((g) => g.meta.id).sort(), 'no chunk for an unregistered game');
+  assert.deepEqual(
+    Object.keys(m.games).sort(),
+    GAMES.map((g) => g.meta.id).sort(),
+    'no chunk for an unregistered game',
+  );
   // The entry actually asks for those chunks lazily (a dynamic import, not a static one).
   const entry = read('app.js').toString('utf8');
   for (const id of Object.keys(m.games)) {

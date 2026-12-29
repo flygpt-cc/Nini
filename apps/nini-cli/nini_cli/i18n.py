@@ -747,6 +747,49 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
         "AGENTS.md 项目指令：init/validate。",
         "AGENTS.md project instructions: init / validate.",
     ),
+    "cli.help.routine": (
+        "定时例程：到点开新会话执行 prompt（ls/add/rm/run/runs…）。",
+        "Routines: on schedule open a new session and run a prompt "
+        "(ls/add/enable/disable/run/runs/rm).",
+    ),
+    "cli.routine.ackRequired": (
+        "首次创建需要确认：加 --yes（之后每次触发都会沿用当前会话的全放行策略）。",
+        "First create needs an explicit acknowledgement: pass --yes "
+        "(each fire reuses the session's full-access policy).",
+    ),
+    "cli.routine.badBody": (
+        "服务端返回了无法解析的响应。",
+        "The service returned an unreadable response.",
+    ),
+    "cli.routine.badName": ("需要一个非空的 --name。", "A non-empty --name is required."),
+    "cli.routine.created": (
+        "已创建例程 {id}（{name}）：{schedule}，下次 {next}。",
+        "Created routine {id} ({name}): {schedule}, next {next}.",
+    ),
+    "cli.routine.empty": ("还没有任何例程。", "No routines yet."),
+    "cli.routine.enabled": ("例程 {id} 现在是 {state}。", "Routine {id} is now {state}."),
+    "cli.routine.failed": (
+        "请求失败（HTTP {status}）：{detail}",
+        "Request failed (HTTP {status}): {detail}",
+    ),
+    "cli.routine.fireFailed": (
+        "例程 {id} 触发失败：{error}",
+        "Routine {id} failed to fire: {error}",
+    ),
+    "cli.routine.fired": (
+        "例程 {id} 已触发，会话 {session}。",
+        "Routine {id} fired, session {session}.",
+    ),
+    "cli.routine.lastError": ("例程 {id} 上次错误：{error}", "Routine {id} last error: {error}"),
+    "cli.routine.missing": ("没有这个例程：{id}", "No such routine: {id}"),
+    "cli.routine.noRuns": ("例程 {id} 还没有运行记录。", "Routine {id} has no runs yet."),
+    "cli.routine.off": ("关闭", "off"),
+    "cli.routine.on": ("开启", "on"),
+    "cli.routine.removed": ("已删除例程 {id}。", "Removed routine {id}."),
+    "cli.routine.unauthorized": (
+        "service 拒绝了请求（401）：token 失效或缺失。",
+        "The service rejected the request (401): token missing or stale.",
+    ),
     "cli.skill.created": ("已创建 skill：{path}", "Created skill: {path}"),
     "cli.skill.next": (
         "下一步：编辑 {path}，然后运行 `nini skill validate`。",
@@ -915,6 +958,29 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
         "确认 NINI_HOME 是否指错了（本次不会自动切换）。",
         "The database at {path} is empty, but other databases with data exist: {others}. "
         "Check NINI_HOME — this run will not switch automatically.",
+    ),
+    # Nested legacy home (incident 2026-12-29): the outer home is the one the
+    # desktop/CLI resolve, the real database sits one `workspaces/<name>` deeper.
+    "cli.serve.nestedHome.body": (
+        "检测到嵌套的旧数据目录，拒绝启动（否则会静默新建一个空库）。\n"
+        "  当前 home：{home}\n"
+        "  当前数据库：{db}（{sessions}）\n"
+        "  带数据的嵌套库：{nested}",
+        "nested legacy data directory detected — refusing to start "
+        "(it would silently create an empty database).\n"
+        "  current home: {home}\n"
+        "  current db: {db} ({sessions})\n"
+        "  nested databases with sessions: {nested}",
+    ),
+    "cli.serve.nestedHome.nested": ("{path}（{count} 个会话）", "{path} ({count} sessions)"),
+    "cli.serve.nestedHome.count": ("{count} 个会话", "{count} sessions"),
+    "cli.serve.nestedHome.missing": ("不存在或为空", "missing or empty"),
+    "cli.serve.nestedHome.hint": (
+        "用数据所在目录启动：`NINI_HOME={start_home} nini serve`；或先把该库迁移到 {home}。"
+        "确认要用新的空库时加 `--allow-nested-home` 或设置 NINI_ALLOW_NESTED_HOME=1。",
+        "start with the directory that holds the data: `NINI_HOME={start_home} nini serve`; "
+        "or migrate that database into {home} first. To use the fresh empty database on "
+        "purpose, pass `--allow-nested-home` or set NINI_ALLOW_NESTED_HOME=1.",
     ),
     "cli.serve.started": (
         "nini-service 已启动 —— pid {pid}，{url}",
@@ -1131,6 +1197,16 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
     "cli.status.probeTimeout": (
         "{seconds} 秒内没有响应",
         "no answer within {seconds}s",
+    ),
+    # `db` row: the session count makes an accidentally empty database visible.
+    "cli.status.dbSessions": ("{count} 个会话", "{count} sessions"),
+    # Nested legacy home (incident 2026-12-29): `serve` would build an empty db.
+    "cli.status.nestedDb": ("{path}（{count} 个会话）", "{path} ({count} sessions)"),
+    "cli.status.nestedHome": (
+        "发现嵌套数据：{nested} —— 当前 home 的库没有会话，"
+        "`nini serve` 会新建空库（加 `--allow-nested-home` 才会这样启动）",
+        "nested data found: {nested} — the current home's database has no sessions, "
+        "so `nini serve` would create an empty one (only with `--allow-nested-home`)",
     ),
     "cli.status.context": (
         "{title}：丢弃 {dropped} 条消息 · 截断 {truncated} 条",

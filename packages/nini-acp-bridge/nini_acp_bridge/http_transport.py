@@ -45,6 +45,7 @@ from collections.abc import Awaitable, Callable, Iterator, Mapping
 from typing import Any
 
 import httpx
+from nini_protocol import trust_env_for_url
 
 from .transport import (
     DEFAULT_PROMPT_IDLE_TIMEOUT,
@@ -162,7 +163,11 @@ class AcpHttpTransport:
         self._closed = False
         self._exit_reason = None
         self._errors.clear()
-        self._client = httpx.AsyncClient(follow_redirects=False)
+        self._client = httpx.AsyncClient(
+            follow_redirects=False,
+            # Loopback ACP servers bypass proxies; remote endpoints keep them.
+            trust_env=trust_env_for_url(self.base_url),
+        )
         if self.connect_path:
             try:
                 await self._connect()

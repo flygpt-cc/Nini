@@ -202,7 +202,6 @@ function oneProps(store, overrides = {}) {
   };
 }
 
-
 /* ------------------------------------------------------------ 1. empty home */
 
 test('home empty state: 0/100 ring, 0/N daily, no resume, every card new', () => {
@@ -317,7 +316,10 @@ test('ClassicPlayer: iframe src carries the play params, sandbox and back button
   assert.ok(html.includes('data-testid="classic-player-back"'));
   assert.ok(html.includes('返回游戏中心'));
   assert.ok(html.includes('data-testid="classic-player-restart"'));
-  assert.ok(!html.includes('data-testid="classic-player-result"'), 'no result banner before a finish');
+  assert.ok(
+    !html.includes('data-testid="classic-player-result"'),
+    'no result banner before a finish',
+  );
 });
 
 test('wiring: entertainment home → GameCenterPane (web), back button on the centre home', () => {
@@ -335,7 +337,11 @@ test('wiring: entertainment home → GameCenterPane (web), back button on the ce
 
   const center = read('apps/web/src/components/GameCenterPane.tsx');
   assert.match(center, /onClose\?: \(\) => void;/);
-  assert.match(center, /onBack=\{onClose\}/, 'the centre home shows a back button when onClose is given');
+  assert.match(
+    center,
+    /onBack=\{onClose\}/,
+    'the centre home shows a back button when onClose is given',
+  );
 
   const centerHome = read('apps/web/src/components/GameCenterHome.tsx');
   assert.match(centerHome, /data-testid="gamecenter-back"/);

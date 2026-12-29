@@ -2,7 +2,11 @@
 
 `POST /api/share` renders one message (or a session transcript) into a
 self-contained read-only HTML page and uploads it as ``shares/<id>.html`` to the
-private TOS bucket already configured for `skill-workstation` (``kb.json``). The
+private TOS bucket already configured for `skill-workstation` (``kb.json``). T1402
+adds a third body shape — ``file_path`` — which publishes one local file (a
+whitelisted image or UTF-8 text) as its own page instead of a transcript; the
+file bytes are embedded inline (``data:`` URI / escaped ``<pre>``), so the page
+stays a single self-contained document. The
 object gets a per-object ``public-read`` ACL — the bucket ACL is never touched.
 The returned URL is ``<public base>/s/<id>`` (default base
 ``https://nini.flygpt.cc``); a web front-end resolves ``/s/<id>``.
@@ -51,11 +55,16 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from nini_service.errors import ApiError
 from nini_service.models import Message, iso
-from nini_service.routes import HISTORY_READ_LIMIT, _as_messages, _session_or_404
+from nini_service.routes import (
+    HISTORY_READ_LIMIT,
+    _as_messages,
+    _link_preview_service,
+    _session_or_404,
+)
 
 log = logging.getLogger("nini_service.share_api")
 
@@ -84,6 +93,13 @@ SHARE_DESCRIPTION_FALLBACK = "Nini 对话分享 · 点击查看完整内容"
 #: i.e. the first visible message text, cut to this many characters. Session
 #: titles are machine-generated or stale, so the transcript leads instead.
 SHARE_TITLE_CHARS = 40
+#: T1402 file share: one page embeds the file itself (image → `data:` URI in an
+#: `<img>`, text → escaped `<pre>`), because a shared object is a single HTML
+#: document with no sibling asset. The byte ceiling keeps that object small
+#: (base64 inflates ~4/3); longer text is cut with an explicit notice.
+SHARE_FILE_MAX_BYTES = 4 * 1024 * 1024
+SHARE_FILE_TEXT_MAX_BYTES = 128 * 1024
+SHARE_FILE_CARD_DESCRIPTION = "Nini 文件分享 · 点击查看"
 #: WeChat in-app browser JS-SDK: loaded by the share page *only* when the UA is
 #: WeChat, so the card title / description / thumbnail can be pinned (see
 #: `_WX_SHARE_SCRIPT`). Nothing breaks when the relay has no 公众号 credentials:
@@ -192,11 +208,23 @@ def _is_not_found(exc: BaseException) -> bool:
 
 # --------------------------------------------------------------------- snapshot
 class ShareIn(BaseModel):
-    """``POST /api/share`` body: one message, or the whole session."""
+    """``POST /api/share`` body: one message, the whole session, or one file.
 
-    session_id: str = Field(min_length=1)
+    T1402 adds ``file_path``: a local file to publish as its own read-only page
+    (``session_id`` is then optional and only supplies the cwd a relative path
+    resolves against). A body with neither is a ``422 validation_error``.
+    """
+
+    session_id: str | None = Field(default=None, min_length=1)
     message_id: str | None = None
     title: str | None = None
+    file_path: str | None = Field(default=None, min_length=1)
+
+    @model_validator(mode="after")
+    def _needs_a_target(self) -> ShareIn:
+        if not (self.file_path and self.file_path.strip()) and not self.session_id:
+            raise ValueError("session_id or file_path is required")
+        return self
 
 
 def _field(row: Any, name: str) -> Any:
@@ -310,11 +338,18 @@ h1 { font-size: 1.25rem; margin: 0 0 16px; word-break: break-word; }
 .notice { background: #fff8c5; border: 1px solid #d4a72c; border-radius: 8px;
   padding: 8px 12px; margin: 0 0 12px; font-size: 0.85rem; }
 .empty { color: #57606a; font-size: 0.9rem; }
+.file-text { white-space: pre-wrap; word-break: break-word; background: #fff;
+  border: 1px solid #d8dee4; border-radius: 10px; padding: 12px 14px;
+  margin: 0 0 12px; font-size: 0.85rem; line-height: 1.5; overflow-x: auto; }
+.file-media { margin: 0 0 12px; }
+.file-media img { display: block; max-width: 100%; height: auto;
+  border-radius: 10px; }
 footer { margin-top: 20px; padding-top: 12px; border-top: 1px solid #d8dee4;
   text-align: center; font-size: 0.78rem; color: #57606a; }
 @media (prefers-color-scheme: dark) {
   body { background: #0d1117; color: #e6edf3; }
-  .message { background: #161b22; border-color: #30363d; }
+  .message, .file-text { background: #161b22; border-color: #30363d; }
+  .file-text { color: #e6edf3; }
   .meta, .empty, footer { color: #8b949e; }
   footer { border-color: #30363d; }
   .notice { background: #2d2410; border-color: #9e6a03; color: #f0e3b8; }
@@ -468,25 +503,32 @@ def _card_description(entries: list[tuple[Message, str]]) -> str:
     return _plain_excerpt(entries, SHARE_DESCRIPTION_CHARS, SHARE_DESCRIPTION_FALLBACK)
 
 
-def render_html(
+def _human_size(size: int) -> str:
+    """`1234` → `1.2 KB`; plain bytes below 1 KiB (shown in the file page meta)."""
+    if size < 1024:
+        return f"{size} B"
+    value = float(size)
+    for unit in ("KB", "MB", "GB"):
+        value /= 1024.0
+        if value < 1024.0 or unit == "GB":
+            return f"{value:.1f} {unit}"
+    return f"{size} B"
+
+
+def _document_head(
     title: str,
-    entries: list[tuple[Message, str]],
-    notices: list[str],
+    description: str,
     *,
     url: str | None = None,
     image_url: str | None = None,
-) -> str:
-    """The self-contained read-only page (title/notices escaped, text Markdown).
+) -> list[str]:
+    """`<head>` … `</head>` shared by the message and the file share pages.
 
-    ``url`` / ``image_url`` fill the link-card metadata: WeChat reads Open Graph
-    (plus ``<meta name="description">``) when a shared link is pasted into a chat
-    and draws a card from title + description + thumbnail. Inside WeChat the page
-    also loads the JS-SDK and pins the card (see `_WX_SHARE_SCRIPT`); every page
-    carries the Cloudflare Web Analytics beacon in `<head>` when a token is set
-    (`_cf_beacon_script`).
+    One definition on purpose: the CSP for `/s/<id>` (`deploy/server/Caddyfile`)
+    and the WeChat / Open Graph card tags must stay identical for both kinds.
     """
     escaped_title = html.escape(title)
-    escaped_description = html.escape(_card_description(entries))
+    escaped_description = html.escape(description)
     head: list[str] = [
         "<!doctype html>",
         '<html lang="zh">',
@@ -526,6 +568,30 @@ def render_html(
     beacon = _cf_beacon_script()
     if beacon:
         head.append(beacon)
+    head.append("</head>")
+    return head
+
+
+def render_html(
+    title: str,
+    entries: list[tuple[Message, str]],
+    notices: list[str],
+    *,
+    url: str | None = None,
+    image_url: str | None = None,
+) -> str:
+    """The self-contained read-only page (title/notices escaped, text Markdown).
+
+    ``url`` / ``image_url`` fill the link-card metadata: WeChat reads Open Graph
+    (plus ``<meta name="description">``) when a shared link is pasted into a chat
+    and draws a card from title + description + thumbnail. Inside WeChat the page
+    also loads the JS-SDK and pins the card (see `_WX_SHARE_SCRIPT`); every page
+    carries the Cloudflare Web Analytics beacon in `<head>` when a token is set
+    (`_cf_beacon_script`).
+    """
+    escaped_title = html.escape(title)
+    description = _card_description(entries)
+    head = _document_head(title, description, url=url, image_url=image_url)
     head.extend(
         [
             "</head>",
@@ -563,16 +629,148 @@ def render_html(
     return "\n".join(parts)
 
 
+def render_file_html(
+    name: str,
+    title: str,
+    *,
+    kind: str,
+    mime: str,
+    content: str,
+    size: int,
+    truncated: bool = False,
+    url: str | None = None,
+    image_url: str | None = None,
+) -> str:
+    """The read-only page for one shared file (T1402).
+
+    ``kind="image"`` embeds ``content`` (base64) as a ``data:`` URI — a share
+    object is a single HTML document with no sibling asset, and the share host's
+    CSP already allows ``img-src https: data:``. ``kind="text"`` embeds the
+    text escaped inside ``<pre>``. Everything is escaped; no Markdown, so a
+    shared file cannot inject markup. ``name`` is the base name only — the page
+    is public, so the host's absolute path never travels.
+    """
+    escaped_title = html.escape(title)
+    head = _document_head(title, SHARE_FILE_CARD_DESCRIPTION, url=url, image_url=image_url)
+    parts: list[str] = head
+    parts.extend(
+        [
+            "</head>",
+            "<body>",
+            "<main>",
+            f"<h1>{escaped_title}</h1>",
+            '<p class="meta">'
+            f'<span class="role">{html.escape(mime)}</span>'
+            f"<span>{html.escape(_human_size(size))}</span>"
+            "</p>",
+        ]
+    )
+    if truncated:
+        parts.append(
+            f'<p class="notice">已截断：仅显示前 '
+            f"{html.escape(_human_size(SHARE_FILE_TEXT_MAX_BYTES))}。</p>"
+        )
+    if kind == "image":
+        src = f"data:{mime};base64,{content}"
+        parts.append(
+            f'<figure class="file-media"><img alt="{html.escape(name)}" '
+            f'src="{html.escape(src)}"></figure>'
+        )
+    else:
+        parts.append(f'<pre class="file-text">{html.escape(content)}</pre>')
+    parts.extend(
+        [
+            "<footer>由 Nini 分享</footer>",
+            "</main>",
+            "</body>",
+            "</html>",
+        ]
+    )
+    return "\n".join(parts)
+
+
 def _new_share_id() -> str:
     return secrets.token_urlsafe(SHARE_ID_BYTES)
 
 
 # ----------------------------------------------------------------------- routes
+async def _upload_share_page(share_id: str, document: str) -> None:
+    """Put ``shares/<id>.html`` to TOS as a public-read inline HTML object."""
+    config = load_tos_config()
+    key = f"{SHARE_OBJECT_PREFIX}{share_id}.html"
+    try:
+        client = make_tos_client(config)
+        acl = public_read_acl()
+        await asyncio.to_thread(
+            client.put_object,
+            config["bucket"],
+            key,
+            content=document.encode("utf-8"),
+            content_type=SHARE_CONTENT_TYPE,
+            # TOS 对没存 Content-Disposition 的对象回 `attachment`，浏览器会下载
+            # 而不是渲染；显式存 `inline`，与 Caddy 的 header_down 双保险。
+            content_disposition="inline",
+            acl=acl,
+        )
+    except ApiError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - TOS failures are a documented 502
+        log.warning("share upload failed (%s)", type(exc).__name__)
+        raise ApiError(
+            502, "share_upload_failed", f"上传分享页失败：{_safe_reason(exc, config)}"
+        ) from None
+
+
+async def _create_file_share(request: Request, body: ShareIn, path: str) -> dict[str, Any]:
+    """T1402: publish one local file as its own read-only page.
+
+    Scope comes from the same gate as the link previews
+    (`_link_preview_service`): the host may share an absolute host path, a guest
+    stays inside its scoped root, and relatives resolve against the session cwd
+    (which is why ``session_id`` is optional here, not required).
+    """
+    service, allow_outside = await _link_preview_service(request, None, body.session_id)
+    info = await asyncio.to_thread(
+        service.read_link_share_file,
+        path,
+        allow_outside=allow_outside,
+        max_bytes=SHARE_FILE_MAX_BYTES,
+        text_max_bytes=SHARE_FILE_TEXT_MAX_BYTES,
+    )
+    title = (body.title or "").strip() or str(info["name"])
+    share_id = _new_share_id()
+    base = public_base()
+    url = f"{base}/s/{share_id}"
+    document = render_file_html(
+        str(info["name"]),
+        title,
+        kind=str(info["kind"]),
+        mime=str(info["mime"]),
+        content=str(info["content"]),
+        size=int(info["size"]),
+        truncated=bool(info["truncated"]),
+        url=url,
+        image_url=f"{base}{SHARE_OG_IMAGE_PATH}",
+    )
+    await _upload_share_page(share_id, document)
+    log.info("share created id=%s kind=file media=%s", share_id, info["kind"])
+    return {
+        "id": share_id,
+        "url": url,
+        "kind": "file",
+        "title": title,
+        "expires_at": None,
+    }
+
+
 @router.post("/share")
 async def create_share(request: Request, body: ShareIn) -> dict[str, Any]:
-    """Render a message/session snapshot to HTML and upload it to TOS."""
+    """Render a message/session snapshot (or one file) to HTML and upload it."""
+    file_path = (body.file_path or "").strip()
+    if file_path:
+        return await _create_file_share(request, body, file_path)
+    assert body.session_id  # guaranteed by ShareIn._needs_a_target
     session = await _session_or_404(request, body.session_id)
-    config = load_tos_config()
     runtime = request.app.state.runtime
     raw = await runtime.list_messages(body.session_id, limit=HISTORY_READ_LIMIT)
     if isinstance(raw, Mapping):
@@ -597,29 +795,7 @@ async def create_share(request: Request, body: ShareIn) -> dict[str, Any]:
         url=url,
         image_url=f"{base}{SHARE_OG_IMAGE_PATH}",
     )
-    key = f"{SHARE_OBJECT_PREFIX}{share_id}.html"
-    try:
-        client = make_tos_client(config)
-        acl = public_read_acl()
-        await asyncio.to_thread(
-            client.put_object,
-            config["bucket"],
-            key,
-            content=document.encode("utf-8"),
-            content_type=SHARE_CONTENT_TYPE,
-            # TOS 对没存 Content-Disposition 的对象回 `attachment`，浏览器会下载
-            # 而不是渲染；显式存 `inline`，与 Caddy 的 header_down 双保险。
-            content_disposition="inline",
-            acl=acl,
-        )
-    except ApiError:
-        raise
-    except Exception as exc:  # noqa: BLE001 - TOS failures are a documented 502
-        log.warning("share upload failed (%s)", type(exc).__name__)
-        raise ApiError(
-            502, "share_upload_failed", f"上传分享页失败：{_safe_reason(exc, config)}"
-        ) from None
-
+    await _upload_share_page(share_id, document)
     kind = "message" if body.message_id else "session"
     log.info("share created id=%s kind=%s", share_id, kind)
     return {
@@ -656,6 +832,8 @@ async def delete_share(request: Request, share_id: str) -> dict[str, Any]:
 
 __all__ = [
     "SHARE_CONTENT_TYPE",
+    "SHARE_FILE_MAX_BYTES",
+    "SHARE_FILE_TEXT_MAX_BYTES",
     "SHARE_ID_RE",
     "SHARE_MAX_MESSAGES",
     "SHARE_MAX_TEXT_BYTES",
@@ -664,6 +842,7 @@ __all__ = [
     "load_tos_config",
     "public_base",
     "public_read_acl",
+    "render_file_html",
     "render_html",
     "router",
 ]

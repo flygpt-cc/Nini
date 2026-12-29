@@ -302,7 +302,10 @@ test('T1304: host-level paired guest (effective.source === host) gets no echo no
   );
   const chat = read('components/ChatView.tsx');
   assert.match(chat, /state\.server\?\.effective\?\.source/);
-  assert.match(chat, /echoNoticeKey\(\{ session, actorRole, connectionMode, effectiveSource, hasUserMessage \}\)/);
+  assert.match(
+    chat,
+    /echoNoticeKey\(\{ session, actorRole, connectionMode, effectiveSource, hasUserMessage \}\)/,
+  );
 });
 
 test('6. i18n copy is readable in zh/en, matches the App wording and never says echo', () => {

@@ -48,6 +48,14 @@ const isPlainObject = (value) =>
 
 const readJson = (file) => JSON.parse(readFileSync(file, 'utf8'));
 
+// The generated pages are written with LF. A Windows checkout whose
+// `core.autocrlf=true` (the GitHub `windows-latest` runner) leaves CRLF on disk
+// for both the sources we read and the pages we compare — that is the same
+// text, not an out-of-sync page. Normalise every string that crosses the disk
+// boundary so `--check` is a real signal on every platform instead of a
+// per-locale false positive.
+const normalizeEol = (text) => text.replaceAll('\r\n', '\n');
+
 /**
  * Validate `actual` against the reference shape of `zh-CN.json`.
  * Reports every problem (missing key / extra key / type / array length / empty
@@ -198,7 +206,7 @@ export function loadSources() {
   failures.length = 0;
   const registry = validateLocales(readJson(path.join(I18N_DIR, 'locales.json')));
   const reference = readJson(path.join(I18N_DIR, `${REFERENCE_LOCALE}.json`));
-  const css = readFileSync(path.join(I18N_DIR, 'landing.css'), 'utf8');
+  const css = normalizeEol(readFileSync(path.join(I18N_DIR, 'landing.css'), 'utf8'));
   const catalogs = new Map();
   for (const locale of registry.locales) {
     const file = path.join(I18N_DIR, `${locale.code}.json`);
@@ -251,13 +259,14 @@ export const SITEMAP_LASTMOD = '2026-12-25';
 
 const GITHUB_URL = 'https://github.com/flygpt-cc/Nini';
 const LICENSE_URL = 'https://github.com/flygpt-cc/Nini/blob/main/LICENSE';
-const SECURITY_DOC_URL = 'https://github.com/flygpt-cc/Nini/blob/main/docs/adr/0002-relay-security.md';
+const SECURITY_DOC_URL =
+  'https://github.com/flygpt-cc/Nini/blob/main/docs/adr/0002-relay-security.md';
 
 export function writeAll(pages = renderAll(), geo = renderGeoAll()) {
   const written = [];
   for (const [file, content] of [...pages, ...geo]) {
-    const previous = existsSync(file) ? readFileSync(file, 'utf8') : null;
-    if (previous === content) continue;
+    const previous = existsSync(file) ? normalizeEol(readFileSync(file, 'utf8')) : null;
+    if (previous === normalizeEol(content)) continue;
     mkdirSync(path.dirname(file), { recursive: true });
     writeFileSync(file, content);
     written.push(file);
@@ -268,8 +277,8 @@ export function writeAll(pages = renderAll(), geo = renderGeoAll()) {
 export function checkAll(pages = renderAll(), geo = renderGeoAll()) {
   const stale = [];
   for (const [file, content] of [...pages, ...geo]) {
-    const previous = existsSync(file) ? readFileSync(file, 'utf8') : null;
-    if (previous !== content) stale.push(file);
+    const previous = existsSync(file) ? normalizeEol(readFileSync(file, 'utf8')) : null;
+    if (previous !== normalizeEol(content)) stale.push(file);
   }
   return stale;
 }

@@ -119,6 +119,8 @@ const SERVER_ID = 'srv_boot';
 /** Request router; `scenario` is swapped per test. */
 let scenario = {};
 const calls = [];
+/** Order log for the P1.5 local-first test: `'local'` before `'info'`. */
+const order = [];
 function jsonResponse(value, status = 200) {
   return new Response(JSON.stringify(value), {
     status,
@@ -130,6 +132,8 @@ globalThis.fetch = async (url, init) => {
   const method = init?.method ?? 'GET';
   calls.push(`${method} ${parsed.pathname}${parsed.search}`);
   if (parsed.pathname === '/api/info') {
+    order.push('info');
+    if (scenario.infoGate) await scenario.infoGate;
     return jsonResponse({
       server_id: scenario.serverId ?? SERVER_ID,
       name: 'nini-core',
@@ -168,9 +172,7 @@ globalThis.fetch = async (url, init) => {
   if (parsed.pathname === `/api/sessions/${SESSION}/messages`) {
     const before = parsed.searchParams.get('before');
     const page = scenario.olderPages?.[before];
-    return jsonResponse(
-      page ?? { items: [], has_more: false, oldest_seq: null },
-    );
+    return jsonResponse(page ?? { items: [], has_more: false, oldest_seq: null });
   }
   if (parsed.pathname === '/api/agents') {
     return jsonResponse({ default: 'nini', items: [] });
@@ -226,13 +228,17 @@ test.after(() => {
 function reset(next = {}) {
   useStore.getState().disconnect();
   calls.length = 0;
+  order.length = 0;
   FakeWebSocket.instances = [];
   scenario = next;
   tap.setLocalReadProvider(null);
   tap.setLocalBootControl(null);
   tap.detachLocalTap();
   storageMap.clear();
-  storageMap.set('nini.web.connection', JSON.stringify({ mode: 'direct', baseUrl: 'http://local', token: 't' }));
+  storageMap.set(
+    'nini.web.connection',
+    JSON.stringify({ mode: 'direct', baseUrl: 'http://local', token: 't' }),
+  );
 }
 
 const connect = () =>
@@ -255,8 +261,20 @@ function localBundle(overrides = {}) {
       { id: 'msg_local_2', session_id: SESSION, role: 'assistant', created_at: NOW },
     ],
     parts: [
-      { id: 'prt_local_1', message_id: 'msg_local_1', session_id: SESSION, type: 'text', text: '本地问题' },
-      { id: 'prt_local_2', message_id: 'msg_local_2', session_id: SESSION, type: 'text', text: '本地回答' },
+      {
+        id: 'prt_local_1',
+        message_id: 'msg_local_1',
+        session_id: SESSION,
+        type: 'text',
+        text: '本地问题',
+      },
+      {
+        id: 'prt_local_2',
+        message_id: 'msg_local_2',
+        session_id: SESSION,
+        type: 'text',
+        text: '本地回答',
+      },
     ],
     has_more: false,
     ...overrides,
@@ -316,9 +334,16 @@ test('1. local hit: first paint from the local page, 0 snapshots, stream at pers
   assert.equal(fake.calls.writeSession.length, 0, '命中不写回本地');
   // Stream attached at the local cursor (not 0, not a guessed value).
   assert.equal(FakeWebSocket.instances.length, 1);
-  assert.match(FakeWebSocket.instances[0].url, /[?&]since=42(?:&|$)/, '事件流从 persisted_seq 续传');
+  assert.match(
+    FakeWebSocket.instances[0].url,
+    /[?&]since=42(?:&|$)/,
+    '事件流从 persisted_seq 续传',
+  );
   // Persisted identity for this scope (no token in the record).
-  assert.equal(serverIdStore.readCachedServerId('direct:http://local', fakeLocalStorage), SERVER_ID);
+  assert.equal(
+    serverIdStore.readCachedServerId('direct:http://local', fakeLocalStorage),
+    SERVER_ID,
+  );
   const identityRaw = fakeLocalStorage.getItem(serverIdStore.SERVER_ID_STORAGE_KEY);
   assert.ok(identityRaw && identityRaw.includes(SERVER_ID));
   assert.ok(!identityRaw.includes('"token"') && !identityRaw.includes('token'), '不存 token');
@@ -335,7 +360,11 @@ test('2. local hit carries has_more through (paging not hard-coded false)', asyn
   await connect();
 
   const state = useStore.getState();
-  assert.equal(state.history[SESSION]?.hasMore, true, 'bundle.has_more=true → history.hasMore=true');
+  assert.equal(
+    state.history[SESSION]?.hasMore,
+    true,
+    'bundle.has_more=true → history.hasMore=true',
+  );
   assert.equal(state.history[SESSION]?.oldestSeq, null, 'package bundle 未暴露 oldest_seq');
   assert.equal(state.history[SESSION]?.loading, false);
   assert.equal(snapshots().length, 0);
@@ -401,9 +430,65 @@ test('5. no local provider and no pending boot: old network path, no wait', asyn
   const elapsed = Date.now() - startedAt;
   assert.equal(snapshots().length, 1);
   assert.equal(useStore.getState().lastSeq, 12);
+  assert.equal(calls[0], 'GET /api/info', '无 pending boot：不发本地等待，直接发 /api/info');
   assert.ok(elapsed < 1000, `首次访问不应等待本地启动守卫（elapsed=${elapsed}ms）`);
   // Identity was still remembered from /api/info.
-  assert.equal(serverIdStore.readCachedServerId('direct:http://local', fakeLocalStorage), SERVER_ID);
+  assert.equal(
+    serverIdStore.readCachedServerId('direct:http://local', fakeLocalStorage),
+    SERVER_ID,
+  );
+});
+
+test('7. P1.5 local-first list: pending early boot fills local rows BEFORE /api/info + first page', async () => {
+  reset();
+  const fake = fakeProvider({ bundle: localBundle(), persistedSeq: 5 });
+  const readSessions = fake.provider.readSessions;
+  fake.provider.readSessions = async () => {
+    order.push('local');
+    return readSessions();
+  };
+  let releaseBoot;
+  const bootGate = new Promise((resolve) => {
+    releaseBoot = resolve;
+  });
+  tap.setLocalBootControl({
+    pending: () => bootGate,
+    syncIdentity: async () => {},
+    alignCursor: async () => {},
+  });
+  let releaseInfo;
+  scenario.infoGate = new Promise((resolve) => {
+    releaseInfo = resolve;
+  });
+
+  const pending = connect();
+  // The early boot is still in flight: bootstrap must wait, not fire /api/info.
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(order.includes('info'), false, 'early boot 未完成时不发 /api/info');
+
+  tap.setLocalReadProvider(fake.provider);
+  releaseBoot();
+  // `/api/info` is now held on its gate: the local rows must already be on
+  // screen (in the store) while the network page has not answered.
+  for (let i = 0; i < 50 && !order.includes('info'); i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 2));
+  }
+  assert.ok(order.includes('local'), '先读本地');
+  assert.ok(order.includes('info'), '再发 /api/info');
+  assert.ok(order.indexOf('local') < order.indexOf('info'), '本地回填发生在 /api/info 之前');
+  const mid = useStore.getState();
+  assert.deepEqual(mid.sessionOrder, [SESSION], '本地行在首页返回前先落地');
+  assert.equal(mid.sessions[SESSION]?.title, '本地会话');
+  assert.equal(mid.sessionsHydrated, true);
+
+  releaseInfo();
+  await pending;
+  const state = useStore.getState();
+  assert.equal(state.status, 'connected');
+  assert.equal(state.activeSessionId, SESSION);
+  // The network page merges over the local row (no duplicate / reset).
+  assert.deepEqual(state.sessionOrder, [SESSION]);
+  assert.equal(snapshots().length, 0, '本地命中仍然不请求 snapshot');
 });
 
 test('6. selectSession local hit propagates has_more; loadOlder refreshes the cursor via snapshot', async () => {
@@ -416,8 +501,15 @@ test('6. selectSession local hit propagates has_more; loadOlder refreshes the cu
       parts: [],
     },
     olderPages: {
-      '5': {
-        items: [{ id: 'msg_older', session: SESSION, role: 'user', created_at: '2026-12-09T00:00:00.000Z' }],
+      5: {
+        items: [
+          {
+            id: 'msg_older',
+            session: SESSION,
+            role: 'user',
+            created_at: '2026-12-09T00:00:00.000Z',
+          },
+        ],
         has_more: false,
         oldest_seq: 1,
       },

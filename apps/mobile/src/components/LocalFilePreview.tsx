@@ -8,6 +8,9 @@
  *     so a link in the preview cannot recursively open another modal);
  *   - html → `WebView` with `javaScriptEnabled={false}` (no script execution),
  *     with a source toggle;
+ *   - image (png/jpg/gif/webp/bmp/avif/ico, T1401) → `GET /api/files/link-preview?
+ *     media=true` base64 bytes drawn in an `Image` as a data URL; a daemon that
+ *     ignores the flag (or refuses the type) falls back to the unsupported copy;
  *   - code / scripts / config / plain text → selectable monospace text in a
  *     horizontal `ScrollView`;
  *   - known binary extensions → explicit unsupported copy, no request.
@@ -20,6 +23,7 @@ import { useCallback, useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import {
   ActivityIndicator,
+  Image,
   Modal,
   Pressable,
   ScrollView,
@@ -73,6 +77,10 @@ export function LocalFilePreviewModal({
   const styles = useThemedStyles(makeStyles);
   const kind = previewKindForPath(path);
   const [file, setFile] = useState<FileContent | null>(null);
+  // T1401: image bytes (`encoding: 'base64'`) of a chat link, plus the
+  // "daemon did not answer with an image" fallback flag.
+  const [media, setMedia] = useState<FileContent | null>(null);
+  const [notMedia, setNotMedia] = useState(false);
   const [loading, setLoading] = useState(kind !== 'unsupported');
   const [errorKind, setErrorKind] = useState<PreviewErrorKind | null>(null);
   const [errorDetail, setErrorDetail] = useState<string | null>(null);
@@ -80,6 +88,8 @@ export function LocalFilePreviewModal({
 
   useEffect(() => {
     setFile(null);
+    setMedia(null);
+    setNotMedia(false);
     setErrorKind(null);
     setErrorDetail(null);
     setHtmlSource(false);
@@ -95,26 +105,39 @@ export function LocalFilePreviewModal({
     }
     let alive = true;
     setLoading(true);
-    api
-      .fileLinkPreview(path, { session: sessionId })
-      .then((result) => {
-        if (!alive) return;
-        setFile(result);
-        setLoading(false);
-      })
-      .catch((cause: unknown) => {
-        if (!alive) return;
-        setErrorKind(previewErrorKind(cause));
-        setErrorDetail(cause instanceof Error ? cause.message : String(cause));
-        setLoading(false);
-      });
+    const request =
+      kind === 'image'
+        ? api.fileLinkMedia(path, { session: sessionId }).then((result) => {
+            if (!alive) return;
+            const isImage =
+              result.encoding === 'base64' &&
+              typeof result.mime === 'string' &&
+              result.mime.startsWith('image/') &&
+              result.content.length > 0;
+            if (isImage) setMedia(result);
+            else setNotMedia(true);
+            setLoading(false);
+          })
+        : api.fileLinkPreview(path, { session: sessionId }).then((result) => {
+            if (!alive) return;
+            setFile(result);
+            setLoading(false);
+          });
+    request.catch((cause: unknown) => {
+      if (!alive) return;
+      setErrorKind(previewErrorKind(cause));
+      setErrorDetail(cause instanceof Error ? cause.message : String(cause));
+      setLoading(false);
+    });
     return () => {
       alive = false;
     };
   }, [path, kind, api, sessionId]);
 
   const text = file?.content ?? '';
-  const ready = !loading && errorKind === null && kind !== 'unsupported';
+  const unsupported = kind === 'unsupported' || notMedia;
+  const ready = !loading && errorKind === null && !unsupported;
+  const imageSrc = media ? `data:${media.mime};base64,${media.content}` : '';
 
   return (
     <Modal visible animationType="slide" transparent onRequestClose={onClose}>
@@ -174,7 +197,7 @@ export function LocalFilePreviewModal({
             <Text style={styles.error} testID="link-preview-error">
               {errorCopy(errorKind, errorDetail)}
             </Text>
-          ) : kind === 'unsupported' ? (
+          ) : unsupported ? (
             <Text style={styles.muted} testID="link-preview-unsupported">
               {t('mobile.filePreview.unsupported')}
             </Text>
@@ -211,6 +234,20 @@ export function LocalFilePreviewModal({
                 />
               )}
             </View>
+          ) : kind === 'image' ? (
+            <ScrollView
+              style={styles.body}
+              contentContainerStyle={styles.imageBody}
+              testID="link-preview-image-wrap"
+            >
+              <Image
+                testID="link-preview-image"
+                accessibilityLabel={path}
+                source={{ uri: imageSrc }}
+                style={styles.image}
+                resizeMode="contain"
+              />
+            </ScrollView>
           ) : (
             <ScrollView style={styles.body} contentContainerStyle={styles.codeBody}>
               <ScrollView horizontal>
@@ -330,6 +367,14 @@ const makeStyles = (colors: Palette) =>
     htmlWrap: {
       flex: 1,
       minHeight: 260,
+    },
+    imageBody: {
+      alignItems: 'center',
+      padding: spacing.md,
+    },
+    image: {
+      width: '100%',
+      height: 320,
     },
     webview: {
       flex: 1,

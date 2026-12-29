@@ -324,10 +324,10 @@ function fakeComposition(shared, options = {}) {
       : {
           ...base,
           createCoordinator:
-            options.createCoordinator ?? ((coordinatorOptions) => new pkg.TabCoordinator(coordinatorOptions)),
+            options.createCoordinator ??
+            ((coordinatorOptions) => new pkg.TabCoordinator(coordinatorOptions)),
           createLeaderLock:
-            options.createLeaderLock ??
-            (() => pkg.createWebLocksLeaderLock(shared.locks)),
+            options.createLeaderLock ?? (() => pkg.createWebLocksLeaderLock(shared.locks)),
           createChannel: options.createChannel ?? (() => shared.bus.channel()),
         };
   return { composition, layer, calls, warnings, storageNames };
@@ -407,10 +407,7 @@ test('two boots share one writer: leader writes/feeds, follower reads only, stop
       1,
     );
     assert.equal(a.calls.writeSession.length, 1, 'leader mutator reaches the layer');
-    assert.equal(
-      await tapA.localRead().writeSummaries([{ id: 'ses_a' }]),
-      1,
-    );
+    assert.equal(await tapA.localRead().writeSummaries([{ id: 'ses_a' }]), 1);
     assert.equal(a.calls.writeSummaries.length, 1);
 
     const startedB = await bootB.startLocal(bootDeps(b, { coordination: coordOptions('tab-b') }));
@@ -432,9 +429,7 @@ test('two boots share one writer: leader writes/feeds, follower reads only, stop
     assert.equal(tapB.localTapStats().held, 0, 'follower holds no frames');
 
     // Follower reads the shared database fine.
-    assert.deepEqual(await tapB.localRead().readSessions(), [
-      { id: 'ses_read', title: 'local' },
-    ]);
+    assert.deepEqual(await tapB.localRead().readSessions(), [{ id: 'ses_read', title: 'local' }]);
     assert.ok(b.calls.reads.includes('readSessions'), 'follower read reached the layer');
 
     // Follower mutators are neutral and never reach the layer.
@@ -443,10 +438,7 @@ test('two boots share one writer: leader writes/feeds, follower reads only, stop
       0,
     );
     assert.equal(await tapB.localRead().writeSummaries([{ id: 'ses_b' }]), 0);
-    assert.equal(
-      await tapB.localRead().markReplicas([{ id: 'ses_b', last_seen_at: NOW }]),
-      0,
-    );
+    assert.equal(await tapB.localRead().markReplicas([{ id: 'ses_b', last_seen_at: NOW }]), 0);
     assert.equal(await tapB.localRead().touchSession('ses_b'), undefined);
     assert.deepEqual(await tapB.localRead().evictBodies(), { evicted: [] });
     assert.equal(await tapB.localRead().requestIndex('ses_b'), undefined);
@@ -551,9 +543,7 @@ test('leader stepping down becomes read-only; the waiting follower takes over', 
     assert.ok(tapA.localRead(), 'old leader keeps the local read provider');
     assert.equal(tapA.localWrite(), null, 'old leader loses the write provider');
     assert.equal(tapA.localTapStats().attached, false, 'old leader detaches the frame sink');
-    assert.deepEqual(await tapA.localRead().readSessions(), [
-      { id: 'ses_read', title: 'local' },
-    ]);
+    assert.deepEqual(await tapA.localRead().readSessions(), [{ id: 'ses_read', title: 'local' }]);
     assert.equal(
       await tapA.localRead().writeSession({ session: { id: 'ses_old' }, messages: [], parts: [] }),
       0,
@@ -597,9 +587,7 @@ test('no Web Locks / no BroadcastChannel: degraded single writer still writes an
     createChannel: () => null,
   });
   try {
-    const result = await bootA.startLocal(
-      bootDeps(a, { coordination: coordOptions('solo') }),
-    );
+    const result = await bootA.startLocal(bootDeps(a, { coordination: coordOptions('solo') }));
     assert.equal(result.status, 'running');
     assert.deepEqual(bootA.localBootStats().coordination, {
       role: 'leader',
@@ -637,7 +625,9 @@ test('missing coordination exports: pre-T1393 behaviour, no extra warn', async (
     assert.ok(tapA.localWrite(), 'old behaviour: write provider installed');
     assert.equal(tapA.localTapStats().attached, true, 'old behaviour: sink attached');
     assert.equal(
-      await tapA.localRead().writeSession({ session: { id: 'ses_legacy' }, messages: [], parts: [] }),
+      await tapA
+        .localRead()
+        .writeSession({ session: { id: 'ses_legacy' }, messages: [], parts: [] }),
       1,
     );
     assert.equal(a.calls.writeSession.length, 1);
@@ -724,7 +714,9 @@ test('a module exposing TabCoordinator + adapters directly also coordinates', as
   };
   const harness = { ...base, composition: direct };
   try {
-    const result = await bootA.startLocal(bootDeps(harness, { coordination: coordOptions('tab-direct') }));
+    const result = await bootA.startLocal(
+      bootDeps(harness, { coordination: coordOptions('tab-direct') }),
+    );
     assert.equal(result.status, 'running');
     assert.deepEqual(bootA.localBootStats().coordination, {
       role: 'leader',

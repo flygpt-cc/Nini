@@ -230,3 +230,74 @@ export function evictedLineLabel(
 ): string {
   return `▸ ${t('steer.chip.evicted', { n: count })}`;
 }
+
+/* -------------------------------------------------------------------------- */
+/* §4.1 chip anchoring — who owns which chip                                  */
+/* -------------------------------------------------------------------------- */
+
+/** The minimum a store row must expose to be anchored (order = row order). */
+export interface SteerAnchorRow {
+  id: string;
+  role?: string | undefined;
+  data?: { steer_of?: string | null; steer_state?: string | null } | null | undefined;
+}
+
+export interface SteerAnchorResult {
+  /** anchor message id → the steer rows whose chips hang under it (row order). */
+  children: Map<string, string[]>;
+  /** Steers whose block is not in the loaded window at all (rendered at the tail). */
+  orphan: string[];
+}
+
+/** ADR-0007: a mid-turn delivery row (it owns no block of its own). */
+export function isSteerRow(row: SteerAnchorRow): boolean {
+  return row.role === 'user' && Boolean(row.data?.steer_of || row.data?.steer_state);
+}
+
+/**
+ * Resolve every steer chip to the message block it hangs under.
+ *
+ * `steer_of` names the message that opened the turn (contract §36.5). Two
+ * shapes legitimately miss that target and must not make the chip disappear:
+ *
+ *   - **legacy rows** written before the fix — `steer_of` holds a `turn_…` id,
+ *     which no message carries (contract §36.5: the id is the opener msg id);
+ *   - **a paged-out opener** — the window starts mid-turn, so the opener is not
+ *     loaded yet.
+ *
+ * Both fall back to the nearest preceding non-steer user message (the opener of
+ * the turn the steer was sent in). Only when the window holds no user message
+ * before the steer does it become an `orphan` (the view renders it at the tail
+ * instead of dropping it). `anchorable` is the set of message ids that own a
+ * block able to carry a chip — a `steer_of` pointing at an assistant message
+ * that got folded into a tool run falls back the same way, never vanishes.
+ */
+export function steerAnchors(
+  rows: readonly SteerAnchorRow[],
+  anchorable: ReadonlySet<string>,
+): SteerAnchorResult {
+  const children = new Map<string, string[]>();
+  const orphan: string[] = [];
+  let opener: string | null = null;
+  for (const row of rows) {
+    if (isSteerRow(row)) {
+      const parent = row.data?.steer_of;
+      const anchor =
+        parent && anchorable.has(parent)
+          ? parent
+          : opener && anchorable.has(opener)
+            ? opener
+            : null;
+      if (!anchor) {
+        orphan.push(row.id);
+        continue;
+      }
+      const list = children.get(anchor);
+      if (list) list.push(row.id);
+      else children.set(anchor, [row.id]);
+      continue;
+    }
+    if (row.role === 'user') opener = row.id;
+  }
+  return { children, orphan };
+}

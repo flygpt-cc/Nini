@@ -457,3 +457,79 @@ test('withdraw hides the chip, refills the draft and survives message.updated', 
   assert.equal(resurrect, null);
   assert.equal(useStore.getState().steerRetracted.msg_w1, true);
 });
+
+/* -------------------------------------------------------------------------- */
+/* 7. chip anchoring (ADR-0007 §4.1 fallback)                                  */
+/* -------------------------------------------------------------------------- */
+
+test('steerAnchors: a contract-conformant steer hangs under its opener message', () => {
+  const rows = [
+    { id: 'msg_u1', role: 'user', data: {} },
+    { id: 'msg_a1', role: 'assistant', data: {} },
+    { id: 'msg_s1', role: 'user', data: { steer_of: 'msg_u1', steer_state: 'consumed' } },
+  ];
+  const out = steer.steerAnchors(rows, new Set(['msg_u1', 'msg_a1']));
+  assert.deepEqual([...out.children.entries()], [['msg_u1', ['msg_s1']]]);
+  assert.deepEqual(out.orphan, []);
+});
+
+test('steerAnchors: a legacy turn_… anchor falls back to the preceding user opener', () => {
+  // Rows written before the fix carry the turn id, which no message owns.
+  const rows = [
+    { id: 'msg_u0', role: 'user', data: {} },
+    { id: 'msg_s0', role: 'user', data: { steer_of: 'turn_0', steer_state: 'consumed' } },
+    { id: 'msg_u1', role: 'user', data: {} },
+    { id: 'msg_a1', role: 'assistant', data: {} },
+    { id: 'msg_s1', role: 'user', data: { steer_of: 'turn_1', steer_state: 'consumed' } },
+  ];
+  const out = steer.steerAnchors(rows, new Set(['msg_u0', 'msg_u1', 'msg_a1']));
+  assert.deepEqual(out.children.get('msg_u0'), ['msg_s0']);
+  assert.deepEqual(out.children.get('msg_u1'), ['msg_s1']);
+  assert.deepEqual(out.orphan, []);
+});
+
+test('steerAnchors: a paged-out opener falls back; no user row at all → orphan', () => {
+  const rows = [
+    // window starts mid-turn: the opener msg_u0 is not loaded
+    { id: 'msg_a0', role: 'assistant', data: {} },
+    { id: 'msg_s0', role: 'user', data: { steer_of: 'msg_u0', steer_state: 'pending' } },
+  ];
+  // no anchorable user message → orphan, never dropped
+  assert.deepEqual(steer.steerAnchors(rows, new Set(['msg_a0'])), {
+    children: new Map(),
+    orphan: ['msg_s0'],
+  });
+  // once the opener is loaded it anchors there
+  const withOpener = [{ id: 'msg_u0', role: 'user', data: {} }, ...rows];
+  const out = steer.steerAnchors(withOpener, new Set(['msg_u0', 'msg_a0']));
+  assert.deepEqual(out.children.get('msg_u0'), ['msg_s0']);
+  assert.deepEqual(out.orphan, []);
+});
+
+test('steerAnchors: steer rows never become openers themselves, order is preserved', () => {
+  const rows = [
+    { id: 'msg_u1', role: 'user', data: {} },
+    { id: 'msg_a1', role: 'assistant', data: {} },
+    { id: 'msg_s1', role: 'user', data: { steer_of: 'turn_x', steer_state: 'consumed' } },
+    { id: 'msg_a2', role: 'assistant', data: {} },
+    { id: 'msg_s2', role: 'user', data: { steer_of: 'msg_s1', steer_state: 'consumed' } },
+  ];
+  const out = steer.steerAnchors(rows, new Set(['msg_u1', 'msg_a1', 'msg_a2']));
+  // msg_s2 points at a steer row (not anchorable) → same opener fallback
+  assert.deepEqual(out.children.get('msg_u1'), ['msg_s1', 'msg_s2']);
+  assert.deepEqual(out.orphan, []);
+});
+
+test('steerAnchors: a steer_of pointing at an assistant message hangs on it when shown', () => {
+  const rows = [
+    { id: 'msg_u1', role: 'user', data: {} },
+    { id: 'msg_a1', role: 'assistant', data: {} },
+    { id: 'msg_s1', role: 'user', data: { steer_of: 'msg_a1', steer_state: 'consumed' } },
+  ];
+  const out = steer.steerAnchors(rows, new Set(['msg_u1', 'msg_a1']));
+  assert.deepEqual(out.children.get('msg_a1'), ['msg_s1']);
+  // folded into a tool run (no message block) → falls back to the opener
+  const folded = steer.steerAnchors(rows, new Set(['msg_u1']));
+  assert.deepEqual(folded.children.get('msg_u1'), ['msg_s1']);
+  assert.deepEqual(folded.orphan, []);
+});

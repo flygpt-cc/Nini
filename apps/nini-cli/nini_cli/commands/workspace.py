@@ -25,6 +25,7 @@ import httpx
 import typer
 from nini_client import NiniClientError, NiniConnectionError, NiniHTTPError
 from nini_core.identity_memory import compact_memory, report_memory
+from nini_protocol import trust_env_for_url
 
 from nini_cli import ui
 from nini_cli.cli_util import client_for
@@ -512,7 +513,11 @@ def _running_pids(store: WorkspaceStore) -> list[int]:
 
 def _service_answers(cfg: Config) -> bool:
     try:
-        response = httpx.get(f"{cfg.service_url}/health", timeout=0.4)
+        response = httpx.get(
+            f"{cfg.service_url}/health",
+            timeout=0.4,
+            trust_env=trust_env_for_url(cfg.service_url),
+        )
     except (httpx.HTTPError, OSError, ValueError):
         return False
     return response.status_code == 200

@@ -48,7 +48,7 @@ test('meta: sokoban is a solo puzzle with a stable identity', () => {
 });
 
 test('levels: every board parses, is surrounded by walls and has a crate per goal', () => {
-  for (const [i, level] of SK_LEVELS.entries()) {
+  for (const level of SK_LEVELS) {
     const p = skParse(level.rows);
     assert.equal(p.walls.length, p.cols * p.rows, `${level.name}: flag length`);
     assert.equal(p.boxes.length, p.goals.filter(Boolean).length, `${level.name}: crates vs goals`);

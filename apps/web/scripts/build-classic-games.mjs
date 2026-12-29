@@ -10,7 +10,14 @@
  * Run: `pnpm -C apps/web run build:classic` (after changing the SPA or a game).
  * The artifact is committed under `public/`, so a plain `vite build` ships it.
  */
-import { copyFileSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import {
+  copyFileSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
@@ -81,9 +88,11 @@ export function writeManifest(outDir) {
   // Only the loader map's ids are games: Vite also emits shared chunks (e.g.
   // `rng`) that a game imports, and those must not be reported as games.
   const loaderIds = new Set(
-    [...readFileSync(path.join(SPA_SRC, 'main.ts'), 'utf8').matchAll(/^ {2}(?:'([^']+)'|([a-z0-9-]+)): async \(\) => \{$/gm)].map(
-      (m) => m[1] ?? m[2],
-    ),
+    [
+      ...readFileSync(path.join(SPA_SRC, 'main.ts'), 'utf8').matchAll(
+        /^ {2}(?:'([^']+)'|([a-z0-9-]+)): async \(\) => \{$/gm,
+      ),
+    ].map((m) => m[1] ?? m[2]),
   );
   const games = {};
   for (const f of files) {
@@ -107,5 +116,8 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const m = await buildClassicGames();
   const kb = (n) => `${(n / 1024).toFixed(2)} KB`;
   console.log(`classic SPA → ${path.relative(REPO, OUT)}`);
-  for (const f of m.files) console.log(`  ${f.file.padEnd(40)} ${kb(f.bytes).padStart(10)} raw  ${kb(f.gzip).padStart(10)} gzip`);
+  for (const f of m.files)
+    console.log(
+      `  ${f.file.padEnd(40)} ${kb(f.bytes).padStart(10)} raw  ${kb(f.gzip).padStart(10)} gzip`,
+    );
 }

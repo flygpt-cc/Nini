@@ -695,7 +695,6 @@ class MediaManager:
         clean_work = _validate_slug(work)
         target = await self._resolve_out(clean_work, out, kind)
         clean_params = self._validate_params(kind, params or {})
-        generator = self._generator(kind)
         resolved_inputs: list[str] = []
         if inputs:
             # `MediaJobSpec.inputs` (packages/nini-creative): every path must be
@@ -708,6 +707,10 @@ class MediaManager:
                 if not isinstance(item, str) or not item:
                     raise bad_request("inputs must be strings", code="invalid_inputs")
                 resolved_inputs.append(str(await self._resolve_input(clean_work, item)))
+        # Only after the request itself has been validated: a machine without
+        # ffmpeg must still answer `403 path_escape` for an escaping input, not
+        # `400 generator_missing` (the comment above promises exactly that).
+        generator = self._generator(kind)
         if generator.get("compose") == "slideshow" and resolved_inputs:
             await self._prepare_slideshow(clean_work, clean_params, prompt, resolved_inputs)
         job = MediaJob(

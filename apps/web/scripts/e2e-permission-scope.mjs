@@ -409,7 +409,7 @@ async function runScenario({ runner, page, service }) {
     JSON.stringify(notices),
   );
   const placement = await evaluate(`(() => {
-      const rows = Array.from(document.querySelectorAll('.chat-scroll > *'));
+      const rows = Array.from(document.querySelectorAll('.chat-scroll-flow > *'));
       let lastAssistant = -1;
       rows.forEach((el, index) => {
         if (el.matches('article.msg.msg-assistant')) lastAssistant = index;

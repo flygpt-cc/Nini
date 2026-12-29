@@ -271,7 +271,7 @@ async function runScenario({ runner, page }) {
   runner.check(
     '汇总行在该回合最后一条 assistant 消息之后',
     (await evaluate(`(() => {
-      const rows = Array.from(document.querySelectorAll('.chat-scroll > *'));
+      const rows = Array.from(document.querySelectorAll('.chat-scroll-flow > *'));
       let lastAssistant = -1;
       rows.forEach((el, index) => {
         if (el.matches('article.msg.msg-assistant')) lastAssistant = index;
@@ -373,10 +373,10 @@ async function runScenario({ runner, page }) {
     '1900 窗口（空白只够短标签）：浮在空白栏，显示「bash ×5」短标签，锚点 0 高',
     Boolean(
       compact &&
-        compact.visibleText.length === 1 &&
-        compact.visibleText[0] === 'bash ×5' &&
-        compact.floatWidth > 0 &&
-        compact.floatRight <= compact.anchorLeft,
+      compact.visibleText.length === 1 &&
+      compact.visibleText[0] === 'bash ×5' &&
+      compact.floatWidth > 0 &&
+      compact.floatRight <= compact.anchorLeft,
     ),
     JSON.stringify(compact),
   );
@@ -398,13 +398,13 @@ async function runScenario({ runner, page }) {
     '2200 窗口（空白够宽）：摘要在空白栏里显示完整一句（锚点 0 高，行不越过消息列左缘）',
     Boolean(
       wide &&
-        wide.visibleText.length === 1 &&
-        wide.visibleText[0] === '已按「本会话」授权自动放行 bash ×5' &&
-        wide.floatRight !== null &&
-        wide.rowLeft !== null &&
-        wide.floatRight <= wide.anchorLeft &&
-        wide.floatRight <= wide.rowLeft &&
-        wide.floatWidth > 0,
+      wide.visibleText.length === 1 &&
+      wide.visibleText[0] === '已按「本会话」授权自动放行 bash ×5' &&
+      wide.floatRight !== null &&
+      wide.rowLeft !== null &&
+      wide.floatRight <= wide.anchorLeft &&
+      wide.floatRight <= wide.rowLeft &&
+      wide.floatWidth > 0,
     ),
     JSON.stringify(wide),
   );

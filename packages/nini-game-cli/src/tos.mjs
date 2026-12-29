@@ -168,7 +168,7 @@ export function createTosUploader({ config, fetchImpl = fetch, now = () => new D
         body: typeof body === 'string' ? Buffer.from(body, 'utf8') : Buffer.from(body),
       });
       if (!response.ok) {
-        let text = '';
+        let text;
         try {
           text = await response.text();
         } catch {

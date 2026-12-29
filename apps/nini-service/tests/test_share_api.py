@@ -11,6 +11,7 @@ touches the network or a real TOS client.
 
 from __future__ import annotations
 
+import base64
 import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -24,6 +25,11 @@ from nini_service.rpc import handle_rpc
 
 ID_RE = re.compile(r"^[A-Za-z0-9_-]{22}$")
 FUTURE = "https://nini.flygpt.cc"
+#: A 1x1 transparent PNG (base64) used by the image file-share test.
+PNG_1X1 = (
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGA"
+    "hKmMIQAAAABJRU5ErkJggg=="
+)
 
 
 class FakeTos:
@@ -533,7 +539,10 @@ def test_share_renders_message_markdown_safely(
     assert "<img src=x" not in html
     assert "javascript:" in html  # kept as literal text, not a link
     assert 'href="javascript:' not in html
-    assert "white-space: pre-wrap" not in html
+    # Message text lives in a <div class="text">, never in a verbatim block
+    # (T1402 put the pre-wrap rule in the stylesheet for shared *files*).
+    assert '<div class="text">' in html
+    assert 'class="file-text"' not in html
 
 
 def test_share_title_precedence(
@@ -783,3 +792,130 @@ async def test_guest_is_denied_and_host_is_allowed(
     )
     assert host["status"] == 200
     assert len(tos.puts) == 1
+
+
+# ----------------------------------------------------------- file shares (T1402)
+def test_share_file_text_embeds_escaped_content_and_never_the_host_path(
+    client: TestClient,
+    isolated_share_env: Path,
+    tos: FakeTos,
+    public_acl: str,
+    workspace: Path,
+) -> None:
+    _write_kb(isolated_share_env)
+    target = workspace / "notes.txt"
+    target.write_text('line1 <script>alert(1)</script>\nline2 & "q"\n', encoding="utf-8")
+
+    response = client.post("/api/share", json={"file_path": str(target)})
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert ID_RE.match(body["id"]), body
+    assert body["kind"] == "file"
+    # No explicit title: the base name is the page title, not the full path.
+    assert body["title"] == "notes.txt"
+    assert body["expires_at"] is None
+    assert body["url"] == f"{FUTURE}/s/{body['id']}"
+
+    assert len(tos.puts) == 1
+    put = tos.puts[0]
+    assert put["key"] == f"shares/{body['id']}.html"
+    assert put["content_type"] == "text/html; charset=utf-8"
+    assert put["kwargs"].get("content_disposition") == "inline"
+    assert put["acl"] == public_acl
+
+    page = put["content"].decode("utf-8")
+    assert "<title>notes.txt</title>" in page
+    assert '<pre class="file-text">' in page
+    assert "line1 &lt;script&gt;alert(1)&lt;/script&gt;" in page
+    assert "<script>alert(1)</script>" not in page
+    assert '<span class="role">text/plain</span>' in page
+    assert "由 Nini 分享" in page
+    # The page is public: the host's absolute path must not travel in it.
+    assert str(workspace) not in page
+    assert str(target) not in page
+    # No WeChat helper script on a file page (nothing to card), no external asset.
+    assert "<link" not in page
+    assert "<img" not in page
+
+
+def test_share_file_image_embeds_base64_data_uri(
+    client: TestClient,
+    isolated_share_env: Path,
+    tos: FakeTos,
+    public_acl: str,
+    workspace: Path,
+) -> None:
+    _write_kb(isolated_share_env)
+    # A 1x1 PNG; the page embeds the bytes, so the mime is pinned to image/png.
+    target = workspace / "pixel.png"
+    target.write_bytes(base64.b64decode(PNG_1X1))
+
+    response = client.post("/api/share", json={"file_path": str(target), "title": "封面 <b>"})
+
+    assert response.status_code == 200, response.text
+    assert response.json()["kind"] == "file"
+    assert response.json()["title"] == "封面 <b>"
+    page = tos.puts[0]["content"].decode("utf-8")
+    assert "<title>封面 &lt;b&gt;</title>" in page
+    assert f'src="data:image/png;base64,{PNG_1X1}"' in page
+    assert 'alt="pixel.png"' in page
+    assert '<span class="role">image/png</span>' in page
+    assert '<pre class="file-text">' not in page
+    assert str(workspace) not in page
+    # Only the inline data URI — no sibling asset, no external image host.
+    assert page.count("<img") == 1
+    assert "http://" not in page.split("</head>", 1)[1]
+
+
+def test_share_file_text_over_limit_is_truncated_and_reports_full_size(
+    client: TestClient,
+    isolated_share_env: Path,
+    tos: FakeTos,
+    public_acl: str,
+    workspace: Path,
+) -> None:
+    _write_kb(isolated_share_env)
+    target = workspace / "big.log"
+    total = share_api.SHARE_FILE_TEXT_MAX_BYTES + 5000
+    target.write_text("a" * total, encoding="utf-8")
+
+    response = client.post("/api/share", json={"file_path": str(target)})
+
+    assert response.status_code == 200, response.text
+    page = tos.puts[0]["content"].decode("utf-8")
+    cap = share_api._human_size(share_api.SHARE_FILE_TEXT_MAX_BYTES)
+    assert f'<p class="notice">已截断：仅显示前 {cap}。</p>' in page
+    # The <pre> holds exactly the cap, and the meta line still says the real size
+    # (not the truncated one).
+    assert f'<pre class="file-text">{"a" * share_api.SHARE_FILE_TEXT_MAX_BYTES}</pre>' in page
+    assert "a" * (share_api.SHARE_FILE_TEXT_MAX_BYTES + 1) not in page
+    assert f"<span>{share_api._human_size(total)}</span>" in page
+
+
+def test_share_file_refuses_binary_missing_and_oversized(
+    client: TestClient,
+    isolated_share_env: Path,
+    tos: FakeTos,
+    workspace: Path,
+) -> None:
+    _write_kb(isolated_share_env)
+    binary = workspace / "blob.bin"
+    binary.write_bytes(b"\x00\x01\xff\xfe\x00bad")
+    missing = workspace / "gone.txt"
+    oversized = workspace / "huge.txt"
+    oversized.write_bytes(b"x" * (share_api.SHARE_FILE_MAX_BYTES + 1))
+
+    bad = client.post("/api/share", json={"file_path": str(binary)})
+    assert bad.status_code == 422, bad.text
+    assert bad.json()["code"] == "not_media"
+
+    absent = client.post("/api/share", json={"file_path": str(missing)})
+    assert absent.status_code == 404, absent.text
+
+    large = client.post("/api/share", json={"file_path": str(oversized)})
+    assert large.status_code == 413, large.text
+    assert large.json()["code"] == "file_too_large"
+
+    # Nothing reached TOS for any refused file.
+    assert tos.puts == []

@@ -131,7 +131,9 @@ async function startNgeServer({ port, runtimeDir, missingRuntime }) {
     }
     try {
       const data = await readFile(filePath);
-      res.writeHead(200, { 'content-type': MIME[path.extname(filePath)] || 'application/octet-stream' });
+      res.writeHead(200, {
+        'content-type': MIME[path.extname(filePath)] || 'application/octet-stream',
+      });
       res.end(data);
     } catch {
       res.writeHead(500).end('dist missing — run pnpm -C apps/web build');
@@ -284,14 +286,20 @@ const main = async () => {
     throw new Error(`apps/web/dist is missing — run: pnpm -C apps/web build`);
   }
   if (!existsSync(path.join(RUNTIME_DIR, 'index.html'))) {
-    throw new Error(`NGE Web export missing at ${RUNTIME_DIR} — run apps/nini-game-runtime/scripts/build-web-runtime.sh`);
+    throw new Error(
+      `NGE Web export missing at ${RUNTIME_DIR} — run apps/nini-game-runtime/scripts/build-web-runtime.sh`,
+    );
   }
   await mkdir(OUT, { recursive: true });
 
   const port = await freePort();
   const missingPort = await freePort();
   const server = await startNgeServer({ port, runtimeDir: RUNTIME_DIR, missingRuntime: false });
-  const missingServer = await startNgeServer({ port: missingPort, runtimeDir: RUNTIME_DIR, missingRuntime: true });
+  const missingServer = await startNgeServer({
+    port: missingPort,
+    runtimeDir: RUNTIME_DIR,
+    missingRuntime: true,
+  });
   const base = `http://127.0.0.1:${port}`;
   const missingBase = `http://127.0.0.1:${missingPort}`;
   const chrome = await startWebglChrome();
@@ -299,17 +307,24 @@ const main = async () => {
   const logs = {};
   const cdp = await connectCdp(chrome.wsUrl, (message) => {
     const sessionId = message.sessionId || 'global';
-    const bucket = (logs[sessionId] = logs[sessionId] || { errors: [], exceptions: [], console: [] });
+    const bucket = (logs[sessionId] = logs[sessionId] || {
+      errors: [],
+      exceptions: [],
+      console: [],
+    });
     if (message.method === 'Runtime.exceptionThrown') {
       const details = message.params?.exceptionDetails;
       bucket.exceptions.push(details?.exception?.description || details?.text || 'exception');
     } else if (message.method === 'Runtime.consoleAPICalled') {
-      const text = (message.params?.args || []).map((arg) => arg.value ?? arg.description ?? '').join(' ');
+      const text = (message.params?.args || [])
+        .map((arg) => arg.value ?? arg.description ?? '')
+        .join(' ');
       bucket.console.push({ type: message.params?.type, text });
       if (message.params?.type === 'error') bucket.errors.push(text);
     } else if (message.method === 'Log.entryAdded') {
       const entry = message.params?.entry;
-      if (entry && entry.level === 'error') bucket.errors.push(`${entry.source || 'log'}: ${entry.text}`);
+      if (entry && entry.level === 'error')
+        bucket.errors.push(`${entry.source || 'log'}: ${entry.text}`);
     }
   });
 
@@ -355,8 +370,7 @@ const main = async () => {
     // (`WARNING: Occlusion culling is disabled at build-time.`); only real
     // ERROR / uncaught lines are fatal here.
     const fatalErrors = standaloneLogs.errors.filter(
-      (line) =>
-        !/WARNING:|_print_warning|GL_INVALID_OPERATION/.test(line),
+      (line) => !/WARNING:|_print_warning|GL_INVALID_OPERATION/.test(line),
     );
     check(
       'A3 standalone page logs no fatal console error (engine warnings allowed)',
@@ -438,7 +452,12 @@ const main = async () => {
     check(
       'B3 player reaches data-phase="running" (game.event started / game.state)',
       Boolean(running),
-      running ? `status=${running.status} inbound=${(running.inbound || []).map((m) => m.t + (m.name ? ':' + m.name : '')).slice(0, 8).join(',')}` : 'timeout',
+      running
+        ? `status=${running.status} inbound=${(running.inbound || [])
+            .map((m) => m.t + (m.name ? ':' + m.name : ''))
+            .slice(0, 8)
+            .join(',')}`
+        : 'timeout',
     );
     const inboundTypes = (running?.inbound || []).map((m) => m.t);
     const outbound = running?.outbound || [];
@@ -449,14 +468,21 @@ const main = async () => {
     );
     check(
       'B5 host replied host.hello + host.launch {packId, mode: play}',
-      outbound.some((item) => item.t === 'host.hello' && item.msg.protocol === 'nini.hostbridge/1' && item.msg.host === 'web') &&
+      outbound.some(
+        (item) =>
+          item.t === 'host.hello' &&
+          item.msg.protocol === 'nini.hostbridge/1' &&
+          item.msg.host === 'web',
+      ) &&
         outbound.some(
           (item) =>
             item.t === 'host.launch' &&
             item.msg.packId === 'com.nini.demo.blocks' &&
             item.msg.mode === 'play',
         ),
-      outbound.map((item) => `${item.t}(${item.msg.packId || item.msg.host || ''}→${item.targetOrigin})`).join(',') || 'none',
+      outbound
+        .map((item) => `${item.t}(${item.msg.packId || item.msg.host || ''}→${item.targetOrigin})`)
+        .join(',') || 'none',
     );
     check(
       'B6 game events/state flow from runtime to host',
@@ -580,7 +606,9 @@ const main = async () => {
       errorState ? `text="${errorState.text}" hint="${errorState.hint.slice(0, 48)}…"` : 'timeout',
     );
     await shoot(cdp, broken.sessionId, 't1342-player-error.png');
-    await broken.evaluate(`document.querySelector('[data-testid="nge-player-retry-inline"]').click()`);
+    await broken.evaluate(
+      `document.querySelector('[data-testid="nge-player-retry-inline"]').click()`,
+    );
     const retried = await broken.waitFor(
       `(() => {
         const player = document.querySelector('[data-testid="nge-player"]');
@@ -628,7 +656,9 @@ const main = async () => {
   }
 
   const failed = results.filter((item) => !item.ok).length;
-  log(`\nT1342 capture: ${results.length - failed} passed, ${failed} failed, ${results.length} total`);
+  log(
+    `\nT1342 capture: ${results.length - failed} passed, ${failed} failed, ${results.length} total`,
+  );
   return failed === 0 ? 0 : 1;
 };
 

@@ -101,6 +101,7 @@ import {
   type ShareLink,
 } from '../lib/shareLink';
 import { downloadTurn, messageTurnDocument } from '../lib/messageExport';
+import { steerAnchors } from '../lib/steer';
 import { ImageLightbox } from './ImageLightbox';
 import { Markdown } from './Markdown';
 import { MediaArtifactPart } from './MediaArtifactPart';
@@ -174,6 +175,49 @@ const POLICY_GUTTER_MIN = 80;
 /** 低于这个宽度就放不下一行完整摘要（~235px），改显短标签。 */
 const POLICY_GUTTER_COMPACT = 240;
 const POLICY_GUTTER_MAX = 260;
+
+/**
+ * Keep `drift()` at zero for a few ticks.
+ *
+ * Rows carry `content-visibility: auto` + `contain-intrinsic-size` (see
+ * index.css `.msg`): off-screen rows take part in layout with an *estimated*
+ * height and only swap in their real one once they scroll into the viewport.
+ * A single synchronous `scrollTop` correction is therefore computed from the
+ * estimates and drifts by tens of pixels over the next frames. Re-applying the
+ * correction a few times absorbs that, and it uses `setInterval` rather than
+ * `requestAnimationFrame`: headless / backgrounded tabs throttle rAF to nearly
+ * zero, which left the earlier rAF-only version never running at all.
+ *
+ * `keepGoing` gates the work so a correction never fights the user: stop as
+ * soon as the caller's condition stops holding. `stopWhenSettled` is off when
+ * the caller starts out already in place (`0` drift) but expects the content to
+ * grow afterwards — pinning to the tail is exactly that: right after the first
+ * `scrollTop = scrollHeight` the distance is 0, and the growth only lands a few
+ * ticks later.
+ */
+type SettleOptions = {
+  keepGoing?: () => boolean;
+  stopWhenSettled?: boolean;
+  budget?: number;
+};
+
+function settleScroll(
+  element: HTMLElement,
+  drift: () => number,
+  options: SettleOptions = {},
+): void {
+  const { keepGoing = () => true, stopWhenSettled = true, budget = 12 } = options;
+  let tries = 0;
+  const timer = window.setInterval(() => {
+    if (!element.isConnected || !keepGoing() || ++tries > budget) {
+      window.clearInterval(timer);
+      return;
+    }
+    const delta = drift();
+    if (Math.abs(delta) > 1) element.scrollTop += delta;
+    else if (stopWhenSettled) window.clearInterval(timer);
+  }, 16);
+}
 
 /** The row at the top of the scroll port (what the user is reading). */
 function visibleAnchor(element: HTMLElement): { id: string; offset: number } | null {
@@ -1393,19 +1437,26 @@ export function ChatView({
    * (`data.steer_of` → the user message that opened the turn), never on a user
    * row of its own. A locally withdrawn steer disappears from here (it still
    * breaks the run in `group()`, which happens upstream of this map).
+   *
+   * `steerAnchors` (lib/steer.ts) owns the fallback: a legacy row whose
+   * `steer_of` is a `turn_…` id, or one whose opener is paged out, hangs under
+   * the nearest preceding non-steer user message instead of going invisible;
+   * with no such message it is an `orphan` rendered at the transcript tail.
    */
-  const steerChildren = useMemo(() => {
-    const map = new Map<string, string[]>();
+  const steerAnchored = useMemo(() => {
+    const rows = [];
     for (const id of messageIds) {
       const message = messageById[id];
-      const parent = message?.data?.steer_of;
-      if (!parent || steerRetracted?.[id]) continue;
-      const list = map.get(parent);
-      if (list) list.push(id);
-      else map.set(parent, [id]);
+      if (!message || steerRetracted?.[id]) continue;
+      rows.push(message);
     }
-    return map;
-  }, [messageIds, messageById, steerRetracted]);
+    const anchorable = new Set<string>();
+    for (const block of blocks) {
+      if (block.kind === 'message') anchorable.add(block.id);
+    }
+    return steerAnchors(rows, anchorable);
+  }, [messageIds, messageById, steerRetracted, blocks]);
+  const steerChildren = steerAnchored.children;
 
   /**
    * `/loop` 转录分隔（设计 §5）：`loop.round` 一条「第 N 轮 · 0→1 · 12s」，
@@ -1645,10 +1696,7 @@ export function ChatView({
         return;
       }
       element.dataset.policyFloat = gutter < POLICY_GUTTER_COMPACT ? 'compact' : '1';
-      element.style.setProperty(
-        '--policy-gutter',
-        `${Math.min(gutter - 10, POLICY_GUTTER_MAX)}px`,
-      );
+      element.style.setProperty('--policy-gutter', `${Math.min(gutter - 10, POLICY_GUTTER_MAX)}px`);
     };
     measure();
     const observer = new ResizeObserver(measure);
@@ -1668,6 +1716,18 @@ export function ChatView({
         if (!element) return;
         element.scrollTop = element.scrollHeight;
         stickRef.current = true;
+        // The freshly mounted rows still carry estimated heights, so the first
+        // assignment does not reach the real bottom; converge while the view is
+        // supposed to stay pinned (a user scroll flips `stickRef` and wins).
+        settleScroll(
+          element,
+          () => element.scrollHeight - element.scrollTop - element.clientHeight,
+          {
+            keepGoing: () => stickRef.current,
+            stopWhenSettled: false,
+            budget: 30,
+          },
+        );
         settledRef.current = true;
         setShowJump(false);
         setUnread(false);
@@ -1717,8 +1777,13 @@ export function ChatView({
     anchorRef.current = null;
     const row = element.querySelector<HTMLElement>(`[data-message-id="${anchor.id}"]`);
     if (!row) return;
-    const offset = row.getBoundingClientRect().top - element.getBoundingClientRect().top;
-    element.scrollTop += offset - anchor.offset;
+    const drift = () =>
+      row.getBoundingClientRect().top - element.getBoundingClientRect().top - anchor.offset;
+    element.scrollTop += drift();
+    // One correction is not enough: the page that just landed above is still
+    // laid out with estimated heights, so the pixels it really occupies only
+    // show up a frame or two later (see `settleScroll`).
+    settleScroll(element, drift);
   }, [messageIds.length]);
 
   // Any growth *after* the first page: follow if at the tail, otherwise badge it.
@@ -1962,19 +2027,10 @@ export function ChatView({
         data-has-more={history?.hasMore ? '1' : '0'}
         data-blocks={blocks.length}
       >
-        {history?.hasMore && messageIds.length > 0 && (
-          <div className="chat-paging is-top">
-            <button
-              type="button"
-              className="btn small ghost"
-              data-testid="chat-load-older"
-              disabled={Boolean(history.loading)}
-              onClick={() => void requestOlder()}
-            >
-              {t(history.loading ? 'empty.history.loading' : 'chat.loadOlder')}
-            </button>
-          </div>
-        )}
+        {/* 真实转录（content）在 `.chat-scroll-flow` 里：短转录用
+            `margin-top:auto` 把内容顶到 composer dock 上沿（设计意图是停在
+            最新消息），长转录时 auto margin 归 0、滚动行为不变。
+            skeleton/stalled/failed/offline/empty 占位保持原布局，不进 flow。 */}
         {placeholder === 'skeleton' ? (
           // T696 §8：骨架与真实消息**同构** —— 4 块 A/U 交替、880px 栏宽、14px
           // 段距、无动画。容器不加 padding（内边距复用 `.chat-scroll`），色块静态、
@@ -2080,100 +2136,120 @@ export function ChatView({
             <p className="muted">{t('empty.messages')}</p>
           </div>
         ) : (
-          blocks.map((block) => {
-            // The policy summary follows the row that *ends* the turn; a run
-            // owns several messages, so it is looked up by its last id. Tail
-            // blocks (subagent/background) have no message id.
-            const tailId =
-              block.kind === 'run'
-                ? block.ids[block.ids.length - 1]!
-                : block.kind === 'message' || block.kind === 'system' || block.kind === 'error'
-                  ? block.id
-                  : null;
-            const turn = tailId ? noticeAt.get(tailId) : undefined;
-            // `/loop`: 分隔线锚在该轮第一条消息之前（run 块用它的第一条 id）。
-            const headId =
-              block.kind === 'run' ? block.ids[0] : block.kind === 'message' ? block.id : null;
-            const loopDivider = headId ? loopDividers.get(headId) : undefined;
-            // §34: a checkpoint marks the message it happened on. Inside a folded
-            // tool run that message has no row of its own, so its mark follows
-            // the run (still "after the message", without breaking the fold).
-            const marks: CheckpointMarker[] = [];
-            if (block.kind === 'run') {
-              for (const id of block.ids) {
-                const mark = checkpointAt.get(id);
+          <div className="chat-scroll-flow" data-testid="chat-scroll-flow">
+            {history?.hasMore && messageIds.length > 0 && (
+              <div className="chat-paging is-top">
+                <button
+                  type="button"
+                  className="btn small ghost"
+                  data-testid="chat-load-older"
+                  disabled={Boolean(history.loading)}
+                  onClick={() => void requestOlder()}
+                >
+                  {t(history.loading ? 'empty.history.loading' : 'chat.loadOlder')}
+                </button>
+              </div>
+            )}
+            {blocks.map((block) => {
+              // The policy summary follows the row that *ends* the turn; a run
+              // owns several messages, so it is looked up by its last id. Tail
+              // blocks (subagent/background) have no message id.
+              const tailId =
+                block.kind === 'run'
+                  ? block.ids[block.ids.length - 1]!
+                  : block.kind === 'message' || block.kind === 'system' || block.kind === 'error'
+                    ? block.id
+                    : null;
+              const turn = tailId ? noticeAt.get(tailId) : undefined;
+              // `/loop`: 分隔线锚在该轮第一条消息之前（run 块用它的第一条 id）。
+              const headId =
+                block.kind === 'run' ? block.ids[0] : block.kind === 'message' ? block.id : null;
+              const loopDivider = headId ? loopDividers.get(headId) : undefined;
+              // §34: a checkpoint marks the message it happened on. Inside a folded
+              // tool run that message has no row of its own, so its mark follows
+              // the run (still "after the message", without breaking the fold).
+              const marks: CheckpointMarker[] = [];
+              if (block.kind === 'run') {
+                for (const id of block.ids) {
+                  const mark = checkpointAt.get(id);
+                  if (mark) marks.push(mark);
+                }
+              } else if (
+                block.kind === 'message' ||
+                block.kind === 'system' ||
+                block.kind === 'error'
+              ) {
+                const mark = checkpointAt.get(block.id);
                 if (mark) marks.push(mark);
               }
-            } else if (
-              block.kind === 'message' ||
-              block.kind === 'system' ||
-              block.kind === 'error'
-            ) {
-              const mark = checkpointAt.get(block.id);
-              if (mark) marks.push(mark);
-            }
-            return (
-              <Fragment key={block.key}>
-                {loopDivider && <LoopDivider text={loopDivider} />}
-                {compactionText && block.key === compactionAnchor && (
-                  <div className="compact-divider" data-testid="compact-divider" role="separator">
-                    <span>{compactionText}</span>
-                  </div>
-                )}
-                {block.kind === 'message' ? (
-                  <MessageRow
-                    id={block.id}
-                    steps={reasoningSteps}
-                    steerIds={steerChildren.get(block.id) ?? EMPTY_STEER_IDS}
-                    sessionHasGuest={sessionHasGuest}
-                  />
-                ) : block.kind === 'system' ? (
-                  <SystemRow id={block.id} />
-                ) : block.kind === 'error' ? (
-                  <TurnErrorRow id={block.id} />
-                ) : block.kind === 'subagent' ? (
-                  <SubagentRow block={block} />
-                ) : block.kind === 'background' ? (
-                  <BackgroundRow block={block} />
-                ) : (
-                  <ToolRunRow block={block} steps={reasoningSteps} />
-                )}
-                {marks.map((mark, index) => (
-                  <CheckpointMark key={`${block.key}-cp-${index}`} marker={mark} />
-                ))}
-                {turn && <PolicySummary notices={noticesByTurn.get(turn) ?? []} />}
-                {tailId && breakAt.get(tailId) && (
-                  <BreakMark key={`${block.key}-break`} info={breakAt.get(tailId) as BreakLine} />
-                )}
-              </Fragment>
-            );
-          })
-        )}
-        {unplaced.map((notices) => (
-          <PolicySummary key={notices[0]?.turn ?? 'unplaced'} notices={notices} />
-        ))}
-        {unplacedBreak.map((info, index) => (
-          <BreakMark key={`break-tail-${index}`} info={info} />
-        ))}
-        {loopFinish && <LoopDivider text={loopFinish.text} />}
-        {evictedCount > 0 && <EvictedMark count={evictedCount} />}
-        {history?.loading && messageIds.length > 0 && (
-          <div className="muted small chat-paging" aria-live="polite">
-            {t('empty.history.loading')}
+              return (
+                <Fragment key={block.key}>
+                  {loopDivider && <LoopDivider text={loopDivider} />}
+                  {compactionText && block.key === compactionAnchor && (
+                    <div className="compact-divider" data-testid="compact-divider" role="separator">
+                      <span>{compactionText}</span>
+                    </div>
+                  )}
+                  {block.kind === 'message' ? (
+                    <MessageRow
+                      id={block.id}
+                      steps={reasoningSteps}
+                      steerIds={steerChildren.get(block.id) ?? EMPTY_STEER_IDS}
+                      sessionHasGuest={sessionHasGuest}
+                    />
+                  ) : block.kind === 'system' ? (
+                    <SystemRow id={block.id} />
+                  ) : block.kind === 'error' ? (
+                    <TurnErrorRow id={block.id} />
+                  ) : block.kind === 'subagent' ? (
+                    <SubagentRow block={block} />
+                  ) : block.kind === 'background' ? (
+                    <BackgroundRow block={block} />
+                  ) : (
+                    <ToolRunRow block={block} steps={reasoningSteps} />
+                  )}
+                  {marks.map((mark, index) => (
+                    <CheckpointMark key={`${block.key}-cp-${index}`} marker={mark} />
+                  ))}
+                  {turn && <PolicySummary notices={noticesByTurn.get(turn) ?? []} />}
+                  {tailId && breakAt.get(tailId) && (
+                    <BreakMark key={`${block.key}-break`} info={breakAt.get(tailId) as BreakLine} />
+                  )}
+                </Fragment>
+              );
+            })}
+            {unplaced.map((notices) => (
+              <PolicySummary key={notices[0]?.turn ?? 'unplaced'} notices={notices} />
+            ))}
+            {unplacedBreak.map((info, index) => (
+              <BreakMark key={`break-tail-${index}`} info={info} />
+            ))}
+            {loopFinish && <LoopDivider text={loopFinish.text} />}
+            {/* §4.1 fallback: a steer with no anchorable message in the loaded
+            window still shows its chip — at the tail, never dropped. */}
+            {steerAnchored.orphan.map((steerId) => (
+              <SteerChipLine key={steerId} messageId={steerId} />
+            ))}
+            {evictedCount > 0 && <EvictedMark count={evictedCount} />}
+            {history?.loading && messageIds.length > 0 && (
+              <div className="muted small chat-paging" aria-live="polite">
+                {t('empty.history.loading')}
+              </div>
+            )}
+            {showJump && messageIds.length > 0 && (
+              <button
+                type="button"
+                className="scroll-jump"
+                aria-label={unread ? t('chat.jump.aria.new') : t('chat.jump.aria')}
+                onClick={backToTail}
+              >
+                <span className="scroll-jump-icon" aria-hidden="true">
+                  ↓
+                </span>
+                {unread && <span className="scroll-jump-dot" data-unread="1" aria-hidden="true" />}
+              </button>
+            )}
           </div>
-        )}
-        {showJump && messageIds.length > 0 && (
-          <button
-            type="button"
-            className="scroll-jump"
-            aria-label={unread ? t('chat.jump.aria.new') : t('chat.jump.aria')}
-            onClick={backToTail}
-          >
-            <span className="scroll-jump-icon" aria-hidden="true">
-              ↓
-            </span>
-            {unread && <span className="scroll-jump-dot" data-unread="1" aria-hidden="true" />}
-          </button>
         )}
       </div>
       {/* One floating band over the transcript: 审批/暂停/队列 banners and the

@@ -111,7 +111,7 @@ test('rollout matching is deterministic and fail-closed without deviceHash', () 
   assert.equal(rolloutBucket(device, 'salt'), bucket);
   assert.ok(bucket >= 0 && bucket < 100);
   assert.equal(matchesRollout({ percent: 100 }, { deviceHash: device }), true);
-  assert.equal(matchesRollout({ percent: 0 }, { deviceHash: device }), true === false);
+  assert.equal(matchesRollout({ percent: 0 }, { deviceHash: device }), false);
   assert.equal(matchesRollout({ percent: 50 }, {}), false);
   assert.equal(matchesRollout({ percent: 100, cohorts: ['beta'] }, { cohort: 'stable' }), false);
   assert.equal(matchesRollout({ percent: 100, cohorts: ['beta'] }, { cohort: 'beta' }), true);

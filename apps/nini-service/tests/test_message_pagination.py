@@ -9,10 +9,28 @@ the empty/unknown edges) against the in-process runtime.
 
 from __future__ import annotations
 
+import time
 from datetime import UTC, datetime, timedelta
 
 from fastapi.testclient import TestClient
 from nini_service.models import Message, Part
+
+
+def wait_for_last_seq(client: TestClient, session_id: str, timeout: float = 5.0) -> dict:
+    """Wait until the local event log has caught up with the session.
+
+    The stub runtime's events reach the local log through an async pump
+    (`nini_service.app._pump_events`), so a snapshot taken right after a create
+    can still report `last_seq: 0` on a loaded runner. Poll instead of racing it.
+    """
+    deadline = time.monotonic() + timeout
+    body: dict = {}
+    while time.monotonic() < deadline:
+        body = client.get(f"/api/sessions/{session_id}/snapshot").json()
+        if body.get("last_seq", 0) >= 1:
+            return body
+        time.sleep(0.02)
+    raise AssertionError(f"expected last_seq >= 1, got {body.get('last_seq')!r}")
 
 
 def seed(client: TestClient, app, count: int, *, title: str = "long") -> str:
@@ -148,6 +166,7 @@ def test_messages_unknown_cursor_is_an_empty_page(client: TestClient, app) -> No
 
 def test_snapshot_limit_returns_newest_page(client: TestClient, app) -> None:
     session_id = seed(client, app, 600)
+    wait_for_last_seq(client, session_id)
 
     body = client.get(f"/api/sessions/{session_id}/snapshot?limit=50").json()
 

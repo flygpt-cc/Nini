@@ -17,7 +17,6 @@ from __future__ import annotations
 import json
 import os
 import socket
-import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -33,26 +32,16 @@ from nini_cli import __version__, ui
 from nini_cli.config import read_service_record
 from nini_cli.i18n import t
 
+#: Explicit "I know, start on the empty database anyway" switch (env form).
+ALLOW_NESTED_ENV = "NINI_ALLOW_NESTED_HOME"
+_TRUE_VALUES = frozenset({"1", "true", "yes", "on"})
+
 
 def _db_sessions(path: Path) -> int | None:
-    """Session count of a database, or None when it is missing/unreadable.
+    """Session count of a database, or None when it is missing/unreadable."""
+    from nini_cli import projects as project_model
 
-    Read-only and cheap (the count rides an index) so `nini serve` can say out
-    loud which database it is about to use.
-    """
-    if not path.is_file():
-        return None
-    try:
-        connection = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
-    except sqlite3.Error:
-        return None
-    try:
-        row = connection.execute("select count(*) from sessions").fetchone()
-        return int(row[0]) if row else None
-    except sqlite3.Error:
-        return None
-    finally:
-        connection.close()
+    return project_model.db_sessions(path)
 
 
 def _nearby_databases(home: Path) -> list[tuple[Path, int]]:
@@ -65,6 +54,47 @@ def _nearby_databases(home: Path) -> list[tuple[Path, int]]:
         if count:
             found.append((candidate, count))
     return found
+
+
+def nested_home_allowed(flag: bool = False) -> bool:
+    """``--allow-nested-home`` or ``NINI_ALLOW_NESTED_HOME=1`` releases the guard."""
+    if flag:
+        return True
+    return os.environ.get(ALLOW_NESTED_ENV, "").strip().lower() in _TRUE_VALUES
+
+
+def refuse_nested_home(home: Path, *, allow: bool = False) -> bool:
+    """Report the nested-legacy-home situation and return ``True`` when refused.
+
+    Kept side-effect-free except for the message so both the start path and
+    :mod:`nini_cli.commands.status` render the same facts from the same helper.
+    """
+    if allow:
+        return False
+    from nini_cli import projects as project_model
+
+    conflict = project_model.nested_home_conflict(home)
+    if conflict is None:
+        return False
+    nested = ", ".join(
+        t("cli.serve.nestedHome.nested", path=path, count=count) for path, count in conflict.nested
+    )
+    current = (
+        t("cli.serve.nestedHome.missing")
+        if conflict.sessions is None
+        else t("cli.serve.nestedHome.count", count=conflict.sessions)
+    )
+    ui.error(
+        t(
+            "cli.serve.nestedHome.body",
+            home=conflict.home,
+            db=conflict.db,
+            sessions=current,
+            nested=nested,
+        )
+    )
+    ui.hint(t("cli.serve.nestedHome.hint", start_home=conflict.start_home, home=conflict.home))
+    return True
 
 
 def _report_database(home: Path) -> None:
@@ -103,6 +133,13 @@ def serve(
     detach: Annotated[
         bool, typer.Option("--detach", help="Background the daemon and write a pid file.")
     ] = False,
+    allow_nested_home: Annotated[
+        bool,
+        typer.Option(
+            "--allow-nested-home",
+            help="Start even when a nested legacy home holds the real database.",
+        ),
+    ] = False,
 ) -> None:
     """Start nini-service (foreground, or --detach with pid + log files)."""
     from nini_cli import projects as project_model
@@ -132,6 +169,11 @@ def serve(
 
     workspace_path = Path(workspace_path).expanduser().resolve()
     assert port is not None
+
+    # Refuse before the liveness check and before any spawn: a nested legacy home
+    # would otherwise get a brand-new empty database (incident 2026-12-29).
+    if refuse_nested_home(home, allow=nested_home_allowed(allow_nested_home)):
+        raise typer.Exit(1)
 
     running_pid = _live_pid(home)
     if running_pid is not None:
@@ -373,7 +415,8 @@ def _wait_healthy(host: str, port: int) -> bool:
 
 def _health(host: str, port: int) -> bool:
     try:
-        response = httpx.get(f"http://{host}:{port}/health", timeout=0.5)
+        # A just-started local daemon: never route the probe through a proxy.
+        response = httpx.get(f"http://{host}:{port}/health", timeout=0.5, trust_env=False)
     except httpx.HTTPError:
         return False
     return response.status_code == 200
@@ -388,13 +431,16 @@ def _log_tail(path: Path, lines: int = 12) -> list[str]:
 
 
 __all__ = [
+    "ALLOW_NESTED_ENV",
     "DEFAULT_PORT",
     "START_TIMEOUT_S",
     "clear_pid",
     "live_pid",
+    "nested_home_allowed",
     "port_in_use",
     "probe_host",
     "read_service_state",
+    "refuse_nested_home",
     "serve",
     "service_state_path",
     "write_service_state",

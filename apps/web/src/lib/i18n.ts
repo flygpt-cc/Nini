@@ -891,6 +891,10 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '连接已断开，恢复后再发送',
     en: 'Disconnected. Reconnect to send.',
   },
+  'status.offlineReadOnly': {
+    zh: '离线只读模式，重试连接后可发送',
+    en: 'Offline read-only. Retry the connection to send.',
+  },
   'files.title': {
     zh: '文件',
     en: 'Files',
@@ -2334,6 +2338,11 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '文件过大，无法预览（上限 4 MiB）',
     en: 'File is too large to preview (limit 4 MiB)',
   },
+  // T1401 — image links use the raw-byte cap (10 MiB), not the text cap.
+  'file.linkPreview.tooLargeImage': {
+    zh: '图片过大，无法预览（上限 10 MiB）',
+    en: 'Image is too large to preview (limit 10 MiB)',
+  },
   'file.linkPreview.notFound': {
     zh: '文件不存在或已被移动',
     en: 'The file does not exist or was moved',
@@ -2381,6 +2390,14 @@ export const MESSAGES: Record<string, Entry> = {
   'file.linkPreview.kind.text': {
     zh: '文本',
     en: 'Text',
+  },
+  'file.linkPreview.kind.image': {
+    zh: '图片',
+    en: 'Image',
+  },
+  'file.linkPreview.imageMeta': {
+    zh: '{mime} · {size}',
+    en: '{mime} · {size}',
   },
   'file.linkPreview.kind.unsupported': {
     zh: '不支持',
@@ -3496,6 +3513,28 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '重新配对',
     en: 'Pair again',
   },
+  // P1 离线只读模式横幅（`AppLayout`，bootstrap 失败但本地层有会话行时）。
+  'app.offlineBanner.title': {
+    zh: '离线模式',
+    en: 'Offline mode',
+  },
+  'app.offlineBanner.detail': {
+    zh: '仅显示本地已同步的会话，正文仅限打开过的会话',
+    en: 'Only locally synced sessions are shown; transcripts are limited to sessions opened before',
+  },
+  'app.offlineBanner.retry': {
+    zh: '重试连接',
+    en: 'Retry connection',
+  },
+  'app.offlineBanner.switch': {
+    zh: '切换连接',
+    en: 'Switch connection',
+  },
+  // P2 server_id 切换提示（`localColdStart.syncIdentity` → `bootstrap` 一次性 notify）。
+  'local.serverSwitch': {
+    zh: '已切换数据源：本地缓存属于另一个服务（旧缓存未删除）',
+    en: 'Data source switched: the local cache belongs to another service (old cache kept)',
+  },
   'app.collapsePanel': {
     zh: '收起面板',
     en: 'Hide panel',
@@ -3952,12 +3991,12 @@ export const MESSAGES: Record<string, Entry> = {
     en: 'Token',
   },
   'connect.field.tokenPlaceholder': {
-    zh: '~/.nini/token 的内容',
-    en: 'contents of ~/.nini/token',
+    zh: '~/.nini/workspaces/default/token 的内容',
+    en: 'contents of ~/.nini/workspaces/default/token',
   },
   'connect.field.tokenHint': {
-    zh: '读取方式：',
-    en: 'Read it with',
+    zh: '读取方式（多工作区默认工作区）：',
+    en: 'Read it with (default workspace in a multi-workspace layout):',
   },
   'connect.field.relayUrl': {
     zh: 'Relay 地址',
@@ -8231,6 +8270,28 @@ export const MESSAGES: Record<string, Entry> = {
   'share.error.invalidResponse': {
     zh: '分享服务返回了无法识别的结果',
     en: 'The share service returned an unreadable response',
+  },
+  // T1402 — file shares (`POST /api/share { file_path }`).
+  'share.creating': { zh: '生成中…', en: 'Creating…' },
+  'share.error.fileNotFound': {
+    zh: '这个文件不存在或已被删除，无法分享',
+    en: 'This file no longer exists, so it cannot be shared',
+  },
+  'share.error.fileForbidden': {
+    zh: '这个文件不在可分享的范围内（越出允许的目录或无读取权限）',
+    en: 'This file is outside what the daemon is allowed to share',
+  },
+  'share.error.fileTooLarge': {
+    zh: '文件太大，生成不了分享页',
+    en: 'The file is too large to publish a share page for',
+  },
+  'share.error.fileUnsupported': {
+    zh: '只能分享图片或文本文件',
+    en: 'Only images and text files can be shared',
+  },
+  'share.error.fileUnreadable': {
+    zh: '文件读取失败，无法分享',
+    en: 'The file could not be read, so it cannot be shared',
   },
   'share.error.failed': { zh: '分享失败：{message}', en: 'Share failed: {message}' },
   'share.error.failedGeneric': {

@@ -220,6 +220,13 @@ jobs:
 
       # No lint/format step above this line: Pytest must be reached whenever the job
       # is not broken by the toolchain itself. Style lives in the `style` job.
+      - name: ffmpeg
+        # `test_media_video_slideshow.py` drives the real binary: `_solid_png` writes the
+        # panels and the `compose: slideshow` argv is executed, not mocked. ubuntu-latest
+        # ships neither ffmpeg nor ffprobe, so without this the video generator reports
+        # `generator_missing` and four tests fail on an otherwise-green tree.
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+
       - name: Pytest
         run: uv run pytest -q
 

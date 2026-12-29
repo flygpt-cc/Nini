@@ -20,7 +20,7 @@
  *   - bare paths in prose only match `~/…`, a known root prefix, or `file://`.
  */
 
-export type PreviewKind = 'markdown' | 'html' | 'code' | 'text' | 'unsupported';
+export type PreviewKind = 'markdown' | 'html' | 'image' | 'code' | 'text' | 'unsupported';
 
 export interface BareFilePath {
   start: number;
@@ -33,6 +33,13 @@ export interface BareFilePath {
 
 const MARKDOWN_EXTS = new Set(['md', 'markdown', 'mdx']);
 const HTML_EXTS = new Set(['html', 'htm', 'xhtml']);
+/**
+ * T1401: raster images a chat link can render inline. Mirrors the daemon's
+ * `LINK_IMAGE_TYPES` whitelist (`apps/nini-service/nini_service/files.py`) —
+ * `svg` is deliberately *not* here: it is text (and scriptable), so it keeps
+ * the code preview; pdf/audio/video stay unsupported.
+ */
+const IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'avif', 'ico']);
 const CODE_EXTS = new Set([
   'py',
   'pyi',
@@ -298,6 +305,7 @@ export function previewKindForPath(path: string | null | undefined): PreviewKind
   const ext = extensionOf(path);
   if (MARKDOWN_EXTS.has(ext)) return 'markdown';
   if (HTML_EXTS.has(ext)) return 'html';
+  if (IMAGE_EXTS.has(ext)) return 'image';
   if (BINARY_EXTS.has(ext)) return 'unsupported';
   if (CODE_EXTS.has(ext)) return 'code';
   return 'text';
