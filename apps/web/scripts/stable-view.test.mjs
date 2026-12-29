@@ -63,7 +63,14 @@ test('滚动容器显式关闭浏览器 scroll anchoring（overflow-anchor: none
   assert.doesNotMatch(css, /overflow-anchor:\s*auto/);
   // 自己的锚点恢复不能被顺手删掉：上翻分页仍按「第一可见行」回位。
   assert.match(chatView, /anchorRef/);
-  assert.match(chatView, /element\.scrollTop \+= offset - anchor\.offset/);
+  // 6f53e58e：一次校正会因估算行高漂移，锚点回位改为 `drift()` + `settleScroll`。
+  // 断言仍是「按第一可见行（anchor.offset）算差值并写回 scrollTop」，不是删掉回位。
+  assert.match(
+    chatView,
+    /row\.getBoundingClientRect\(\)\.top - element\.getBoundingClientRect\(\)\.top - anchor\.offset/,
+  );
+  assert.match(chatView, /element\.scrollTop \+= drift\(\)/);
+  assert.match(chatView, /settleScroll\(element, drift\)/);
 });
 
 /* ----------------------------------- 2. 上滑后增长不改变 scrollTop */

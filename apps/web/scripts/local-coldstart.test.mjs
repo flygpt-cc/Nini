@@ -309,13 +309,20 @@ test('B5. control.syncIdentity reconciles a mid-flight early boot; matching id i
   const early = cold.earlyLocalBoot({ scope, store, boot: bootDeps });
   // `/api/info` answers while the cached open is still in flight.
   const sync = tap.localBootControl().syncIdentity('srv_other');
-  await Promise.all([early, sync]);
+  const [earlyResult, report] = await Promise.all([early, sync]);
+  assert.equal(earlyResult?.status, 'running');
+  // P2: the switch report reaches `bootstrap()` so the console can tell the
+  // user once which cached server's layer was closed.
+  assert.deepEqual(report, { switched: true, previousServerId: 'srv_cached' });
   assert.deepEqual(composition.calls.scopes, ['srv_cached', 'srv_other'], '等早期完成后换真实 id');
   assert.equal(composition.calls.closed, 1);
   assert.equal(boot.localBootIdentity()?.serverId, 'srv_other');
+  // 旧缓存不删除：旧层只是 close（两次 create 的层都在记录里，库名不同）。
+  assert.equal(composition.calls.layers.length, 2, '旧库只关闭不删除');
+  assert.notEqual(composition.calls.layers[0].databaseName, composition.calls.layers[1].databaseName);
 
   const before = composition.calls.layers.length;
-  await tap.localBootControl().syncIdentity('srv_other');
+  assert.equal(await tap.localBootControl().syncIdentity('srv_other'), undefined, 'id 相同不报切换');
   assert.equal(composition.calls.layers.length, before, 'id 相同不重开');
 });
 

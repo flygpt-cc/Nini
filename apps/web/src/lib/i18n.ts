@@ -891,6 +891,10 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '连接已断开，恢复后再发送',
     en: 'Disconnected. Reconnect to send.',
   },
+  'status.offlineReadOnly': {
+    zh: '离线只读模式，重试连接后可发送',
+    en: 'Offline read-only. Retry the connection to send.',
+  },
   'files.title': {
     zh: '文件',
     en: 'Files',
@@ -3495,6 +3499,28 @@ export const MESSAGES: Record<string, Entry> = {
   'app.repair': {
     zh: '重新配对',
     en: 'Pair again',
+  },
+  // P1 离线只读模式横幅（`AppLayout`，bootstrap 失败但本地层有会话行时）。
+  'app.offlineBanner.title': {
+    zh: '离线模式',
+    en: 'Offline mode',
+  },
+  'app.offlineBanner.detail': {
+    zh: '仅显示本地已同步的会话，正文仅限打开过的会话',
+    en: 'Only locally synced sessions are shown; transcripts are limited to sessions opened before',
+  },
+  'app.offlineBanner.retry': {
+    zh: '重试连接',
+    en: 'Retry connection',
+  },
+  'app.offlineBanner.switch': {
+    zh: '切换连接',
+    en: 'Switch connection',
+  },
+  // P2 server_id 切换提示（`localColdStart.syncIdentity` → `bootstrap` 一次性 notify）。
+  'local.serverSwitch': {
+    zh: '已切换数据源：本地缓存属于另一个服务（旧缓存未删除）',
+    en: 'Data source switched: the local cache belongs to another service (old cache kept)',
   },
   'app.collapsePanel': {
     zh: '收起面板',

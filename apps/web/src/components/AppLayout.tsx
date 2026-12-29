@@ -181,6 +181,8 @@ export function AppLayout({ view = 'chat' }: { view?: 'chat' | 'insights' | 'set
   const lastSeq = useStore((state) => state.lastSeq);
   const mode = useStore((state) => state.mode);
   const connectionMode = useStore((state) => state.connectionMode);
+  const offline = useStore((state) => state.offline);
+  const retryOffline = useStore((state) => state.retryOffline);
   const disconnect = useStore((state) => state.disconnect);
   const watchVisibility = useStore((state) => state.watchVisibility);
   const visible = useStore((state) => state.visible);
@@ -725,6 +727,35 @@ export function AppLayout({ view = 'chat' }: { view?: 'chat' | 'insights' | 'set
           </button>
         </div>
       </header>
+
+      {/* P1 离线只读模式: bootstrap 失败但本地层有缓存行 → 控制台留在本地列表/
+          正文上，顶部说明覆盖范围并提供显式重试（绝不自动循环重试）。 */}
+      {offline && (
+        <div className="relay-alert offline-alert" role="status" data-testid="offline-banner">
+          <span>
+            {t('app.offlineBanner.title')} · {t('app.offlineBanner.detail')}
+          </span>
+          <button
+            type="button"
+            className="btn small"
+            data-testid="offline-retry"
+            onClick={() => void retryOffline()}
+          >
+            {t('app.offlineBanner.retry')}
+          </button>
+          <button
+            type="button"
+            className="btn small ghost"
+            data-testid="offline-switch"
+            onClick={() => {
+              disconnect();
+              navigate('/connect', { replace: true });
+            }}
+          >
+            {t('app.offlineBanner.switch')}
+          </button>
+        </div>
+      )}
 
       {relayBroken && (
         <div className="relay-alert" role="alert">
