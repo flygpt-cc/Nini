@@ -235,9 +235,7 @@ const tap = await import(pathToFileURL(path.join(buildDir, 'apps/web/src/lib/loc
 const cold = await import(
   pathToFileURL(path.join(buildDir, 'apps/web/src/lib/localColdStart.js')).href
 );
-const boot = await import(
-  pathToFileURL(path.join(buildDir, 'apps/web/src/lib/localBoot.js')).href
-);
+const boot = await import(pathToFileURL(path.join(buildDir, 'apps/web/src/lib/localBoot.js')).href);
 const ids = await import(
   pathToFileURL(path.join(buildDir, 'apps/web/src/lib/localServerId.js')).href
 );
@@ -566,7 +564,11 @@ test('4. server_id switch → one notice (zh/en), old local layer closed but not
   const { boot: bootDeps } = bootInput({ composition });
   // 上次连的是另一台服务（缓存 server_id = srv_old）
   ids.rememberServerId(SCOPE, 'srv_old', fakeLocalStorage);
-  const early = await cold.earlyLocalBoot({ scope: SCOPE, store: fakeLocalStorage, boot: bootDeps });
+  const early = await cold.earlyLocalBoot({
+    scope: SCOPE,
+    store: fakeLocalStorage,
+    boot: bootDeps,
+  });
   assert.equal(early?.status, 'running', '按缓存 id 提前开库');
   assert.deepEqual(composition.calls.scopes, ['srv_old']);
 
@@ -594,7 +596,10 @@ test('4. server_id switch → one notice (zh/en), old local layer closed but not
   assert.deepEqual(composition.calls.scopes, ['srv_old', 'srv_new'], '缓存 id ≠ /api/info → 重开');
   assert.equal(composition.calls.closed, 1, '旧层被关闭');
   assert.equal(composition.calls.layers.length, 2, '旧本地库未被删除');
-  assert.notEqual(composition.calls.layers[0].databaseName, composition.calls.layers[1].databaseName);
+  assert.notEqual(
+    composition.calls.layers[0].databaseName,
+    composition.calls.layers[1].databaseName,
+  );
   assert.equal(ids.readCachedServerId(SCOPE, fakeLocalStorage), 'srv_new', '缓存更新为真实 id');
   assert.equal(boot.localBootIdentity()?.serverId, 'srv_new');
 });

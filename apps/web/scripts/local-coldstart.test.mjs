@@ -319,10 +319,17 @@ test('B5. control.syncIdentity reconciles a mid-flight early boot; matching id i
   assert.equal(boot.localBootIdentity()?.serverId, 'srv_other');
   // 旧缓存不删除：旧层只是 close（两次 create 的层都在记录里，库名不同）。
   assert.equal(composition.calls.layers.length, 2, '旧库只关闭不删除');
-  assert.notEqual(composition.calls.layers[0].databaseName, composition.calls.layers[1].databaseName);
+  assert.notEqual(
+    composition.calls.layers[0].databaseName,
+    composition.calls.layers[1].databaseName,
+  );
 
   const before = composition.calls.layers.length;
-  assert.equal(await tap.localBootControl().syncIdentity('srv_other'), undefined, 'id 相同不报切换');
+  assert.equal(
+    await tap.localBootControl().syncIdentity('srv_other'),
+    undefined,
+    'id 相同不报切换',
+  );
   assert.equal(composition.calls.layers.length, before, 'id 相同不重开');
 });
 
