@@ -62,7 +62,7 @@ const PYTHON = path.join(REPO_ROOT, '.venv', 'bin', 'python');
 
 const KEY = 'sk-e2e-provider-secret';
 /** T1181: assertions this script prints on a clean pass; summary() fails on drift. */
-const EXPECTED_CHECKS = 46;
+const EXPECTED_CHECKS = 47;
 const runner = createRunner().expect(EXPECTED_CHECKS);
 
 async function startModelsStub() {
@@ -201,6 +201,17 @@ async function main() {
     service = await startService({ home, workspace, port: servicePort });
     log(`· real service ${service.base}`);
 
+    // The preset cards are rendered from the service catalogue, so the number of
+    // cards in the dialog is derived from `GET /api/providers/presets` (+1 for the
+    // custom-endpoint card) instead of a hand-maintained literal that drifts every
+    // time a vendor preset is added to `nini_core.providers`.
+    const presetsResponse = await httpJson(`${service.base}/api/providers/presets`, {
+      headers: { Authorization: `Bearer ${service.token}` },
+    });
+    const presetIds = (presetsResponse.body?.presets ?? []).map((preset) => preset.id);
+    if (presetIds.length === 0) throw new Error('service 没有返回任何供应商预设');
+    const expectedPresetCards = presetIds.length + 1;
+
     const webPort = await freePort();
     staticServer = await startStaticServer({ port: webPort, distDir: DIST });
     chrome = await startChrome();
@@ -223,9 +234,21 @@ async function main() {
     // ── A. preset: DeepSeek fills the form, stub answers the probe ─────────
     await openProviderDialog(page);
     await must(
-      '首次进入显示 6 个预设 + 自定义',
-      `document.querySelectorAll('.provider-preset').length === 7`,
+      `首次进入显示 ${presetIds.length} 个预设 + 自定义`,
+      `document.querySelectorAll('.provider-preset').length === ${expectedPresetCards}`,
       15000,
+    );
+    const domPresetIds = JSON.parse(
+      String(
+        await page.evaluate(
+          `JSON.stringify([...document.querySelectorAll('.provider-preset[data-preset-id]')].map((el) => el.dataset.presetId))`,
+        ),
+      ),
+    );
+    runner.check(
+      '预设卡片与 service 列表一一对应（末尾是自定义）',
+      JSON.stringify(domPresetIds) === JSON.stringify([...presetIds, 'custom']),
+      `dom=${JSON.stringify(domPresetIds)} service=${JSON.stringify(presetIds)}`,
     );
     await must(
       '预设来自 service（DeepSeek 在列表里）',
@@ -345,7 +368,7 @@ async function main() {
     await page.evaluate(clickExpression('.provider-add'));
     await must(
       '再次进入预设选择',
-      `document.querySelectorAll('.provider-preset').length === 7`,
+      `document.querySelectorAll('.provider-preset').length === ${expectedPresetCards}`,
       10000,
     );
     await page.evaluate(clickExpression('[data-preset-id="custom"]'));
