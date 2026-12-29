@@ -4433,9 +4433,17 @@ async def file_link_preview(
     path: str,
     root: str | None = None,
     session: str | None = None,
+    media: bool = False,
 ) -> dict[str, Any]:
-    """Read-only preview for a local file link clicked in a conversation."""
+    """Read-only preview for a local file link clicked in a conversation.
+
+    `media=true` (T1401) answers the bytes of a whitelisted image as base64
+    (`{path, mime, size, hash, encoding, content}`) so a chat link to a png/jpg
+    renders instead of "unsupported"; every other type stays a text preview.
+    """
     service, allow_outside = await _link_preview_service(request, root, session)
+    if media:
+        return service.read_link_media(path, allow_outside=allow_outside)
     return service.read_link_preview(path, allow_outside=allow_outside)
 
 

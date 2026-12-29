@@ -277,11 +277,18 @@ export function fileContentUrl(input: FileTarget & { path: string }): string {
  * root; a relative path is resolved against the session cwd (`session=`) or an
  * explicit `root=`. The route answers a `FileContent` shape.
  */
-export function fileLinkPreviewUrl(input: FileTarget & { path: string }): string {
+export function fileLinkPreviewUrl(
+  input: FileTarget & { path: string; media?: boolean },
+): string {
   return `/api/files/link-preview${query([
     ['path', input.path],
     ['root', input.root],
     ['session', input.session],
+    // T1401: `media=true` asks for an image's bytes (base64) instead of UTF-8
+    // text. A chat link can point outside every root, so `/api/files/raw` (which
+    // needs `?root=`) cannot serve it — the JSON body is the one transport both
+    // the web and the phone can draw from.
+    ['media', input.media ? 'true' : null],
   ])}`;
 }
 
@@ -342,6 +349,47 @@ export async function fetchLinkPreview(
     undefined,
     asOptions(input.signal),
   );
+}
+
+/** T1401: the image answer of `GET /api/files/link-preview?media=true`. */
+export interface LinkMedia {
+  path: string;
+  /** `image/png`, `image/jpeg`, … chosen by the daemon's extension whitelist. */
+  mime: string;
+  size: number;
+  hash: string;
+  /** Base64 (no data-URL prefix) bytes of the image. */
+  content: string;
+}
+
+/**
+ * `GET /api/files/link-preview?media=true` — the image bytes of a chat file
+ * link. A daemon that does not know the flag answers the *text* shape instead
+ * (FastAPI drops the unknown query param), so the answer is verified here: a
+ * body without `encoding: 'base64'` or a non-image `mime` is `null`, and the
+ * dialog falls back to "unsupported" rather than drawing a broken `<img>`.
+ */
+export async function fetchLinkMedia(
+  client: RequestClient,
+  input: FileTarget & { path: string; signal?: AbortSignal },
+): Promise<LinkMedia | null> {
+  const raw = await client.transport.request<unknown>(
+    'GET',
+    fileLinkPreviewUrl({ ...input, media: true }),
+    undefined,
+    asOptions(input.signal),
+  );
+  const record = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const mime = typeof record.mime === 'string' ? record.mime : '';
+  const content = typeof record.content === 'string' ? record.content : '';
+  if (record.encoding !== 'base64' || !mime.startsWith('image/') || !content) return null;
+  return {
+    path: typeof record.path === 'string' ? record.path : input.path,
+    mime,
+    size: typeof record.size === 'number' ? record.size : 0,
+    hash: typeof record.hash === 'string' ? record.hash : '',
+    content,
+  };
 }
 
 export async function fetchFileDiff(

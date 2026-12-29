@@ -11,6 +11,16 @@
  *   DELETE /api/share/{id}    (no body)
  *     → 200 { ok: true, id }
  *
+ * T1402 adds the file variant — the same route with `{ file_path }` instead of
+ * `{ session_id, message_id }` (optionally `session_id` for a relative path):
+ *
+ *   POST   /api/share         { file_path, session_id? }
+ *     → 200 { id, url, kind: "file", title, expires_at }
+ *     → 404  not_found            (no such file)
+ *     → 403  path_escape / forbidden_path   (outside the shareable scope)
+ *     → 413  file_too_large       (over the inline page cap)
+ *     → 422  not_media / unprocessable      (not an image or UTF-8 text)
+ *
  * Everything here is dependency-free (`./i18n` and `./externalLinks` are pure
  * too), so `apps/web/scripts/share-link.test.mjs` compiles it and drives it in
  * node. The component never builds a URL or translates an error code by hand.
@@ -47,6 +57,15 @@ export const SHARE_ERROR_CODES = [
   'session_not_found',
   'message_not_found',
   'unauthorized',
+  // T1402 — the file variant (`file_path`). `not_found` sits after the two
+  // `*_not_found` codes on purpose: plain-text bodies are matched by substring.
+  'file_too_large',
+  'not_media',
+  'path_escape',
+  'forbidden_path',
+  'not_found',
+  'bad_path',
+  'file_unreadable',
 ] as const;
 
 /** `POST /api/share` for one message of the active session. */
@@ -56,6 +75,20 @@ export function shareCreateRequest(sessionId: string, messageId: string): ShareR
     path: '/api/share',
     body: { session_id: sessionId, message_id: messageId },
   };
+}
+
+/**
+ * `POST /api/share` for one local file (T1402): `{ file_path }`, plus
+ * `session_id` only when the path is relative (the daemon resolves it against
+ * that session's cwd; without it the request is refused).
+ */
+export function shareFileRequest(filePath: string, sessionId?: string | null): ShareRequest {
+  const target = filePath.trim();
+  if (!target) throw new Error('shareFileRequest: empty file_path');
+  const body: Record<string, string> = { file_path: target };
+  const sid = (sessionId ?? '').trim();
+  if (sid) body.session_id = sid;
+  return { method: 'POST', path: '/api/share', body };
 }
 
 /** `DELETE /api/share/{id}` — no body, the id is the path segment. */
@@ -199,12 +232,21 @@ export function shareErrorMessage(error: unknown): string {
   if (code === 'session_not_found') return t('share.error.sessionNotFound');
   if (code === 'message_not_found') return t('share.error.messageNotFound');
   if (code === 'unauthorized') return t('share.error.unauthorized');
+  if (code === 'not_found') return t('share.error.fileNotFound');
+  if (code === 'path_escape' || code === 'forbidden_path') return t('share.error.fileForbidden');
+  if (code === 'file_too_large') return t('share.error.fileTooLarge');
+  if (code === 'not_media' || code === 'unprocessable' || code === 'bad_path')
+    return t('share.error.fileUnsupported');
+  if (code === 'file_unreadable') return t('share.error.fileUnreadable');
 
   const status = Number((error as ShareErrorLike | null)?.status);
   if (status === 401) return t('share.error.unauthorized');
   if (status === 503) return t('share.error.notConfigured');
   if (status === 502) return t('share.error.uploadFailed');
   if (status === 404) return t('share.error.notFound');
+  if (status === 403) return t('share.error.fileForbidden');
+  if (status === 413) return t('share.error.fileTooLarge');
+  if (status === 422) return t('share.error.fileUnsupported');
 
   const detail = shareErrorDetail(error);
   return detail ? t('share.error.failed', { message: detail }) : t('share.error.failedGeneric');

@@ -19,13 +19,14 @@ cannot use this route to escape it. Pinned here:
 
 from __future__ import annotations
 
+import base64
 import hashlib
 from pathlib import Path
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
-from nini_service.files import MAX_FILE_BYTES
+from nini_service.files import MAX_FILE_BYTES, MAX_RAW_BYTES
 from nini_service.rpc import handle_rpc
 
 GUEST_A = {"kind": "guest", "code_id": "code-A", "channel": "ch-a"}
@@ -181,6 +182,54 @@ def test_oversized_file_is_413(client: TestClient, tmp_path: Path) -> None:
     assert response.json()["details"]["limit"] == MAX_FILE_BYTES
 
 
+# ------------------------------------------------------------------ image media
+# T1401: a chat link to a png/jpg renders instead of "unsupported". `media=true`
+# answers the bytes as base64 with a whitelisted image `mime`; a non-image is
+# `422 not_media` and an over-limit image is `413 file_too_large` (the raw cap,
+# not the 4 MiB text cap).
+PNG_BYTES = b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\rIHDR" + b"\x00" * 32
+
+
+def test_image_link_media_returns_base64_bytes(client: TestClient, tmp_path: Path) -> None:
+    image = tmp_path / "shot.png"
+    image.write_bytes(PNG_BYTES)
+
+    response = client.get("/api/files/link-preview", params={"path": str(image), "media": "true"})
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["path"] == str(image.resolve())
+    assert body["mime"] == "image/png"
+    assert body["encoding"] == "base64"
+    assert body["size"] == len(PNG_BYTES)
+    assert body["hash"] == hashlib.sha256(PNG_BYTES).hexdigest()
+    assert base64.b64decode(body["content"]) == PNG_BYTES
+    assert set(body) == {"path", "content", "encoding", "mime", "hash", "size"}
+
+
+def test_media_true_on_a_non_image_is_422_not_media(client: TestClient, tmp_path: Path) -> None:
+    text = tmp_path / "note.md"
+    text.write_text("# note\n", encoding="utf-8")
+
+    response = client.get("/api/files/link-preview", params={"path": str(text), "media": "true"})
+    assert response.status_code == 422, response.text
+    assert response.json()["code"] == "not_media"
+    assert response.json()["details"]["extension"] == "md"
+    # Without the flag the same file is still the text preview.
+    plain = client.get("/api/files/link-preview", params={"path": str(text)})
+    assert plain.status_code == 200, plain.text
+    assert plain.json()["content"] == "# note\n"
+
+
+def test_oversized_image_media_is_413_at_the_raw_cap(client: TestClient, tmp_path: Path) -> None:
+    big = tmp_path / "huge.png"
+    with big.open("wb") as handle:
+        handle.truncate(MAX_RAW_BYTES + 1)
+    response = client.get("/api/files/link-preview", params={"path": str(big), "media": "true"})
+    assert response.status_code == 413, response.text
+    assert response.json()["code"] == "file_too_large"
+    assert response.json()["details"]["limit"] == MAX_RAW_BYTES
+
+
 # ------------------------------------------------------------------ guest scope
 def _frame(method: str, path: str, fid: str = "r", body: Any = None) -> dict[str, Any]:
     frame: dict[str, Any] = {"type": "rpc", "id": fid, "method": method, "path": path}
@@ -214,6 +263,18 @@ async def test_guest_cannot_escape_with_the_link_preview_route(
     )
     assert absolute["status"] == 403, absolute
     assert absolute["body"]["code"] == "path_escape"
+
+    # `media=true` shares the same containment (T1401): an outside image stays out.
+    outside_png = tmp_path / "outside.png"
+    outside_png.write_bytes(PNG_BYTES)
+    absolute_media = await _call(
+        app,
+        "GET",
+        f"/api/files/link-preview?path={outside_png}&media=true",
+        actor=GUEST_A,
+    )
+    assert absolute_media["status"] == 403, absolute_media
+    assert absolute_media["body"]["code"] == "path_escape"
 
     workspace_abs = await _call(
         app,

@@ -12959,6 +12959,22 @@ code.file-link-inline {
   border: 0;
   background: white;
 }
+.link-preview-image-wrap {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 14px 18px;
+  overflow: auto;
+}
+.link-preview-image {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  /* `image-rendering: auto` — no forced nearest-neighbour, screenshots are fine. */
+  border-radius: 4px;
+}
 .link-preview-code {
   margin: 0;
   padding: 12px 14px;

@@ -45,6 +45,8 @@ test('1. preview modal covers loading / error / unsupported / markdown / html / 
     'link-preview-html',
     'link-preview-html-source',
     'link-preview-code',
+    'link-preview-image',
+    'link-preview-image-wrap',
     'link-preview-source-toggle',
     'link-preview-webview',
   ]) {
@@ -99,6 +101,22 @@ test('5. SDK exposes fileLinkPreview on /api/files/link-preview with session', (
   assert.match(client, /fileLinkPreview\(/);
   assert.match(client, /\/api\/files\/link-preview\?/);
   assert.match(client, /query\.set\('session', options\.session\)/);
+});
+
+test('5b. T1401: image preview fetches media=true bytes and renders a data URL', () => {
+  const client = repoSource('packages/nini-sdk-ts/src/client.ts');
+  assert.match(client, /fileLinkMedia\(/);
+  assert.match(client, /new URLSearchParams\(\{ path, media: 'true' \}\)/);
+  const modal = source('src/components/LocalFilePreview.tsx');
+  assert.match(modal, /api\.fileLinkMedia\(path, \{ session: sessionId \}\)/);
+  assert.match(modal, /result\.encoding === 'base64'/);
+  assert.match(modal, /result\.mime\.startsWith\('image\/'\)/);
+  assert.match(modal, /data:\$\{media\.mime\};base64,\$\{media\.content\}/);
+  assert.match(modal, /<Image\b/);
+  // A daemon that ignores the flag (pre-T1401) answers JSON text — fall back
+  // to the unsupported copy instead of rendering garbage.
+  assert.match(modal, /setNotMedia\(true\)/);
+  assert.match(modal, /const unsupported = kind === 'unsupported' \|\| notMedia;/);
 });
 
 test('6. i18n keys exist in zh + en and component has no hardcoded Chinese literals', async () => {
