@@ -72,6 +72,11 @@ export interface SessionListProps {
   inset?: number;
   /** T818: no `projects.select` ⇒ rows show no project marker (no `cwd`). */
   projectVisible?: boolean;
+  /**
+   * T1409 — one-line notice above the rows (offline list seeded under a
+   * project filter: every project's local rows are shown). `null` ⇒ no row.
+   */
+  notice?: string | null;
   emptyTitle: string;
   emptyBody: string;
 }
@@ -118,6 +123,7 @@ export function SessionList({
   compact = false,
   inset = spacing.lg,
   projectVisible = true,
+  notice = null,
   emptyTitle,
   emptyBody,
 }: SessionListProps) {
@@ -191,6 +197,16 @@ export function SessionList({
           {searching && hasMore ? (
             <Text style={styles.searchHint}>{t('sessions.search.earlier')}</Text>
           ) : null}
+        </View>
+      ) : null}
+
+      {/* T1409: 离线 + 项目筛选下的本地行提示 —— 放在列表上方，不挤占/遮挡行。
+          `inset` 与搜索框同宽，一行最多两行字。 */}
+      {notice ? (
+        <View style={[styles.noticeRow, { marginHorizontal: inset }]} testID="session-list-notice">
+          <Text style={styles.noticeText} numberOfLines={2}>
+            {notice}
+          </Text>
         </View>
       ) : null}
 
@@ -313,6 +329,21 @@ const makeStyles = (colors: Palette) =>
     paddingTop: spacing.xs,
     paddingBottom: spacing.sm,
     gap: 4,
+  },
+  // T1409 — 离线提示条：同一行底色 + 细边，不参与滚动（列表永远看得见）。
+  noticeRow: {
+    marginBottom: spacing.xs,
+    paddingHorizontal: spacing.sm + 2,
+    paddingVertical: 6,
+    borderRadius: 8,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.line,
+    backgroundColor: colors.surface,
+  },
+  noticeText: {
+    fontSize: 11,
+    lineHeight: 15,
+    color: colors.muted,
   },
   searchInput: {
     borderRadius: 10,
