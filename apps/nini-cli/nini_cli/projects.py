@@ -40,6 +40,7 @@ import json
 import os
 import secrets
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -623,6 +624,93 @@ def find_legacy_daemon(
             if probe.state == "healthy" and _same_path(probe.workspace, root):
                 return port, directory
     return None
+
+
+# ------------------------------------------------------------ nested-home guard
+#
+# Incident 2026-12-29: the desktop shell handed the daemon
+# ``NINI_HOME=~/.nini/workspaces/default`` while the real database lived one
+# level deeper (``…/default/workspaces/default/nini.db``). The start silently
+# created an empty database with a new ``server_id``, so every session and the
+# desktop's per-``server_id`` cache looked like it had vanished. The helpers
+# below let ``nini serve`` refuse that start and ``nini status`` say it out
+# loud; the decision itself is pure (read-only sqlite counts).
+
+
+def db_sessions(path: Path) -> int | None:
+    """Session count of a database, or ``None`` when it is missing/unreadable.
+
+    Read-only and cheap (the count rides an index) so a start can say out loud
+    which database it is about to use. A database without a ``sessions`` table
+    (or an unreadable one) counts as "unknown", never as "empty-and-safe".
+    """
+    if not path.is_file():
+        return None
+    try:
+        connection = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    except sqlite3.Error:
+        return None
+    try:
+        row = connection.execute("select count(*) from sessions").fetchone()
+        return int(row[0]) if row else None
+    except sqlite3.Error:
+        return None
+    finally:
+        connection.close()
+
+
+def nested_databases(home: Path) -> list[tuple[Path, int]]:
+    """``home/workspaces/*/nini.db`` databases that still hold sessions.
+
+    Exactly one level deep: that is the shape a nested legacy home leaves
+    behind. Sibling workspaces of ``home`` (``home.parent/…``) are *not* listed
+    here — they are a normal layout and must never block a start.
+    """
+    found: list[tuple[Path, int]] = []
+    for candidate in sorted(home.glob("workspaces/*/nini.db")):
+        count = db_sessions(candidate)
+        if count:
+            found.append((candidate, count))
+    return found
+
+
+@dataclass(frozen=True, slots=True)
+class NestedHome:
+    """An outer home whose database is empty while a nested copy holds sessions."""
+
+    home: Path
+    db: Path
+    #: ``None`` = the outer database is missing; ``0`` = it exists but is empty.
+    sessions: int | None
+    nested: tuple[tuple[Path, int], ...]
+
+    @property
+    def start_home(self) -> Path:
+        """The ``NINI_HOME`` that serves the nested data (the richest database)."""
+        return max(self.nested, key=lambda item: item[1])[0].parent
+
+
+def nested_home_conflict(home: Path) -> NestedHome | None:
+    """The nested-home situation, or ``None`` when starting ``home`` is safe.
+
+    Triggers only when **both** hold, so a first install, a normal workspace
+    switch and a plain multi-workspace layout never trip it:
+
+    * ``home/nini.db`` is missing (or has 0 sessions), **and**
+    * ``home/workspaces/*/nini.db`` has at least one database with sessions.
+
+    ``home.parent/nini.db`` is deliberately not consulted: a sibling workspace
+    with data is the healthy case, not a nested legacy home.
+    """
+    if not home.is_dir():
+        return None  # nothing on disk yet: a first install
+    sessions = db_sessions(home / "nini.db")
+    if sessions:  # a database with sessions is the real one — never block it
+        return None
+    nested = nested_databases(home)
+    if not nested:
+        return None
+    return NestedHome(home=home, db=home / "nini.db", sessions=sessions, nested=tuple(nested))
 
 
 # ------------------------------------------------------------- target + resolve
@@ -1213,6 +1301,7 @@ __all__ = [
     "DEFAULT_PORT",
     "PORT_END",
     "PORT_START",
+    "NestedHome",
     "ProjectEntry",
     "ProjectError",
     "PortRangeExhausted",
@@ -1223,6 +1312,7 @@ __all__ = [
     "allocate_port",
     "current_state_dir",
     "db_projects",
+    "db_sessions",
     "ensure_entry",
     "ensure_project_service",
     "ensure_state_dir",
@@ -1239,6 +1329,8 @@ __all__ = [
     "host_workspace",
     "iso_now",
     "legacy_state_dirs",
+    "nested_databases",
+    "nested_home_conflict",
     "peek_target",
     "port_is_free",
     "probe_port",
