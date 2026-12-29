@@ -1302,7 +1302,7 @@ opencode 真实库（`~/.local/share/opencode/opencode.db`，只读 `mode=ro`）
   "step": 32,              // 本轮已执行的模型往返数
   "attempt": 1,            // 第几次自动继续（从 1 开始）
   "segment": 2,            // 可选，本次检查点开启的第几段（从 2 开始）
-  "max_auto_continues": 12, // 上限，attempt 超过它就不再自动继续
+  "max_auto_continues": 12, // 上限：被计次的自动续段次数（步数检查点不计次，见规则 2）
   "auto": true,
   "budget_hit": "steps",   // 可选，触发本段的原因：steps / tokens / seconds
   "budget": 32,            // 可选，触发上限的值（步数 / token 数 / 秒数）
@@ -1317,15 +1317,23 @@ opencode 真实库（`~/.local/share/opencode/opencode.db`，只读 `mode=ro`）
 
 1. 发出 `turn.checkpoint` 后**不结束回合**：同一 `turn_id` 继续，助理消息与工具结果
    保持在同一条转录里（不新开 user 消息，不重发上下文）。
-2. 到达 `max_iterations`（默认 32）是**检查点**，不是终点：`attempt < max_auto_continues`
-   （默认 **12**，即最多 32×13 = 416 步；3 时只有 128 步，会把仍在推进的长任务截断）时
-   自动开启下一段——重置本段步数/token/秒数计数，播报 `turn.checkpoint`，并注入一段
+2. 到达 `max_iterations`（默认 32）是**检查点**，不是终点：引擎自动开启下一段——
+   重置本段步数/token/秒数计数，播报 `turn.checkpoint`，并注入一段
    **确定性进度摘要**（已完成步数、工具调用概况、token/耗时预算、最近助理输出，并明确
    「继续未完成的工作」）；摘要走既有的 system directive / trailing wire-only system
-   message 通道，**不新增 user 消息、不额外调用模型**，前缀不受影响。`attempt` 用尽后
-   引擎要求模型先给出「已完成 / 剩余步骤」小结，再以
-   `turn.finished{reason:"checkpoint_exhausted"}` 结束。
-3. `turn.finished` 新增可选字段 `checkpoints: N`（本回合自动继续次数）。
+   message 通道，**不新增 user 消息、不额外调用模型**，前缀不受影响。
+   - **步数检查点不消耗 `max_auto_continues`**（2026-12-29 修订）：现场一个仍在推进的长
+     任务在 32×13 = 416 步被截断并提示「上下文耗尽，需要手动继续」，而当时
+     `tokens_used` 928,983/2,000,000、active 885s/7200s 都远未触顶。现在只由下面的
+     **总保护上限**（`turn_total_tokens` / `turn_total_seconds`）收尾；`turn.checkpoint`
+     的 `attempt` 仍逐次递增（供界面显示「已自动继续 N 次」），但不再是步数检查点的闸门。
+   - `max_auto_continues` 仍约束**预算触发的**自动续段（`budget_hit` 为 `tokens` /
+     `seconds`），`NINI_MAX_AUTO_CONTINUES=0` 仍是「到点即停」（步数检查点直接走收尾路径），
+     被 ADR-0014 钉住每会话预算切片的子会话也保留计次行为。
+   - 收尾：总保护上限到顶、预算自动续段用完、或 `max_auto_continues=0` 时，引擎要求模型
+     先给出「已完成 / 剩余步骤」小结，再以
+     `turn.finished{reason:"checkpoint_exhausted"}` 结束（`budget_hit` 说明是哪一条）。
+3. `turn.finished` 新增可选字段 `checkpoints: N`（本回合播报过的 `turn.checkpoint` 数）。
 4. 硬上限用资源表达：`turn_budget_seconds`（默认 1800，**按段、按 active time**）与
    `turn_budget_tokens`（默认 400000，**按段**）。任一超限时，若
    `auto_continue_on_budget` 开启（默认 true）且未到 `max_auto_continues` 与总保护上限，
