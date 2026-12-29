@@ -176,7 +176,9 @@ try {
       badge.animationName === 'run-breathe' &&
       badge.animationDuration === '1.2s' &&
       badge.animationIterationCount === 'infinite',
-    badge ? `dot=${badge.hasDot} ${badge.animationName} ${badge.animationDuration}` : 'missing badge',
+    badge
+      ? `dot=${badge.hasDot} ${badge.animationName} ${badge.animationDuration}`
+      : 'missing badge',
   );
   runner.check(
     'A2. 呼吸点用 --accent（indigo），不是 done 的灰',
@@ -282,7 +284,9 @@ try {
   );
   await screenshot(page, 'running-motion-light.png');
   const lightTokens = await page.evaluate(TOKEN_PROBE);
-  const lightBadge = await page.evaluate(READ_MARK('[data-testid="running-badge"][data-running="1"]'));
+  const lightBadge = await page.evaluate(
+    READ_MARK('[data-testid="running-badge"][data-running="1"]'),
+  );
   runner.check(
     'E. 浅色主题同样呼吸，颜色跟 token 走',
     lightBadge !== null &&

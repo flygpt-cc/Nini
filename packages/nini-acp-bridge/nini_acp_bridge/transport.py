@@ -172,6 +172,10 @@ class AcpTransport:
         self._next_id = 0
         self._reader_task: asyncio.Task[None] | None = None
         self._stderr_task: asyncio.Task[None] | None = None
+        self._request_tasks: set[asyncio.Task[None]] = set()
+        """Agent→client requests answered off the reader loop, so a slow
+        handler (`session/request_permission` waits for a human) never stops
+        the reader from routing the responses to our own in-flight requests."""
         self._closing = False
         self._exit_reason: str | None = None
         self._pgid: int | None = None
@@ -261,11 +265,12 @@ class AcpTransport:
                 await asyncio.wait_for(proc.wait(), self.close_grace)
         # The direct child may be gone while something it spawned is not.
         self._signal_group(signal.SIGKILL, only_if_present=True)
-        for task in (self._reader_task, self._stderr_task):
+        for task in (self._reader_task, self._stderr_task, *self._request_tasks):
             if task is not None and not task.done():
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError, Exception):
                     await task
+        self._request_tasks.clear()
         self._reader_task = None
         self._stderr_task = None
         self._fail_pending("ACP transport closed")
@@ -485,7 +490,19 @@ class AcpTransport:
             # asking us for permission mid-turn — proves the turn is alive.
             self._note_progress(params)
             if "id" in frame:
-                await self._handle_request(frame.get("id"), method, params)
+                # Never await the handler here: `_read_loop` is the only reader,
+                # and `session/request_permission` blocks until a human answers.
+                # Awaiting it inline stalled every concurrent `request()` — the
+                # agent answered them, but their results sat unread in the pipe
+                # for the whole permission timeout (e.g. the `session/list`
+                # `sessions.get` issues, which the host needs to resolve the very
+                # approval that is blocking the reader).
+                task = asyncio.create_task(
+                    self._handle_request(frame.get("id"), method, params),
+                    name=f"acp-request-{method}",
+                )
+                self._request_tasks.add(task)
+                task.add_done_callback(self._request_tasks.discard)
             else:
                 await self._handle_notification(method, params)
             return

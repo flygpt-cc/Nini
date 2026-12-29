@@ -135,7 +135,8 @@ function serve(state: PgState, bdx: number, rng: number): { bx: number; by: numb
 function pgAdvance(state: PgState): StepResult<PgState> {
   const events: GameEvent[] = [];
   const { cols, rows, padLen } = state;
-  let { bx, by, bdx, bdy, ly, ry, sl, sr, rng } = state;
+  const { ly } = state;
+  let { bx, by, bdx, bdy, ry, sl, sr, rng } = state;
   let status = state.status;
   let moves = state.moves;
 

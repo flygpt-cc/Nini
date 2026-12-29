@@ -168,9 +168,7 @@ globalThis.fetch = async (url, init) => {
   if (parsed.pathname === `/api/sessions/${SESSION}/messages`) {
     const before = parsed.searchParams.get('before');
     const page = scenario.olderPages?.[before];
-    return jsonResponse(
-      page ?? { items: [], has_more: false, oldest_seq: null },
-    );
+    return jsonResponse(page ?? { items: [], has_more: false, oldest_seq: null });
   }
   if (parsed.pathname === '/api/agents') {
     return jsonResponse({ default: 'nini', items: [] });
@@ -232,7 +230,10 @@ function reset(next = {}) {
   tap.setLocalBootControl(null);
   tap.detachLocalTap();
   storageMap.clear();
-  storageMap.set('nini.web.connection', JSON.stringify({ mode: 'direct', baseUrl: 'http://local', token: 't' }));
+  storageMap.set(
+    'nini.web.connection',
+    JSON.stringify({ mode: 'direct', baseUrl: 'http://local', token: 't' }),
+  );
 }
 
 const connect = () =>
@@ -255,8 +256,20 @@ function localBundle(overrides = {}) {
       { id: 'msg_local_2', session_id: SESSION, role: 'assistant', created_at: NOW },
     ],
     parts: [
-      { id: 'prt_local_1', message_id: 'msg_local_1', session_id: SESSION, type: 'text', text: '本地问题' },
-      { id: 'prt_local_2', message_id: 'msg_local_2', session_id: SESSION, type: 'text', text: '本地回答' },
+      {
+        id: 'prt_local_1',
+        message_id: 'msg_local_1',
+        session_id: SESSION,
+        type: 'text',
+        text: '本地问题',
+      },
+      {
+        id: 'prt_local_2',
+        message_id: 'msg_local_2',
+        session_id: SESSION,
+        type: 'text',
+        text: '本地回答',
+      },
     ],
     has_more: false,
     ...overrides,
@@ -316,9 +329,16 @@ test('1. local hit: first paint from the local page, 0 snapshots, stream at pers
   assert.equal(fake.calls.writeSession.length, 0, '命中不写回本地');
   // Stream attached at the local cursor (not 0, not a guessed value).
   assert.equal(FakeWebSocket.instances.length, 1);
-  assert.match(FakeWebSocket.instances[0].url, /[?&]since=42(?:&|$)/, '事件流从 persisted_seq 续传');
+  assert.match(
+    FakeWebSocket.instances[0].url,
+    /[?&]since=42(?:&|$)/,
+    '事件流从 persisted_seq 续传',
+  );
   // Persisted identity for this scope (no token in the record).
-  assert.equal(serverIdStore.readCachedServerId('direct:http://local', fakeLocalStorage), SERVER_ID);
+  assert.equal(
+    serverIdStore.readCachedServerId('direct:http://local', fakeLocalStorage),
+    SERVER_ID,
+  );
   const identityRaw = fakeLocalStorage.getItem(serverIdStore.SERVER_ID_STORAGE_KEY);
   assert.ok(identityRaw && identityRaw.includes(SERVER_ID));
   assert.ok(!identityRaw.includes('"token"') && !identityRaw.includes('token'), '不存 token');
@@ -335,7 +355,11 @@ test('2. local hit carries has_more through (paging not hard-coded false)', asyn
   await connect();
 
   const state = useStore.getState();
-  assert.equal(state.history[SESSION]?.hasMore, true, 'bundle.has_more=true → history.hasMore=true');
+  assert.equal(
+    state.history[SESSION]?.hasMore,
+    true,
+    'bundle.has_more=true → history.hasMore=true',
+  );
   assert.equal(state.history[SESSION]?.oldestSeq, null, 'package bundle 未暴露 oldest_seq');
   assert.equal(state.history[SESSION]?.loading, false);
   assert.equal(snapshots().length, 0);
@@ -403,7 +427,10 @@ test('5. no local provider and no pending boot: old network path, no wait', asyn
   assert.equal(useStore.getState().lastSeq, 12);
   assert.ok(elapsed < 1000, `首次访问不应等待本地启动守卫（elapsed=${elapsed}ms）`);
   // Identity was still remembered from /api/info.
-  assert.equal(serverIdStore.readCachedServerId('direct:http://local', fakeLocalStorage), SERVER_ID);
+  assert.equal(
+    serverIdStore.readCachedServerId('direct:http://local', fakeLocalStorage),
+    SERVER_ID,
+  );
 });
 
 test('6. selectSession local hit propagates has_more; loadOlder refreshes the cursor via snapshot', async () => {
@@ -416,8 +443,15 @@ test('6. selectSession local hit propagates has_more; loadOlder refreshes the cu
       parts: [],
     },
     olderPages: {
-      '5': {
-        items: [{ id: 'msg_older', session: SESSION, role: 'user', created_at: '2026-12-09T00:00:00.000Z' }],
+      5: {
+        items: [
+          {
+            id: 'msg_older',
+            session: SESSION,
+            role: 'user',
+            created_at: '2026-12-09T00:00:00.000Z',
+          },
+        ],
         has_more: false,
         oldest_seq: 1,
       },

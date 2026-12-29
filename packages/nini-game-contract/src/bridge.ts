@@ -189,7 +189,7 @@ export function validateBridgeMessage(
       issues.push(issue(path, 'must be JSON-serialisable', 'bad_value'));
       return;
     }
-    let size = 0;
+    let size: number;
     try {
       size = utf8ByteLength(JSON.stringify(value));
     } catch {

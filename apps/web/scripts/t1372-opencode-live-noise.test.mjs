@@ -28,10 +28,7 @@ import test from 'node:test';
 import { compileForNode, webDir } from './lib/compile-ts.mjs';
 
 const build = await compileForNode(
-  [
-    path.join(webDir, 'src/lib/transcript.ts'),
-    path.join(webDir, 'src/store/events.ts'),
-  ],
+  [path.join(webDir, 'src/lib/transcript.ts'), path.join(webDir, 'src/store/events.ts')],
   'nini-t1372-',
 );
 const { group, hasBodyText, isRenderablePart, summarizeRun } = await build.load('transcript.js');
@@ -84,9 +81,7 @@ const entriesOf = (state) =>
       error: message.data?.error ?? null,
       notice: message.data?.notice ?? null,
       steer: false,
-      parts: (state.parts[message.id] ?? [])
-        .map((pid) => state.partById[pid])
-        .filter(Boolean),
+      parts: (state.parts[message.id] ?? []).map((pid) => state.partById[pid]).filter(Boolean),
     }));
 
 /**

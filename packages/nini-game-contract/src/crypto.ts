@@ -242,7 +242,7 @@ export function verifyPayload(
   if (!raw) {
     return { ok: false, issues: [issue('signature.sig', 'invalid base64 signature', 'bad_signature')] };
   }
-  let valid = false;
+  let valid: boolean;
   try {
     valid = verify(
       null,

@@ -86,7 +86,7 @@ test('buildCatalog orders by family then id; dailyGames is deterministic', () =>
   const day2 = dailyGames('2026-12-24', cat);
   assert.equal(day2.length, DAILY_COUNT);
   assert.ok(dailyGames('2026-12-23', cat).length <= cat.length);
-  assert.deepEqual(dailyGames('2026-12-23', [cat[0]]).map((e) => e.id), [cat[0]] ? [cat[0].id] : []);
+  assert.deepEqual(dailyGames('2026-12-23', [cat[0]]).map((e) => e.id), [cat[0].id]);
 });
 
 test('rng is deterministic and stays in range', () => {

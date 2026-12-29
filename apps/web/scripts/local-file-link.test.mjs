@@ -146,10 +146,7 @@ test('6. previewErrorKind maps status/code to readable copy keys', () => {
 
 test('7. fileLinkPreviewUrl + fetchLinkPreview use /api/files/link-preview', async () => {
   const url = sessionPath.fileLinkPreviewUrl({ path: EXAMPLE, session: 'ses_1' });
-  assert.equal(
-    url,
-    `/api/files/link-preview?path=${encodeURIComponent(EXAMPLE)}&session=ses_1`,
-  );
+  assert.equal(url, `/api/files/link-preview?path=${encodeURIComponent(EXAMPLE)}&session=ses_1`);
 
   const calls = [];
   const client = {

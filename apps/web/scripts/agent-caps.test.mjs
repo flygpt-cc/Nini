@@ -224,9 +224,18 @@ test('切换会话（nini ↔ opencode）时入口立即跟着变', () => {
   }
   // T1376: the running panel's per-agent gate lives in `runningCapsForSession`
   // (`lib/runningPanel.ts`), which `RunningTasks` calls with the live store.
-  assert.match(read('components/RunningTasks.tsx'), /runningCapsForSession\(capabilities, agents, session\)/);
-  assert.match(read('lib/runningPanel.ts'), /hasSessionAgentCap\(catalogue, session, 'sessions\.subagents'\)/);
-  assert.match(read('lib/runningPanel.ts'), /hasSessionAgentCap\(catalogue, session, 'sessions\.jobs'\)/);
+  assert.match(
+    read('components/RunningTasks.tsx'),
+    /runningCapsForSession\(capabilities, agents, session\)/,
+  );
+  assert.match(
+    read('lib/runningPanel.ts'),
+    /hasSessionAgentCap\(catalogue, session, 'sessions\.subagents'\)/,
+  );
+  assert.match(
+    read('lib/runningPanel.ts'),
+    /hasSessionAgentCap\(catalogue, session, 'sessions\.jobs'\)/,
+  );
 });
 
 /* 7 --------------------------------------------------------- wire parsing */

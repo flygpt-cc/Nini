@@ -54,7 +54,8 @@ test('save round-trips and verifies its hash', () => {
   assert.equal(result.ok, false);
   assert.ok(result.issues.some((item) => item.code === 'hash_mismatch'));
 
-  const { hash: _hash, ...body } = save;
+  const body = { ...save };
+  delete body.hash;
   assert.equal(computeSaveHash(body), save.hash);
 });
 

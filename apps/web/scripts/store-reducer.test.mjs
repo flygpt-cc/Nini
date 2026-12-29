@@ -741,7 +741,14 @@ test('T1370 reasoning then text keeps both parts when each part.updated precedes
     envelope(1, 'message.created', { message: assistant(mid) }),
     envelope(2, 'part.updated', {
       message_id: mid,
-      part: { id: reasoningId, message_id: mid, session: SESSION, idx: 0, type: 'reasoning', text: '' },
+      part: {
+        id: reasoningId,
+        message_id: mid,
+        session: SESSION,
+        idx: 0,
+        type: 'reasoning',
+        text: '',
+      },
     }),
   ];
   for (let i = 0; i < reasoningText.length; i += 4) {

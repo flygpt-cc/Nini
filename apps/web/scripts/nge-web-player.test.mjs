@@ -747,7 +747,11 @@ test('T1377 all visual cards render landscape (zhaoyun included, no portrait mod
   assert.match(html, /请横屏游玩 · Rotate to landscape/);
   const src = readFileSync(path.join(webRoot, 'src/components/VisualGamePlayer.tsx'), 'utf8');
   assert.equal(src.includes('nge-player--portrait'), false, 'player must not emit portrait class');
-  assert.equal(src.includes('visualOrientation'), false, 'player no longer branches on orientation');
+  assert.equal(
+    src.includes('visualOrientation'),
+    false,
+    'player no longer branches on orientation',
+  );
   // CSS: legacy portrait rules are unused; rotate hint is shown only on upright phones.
   const css = readFileSync(path.join(webRoot, 'src/index.css'), 'utf8');
   assert.match(css, /\.nge-player-rotate-hint \{[^}]*pointer-events: none;/);
@@ -771,7 +775,11 @@ test('T1377 all visual cards render landscape (zhaoyun included, no portrait mod
     false,
     'legacy portrait CSS must not hard-code colours',
   );
-  assert.equal(/rgb\(/.test(portraitBlock), false, 'legacy portrait CSS must not hard-code rgb colours');
+  assert.equal(
+    /rgb\(/.test(portraitBlock),
+    false,
+    'legacy portrait CSS must not hard-code rgb colours',
+  );
 });
 
 test('EntertainmentPane opens VisualGamePlayer on visual card pick (no placeholder notice)', () => {

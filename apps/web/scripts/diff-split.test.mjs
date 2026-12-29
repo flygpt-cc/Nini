@@ -62,9 +62,7 @@ test('文件元信息与 hunk 头整行跨两列', () => {
 });
 
 test('上下文行左右同一内容，行号按 hunk 起点推进', () => {
-  const rows = splitDiff(
-    ['@@ -10,3 +10,4 @@', ' const a = 1;', ' const b = 2;'].join('\n'),
-  );
+  const rows = splitDiff(['@@ -10,3 +10,4 @@', ' const a = 1;', ' const b = 2;'].join('\n'));
   assert.equal(rows.length, 3);
   assert.equal(rows[0].kind, 'hunk');
   assert.deepEqual(sides(rows[1]), {
@@ -107,9 +105,7 @@ test('等量删除 + 新增按索引左右配对', () => {
 });
 
 test('不等量：多出的删除行右侧留空，多出的新增行左侧留空', () => {
-  const delRows = splitDiff(
-    ['@@ -1,2 +1,1 @@', '-a', '-b', '+A'].join('\n'),
-  );
+  const delRows = splitDiff(['@@ -1,2 +1,1 @@', '-a', '-b', '+A'].join('\n'));
   assert.equal(delRows.length, 3);
   assert.deepEqual(sides(delRows[1]), {
     left: { kind: 'del', line: 1, text: 'a' },
@@ -120,9 +116,7 @@ test('不等量：多出的删除行右侧留空，多出的新增行左侧留�
     right: { kind: 'empty', line: null, text: '' },
   });
 
-  const addRows = splitDiff(
-    ['@@ -1,1 +1,3 @@', '-a', '+A', '+B', '+C'].join('\n'),
-  );
+  const addRows = splitDiff(['@@ -1,1 +1,3 @@', '-a', '+A', '+B', '+C'].join('\n'));
   assert.equal(addRows.length, 4);
   assert.deepEqual(sides(addRows[1]), {
     left: { kind: 'del', line: 1, text: 'a' },
@@ -140,23 +134,15 @@ test('不等量：多出的删除行右侧留空，多出的新增行左侧留�
 
 test('连续变更块顺序正确：context 截断前一个块，新块重新配对', () => {
   const rows = splitDiff(
-    [
-      '@@ -1,5 +1,5 @@',
-      '-a1',
-      '-a2',
-      '+A1',
-      ' ctx',
-      '-b1',
-      '+B1',
-      '+B2',
-      ' end',
-    ].join('\n'),
+    ['@@ -1,5 +1,5 @@', '-a1', '-a2', '+A1', ' ctx', '-b1', '+B1', '+B2', ' end'].join('\n'),
   );
   assert.deepEqual(
     rows.map((row) => row.kind),
     ['hunk', 'change', 'change', 'change', 'change', 'change', 'change'],
   );
-  const pairs = rows.slice(1).map((row) => [row.left.kind, row.left.text, row.right.kind, row.right.text]);
+  const pairs = rows
+    .slice(1)
+    .map((row) => [row.left.kind, row.left.text, row.right.kind, row.right.text]);
   assert.deepEqual(pairs, [
     ['del', 'a1', 'add', 'A1'],
     ['del', 'a2', 'empty', ''],

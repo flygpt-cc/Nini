@@ -10,7 +10,6 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { hashState } from '../../src/kernel/hash.ts';
-import { createRng } from '../../src/kernel/rng.ts';
 import {
   IV_COLS,
   IV_FCOLS,
