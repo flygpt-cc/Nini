@@ -69,7 +69,8 @@ test('滚动容器显式关闭浏览器 scroll anchoring（overflow-anchor: none
   assert.match(
     chatView,
     /element\.scrollTop \+= drift\(\);\s*\n[\s\S]{0,400}?settleScroll\(element, drift\)/,
-  );});
+  );
+});
 
 /* ----------------------------------- 2. 上滑后增长不改变 scrollTop */
 
