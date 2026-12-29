@@ -1173,6 +1173,14 @@ textarea {
   padding: 0 4px;
 }
 
+/* P1 离线只读横幅：同 `.relay-alert` 的位置/布局，用 warn 色调区分「降级可读」
+   与「中继断开」的错误提示。 */
+.offline-alert {
+  border-bottom-color: var(--warn-line);
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
 .main {
   flex: 1;
   min-height: 0;
@@ -3253,6 +3261,51 @@ textarea {
    * 数值来自 `--composer-dock-h`（`ComposerDock` 用 ResizeObserver 发布），
    * 不再写死 12px——卡片高度随附件、上下文行换行而变。 */
   padding: 18px 24px calc(var(--composer-dock-h, var(--composer-h, 84px)) + 12px);
+}
+
+/* 短转录贴底（2026-12-29 用户反馈）：桌面/Web 打开一个压缩后只剩几条的
+ * 会话时，内容挤在页面上沿、下面空到输入框 —— 设计意图是「停在最新消息 /
+ * 消息停在悬浮输入卡上方」。`.chat-scroll` 是普通块级滚动容器，内容比视口
+ * 短时无法滚动（max scrollTop = 0），`scrollToTail` 的 scrollTop=scrollHeight
+ * 也是空操作。
+ * 只对真实转录（`.chat-scroll-flow`）用一列 flex + 首项 `margin-top: auto` 把
+ * 内容压到底；内容超出视口时 auto margin 归 0，长转录的滚动 / 回锚 / 分页
+ * 完全不变。**不用** `justify-content: flex-end`：溢出时它会把顶部内容推到
+ * 滚动原点之外，历史消息滚不回来。
+ * 百分比 `min-height` 在 `.chat-scroll` 的内容盒里解析（已扣掉上下 padding）：
+ * 底边正好等于「滚到底」的终点（dock 上沿 + 12px 留白），所以短内容不产生
+ * 多余滚动，末行与长会话滚到底时停在同一位置。 */
+.chat-scroll-flow {
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
+}
+
+.chat-scroll-flow > :first-child {
+  margin-top: auto;
+}
+
+/* flex 列的交叉轴 auto 外边距会让子项按内容收缩（块布局里是撑满整列）：
+ * `.msg` / `.tool-run` / `.checkpoint-mark` 等都是 `margin: 0 auto` +
+ * `max-width: 880px`，在 flex 列里会被缩成内容宽度 —— 880 栏宽、用户气泡 78%、
+ * 以及按「消息栏左侧空白」决定是否浮出授权摘要的测量（`--policy-gutter`）都会
+ * 跟着错。flow 内显式让子项撑满（各选择器自己的 `max-width` 仍然生效），
+ * 唯一例外是右下浮动按钮 `.scroll-jump`（44px 圆钮，`margin-left: auto` 是它
+ * 贴右的依据）。 */
+.chat-scroll-flow > * {
+  width: 100%;
+}
+
+.chat-scroll-flow > .scroll-jump {
+  width: 44px;
+}
+
+/* flex 子项的外边距不折叠：分隔线自带 margin-top:14px，紧跟 `.msg`
+ * (margin-bottom:14px) 时会变成 28px（块布局里折叠为 14px）。flow 内让上一行
+ * 的下外边距单独承担这段间距，回到 14px；只作用于 flow，不改全局布局。 */
+.chat-scroll-flow > .loop-divider:not(:first-child),
+.chat-scroll-flow > .compact-divider:not(:first-child) {
+  margin-top: 0;
 }
 
 .chat-paging {

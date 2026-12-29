@@ -247,10 +247,17 @@ test('seed 效果：按当前 agent 读本地行，多 agent 目录未落地时�
     /if \(isMultiAgent\(capabilities\) && !catalogueSettled\) return;/,
     'a multi-agent daemon waits for /api/agents; a single-agent one (and offline) does not',
   );
+  // T1409: 项目筛选原先无条件跳过本地 seed；现在只在「服务端还可能回答」
+  // 时跳过（在线 / 拨号中），离线（`offline` / `error`）改用本地行填列表。
   assert.match(
     block,
+    /if \(!projectFilterAllowsLocalSeed\(\{ phase, selectedProjectId \}\)\) return;/,
+    'a project-filtered list seeds locally only while the connection is down (T1409)',
+  );
+  assert.doesNotMatch(
+    block,
     /if \(selectedProjectId !== null\) return;/,
-    'a project-filtered list still has no local seed (no project_id column)',
+    'the unconditional project gate is gone (T1409)',
   );
   assert.match(
     block,

@@ -326,3 +326,49 @@ export function localSeedAllowed(input: {
   if (list && list !== seeded) return false;
   return true;
 }
+
+/**
+ * T1409 — the connection phases where the service's first page is **not
+ * coming**: the link failed or is down.
+ *
+ * `connecting` / `reconnecting` are deliberately excluded: a dial is in
+ * flight, the scoped first page is still on its way, and seeding the
+ * unfiltered local rows under a project filter would flash rows from every
+ * project before the service's answer replaces them.
+ */
+export function offlinePhaseAllowsUnfilteredSeed(phase?: string | null): boolean {
+  return phase === 'offline' || phase === 'error';
+}
+
+/**
+ * T1409 — may the local seed effect run **while a project filter is picked**?
+ *
+ * Local rows carry no `project_id` (the schema has none), so while online a
+ * project-filtered list is the service's answer and local rows must not stand
+ * in for it. Offline that answer never lands (first page would stay empty for
+ * good), so the only useful list is the local library — unfiltered — with the
+ * screen saying so ({@link localSeedIgnoresProjectFilter}). Without a project
+ * filter the seed is allowed exactly as before.
+ */
+export function projectFilterAllowsLocalSeed(input: {
+  phase?: string | null;
+  selectedProjectId?: string | null;
+}): boolean {
+  if (!clean(input.selectedProjectId)) return true;
+  return offlinePhaseAllowsUnfilteredSeed(input.phase);
+}
+
+/**
+ * T1409 — is the list showing locally cached rows that ignore the picked
+ * project? Drives the one-line notice above the rows. Requires an open local
+ * library: with no local read there is nothing to explain.
+ */
+export function localSeedIgnoresProjectFilter(input: {
+  phase?: string | null;
+  selectedProjectId?: string | null;
+  localOpen?: boolean;
+}): boolean {
+  if (input.localOpen !== true) return false;
+  if (!clean(input.selectedProjectId)) return false;
+  return offlinePhaseAllowsUnfilteredSeed(input.phase);
+}

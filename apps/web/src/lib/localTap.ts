@@ -397,11 +397,23 @@ export function setLocalReadProvider(next: LocalReadProvider | null): void {
  * a build that never loaded the cold-start module) means every hook is a no-op
  * and the store keeps the pre-P1 behaviour.
  */
+export interface LocalIdentitySync {
+  /** True when the cached `server_id` differed from `/api/info` and the layer was reopened. */
+  switched: boolean;
+  /** The server id the stopped (cached) layer was opened for; `null` when unknown. */
+  previousServerId: string | null;
+}
+
 export interface LocalBootControl {
   /** The early boot (or an identity re-sync) currently in flight, if any. */
   pending(): Promise<unknown> | null;
-  /** Align a running layer with the confirmed `/api/info` `server_id`. */
-  syncIdentity(serverId: string): Promise<void>;
+  /**
+   * Align a running layer with the confirmed `/api/info` `server_id`.
+   * Resolves with the switch report when a cached layer for another server was
+   * closed and reopened; `undefined` (or `{switched:false}`) when the ids match
+   * or nothing was running. Never deletes the old local cache.
+   */
+  syncIdentity(serverId: string): Promise<LocalIdentitySync | undefined | void>;
   /** Move a running layer's cursor forward to the console's attach seq. */
   alignCursor(seq: number): Promise<void>;
 }

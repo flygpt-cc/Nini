@@ -3381,6 +3381,11 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '连接就绪后会拉取会话列表，事件也会实时推送。',
     en: 'Once connected, the session list loads and events stream in live.',
   },
+  // T1409 — 离线 + 选了项目筛选时，列表用本地库（无 project_id）seed：如实说明。
+  'mobile.sessions.offlineProjectNotice': {
+    zh: '离线：显示全部本地缓存会话，项目筛选未生效',
+    en: 'Offline: showing all locally cached sessions — the project filter is not applied',
+  },
   'empty.mobile.sessions.body': {
     zh: '点右上角「+ 新建」创建一个。',
     en: 'Tap “+ New” in the top right to create one.',

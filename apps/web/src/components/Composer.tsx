@@ -272,6 +272,7 @@ export function Composer() {
     state.activeSessionId ? state.pendingTurn[state.activeSessionId] === true : false,
   );
   const connected = useStore((state) => state.status === 'connected');
+  const offlineMode = useStore((state) => state.offline);
   const client = useStore((state) => state.transport);
   const mode = useStore((state) => state.mode);
   const connectionMode = useStore((state) => state.connectionMode);
@@ -1353,7 +1354,9 @@ export function Composer() {
     : session
       ? connected
         ? t('composer.placeholder')
-        : t('status.offlineComposer')
+        : offlineMode
+          ? t('status.offlineReadOnly')
+          : t('status.offlineComposer')
       : t('composer.placeholder.noSession');
 
   // 2026-12-07：常驻的键盘提示/`输入`标签整行删掉（用户反馈「输入框无用的文案也

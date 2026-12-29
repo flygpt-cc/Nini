@@ -456,7 +456,7 @@ const main = async () => {
     );
     runner.check(
       'B6 标记挂在滚动容器里，不是 msg 内',
-      marker.hostClass === 'chat-scroll',
+      marker.hostClass === 'chat-scroll-flow',
       marker.hostClass,
     );
     runner.check(

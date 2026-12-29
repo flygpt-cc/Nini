@@ -271,7 +271,7 @@ async function runScenario({ runner, page }) {
   runner.check(
     '汇总行在该回合最后一条 assistant 消息之后',
     (await evaluate(`(() => {
-      const rows = Array.from(document.querySelectorAll('.chat-scroll > *'));
+      const rows = Array.from(document.querySelectorAll('.chat-scroll-flow > *'));
       let lastAssistant = -1;
       rows.forEach((el, index) => {
         if (el.matches('article.msg.msg-assistant')) lastAssistant = index;
