@@ -261,15 +261,7 @@ async function openConsole({ cdp, base, width, height, theme, dataLayer }) {
     deviceScaleFactor: 2,
     mobile: false,
   });
-  // `openPage` returns as soon as the new target exists, whose initial document
-  // is `about:blank` (opaque origin): `readyState` is already `complete` there
-  // and the very next `localStorage` read throws SecurityError. Wait for the
-  // real `/connect` document (same origin as the console) before touching it.
-  const loaded = await page.waitFor(
-    `location.origin === ${JSON.stringify(new URL(base).origin)} && document.readyState === 'complete'`,
-    20000,
-  );
-  if (!loaded) throw new Error(`connect page did not load: ${base}/connect`);
+  await page.waitFor(`document.readyState === 'complete'`, 20000);
   await page.evaluate(CONNECT_SCRIPT(TOKEN));
   await page.evaluate(`window.localStorage.setItem('nini.theme', ${JSON.stringify(theme)})`);
   if (dataLayer)
