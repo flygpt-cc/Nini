@@ -320,11 +320,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         claims: dict[str, set[str]] = {}
     else:
         import httpx
+        from nini_protocol import trust_env_for_url
 
         token = args.token or _token(home)
         headers = {"Authorization": f"Bearer {token}"} if token else {}
         try:
-            with httpx.Client(base_url=args.url, headers=headers, timeout=60.0) as client:
+            with httpx.Client(
+                base_url=args.url,
+                headers=headers,
+                timeout=60.0,
+                trust_env=trust_env_for_url(args.url),
+            ) as client:
                 claims = {agent_id: claimed_ids(client, agent_id) for agent_id in external_ids}
         except httpx.HTTPError as exc:
             print(

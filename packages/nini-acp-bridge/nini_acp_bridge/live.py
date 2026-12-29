@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+from nini_protocol import trust_env_for_url
 
 DEFAULT_BACKOFF: tuple[float, ...] = (0.5, 1.0, 2.0, 4.0, 8.0, 15.0)
 CONNECT_TIMEOUT = 10.0
@@ -207,7 +208,11 @@ class EventStream:
         timeout = httpx.Timeout(CONNECT_TIMEOUT, read=None)
         client = self._client
         if client is None:
-            async with httpx.AsyncClient(timeout=timeout) as owned:
+            async with httpx.AsyncClient(
+                timeout=timeout,
+                # opencode serve listens on loopback; never proxy it.
+                trust_env=trust_env_for_url(self.service.url),
+            ) as owned:
                 async with owned.stream(
                     "GET", f"{self.service.url}/api/event", headers=headers
                 ) as response:

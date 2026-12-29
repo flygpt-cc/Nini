@@ -373,7 +373,8 @@ def _wait_healthy(host: str, port: int) -> bool:
 
 def _health(host: str, port: int) -> bool:
     try:
-        response = httpx.get(f"http://{host}:{port}/health", timeout=0.5)
+        # A just-started local daemon: never route the probe through a proxy.
+        response = httpx.get(f"http://{host}:{port}/health", timeout=0.5, trust_env=False)
     except httpx.HTTPError:
         return False
     return response.status_code == 200

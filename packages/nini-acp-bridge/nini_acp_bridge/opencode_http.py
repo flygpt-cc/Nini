@@ -49,6 +49,7 @@ from nini_protocol import (
     QuestionRequest,
     Session,
     SessionStatus,
+    trust_env_for_url,
     utcnow,
 )
 
@@ -1125,6 +1126,9 @@ class OpenCodeHttpAdapter(AdapterServer):
                 base_url=self.service.url,
                 headers={"authorization": basic_auth(self.service.password)},
                 timeout=httpx.Timeout(REQUEST_TIMEOUT),
+                # opencode serve is a local loopback service; a system/env
+                # proxy must never intercept its requests.
+                trust_env=trust_env_for_url(self.service.url),
             )
         return self._client
 

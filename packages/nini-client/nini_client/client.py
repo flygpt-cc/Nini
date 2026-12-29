@@ -25,6 +25,7 @@ from urllib.parse import quote, urlencode, urlsplit, urlunsplit
 
 import httpx
 import websockets
+from nini_protocol import trust_env_for_url
 from websockets.asyncio.client import ClientConnection, connect
 
 from .errors import NiniConnectionError, NiniHTTPError
@@ -163,7 +164,12 @@ class NiniClient:
     # -- lifecycle ---------------------------------------------------------
     def _http(self) -> httpx.AsyncClient:
         if self._client is None:
-            self._client = httpx.AsyncClient(timeout=self.timeout)
+            self._client = httpx.AsyncClient(
+                timeout=self.timeout,
+                # A local service must bypass system/env proxies; remote
+                # services keep the default proxy behaviour.
+                trust_env=trust_env_for_url(self.base_url),
+            )
         return self._client
 
     async def aclose(self) -> None:

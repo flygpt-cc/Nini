@@ -3,6 +3,7 @@
 Contract: ``docs/nini/protocol/20261202-nini-contract-v1.md`` (v1, FROZEN).
 """
 
+from nini_protocol.http import is_loopback_url, trust_env_for_url
 from nini_protocol.models import (
     ALL_TOOLS_SCOPE,
     CORE_MODELS,
@@ -223,6 +224,8 @@ __all__ = [
     "Usage",
     "WriteFileInput",
     "WriteFileResult",
+    "is_loopback_url",
+    "trust_env_for_url",
     "utcnow",
 ]
 __version__ = "0.9.0"

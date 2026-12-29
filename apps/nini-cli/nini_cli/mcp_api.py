@@ -21,6 +21,7 @@ from typing import Any
 from urllib.parse import quote
 
 import httpx
+from nini_protocol import trust_env_for_url
 
 from nini_cli.config import Config
 from nini_cli.i18n import t
@@ -43,7 +44,12 @@ class McpUnsupported(McpError):
 
 
 def client(cfg: Config, timeout: float = 15.0) -> httpx.AsyncClient:
-    return httpx.AsyncClient(base_url=cfg.service_url, headers=headers(), timeout=timeout)
+    return httpx.AsyncClient(
+        base_url=cfg.service_url,
+        headers=headers(),
+        timeout=timeout,
+        trust_env=trust_env_for_url(cfg.service_url),
+    )
 
 
 def _quote(name: str) -> str:
