@@ -197,6 +197,7 @@ import {
   sessionSnapshotScope,
 } from '../lib/sessionSnapshot';
 import { resyncNotice } from '../lib/resyncNotice';
+import { offlineFallbackEligible } from '../lib/offlineFallback';
 import { publishShadowFrame } from '../lib/shadowTap';
 import { useLoopStore } from './loop';
 import {
@@ -4485,9 +4486,24 @@ export const useStore = create<WebStore>()((set, get) => {
       // P1 offline read-only: a bootstrap failure (unreachable service/host)
       // falls back to the local layer when it has cached rows; otherwise the
       // existing error → ConnectPage path stands. No network request here.
+      // T1413: only reachability failures may fall back — an auth refusal
+      // (401/403, invalid token, permission gate) must keep the connect error
+      // on screen instead of painting a 「离线模式」 banner over it.
       if (get().status === 'error' && !get().transport) {
-        const entered = await enterOfflineMode(config);
-        if (!entered && get().offline) {
+        const failure = get();
+        const eligible = offlineFallbackEligible({
+          code: failure.errorCode,
+          message: failure.error,
+          statusDetail: failure.statusDetail,
+        });
+        if (eligible) {
+          const entered = await enterOfflineMode(config);
+          if (!entered && get().offline) {
+            set({ offline: false, mode: null, connectionMode: null });
+          }
+        } else if (failure.offline) {
+          // A retry from offline hit an auth refusal: leave offline so the
+          // ConnectPage condition (`error && !transport && !offline`) holds.
           set({ offline: false, mode: null, connectionMode: null });
         }
       }

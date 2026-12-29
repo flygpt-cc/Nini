@@ -15,7 +15,10 @@
  *   4. `server_id` 切换 → `localColdStart.syncIdentity` 报告旧库 id、store 用
  *      `notify` 提示一次（中英文文案），旧本地层只关闭不删除；
  *   5. 静态门禁：`App.tsx` 在 `offline && !transport` 时渲染控制台而不是
- *      ConnectPage/Connecting，`AppLayout` 有离线横幅 + 重试 + 切换连接。
+ *      ConnectPage/Connecting，`AppLayout` 有离线横幅 + 重试 + 切换连接；
+ *   6-8. T1413：鉴权失败（401/403/invalid_token）即使本地有行也不进入离线，
+ *      保持 `status='error'` + ConnectPage 路径；`retryOffline()` 命中鉴权失败
+ *      退出离线；`offlineFallbackEligible()` 纯函数判定表。
  */
 
 import assert from 'node:assert/strict';
@@ -156,6 +159,15 @@ globalThis.fetch = async (url, init) => {
   const line = `${method} ${parsed.pathname}${parsed.search}`;
   calls.push(line);
   if (scenario.fail) throw new TypeError('Failed to fetch');
+  if (scenario.authStatus) {
+    if (scenario.authBody === undefined) {
+      return new Response('', {
+        status: scenario.authStatus,
+        statusText: scenario.authText ?? (scenario.authStatus === 403 ? 'Forbidden' : 'Unauthorized'),
+      });
+    }
+    return jsonResponse(scenario.authBody, scenario.authStatus);
+  }
   if (parsed.pathname === '/api/info') {
     return jsonResponse({
       server_id: scenario.serverId ?? SERVER_ID,
@@ -244,6 +256,9 @@ const ids = await import(
 const i18n = await import(pathToFileURL(path.join(buildDir, 'apps/web/src/lib/i18n.js')).href);
 const snapshots = await import(
   pathToFileURL(path.join(buildDir, 'apps/web/src/lib/sessionSnapshot.js')).href
+);
+const offlineFallback = await import(
+  pathToFileURL(path.join(buildDir, 'apps/web/src/lib/offlineFallback.js')).href
 );
 // 本测试不落任何真实 sessionStorage；内存层在每个 test 的 reset 里清空。
 snapshots.setSessionSnapshotStoreForTest(null);
@@ -627,4 +642,104 @@ test('5. static gates: App keeps console when offline; AppLayout has banner + re
   assert.match(i18n.MESSAGES['app.offlineBanner.title'].zh, /离线模式/);
   assert.match(i18n.MESSAGES['app.offlineBanner.detail'].zh, /仅显示本地已同步的会话/);
   assert.match(i18n.MESSAGES['app.offlineBanner.detail'].zh, /正文仅限打开过的会话/);
+});
+
+test('6. T1413 auth failure (401/403/invalid_token) never enters offline even with local rows', async () => {
+  const cases = [
+    {
+      name: '401 JSON unauthorized',
+      scenario: { authStatus: 401, authBody: { code: 'unauthorized', message: 'Unauthorized' } },
+      expectCode: 'unauthorized',
+    },
+    {
+      name: '401 empty body (SDK maps to unauthorized)',
+      scenario: { authStatus: 401, authBody: undefined },
+      expectCode: 'unauthorized',
+    },
+    {
+      name: '401 invalid_token',
+      scenario: { authStatus: 401, authBody: { code: 'invalid_token', message: 'invalid client token' } },
+      expectCode: 'invalid_token',
+    },
+    {
+      name: '403 empty body',
+      scenario: { authStatus: 403, authBody: undefined },
+      expectCode: 'http_403',
+    },
+  ];
+  for (const item of cases) {
+    await reset(item.scenario);
+    const fake = fakeProvider({ sessions: [LOCAL_ROW], bundle: localBundle() });
+    tap.setLocalReadProvider(fake.provider);
+    await connect();
+    const state = useStore.getState();
+    assert.equal(state.offline, false, `${item.name}: auth failure must not enter offline`);
+    assert.equal(state.status, 'error', `${item.name}: status stays error`);
+    assert.equal(state.transport, null, `${item.name}: transport cleared`);
+    assert.equal(state.mode, null, `${item.name}: no layout mode (ConnectPage path)`);
+    assert.equal(state.connectionMode, null, `${item.name}: no connectionMode`);
+    assert.equal(state.errorCode, item.expectCode, `${item.name}: error code kept`);
+    assert.ok(state.error, `${item.name}: error message kept for ConnectPage`);
+  }
+});
+
+test('7. T1413 retryOffline() hitting auth failure leaves offline and keeps ConnectPage error', async () => {
+  await reset({ fail: true });
+  const fake = fakeProvider({ sessions: [LOCAL_ROW], bundle: localBundle() });
+  tap.setLocalReadProvider(fake.provider);
+  await connect();
+  assert.equal(useStore.getState().offline, true, '先网络失败进入离线');
+
+  // Service comes back but the token is still wrong → retry must not stay offline.
+  scenario.fail = false;
+  scenario.authStatus = 401;
+  scenario.authBody = { code: 'unauthorized', message: 'Unauthorized' };
+  await useStore.getState().retryOffline();
+
+  const state = useStore.getState();
+  assert.equal(state.offline, false, '鉴权失败退出离线');
+  assert.equal(state.status, 'error');
+  assert.equal(state.transport, null);
+  assert.equal(state.mode, null, 'ConnectPage 条件：无 mode');
+  assert.equal(state.errorCode, 'unauthorized');
+  assert.ok(state.error, '错误文案保留');
+});
+
+test('8. T1413 offlineFallbackEligible() pure predicate table', () => {
+  const eligible = offlineFallback.offlineFallbackEligible;
+  assert.equal(typeof eligible, 'function');
+  // auth failures → false
+  for (const input of [
+    { code: 'unauthorized' },
+    { code: 'invalid_token' },
+    { code: 'http_401' },
+    { code: 'http_403' },
+    { code: 'forbidden' },
+    { code: 'permission_denied' },
+    { code: 'host_only' },
+    { code: 'UNAUTHORIZED' },
+    { status: 401 },
+    { status: 403 },
+    { message: 'HTTP 401' },
+    { message: '401 Unauthorized' },
+    { statusDetail: '403 Forbidden' },
+    { message: 'invalid token' },
+    { message: 'Token 已被轮换' },
+    { error: Object.assign(new Error('Unauthorized'), { status: 401, code: 'unauthorized' }) },
+  ]) {
+    assert.equal(eligible(input), false, `auth failure must be ineligible: ${JSON.stringify(input)}`);
+  }
+  // reachability failures / unknown → true
+  for (const input of [
+    {},
+    { code: 'network_error' },
+    { code: 'timeout' },
+    { status: 0 },
+    { status: 502 },
+    { message: 'Failed to fetch' },
+    { message: 'connect ECONNREFUSED 127.0.0.1:4312' },
+    { error: Object.assign(new Error('Failed to fetch'), { status: 0, code: 'network_error' }) },
+  ]) {
+    assert.equal(eligible(input), true, `reachability failure stays eligible: ${JSON.stringify(input)}`);
+  }
 });

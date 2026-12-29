@@ -3978,12 +3978,12 @@ export const MESSAGES: Record<string, Entry> = {
     en: 'Token',
   },
   'connect.field.tokenPlaceholder': {
-    zh: '~/.nini/token 的内容',
-    en: 'contents of ~/.nini/token',
+    zh: '~/.nini/workspaces/default/token 的内容',
+    en: 'contents of ~/.nini/workspaces/default/token',
   },
   'connect.field.tokenHint': {
-    zh: '读取方式：',
-    en: 'Read it with',
+    zh: '读取方式（多工作区默认工作区）：',
+    en: 'Read it with (default workspace in a multi-workspace layout):',
   },
   'connect.field.relayUrl': {
     zh: 'Relay 地址',
