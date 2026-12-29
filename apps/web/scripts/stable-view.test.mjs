@@ -62,8 +62,14 @@ test('滚动容器显式关闭浏览器 scroll anchoring（overflow-anchor: none
   assert.match(scroller, /overflow-anchor:\s*none/);
   assert.doesNotMatch(css, /overflow-anchor:\s*auto/);
   // 自己的锚点恢复不能被顺手删掉：上翻分页仍按「第一可见行」回位。
+  // 一次同步写入不够（`content-visibility` 让新落地的行先按估算高度参与布局，
+  // 真实高度几帧后才到），所以回位经 `settleScroll` 在若干 tick 内收敛 ——
+  // 断言的是「写 scrollTop 且交给 settleScroll」，不是某一行的写法。
   assert.match(chatView, /anchorRef/);
-  assert.match(chatView, /element\.scrollTop \+= offset - anchor\.offset/);
+  assert.match(
+    chatView,
+    /element\.scrollTop \+= drift\(\);\s*\n[\s\S]{0,400}?settleScroll\(element, drift\)/,
+  );
 });
 
 /* ----------------------------------- 2. 上滑后增长不改变 scrollTop */
