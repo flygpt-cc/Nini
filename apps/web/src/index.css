@@ -1173,6 +1173,14 @@ textarea {
   padding: 0 4px;
 }
 
+/* P1 离线只读横幅：同 `.relay-alert` 的位置/布局，用 warn 色调区分「降级可读」
+   与「中继断开」的错误提示。 */
+.offline-alert {
+  border-bottom-color: var(--warn-line);
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
 .main {
   flex: 1;
   min-height: 0;

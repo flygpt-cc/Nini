@@ -37,7 +37,12 @@ import {
   type LocalBootDeps,
   type LocalBootResult,
 } from './localBoot';
-import { localRequested, setLocalBootControl, type LocalFlagStore } from './localTap';
+import {
+  localRequested,
+  setLocalBootControl,
+  type LocalFlagStore,
+  type LocalIdentitySync,
+} from './localTap';
 import { readCachedServerId, rememberServerId } from './localServerId';
 
 type BootDepsExtra = Partial<
@@ -223,7 +228,7 @@ export function confirmLocalBoot(input: LocalColdBootInput): Promise<LocalBootRe
  * A matching id (or nothing started early) returns immediately without
  * waiting on the database open — the first session page must not block.
  */
-async function syncIdentity(serverId: string): Promise<void> {
+async function syncIdentity(serverId: string): Promise<LocalIdentitySync | undefined> {
   const clean = cleanServerId(serverId);
   const ctx = context;
   if (!clean || !ctx) return;
@@ -231,6 +236,9 @@ async function syncIdentity(serverId: string): Promise<void> {
   if (intentServerId === clean) return;
   const running = localLayer();
   if (!running && !earlyPending) return;
+  // P2: remember the identity we are switching away from so the console can
+  // tell the user once (the old local database is closed, never deleted).
+  let previousServerId: string | null = null;
   await enqueue(async () => {
     if (!localRequested(resolveStore(ctx.store))) return;
     const current = localLayer();
@@ -241,12 +249,14 @@ async function syncIdentity(serverId: string): Promise<void> {
         return;
       }
       // Cached id ≠ /api/info: never read/write the wrong account.
+      previousServerId = identity.serverId;
       await stopLocal();
       intentServerId = null;
     }
     const result = await startWithIdentity(clean, ctx, 0);
     intentServerId = result?.status === 'running' ? clean : null;
   });
+  return previousServerId ? { switched: true, previousServerId } : undefined;
 }
 
 /**

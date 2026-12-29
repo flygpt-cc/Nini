@@ -385,6 +385,23 @@ export interface WebStore extends DataState {
    * console down (that would remount the terminal, refetch the tree, …).
    */
   booted: boolean;
+  /**
+   * P1 desktop/Web offline read-only mode: a cold start whose bootstrap failed
+   * (`/api/info` unreachable) while the local layer has at least one cached
+   * session row. `status` stays `'error'` and `transport` stays `null`, but the
+   * console renders the local list/body instead of the connect form, and every
+   * write is refused by the existing `!transport` guards. Never set on a live
+   * connection that merely dropped later (`reconnecting` keeps the console).
+   */
+  offline: boolean;
+  /**
+   * Retry the last live connection from offline mode. Re-runs
+   * {@link connectLive} with the stored config: success leaves `offline`
+   * `false` and merges the local list with the network page; another failure
+   * stays offline. Only ever triggered by an explicit user action (no retry
+   * loop).
+   */
+  retryOffline(): Promise<void>;
   /** Page visibility. `false` means: no WS, no timers, no new requests. */
   visible: boolean;
   /**
@@ -2018,6 +2035,13 @@ function warnPinnedMissingOnce(scopeAgent: string): void {
       '「仅本地副本」降级本轮已跳过（会话本身不受影响）。',
   );
 }
+
+/**
+ * Last live connection config (kept for the offline banner's 「重试连接」).
+ * Module-level like the other single-flight guards: one page has one live
+ * connection, and a retry must never need the caller to re-supply credentials.
+ */
+let lastConnectConfig: ConnectionConfig | null = null;
 
 export const useStore = create<WebStore>()((set, get) => {
   /** Events waiting for the next coalesced flush (see `EVENT_FLUSH_MS`). */
@@ -3760,6 +3784,68 @@ export const useStore = create<WebStore>()((set, get) => {
     }
   };
 
+  /**
+   * P1 offline read-only entry: after a failed bootstrap, show what the local
+   * layer already holds instead of the connect form.
+   *
+   * Bounded wait for an in-flight early local boot (`T_LOCAL_GUARD_MS`), then
+   * read the session rows through the same `localSessionRowsToList` /
+   * `sessionInScope` rules as the live local fill (no capabilities on a cold
+   * start ⇒ the scope is `all`, i.e. every row). At least one row is required —
+   * a first visit / empty cache keeps the old error → ConnectPage path. The
+   * first row is opened and its body read through `readLocalWithGuard`; all
+   * list/body fields land in **one** `set` so the console never paints
+   * 「switched but empty」. Local reads only: no network request is made here.
+   */
+  const enterOfflineMode = async (config: ConnectionConfig): Promise<boolean> => {
+    const provider = await awaitLocalProviderForBoot(T_LOCAL_GUARD_MS);
+    if (!provider) return false;
+    if (get().transport) return false;
+    let rows: ReadonlyArray<Record<string, unknown>>;
+    try {
+      rows = await provider.readSessions();
+    } catch (error) {
+      warnLocalOnce(provider, error);
+      return false;
+    }
+    if (get().transport) return false;
+    const scope = listScope(get());
+    const scoped = isAllSessionsScope(scope)
+      ? rows
+      : rows.filter((row) => sessionInScope(row, scope));
+    const list = localSessionRowsToList(scoped);
+    if (list.order.length === 0) return false;
+    const sessions: Record<string, Session> = {};
+    for (const row of list.sessions) sessions[row.id] = row;
+    const active = list.order[0];
+    const looked = await readLocalWithGuard(active);
+    if (get().transport) return false;
+    const hit = !looked.timedOut && looked.hit ? looked.hit : null;
+    set((state) => ({
+      offline: true,
+      status: 'error',
+      mode: 'live',
+      connectionMode: config.mode,
+      scope: connectionScope(config),
+      booted: true,
+      sessions,
+      pinnedIds: list.pinnedIds,
+      sessionOrder: list.order,
+      activeSessionId: active,
+      sessionsHydrated: true,
+      sessionHasMore: false,
+      sessionCursor: null,
+      loadingMoreSessions: false,
+      sessionLoadError: null,
+      // Default: an offline session body stays unloaded (ChatView paints its
+      // offline placeholder). A local hit lands in the same write as the list.
+      ...(hit ? localHistoryState(state, active, hit) : {}),
+    }));
+    if (hit) touchLocalSession(hit.provider, active);
+    void get().refreshLocalSync();
+    return true;
+  };
+
   /** Snapshot-first hydration (contract v1.1 §11.2); older services fall back to messages. */
   const hydrate = async (id: string, signal?: AbortSignal): Promise<Partial<WebStore>> => {
     const transport = get().transport;
@@ -3842,6 +3928,10 @@ export const useStore = create<WebStore>()((set, get) => {
     // timers and the per-session clocks instead of letting them fire on stale ids.
     for (const id of [...firstFrameTimers.keys()]) clearFirstFrameTimer(id);
     streamHooks = hooks;
+    // Retrying from offline read-only mode: keep the local list/body mounted
+    // until the attempt settles, so an unreachable host never flashes an empty
+    // console (nor the connect form) before the retry fails back to offline.
+    const offlineRetry = get().offline;
     set({
       transport,
       mode,
@@ -3880,7 +3970,7 @@ export const useStore = create<WebStore>()((set, get) => {
       sessionCursor: null,
       loadingMoreSessions: false,
       sessionLoadError: null,
-      sessionsHydrated: false,
+      sessionsHydrated: offlineRetry ? get().sessionsHydrated : false,
       // T696: a new connection starts with no pending highlight / deadline.
       pendingSessionId: undefined,
       firstFrame: {},
@@ -3901,7 +3991,8 @@ export const useStore = create<WebStore>()((set, get) => {
       gitPanelOpen: false,
       gitDiff: null,
       ...gitHistoryCleared(),
-      ...emptyData,
+      ...(offlineRetry ? {} : emptyData),
+      offline: offlineRetry,
     });
     // T656 — **memory-first list.** Paint the rows the user last saw for this
     // scope before the first request goes out. This is the window that used to
@@ -3938,11 +4029,15 @@ export const useStore = create<WebStore>()((set, get) => {
         // page's answer (bootstrap sets it once the page lands). Picking order[0]
         // here would silently switch the conversation on every reconnect.
       });
-    } else if (localRead()) {
-      // Same-tab reconnect: the database is already open, so its rows are the
-      // same first paint (still no network request). A truly first visit has
-      // neither, and the skeleton below is then the honest state.
-      await fillSessionsFromLocal();
+    } else {
+      // P1.5 — strict local-first list: wait (bounded) for an in-flight early
+      // local boot before the first network request. A first visit with no
+      // pending boot returns `null` immediately (no delay); a same-tab
+      // reconnect gets the already-open provider at once. The local rows then
+      // land before `/api/info` + the first page, and the response merges over
+      // them. With neither, the skeleton below is still the honest state.
+      const localProvider = await awaitLocalProviderForBoot(T_LOCAL_GUARD_MS);
+      if (localProvider) await fillSessionsFromLocal();
     }
     try {
       // `/api/info` is the reachability *and* auth probe: a separate `/health`
@@ -3957,14 +4052,20 @@ export const useStore = create<WebStore>()((set, get) => {
       // stops/reopens the layer when the host changed.
       const bootControl = localBootControl();
       if (scope && scope !== 'mock') rememberServerId(scope, info.server_id);
+      let identitySwitched = false;
       if (bootControl && typeof info.server_id === 'string' && info.server_id.trim()) {
         try {
-          await bootControl.syncIdentity(info.server_id);
+          // P2: a mismatch (cached server_id ≠ /api/info) closes the cached
+          // layer and reopens it for the real server; the old local cache is
+          // kept, and the report lets the user know once below.
+          const synced = await bootControl.syncIdentity(info.server_id);
+          identitySwitched = Boolean(synced && synced.switched === true);
         } catch {
           /* local-layer reconciliation must never fail the connection */
         }
         if (get().transport !== transport) return;
       }
+      if (identitySwitched) get().notify(t('local.serverSwitch'), 'info');
       const listVersion = get().pinVersion;
       // ADR-0006: the catalogue decides the *default* session filter (the
       // built-in engine), so a multi-agent daemon reads it before the first
@@ -4176,6 +4277,7 @@ export const useStore = create<WebStore>()((set, get) => {
         status: 'connected',
         statusDetail: undefined,
         booted: true,
+        offline: false,
       });
       // Reconnected: replay whatever the outbox could not deliver while we were
       // offline, in enqueue order (same `client_request_id`, so no duplicates).
@@ -4198,12 +4300,15 @@ export const useStore = create<WebStore>()((set, get) => {
     } catch (error) {
       if (isAbortError(error)) return;
       const message = errorMessage(error);
+      const keepOffline = get().offline;
       transport.close();
       set({
         transport: null,
         stream: null,
-        mode: null,
-        connectionMode: null,
+        // Offline retry: keep the layout's mode/connectionMode (the fallback
+        // below re-affirms them) so the banner/console never renders blank.
+        mode: keepOffline ? get().mode : null,
+        connectionMode: keepOffline ? get().connectionMode : null,
         status: 'error',
         error: message,
         errorCode: errorCodeOf(error),
@@ -4263,6 +4368,7 @@ export const useStore = create<WebStore>()((set, get) => {
     status: 'idle',
     switchTarget: null,
     booted: false,
+    offline: false,
     questionExpand: null,
     visible: typeof document === 'undefined' ? true : document.visibilityState !== 'hidden',
     sessionHasMore: false,
@@ -4321,6 +4427,7 @@ export const useStore = create<WebStore>()((set, get) => {
       // Re-entrancy guard: React StrictMode double-invokes effects, and a second
       // connect would open a second stream and duplicate every event.
       if (get().status === 'connecting') return;
+      lastConnectConfig = config;
       // `server.hello` arrives after **every** handshake, including the first.
       // Only a later one is a reconnect — and that is the moment a restarted
       // daemon (empty in-memory FIFO) has to be reconciled with this tab's rows.
@@ -4375,6 +4482,15 @@ export const useStore = create<WebStore>()((set, get) => {
         hooks,
         connectionScope(config),
       );
+      // P1 offline read-only: a bootstrap failure (unreachable service/host)
+      // falls back to the local layer when it has cached rows; otherwise the
+      // existing error → ConnectPage path stands. No network request here.
+      if (get().status === 'error' && !get().transport) {
+        const entered = await enterOfflineMode(config);
+        if (!entered && get().offline) {
+          set({ offline: false, mode: null, connectionMode: null });
+        }
+      }
       if (get().status === 'connected') {
         // Uploads are direct-only (§ contract): relay has no HTTP route to the
         // service, so its images are base64-encoded inside the prompt instead.
@@ -4388,6 +4504,13 @@ export const useStore = create<WebStore>()((set, get) => {
             : config,
         );
       }
+    },
+
+    retryOffline: async () => {
+      const config = lastConnectConfig;
+      if (!config) return;
+      if (get().status === 'connecting') return;
+      await get().connectLive(config);
     },
 
     connectMock: async () => {
@@ -4466,6 +4589,7 @@ export const useStore = create<WebStore>()((set, get) => {
         storeBusy: null,
         status: 'disconnected',
         booted: false,
+        offline: false,
         statusDetail: undefined,
         server: undefined,
         providers: null,
