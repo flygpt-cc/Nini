@@ -262,6 +262,13 @@ def create_app(
         allow_methods=["*"],
         allow_headers=["*"],
         expose_headers=["*"],
+        # T1412: a public HTTPS console (`https://nini.flygpt.cc/console`) that
+        # dials the local daemon on 127.0.0.1 is a Private Network Access
+        # request; Chrome sends
+        # `Access-Control-Request-Private-Network: true` on the preflight and
+        # Starlette rejects it with 400 unless this is enabled. No-op for
+        # ordinary preflights that omit that request header.
+        allow_private_network=True,
         max_age=600,
     )
     app.include_router(api_router)
