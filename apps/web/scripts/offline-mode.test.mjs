@@ -163,7 +163,8 @@ globalThis.fetch = async (url, init) => {
     if (scenario.authBody === undefined) {
       return new Response('', {
         status: scenario.authStatus,
-        statusText: scenario.authText ?? (scenario.authStatus === 403 ? 'Forbidden' : 'Unauthorized'),
+        statusText:
+          scenario.authText ?? (scenario.authStatus === 403 ? 'Forbidden' : 'Unauthorized'),
       });
     }
     return jsonResponse(scenario.authBody, scenario.authStatus);
@@ -663,7 +664,10 @@ test('6. T1413 auth failure (401/403/invalid_token) never enters offline even wi
     },
     {
       name: '401 invalid_token',
-      scenario: { authStatus: 401, authBody: { code: 'invalid_token', message: 'invalid client token' } },
+      scenario: {
+        authStatus: 401,
+        authBody: { code: 'invalid_token', message: 'invalid client token' },
+      },
       expectCode: 'invalid_token',
     },
     {
@@ -732,7 +736,11 @@ test('8. T1413 offlineFallbackEligible() pure predicate table', () => {
     { message: 'Token 已被轮换' },
     { error: Object.assign(new Error('Unauthorized'), { status: 401, code: 'unauthorized' }) },
   ]) {
-    assert.equal(eligible(input), false, `auth failure must be ineligible: ${JSON.stringify(input)}`);
+    assert.equal(
+      eligible(input),
+      false,
+      `auth failure must be ineligible: ${JSON.stringify(input)}`,
+    );
   }
   // reachability failures / unknown → true
   for (const input of [
@@ -745,6 +753,10 @@ test('8. T1413 offlineFallbackEligible() pure predicate table', () => {
     { message: 'connect ECONNREFUSED 127.0.0.1:4312' },
     { error: Object.assign(new Error('Failed to fetch'), { status: 0, code: 'network_error' }) },
   ]) {
-    assert.equal(eligible(input), true, `reachability failure stays eligible: ${JSON.stringify(input)}`);
+    assert.equal(
+      eligible(input),
+      true,
+      `reachability failure stays eligible: ${JSON.stringify(input)}`,
+    );
   }
 });
