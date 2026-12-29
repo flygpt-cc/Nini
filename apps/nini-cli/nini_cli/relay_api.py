@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import Any
 
 import httpx
+from nini_protocol import trust_env_for_url
 
 from nini_cli.cli_util import service_token
 from nini_cli.config import Config
@@ -25,7 +26,12 @@ def headers() -> dict[str, str]:
 
 
 def client(cfg: Config, timeout: float = 10.0) -> httpx.AsyncClient:
-    return httpx.AsyncClient(base_url=cfg.service_url, headers=headers(), timeout=timeout)
+    return httpx.AsyncClient(
+        base_url=cfg.service_url,
+        headers=headers(),
+        timeout=timeout,
+        trust_env=trust_env_for_url(cfg.service_url),
+    )
 
 
 async def get_status(cfg: Config, *, timeout: float = 3.0) -> dict[str, Any] | None:

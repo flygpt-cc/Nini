@@ -20,6 +20,7 @@ from typing import Annotated, Any
 import httpx
 import typer
 from nini_client import NiniClient, NiniClientError
+from nini_protocol import trust_env_for_url
 
 from nini_cli import ui
 from nini_cli.cli_util import config as load_cli_config
@@ -107,7 +108,10 @@ async def _service_rotate(cfg: Config, previous: str | None) -> str | None:
     headers = {"Authorization": f"Bearer {previous}"}
     try:
         async with httpx.AsyncClient(
-            base_url=cfg.service_url, headers=headers, timeout=5.0
+            base_url=cfg.service_url,
+            headers=headers,
+            timeout=5.0,
+            trust_env=trust_env_for_url(cfg.service_url),
         ) as http:
             response = await http.post("/api/token/rotate")
     except httpx.HTTPError:

@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+from nini_protocol import trust_env_for_url
 
 from nini_cli.config import Config
 from nini_cli.i18n import t
@@ -47,7 +48,12 @@ class ImportUnsupported(ImportError):
 
 
 def client(cfg: Config, timeout: float | httpx.Timeout = 30.0) -> httpx.AsyncClient:
-    return httpx.AsyncClient(base_url=cfg.service_url, headers=headers(), timeout=timeout)
+    return httpx.AsyncClient(
+        base_url=cfg.service_url,
+        headers=headers(),
+        timeout=timeout,
+        trust_env=trust_env_for_url(cfg.service_url),
+    )
 
 
 def check(response: httpx.Response) -> None:
