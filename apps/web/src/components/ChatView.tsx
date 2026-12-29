@@ -176,6 +176,49 @@ const POLICY_GUTTER_MIN = 80;
 const POLICY_GUTTER_COMPACT = 240;
 const POLICY_GUTTER_MAX = 260;
 
+/**
+ * Keep `drift()` at zero for a few ticks.
+ *
+ * Rows carry `content-visibility: auto` + `contain-intrinsic-size` (see
+ * index.css `.msg`): off-screen rows take part in layout with an *estimated*
+ * height and only swap in their real one once they scroll into the viewport.
+ * A single synchronous `scrollTop` correction is therefore computed from the
+ * estimates and drifts by tens of pixels over the next frames. Re-applying the
+ * correction a few times absorbs that, and it uses `setInterval` rather than
+ * `requestAnimationFrame`: headless / backgrounded tabs throttle rAF to nearly
+ * zero, which left the earlier rAF-only version never running at all.
+ *
+ * `keepGoing` gates the work so a correction never fights the user: stop as
+ * soon as the caller's condition stops holding. `stopWhenSettled` is off when
+ * the caller starts out already in place (`0` drift) but expects the content to
+ * grow afterwards — pinning to the tail is exactly that: right after the first
+ * `scrollTop = scrollHeight` the distance is 0, and the growth only lands a few
+ * ticks later.
+ */
+type SettleOptions = {
+  keepGoing?: () => boolean;
+  stopWhenSettled?: boolean;
+  budget?: number;
+};
+
+function settleScroll(
+  element: HTMLElement,
+  drift: () => number,
+  options: SettleOptions = {},
+): void {
+  const { keepGoing = () => true, stopWhenSettled = true, budget = 12 } = options;
+  let tries = 0;
+  const timer = window.setInterval(() => {
+    if (!element.isConnected || !keepGoing() || ++tries > budget) {
+      window.clearInterval(timer);
+      return;
+    }
+    const delta = drift();
+    if (Math.abs(delta) > 1) element.scrollTop += delta;
+    else if (stopWhenSettled) window.clearInterval(timer);
+  }, 16);
+}
+
 /** The row at the top of the scroll port (what the user is reading). */
 function visibleAnchor(element: HTMLElement): { id: string; offset: number } | null {
   const top = element.getBoundingClientRect().top;
@@ -1676,6 +1719,14 @@ export function ChatView({
         if (!element) return;
         element.scrollTop = element.scrollHeight;
         stickRef.current = true;
+        // The freshly mounted rows still carry estimated heights, so the first
+        // assignment does not reach the real bottom; converge while the view is
+        // supposed to stay pinned (a user scroll flips `stickRef` and wins).
+        settleScroll(element, () => element.scrollHeight - element.scrollTop - element.clientHeight, {
+          keepGoing: () => stickRef.current,
+          stopWhenSettled: false,
+          budget: 30,
+        });
         settledRef.current = true;
         setShowJump(false);
         setUnread(false);
@@ -1725,8 +1776,13 @@ export function ChatView({
     anchorRef.current = null;
     const row = element.querySelector<HTMLElement>(`[data-message-id="${anchor.id}"]`);
     if (!row) return;
-    const offset = row.getBoundingClientRect().top - element.getBoundingClientRect().top;
-    element.scrollTop += offset - anchor.offset;
+    const drift = () =>
+      row.getBoundingClientRect().top - element.getBoundingClientRect().top - anchor.offset;
+    element.scrollTop += drift();
+    // One correction is not enough: the page that just landed above is still
+    // laid out with estimated heights, so the pixels it really occupies only
+    // show up a frame or two later (see `settleScroll`).
+    settleScroll(element, drift);
   }, [messageIds.length]);
 
   // Any growth *after* the first page: follow if at the tail, otherwise badge it.

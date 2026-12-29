@@ -620,7 +620,7 @@ async function runRelayScenario({ runner, page, service, relayWorkspace }) {
 
 async function main() {
   /** T1181: assertions this script prints on a clean pass; summary() fails on drift. */
-  const EXPECTED_CHECKS = 44;
+  const EXPECTED_CHECKS = 51;
   const runner = createRunner().expect(EXPECTED_CHECKS);
   const state = {
     model: null,
@@ -749,10 +749,12 @@ async function main() {
     );
 
     // §43 guest policy: a paired visitor may **read** by default but not create
-    // a conversation (`sessions.create` is deny in `guest_policy.DEFAULT_ALLOW`).
+    // a conversation (`sessions.create` is deny in `guest_policy.DEFAULT_ALLOW`),
+    // and since T1141 a prompt that may drive the session's tools also needs
+    // `agents.tools` (deny by default; the built-in `nini` engine asks for it).
     // The console's own refusal says what to do — 「请主机在访客权限里开启」 — so
-    // this is the host doing exactly that: one template bit on the person who
-    // holds this pairing code. Without it the relay leg can only read.
+    // this is the host doing exactly that: two template bits on the person who
+    // holds this pairing code. Without them the relay leg can only read.
     const codes = await httpJson(`${state.relayService.base}/api/guest/codes`, {
       headers: { Authorization: `Bearer ${state.relayService.token}` },
     });
@@ -766,12 +768,14 @@ async function main() {
             'content-type': 'application/json',
             Authorization: `Bearer ${state.relayService.token}`,
           },
-          body: JSON.stringify({ 'sessions.create': 'allow' }),
+          body: JSON.stringify({ 'sessions.create': 'allow', 'agents.tools': 'allow' }),
         })
       : { status: 0, body: null };
     runner.check(
-      '主机给配对的访客开了 sessions.create（§43 默认 deny）',
-      granted.status === 200 && granted.body?.effective?.['sessions.create'] === 'allow',
+      '主机给配对的访客开了 sessions.create + agents.tools（§43 / T1141 默认 deny）',
+      granted.status === 200 &&
+        granted.body?.effective?.['sessions.create'] === 'allow' &&
+        granted.body?.effective?.['agents.tools'] === 'allow',
       JSON.stringify({ status: granted.status, body: granted.body, codes: codes.body }),
     );
 
@@ -785,6 +789,38 @@ async function main() {
         relayWorkspace: relayWsDir,
       });
     } catch (error) {
+      const dump = [
+        '=== service(relay) output ===',
+        (state.relayService.output ?? []).join('').slice(-6000),
+        '=== relay output ===',
+        (state.relay.output ?? []).join('').slice(-4000),
+        '=== body text ===',
+        String(await relayPage.evaluate('document.body.textContent').catch(() => '?')).slice(-3000),
+      ].join('\n');
+      const auth = { headers: { Authorization: `Bearer ${state.relayService.token}` } };
+      const list = await httpJson(`${state.relayService.base}/api/sessions?limit=50`, auth).catch(
+        (error) => ({ status: -1, body: String(error) }),
+      );
+      const target = (list.body?.items ?? []).find((item) => item.title === 'web relay e2e');
+      const detail = target
+        ? await httpJson(
+            `${state.relayService.base}/api/sessions/${target.id}/messages?limit=30`,
+            auth,
+          ).catch((error) => ({ status: -1, body: String(error) }))
+        : { status: 0, body: 'no session row' };
+      const denied = await httpJson(
+        `${state.relayService.base}/api/policy/guest/denied?limit=20`,
+        auth,
+      ).catch((error) => ({ status: -1, body: String(error) }));
+      const extra = [
+        '=== sessions ===',
+        JSON.stringify(list.body).slice(0, 3000),
+        '=== messages ===',
+        JSON.stringify(detail.body).slice(0, 4000),
+        '=== denied ===',
+        JSON.stringify(denied.body).slice(0, 2000),
+      ].join('\n');
+      await writeFile('/tmp/probe-relay-dump.txt', `${dump}\n${extra}`, 'utf8').catch(() => {});
       await captureFailure(state.cdp, relayPage.sessionId);
       if (!(error instanceof Error && /step failed/.test(error.message))) {
         runner.check(
