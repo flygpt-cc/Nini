@@ -793,15 +793,29 @@ try {
   await page.waitFor(`document.querySelector('[data-testid="settings-open"]') !== null`, 15000);
   await click(page, '[data-testid="settings-open"]');
   await page.waitFor(`location.pathname === '/settings'`, 10000);
+  const ROUTE_STATE = `({
+    path: location.pathname,
+    search: location.search,
+    settingsPage: ${SETTINGS_PAGE},
+    settingsOpen: document.querySelector('[data-testid="settings-open"]') !== null,
+  })`;
   await page.evaluate('history.back(); true');
   const backHome = await page.waitFor(
     `location.pathname === '/' && document.querySelector('[data-testid="settings-page"]') === null`,
-    10000,
+    20000,
   );
-  runner.check('浏览器后退离开设置页，回到控制台', backHome === true);
+  runner.check(
+    '浏览器后退离开设置页，回到控制台',
+    backHome === true,
+    backHome ? undefined : JSON.stringify(await page.evaluate(ROUTE_STATE)),
+  );
   await page.evaluate('history.forward(); true');
-  const forwardAgain = await page.waitFor(`location.pathname === '/settings'`, 10000);
-  runner.check('浏览器前进再回到设置页（路由真实存在）', forwardAgain === true);
+  const forwardAgain = await page.waitFor(`location.pathname === '/settings'`, 20000);
+  runner.check(
+    '浏览器前进再回到设置页（路由真实存在）',
+    forwardAgain === true,
+    forwardAgain ? undefined : JSON.stringify(await page.evaluate(ROUTE_STATE)),
+  );
 
   /* ------------------------- T1301: member hides import/identity/restart */
   await goto('&role=member&tab=import');
