@@ -177,6 +177,7 @@ def test_pty_close_kills_the_shell_and_emits_exit(live) -> None:
             exit_frame = await recv_until(
                 ws,
                 lambda f: f.get("type") == "pty.exit" and f["data"]["pty_id"] == pty_id,
+                timeout=PTY_EXIT_BUDGET,
                 label="pty.exit",
             )
             assert exit_frame["data"]["code"] is not None
