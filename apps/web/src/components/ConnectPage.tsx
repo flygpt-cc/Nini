@@ -385,7 +385,8 @@ export function ConnectPage() {
                   autoComplete="off"
                 />
                 <small>
-                  {t('connect.field.tokenHint')} <code>cat ~/.nini/token</code>
+                  {t('connect.field.tokenHint')}{' '}
+                  <code>cat ~/.nini/workspaces/default/token</code>
                 </small>
               </label>
             </>
