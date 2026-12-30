@@ -13,6 +13,7 @@ export {
   type FileTreeQuery,
   type NiniClientOptions,
   type RelayClientOptions,
+  type UploadPreview,
 } from './client.js';
 
 export { HttpTransport, type HttpTransportOptions } from './http-transport.js';

@@ -6,6 +6,7 @@ Every byte string below is built by hand (no Pillow) so the tests also pin the
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import os
 import struct
@@ -243,3 +244,127 @@ def test_symlink_escape_is_refused(client: TestClient, app: Any, tmp_path: Path)
 def test_upload_dir_is_private(app: Any, client: TestClient) -> None:
     post(client, make_png(), "image/png")
     assert uploads_root(app).stat().st_mode & 0o777 == 0o700
+
+
+# ---------------------------------------------------- GET /{id}/preview (relay)
+
+
+@pytest.mark.parametrize("mime", list(SAMPLES))
+def test_preview_answers_base64_matching_the_raw_bytes(client: TestClient, mime: str) -> None:
+    builder, ext = SAMPLES[mime]
+    payload = builder()
+    uploaded = post(client, payload, mime, name=f"shot.{ext}").json()
+    response = client.get(f"/api/uploads/{uploaded['id']}/preview")
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"].startswith("application/json")
+    assert response.headers["cache-control"] == "private, max-age=31536000, immutable"
+    assert response.headers["x-content-type-options"] == "nosniff"
+
+    sha = hashlib.sha256(payload).hexdigest()
+    preview = response.json()
+    assert preview == {
+        "id": f"up_{sha[:24]}",
+        "mime": mime,
+        "size": len(payload),
+        "sha256": sha,
+        "encoding": "base64",
+        "content": base64.b64encode(payload).decode("ascii"),
+    }
+    # The JSON preview and the raw GET serve the same bytes.
+    raw = client.get(f"/api/uploads/{uploaded['id']}")
+    assert raw.status_code == 200
+    assert base64.b64decode(preview["content"]) == raw.content == payload
+
+
+def test_preview_handles_a_2_3_mb_field_screenshot(client: TestClient) -> None:
+    """The reported screenshot (2 336 114 bytes) fits without a smaller cap."""
+
+    field_size = 2_336_114
+    base = make_png()
+    payload = base + b"\x00" * (field_size - len(base))
+    uploaded = post(client, payload, "image/png", name="screenshot.png").json()
+    preview = client.get(f"/api/uploads/{uploaded['id']}/preview").json()
+    assert preview["size"] == field_size
+    assert len(preview["content"]) == 4 * ((field_size + 2) // 3)  # ~3.12 MiB
+    assert len(preview["content"]) < 16 * 1024 * 1024
+    assert base64.b64decode(preview["content"]) == payload
+
+
+def test_preview_unknown_and_malformed_ids_are_404(client: TestClient) -> None:
+    for upload_id in ("up_deadbeef", "up_", "notanid", "up_ABC", "up_a.b", "up_$"):
+        response = client.get(f"/api/uploads/{upload_id}/preview")
+        assert response.status_code == 404, upload_id
+        assert response.json()["code"] == "upload_not_found"
+
+
+def test_preview_requires_a_valid_token(app: Any) -> None:
+    with TestClient(app) as anonymous:
+        assert anonymous.get("/api/uploads/up_abc/preview").status_code == 401
+        wrong = anonymous.get(
+            "/api/uploads/up_abc/preview", headers={"Authorization": "Bearer wrong"}
+        )
+        assert wrong.status_code == 401
+        assert wrong.json()["code"] == "unauthorized"
+
+
+def test_preview_accepts_the_query_token(client: TestClient, app: Any) -> None:
+    payload = make_png()
+    uploaded = post(client, payload, "image/png").json()
+    response = client.get(
+        f"/api/uploads/{uploaded['id']}/preview?token={app.state.token}",
+        headers={"Authorization": ""},
+    )
+    assert response.status_code == 200
+    assert base64.b64decode(response.json()["content"]) == payload
+
+
+def test_preview_refuses_symlink_escape(client: TestClient, app: Any, tmp_path: Path) -> None:
+    outside = tmp_path / "outside.png"
+    payload = make_png()
+    outside.write_bytes(payload)
+    sha = hashlib.sha256(payload).hexdigest()
+    root = uploads_root(app)
+    root.mkdir(parents=True, exist_ok=True)
+    (root / f"{sha}.png").symlink_to(outside)
+
+    response = client.get(f"/api/uploads/up_{sha[:24]}/preview")
+    assert response.status_code == 404
+    assert response.json()["code"] == "upload_not_found"
+
+
+def test_preview_encoded_traversal_never_reaches_a_file(client: TestClient) -> None:
+    response = client.get("/api/uploads/up_..%2F..%2Fetc%2Fpasswd/preview")
+    assert response.status_code == 404
+    assert response.json()["code"] in {"not_found", "upload_not_found"}
+
+
+@pytest.mark.asyncio
+async def test_preview_is_reachable_over_relay_rpc_for_a_guest(
+    client: TestClient, app: Any
+) -> None:
+    """The reported path: a relay guest paints an id-only attachment."""
+
+    from nini_service.rpc import handle_rpc
+
+    payload = make_png()
+    uploaded = post(client, payload, "image/png", name="shot.png").json()
+    guest = {"kind": "guest", "code_id": "code-preview", "channel": "ch-preview"}
+    frame = {
+        "type": "rpc",
+        "id": "r1",
+        "method": "GET",
+        "path": f"/api/uploads/{uploaded['id']}/preview",
+    }
+    result = await handle_rpc(app, frame, guest)
+    assert result["status"] == 200, result
+    assert result["body"]["mime"] == "image/png"
+    assert result["body"]["encoding"] == "base64"
+    assert base64.b64decode(result["body"]["content"]) == payload
+
+    # The raw bytes route stays unlisted for a guest: the relay guest can paint
+    # the attachment, it cannot download raw uploads by id.
+    raw = await handle_rpc(
+        app, {**frame, "id": "r2", "path": f"/api/uploads/{uploaded['id']}"}, guest
+    )
+    assert raw["status"] == 403, raw
+    assert raw["body"]["code"] in {"guest_forbidden", "deny"}

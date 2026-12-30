@@ -4,26 +4,37 @@
  * The bytes come from `imageSourceFor`: a direct attachment resolves to
  * `GET /api/uploads/{id}` with the bearer in `source.headers` (an `<Image>` URL
  * never carries a credential), a relay attachment carries inline base64.
- * When neither is resolvable (e.g. a relay-sent message opened on a direct
- * connection) the component degrades to the filename chip instead of a broken
- * image.
+ *
+ * One more shape: a relay connection holding an **id-only** attachment (it was
+ * uploaded over a direct connection, e.g. the desktop web) asks the daemon for
+ * `GET /api/uploads/{id}/preview` (base64 JSON, `uploads/preview.ts`) and paints
+ * the returned data URI. While that request is in flight — or if it fails — the
+ * bubble shows the filename chip, never a broken image; the result is cached by
+ * id so re-renders / session switches do not re-fetch. Like the direct URL
+ * path, the viewer hands `<Image>` one stable `uri` (T1056/T1079).
  */
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Image, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { t } from '../i18n';
 import { useStore } from '../store/StoreProvider';
 import { radius, spacing, useThemedStyles, type Palette } from '../theme';
 import { storedImageFromState } from '../uploads/attachment';
-import { imageConnectionFrom, imageSourceFor } from '../uploads/render';
+import { cachedPreviewUri, loadPreviewUri } from '../uploads/preview';
+import {
+  imageConnectionFrom,
+  imageSourceFor,
+  needsUploadPreview,
+  type ImageSource,
+} from '../uploads/render';
 
 const THUMB_MAX_WIDTH = 232;
 const THUMB_MAX_HEIGHT = 300;
 
 export function AttachmentImage({ state }: { state: Record<string, unknown> | null }) {
   const styles = useThemedStyles(makeStyles);
-  const { config } = useStore();
+  const { config, api } = useStore();
   const [open, setOpen] = useState(false);
   const stored = storedImageFromState(state);
   // One source object per (attachment, connection): the URL is now token-free, so
@@ -40,14 +51,53 @@ export function AttachmentImage({ state }: { state: Record<string, unknown> | nu
   // token rotation is pinned by `scripts/upload.test.mjs`.)
   const connection = useMemo(() => imageConnectionFrom(config), [config]);
   const source = useMemo(() => imageSourceFor(state, connection), [state, connection]);
+  const previewWanted = useMemo(() => needsUploadPreview(state, connection), [state, connection]);
+  const previewId = stored?.id ?? null;
+  // `id` next to the URI: a recycled row must never paint the previous
+  // attachment's bytes while the new id is loading.
+  const [preview, setPreview] = useState<{ id: string; uri: string | null } | null>(() => {
+    if (!previewWanted || !previewId) return null;
+    const cached = cachedPreviewUri(previewId);
+    return cached ? { id: previewId, uri: cached } : null;
+  });
+
+  useEffect(() => {
+    if (!previewWanted || !previewId || !api) return;
+    const cached = cachedPreviewUri(previewId);
+    if (cached) {
+      setPreview({ id: previewId, uri: cached });
+      return;
+    }
+    let alive = true;
+    setPreview({ id: previewId, uri: null });
+    void loadPreviewUri(previewId, (id) => api.uploadPreview(id)).then((uri) => {
+      // A session switch / unmount only drops this listener: the request keeps
+      // going and fills the id cache for the next mount.
+      if (alive) setPreview({ id: previewId, uri });
+    });
+    return () => {
+      alive = false;
+    };
+  }, [previewWanted, previewId, api]);
+
+  const previewUri =
+    previewWanted && previewId
+      ? preview && preview.id === previewId
+        ? preview.uri
+        : cachedPreviewUri(previewId)
+      : null;
 
   if (!stored) return null;
+
+  const previewSource: ImageSource | null =
+    !source && previewUri ? { uri: previewUri, width: stored.width, height: stored.height } : null;
+  const resolved = source ?? previewSource;
 
   const ratio = stored.width && stored.height ? stored.width / stored.height : 4 / 3;
   const width = Math.min(THUMB_MAX_WIDTH, THUMB_MAX_HEIGHT * ratio);
   const height = Math.min(THUMB_MAX_HEIGHT, width / ratio);
 
-  if (!source) {
+  if (!resolved) {
     return (
       <View style={styles.fileChip}>
         <Text style={styles.fileText} numberOfLines={1}>
@@ -67,7 +117,7 @@ export function AttachmentImage({ state }: { state: Record<string, unknown> | nu
         style={({ pressed }) => [styles.thumb, pressed ? styles.pressed : null]}
       >
         <Image
-          source={{ uri: source.uri, headers: source.headers }}
+          source={{ uri: resolved.uri, headers: resolved.headers }}
           style={[styles.image, { width, height }]}
           resizeMode="cover"
           accessibilityIgnoresInvertColors
@@ -94,7 +144,7 @@ export function AttachmentImage({ state }: { state: Record<string, unknown> | nu
           testID="attachment-viewer"
         >
           <Image
-            source={{ uri: source.uri, headers: source.headers }}
+            source={{ uri: resolved.uri, headers: resolved.headers }}
             style={styles.full}
             resizeMode="contain"
           />

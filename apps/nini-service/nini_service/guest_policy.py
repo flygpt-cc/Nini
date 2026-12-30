@@ -249,6 +249,10 @@ ROUTE_RULES: tuple[RouteRule, ...] = (
     _rule("POST", r"/api/files/raw/token", "files.read"),
     _rule("PUT|POST", r"/api/files/.*", "files.write"),
     _rule("POST", r"/api/uploads", "files.upload"),
+    # JSON base64 preview of an uploaded image (`GET /api/uploads/{id}/preview`):
+    # a relay guest paints an id-only attachment from a message in its scope.
+    # A *read*, same bit as every other file read; the raw GET stays unlisted.
+    _rule("GET", r"/api/uploads/[^/]+/preview", "files.read"),
     # --- terminal -------------------------------------------------------
     _rule(None, r"/api/shell/jobs.*", "shell.jobs"),
     # --- git ------------------------------------------------------------

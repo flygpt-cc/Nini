@@ -20,7 +20,11 @@
  *      spends a slot from the same budget as a picked file (`remainingSlots`);
  *   7. `id` and `data` are mutually exclusive, and the render URL is private;
  *   8. the camera gate refuses demo / full / denied in that order, and the
- *      capture path reuses the pick path instead of copying the upload code.
+ *      capture path reuses the pick path instead of copying the upload code;
+ *   9. a relay connection holding an id-only attachment (uploaded over a direct
+ *      connection, e.g. the desktop web) asks for
+ *      `GET /api/uploads/{id}/preview`, caches the data URI by id, joins
+ *      concurrent loads and retries after a failure (chip fallback).
  */
 
 import assert from 'node:assert/strict';
@@ -46,6 +50,7 @@ execFileSync(
     path.join(appRoot, 'src/uploads/attachment.ts'),
     path.join(appRoot, 'src/uploads/plan.ts'),
     path.join(appRoot, 'src/uploads/render.ts'),
+    path.join(appRoot, 'src/uploads/preview.ts'),
     path.join(appRoot, 'src/uploads/camera.ts'),
     '--ignoreConfig',
     '--outDir',
@@ -71,6 +76,7 @@ const limits = require(path.join(outDir, 'uploads/limits.js'));
 const attachment = require(path.join(outDir, 'uploads/attachment.js'));
 const plan = require(path.join(outDir, 'uploads/plan.js'));
 const render = require(path.join(outDir, 'uploads/render.js'));
+const preview = require(path.join(outDir, 'uploads/preview.js'));
 const camera = require(path.join(outDir, 'uploads/camera.js'));
 
 const MiB = 1024 * 1024;
@@ -407,4 +413,189 @@ test('camera: the ＋ menu offers both entries and quotes the shared limit', () 
   const screen = readFileSync(path.join(appRoot, 'src/screens/ChatScreen.tsx'), 'utf8');
   assert.match(screen, /void uploads\.takePhoto\(\)/);
   assert.match(screen, /void uploads\.pick\(\)/);
+});
+
+/* --------------------------------------------- relay preview (id-only image) */
+
+const ID_ONLY = {
+  type: 'image',
+  id: 'up_31722e06d8423198681408a8',
+  name: 'screenshot.png',
+  mime: 'image/png',
+  size: 2336114,
+  sha256: 'e'.repeat(64),
+  width: 1280,
+  height: 800,
+};
+const INLINE = { type: 'image', name: 'a.png', mime: 'image/png', size: 3, data: 'AAAA' };
+const RELAY = { mode: 'relay' };
+const DIRECT = { mode: 'direct', baseUrl: 'http://h:1', token: 't' };
+
+test('preview: only a relay connection + id-only attachment asks the daemon', () => {
+  // The reported case: desktop direct upload (id only) opened on a relay phone.
+  assert.equal(render.needsUploadPreview(ID_ONLY, RELAY), true);
+  // Existing paths are untouched: direct fetches the raw URL with a header,
+  // inline data paints synchronously, nothing fires without a connection.
+  assert.equal(render.needsUploadPreview(ID_ONLY, DIRECT), false);
+  assert.equal(render.needsUploadPreview(INLINE, RELAY), false);
+  assert.equal(render.needsUploadPreview(INLINE, DIRECT), false);
+  assert.equal(render.needsUploadPreview(ID_ONLY, null), false);
+  assert.equal(render.needsUploadPreview(ID_ONLY, { mode: 'demo' }), false);
+  assert.equal(render.needsUploadPreview({ type: 'file', name: 'a.txt' }, RELAY), false);
+  assert.equal(render.needsUploadPreview(null, RELAY), false);
+  // And the sync source helper still refuses relay+id (the component does the
+  // async preview fetch instead of changing `imageSourceFor`).
+  assert.equal(render.imageSourceFor(ID_ONLY, RELAY), null);
+  assert.equal(
+    render.imageSourceFor(ID_ONLY, DIRECT).uri,
+    'http://h:1/api/uploads/up_31722e06d8423198681408a8',
+  );
+  assert.equal(render.imageSourceFor(INLINE, RELAY).uri, 'data:image/png;base64,AAAA');
+});
+
+test('preview: data URI is built from the preview body, junk is refused', () => {
+  assert.equal(
+    preview.previewDataUri({ mime: 'image/png', encoding: 'base64', content: 'iVBORw0KGgo=' }),
+    'data:image/png;base64,iVBORw0KGgo=',
+  );
+  // MIME is normalised (case / parameters) like everywhere else in uploads.
+  assert.equal(
+    preview.previewDataUri({ mime: 'IMAGE/JPEG; q=1', encoding: 'base64', content: 'AAAA' }),
+    'data:image/jpeg;base64,AAAA',
+  );
+  // Only the four raster types: SVG stays refused, unknown MIME refused.
+  assert.equal(
+    preview.previewDataUri({ mime: 'image/svg+xml', encoding: 'base64', content: 'AAAA' }),
+    null,
+  );
+  assert.equal(
+    preview.previewDataUri({ mime: 'text/html', encoding: 'base64', content: 'AAAA' }),
+    null,
+  );
+  // Wrong encoding / missing body / empty content are not a preview.
+  assert.equal(
+    preview.previewDataUri({ mime: 'image/png', encoding: 'utf8', content: 'AAAA' }),
+    null,
+  );
+  assert.equal(
+    preview.previewDataUri({ mime: 'image/png', encoding: 'base64', content: '' }),
+    null,
+  );
+  assert.equal(
+    preview.previewDataUri({ mime: 'image/png', encoding: 'base64', content: '   ' }),
+    null,
+  );
+  assert.equal(preview.previewDataUri(null), null);
+  assert.equal(preview.previewDataUri(undefined), null);
+});
+
+test('preview: one request per id, failures are not cached and can retry', async () => {
+  preview.resetPreviewCache();
+  let calls = 0;
+  const fetcher = async (id) => {
+    calls += 1;
+    assert.equal(id, 'up_31722e06d8423198681408a8');
+    return { mime: 'image/png', encoding: 'base64', content: 'iVBORw0KGgo=' };
+  };
+  const first = await preview.loadPreviewUri(ID_ONLY.id, fetcher);
+  assert.equal(first, 'data:image/png;base64,iVBORw0KGgo=');
+  assert.equal(calls, 1);
+  assert.equal(preview.cachedPreviewUri(ID_ONLY.id), first);
+
+  // A remount / session switch reads the cache: the fetcher is not called again.
+  const second = await preview.loadPreviewUri(ID_ONLY.id, fetcher);
+  assert.equal(second, first);
+  assert.equal(calls, 1);
+
+  // Two concurrent mounts join the one in-flight request.
+  preview.resetPreviewCache();
+  calls = 0;
+  let release;
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  const slow = async () => {
+    calls += 1;
+    await gate;
+    return { mime: 'image/jpeg', encoding: 'base64', content: 'AAAA' };
+  };
+  const [a, b] = [preview.loadPreviewUri('up_same', slow), preview.loadPreviewUri('up_same', slow)];
+  assert.equal(calls, 1, 'concurrent loads share one request');
+  release();
+  assert.deepEqual(await Promise.all([a, b]), [
+    'data:image/jpeg;base64,AAAA',
+    'data:image/jpeg;base64,AAAA',
+  ]);
+  assert.equal(calls, 1);
+
+  // Failure (rejected fetch, or a non-preview body) → null, never cached, so
+  // the next mount retries; the cache stays empty for that id.
+  preview.resetPreviewCache();
+  calls = 0;
+  const flaky = async () => {
+    calls += 1;
+    if (calls === 1) throw new Error('network down');
+    return { mime: 'image/png', encoding: 'base64', content: 'AAAA' };
+  };
+  assert.equal(await preview.loadPreviewUri('up_flaky', flaky), null);
+  assert.equal(preview.cachedPreviewUri('up_flaky'), null);
+  assert.equal(await preview.loadPreviewUri('up_flaky', flaky), 'data:image/png;base64,AAAA');
+  assert.equal(calls, 2);
+
+  // Malformed body / an old daemon (SDK null) → null, not cached.
+  assert.equal(
+    await preview.loadPreviewUri('up_old', async () => ({ mime: 'image/png', content: '' })),
+    null,
+  );
+  assert.equal(preview.cachedPreviewUri('up_old'), null);
+  assert.equal(await preview.loadPreviewUri('up_null', async () => null), null);
+});
+
+test('preview: the cache is bounded and a sync throw cannot poison the in-flight map', async () => {
+  preview.resetPreviewCache();
+  for (let i = 0; i < preview.MAX_PREVIEW_CACHE + 2; i += 1) {
+    const uri = await preview.loadPreviewUri(`up_${i}`, async () => ({
+      mime: 'image/png',
+      encoding: 'base64',
+      content: 'AAAA',
+    }));
+    assert.equal(uri, 'data:image/png;base64,AAAA');
+  }
+  // Oldest two evicted, newest kept: the cache never grows without bound.
+  assert.equal(preview.cachedPreviewUri('up_0'), null);
+  assert.equal(preview.cachedPreviewUri('up_1'), null);
+  assert.equal(
+    preview.cachedPreviewUri(`up_${preview.MAX_PREVIEW_CACHE + 1}`),
+    'data:image/png;base64,AAAA',
+  );
+
+  // A fetcher that throws synchronously resolves to null and leaves no stale
+  // in-flight entry behind: a retry reaches the fetcher again.
+  preview.resetPreviewCache();
+  let calls = 0;
+  const syncThrow = () => {
+    calls += 1;
+    if (calls === 1) throw new Error('sync boom');
+    return Promise.resolve({ mime: 'image/png', encoding: 'base64', content: 'AAAA' });
+  };
+  assert.equal(await preview.loadPreviewUri('up_sync', syncThrow), null);
+  assert.equal(await preview.loadPreviewUri('up_sync', syncThrow), 'data:image/png;base64,AAAA');
+  assert.equal(calls, 2);
+});
+
+test('preview: AttachmentImage wires the relay preview without touching the other paths', () => {
+  const component = readFileSync(path.join(appRoot, 'src/components/AttachmentImage.tsx'), 'utf8');
+  // The async fetch exists only for the relay + id-only case…
+  assert.match(component, /needsUploadPreview\(state, connection\)/);
+  assert.match(component, /loadPreviewUri\(previewId, \(id\) => api\.uploadPreview\(id\)\)/);
+  assert.match(component, /cachedPreviewUri\(previewId\)/);
+  // …and the paint path still prefers the sync source (direct URL / inline
+  // data), falling back to the preview data URI while loading or on failure
+  // it stays null → the filename chip.
+  assert.match(component, /const resolved = source \?\? previewSource/);
+  assert.match(component, /uri: resolved\.uri, headers: resolved\.headers/);
+  assert.match(component, /if \(!resolved\) \{/);
+  // The cache is keyed by id in the same tick as the state change: no fetch
+  // when a cached URI is already there.
+  assert.match(component, /const cached = cachedPreviewUri\(previewId\);/);
 });

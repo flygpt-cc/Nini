@@ -9,7 +9,11 @@
  * A message may be painted by a different client than the one that sent it: a
  * relay attachment has no id, a direct attachment has no bytes. When the local
  * connection cannot resolve either shape the helper returns `null` and the
- * bubble shows the filename chip instead of a broken image.
+ * bubble shows the filename chip instead of a broken image — except for the one
+ * case `needsUploadPreview` names: a **relay** connection holding an **id-only**
+ * attachment (uploaded over a direct connection, e.g. the desktop web) asks the
+ * daemon for `GET /api/uploads/{id}/preview` (base64 JSON) and paints the data
+ * URI once it arrives (`uploads/preview.ts`).
  */
 
 import { storedImageFromState, type StoredImage } from './attachment';
@@ -75,6 +79,23 @@ export function imageSourceFor(
     };
   }
   return null;
+}
+
+/**
+ * Does this attachment need an async `GET /api/uploads/{id}/preview`?
+ *
+ * Exactly the case `imageSourceFor` answers `null` for but the daemon can still
+ * resolve: an id-only attachment on a **relay** connection (an inline `data`
+ * payload paints synchronously; a direct connection fetches the raw URL with a
+ * bearer header). Demo and unknown connections keep the chip.
+ */
+export function needsUploadPreview(
+  state: Record<string, unknown> | null | undefined,
+  connection: ImageConnection,
+): boolean {
+  const stored = storedImageFromState(state);
+  if (!stored || !stored.id || stored.data) return false;
+  return connection !== null && connection.mode === 'relay';
 }
 
 /** The connection shape the image viewer needs, from `ConnectionConfig`. */

@@ -133,6 +133,38 @@ allows **4 images, 10 MiB each**.
 A `data` value and an `id` are mutually exclusive; when both appear the service
 prefers `id`.
 
+### Relay preview of a direct upload (id-only attachment)
+
+A message sent from a direct connection carries `{id}` and no bytes, so a relay
+client (the phone) has nothing to paint in `<Image>`: it cannot reach
+`GET /api/uploads/{id}` and `<Image>` cannot attach the bearer over the bridge.
+The daemon therefore answers the same bytes as JSON base64 on:
+
+```
+GET /api/uploads/{id}/preview?token=<token>   (or Authorization: Bearer)
+→ 200 { "id": "up_…", "mime": "image/png", "size": 123456, "sha256": "…",
+        "encoding": "base64", "content": "<base64, no data-URI prefix>" }
+```
+
+- Same checks as `GET /api/uploads/{id}`: `^up_[a-z0-9]{1,64}$`, lookup inside
+  `uploads/`, symlinks refused, malformed/unknown id `404 upload_not_found`.
+  Bearer auth runs in `TokenAuthMiddleware` (`401 unauthorized`).
+- `encoding` is always `"base64"`; `size` is the raw byte count of `content`.
+- The client renders `data:${mime};base64,${content}` and caches it by id; a
+  daemon that predates the route answers `404`/`405`, which the SDK maps to
+  `null` and the viewer falls back to the filename chip.
+- Size: uploads are ≤ 10 MiB, so `content` is ≤ ~13.34 MiB — the same envelope
+  `files.raw` already rides inside an `rpc.result` — still under the relay's
+  16 MiB payload cap. No smaller cap is applied here (a 2.3 MB screenshot is
+  ~3.1 MiB of base64).
+- Guest policy: `GET /api/uploads/{id}/preview` is mapped to `files.read`
+  (allowed by default) so a relay guest can paint an image attached to a
+  message it can already read. The raw `GET /api/uploads/{id}` stays unlisted
+  (deny) for guests — unchanged.
+- SDK: `NiniClient.uploadPreview(id)` (`packages/nini-sdk-ts/src/client.ts`).
+- Route stays additive: `POST /api/uploads` and `GET /api/uploads/{id}` are
+  byte-for-byte unchanged (status, headers, cache lifetime).
+
 ## Model input
 
 The agent turns image attachments on the **newest user message** into OpenAI

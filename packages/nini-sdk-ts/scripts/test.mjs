@@ -350,6 +350,24 @@ async function startFakeHttp(options = {}) {
       const parsed = body ? JSON.parse(body) : {};
       return json(200, { session: { ...sessionRow(renameMatch[1]), title: parsed.title } });
     }
+    // `GET /api/uploads/{id}/preview` — JSON base64 preview for relay clients.
+    const previewMatch = /^\/api\/uploads\/([^/]+)\/preview$/.exec(url.pathname);
+    if (previewMatch) {
+      if (req.method !== 'GET') return json(405, { code: 'method_not_allowed' });
+      const kind = options.preview ?? 'ok';
+      if (kind === 'missing') return json(404, { code: 'upload_not_found' });
+      if (kind === 'unsupported') return json(404, { code: 'not_found', message: 'no route' });
+      if (kind === 'not-preview') return json(200, { id: previewMatch[1], note: 'old daemon' });
+      if (kind === 'forbidden') return json(403, { code: 'denied', message: 'guest denied' });
+      return json(200, {
+        id: previewMatch[1],
+        mime: 'image/png',
+        size: 8,
+        sha256: 'a'.repeat(64),
+        encoding: 'base64',
+        content: 'iVBORw0KGgo=',
+      });
+    }
     if (url.pathname === '/api/sessions') {
       // Contract §27 paging: `before` resumes, `next_before` is null on the last page.
       // Contract §32 is additive: `sessionsPinned` lets a test model a degraded
@@ -766,6 +784,9 @@ test('direct and relay clients expose the same business surface', async () => {
       'resolvePermission',
       'fileTree',
       'fileContent',
+      'fileLinkPreview',
+      'fileLinkMedia',
+      'uploadPreview',
       'writeFile',
       'fileDiff',
       'openPty',
@@ -2187,4 +2208,123 @@ test('retryOnTimeout does not multiply a non-timeout failure', async () => {
     /down/,
   );
   assert.equal(calls, RETRY_POLICY.maxAttempts);
+});
+
+/* ------------------------------------------- uploadPreview (docs/UPLOADS.md) */
+
+test('uploadPreview GETs /api/uploads/{id}/preview and parses the base64 body', async () => {
+  const http = await startFakeHttp();
+  const client = NiniClient.direct({ baseUrl: http.baseUrl, token: 'secret' });
+  try {
+    const preview = await client.uploadPreview('up_abc123');
+    assert.deepEqual(preview, {
+      id: 'up_abc123',
+      mime: 'image/png',
+      encoding: 'base64',
+      content: 'iVBORw0KGgo=',
+      size: 8,
+      sha256: 'a'.repeat(64),
+    });
+    const request = http.requests.at(-1);
+    assert.equal(request.method, 'GET');
+    assert.equal(request.path, '/api/uploads/up_abc123/preview');
+    assert.equal(request.auth, 'Bearer secret');
+
+    // The id is one path segment: a slash / query cannot forge another route.
+    await client.uploadPreview('up_a/b?x=1');
+    const encoded = http.requests.at(-1);
+    assert.equal(encoded.path, '/api/uploads/up_a%2Fb%3Fx%3D1/preview');
+  } finally {
+    client.close();
+    http.close();
+  }
+});
+
+test('uploadPreview degrades to null on an old daemon, throws on a real refusal', async () => {
+  for (const preview of ['missing', 'unsupported', 'not-preview']) {
+    const http = await startFakeHttp({ preview });
+    const client = NiniClient.direct({ baseUrl: http.baseUrl, token: 'secret' });
+    try {
+      assert.equal(await client.uploadPreview('up_abc'), null, preview);
+    } finally {
+      client.close();
+      http.close();
+    }
+  }
+  // 403 is a refusal (guest policy), not "this daemon cannot preview": throw.
+  const denied = await startFakeHttp({ preview: 'forbidden' });
+  const client = NiniClient.direct({ baseUrl: denied.baseUrl, token: 'secret' });
+  try {
+    await assert.rejects(
+      () => client.uploadPreview('up_abc'),
+      (error) => {
+        assert.ok(error instanceof NiniApiError);
+        assert.equal(error.status, 403);
+        assert.equal(error.code, 'denied');
+        return true;
+      },
+    );
+  } finally {
+    client.close();
+    denied.close();
+  }
+  // Wrong token is a 401, same as every other /api route.
+  const anonymous = await startFakeHttp();
+  const bad = NiniClient.direct({ baseUrl: anonymous.baseUrl, token: 'wrong' });
+  try {
+    await assert.rejects(
+      () => bad.uploadPreview('up_abc'),
+      (error) => {
+        assert.ok(error instanceof NiniApiError);
+        assert.equal(error.status, 401);
+        assert.equal(error.code, 'unauthorized');
+        return true;
+      },
+    );
+  } finally {
+    bad.close();
+    anonymous.close();
+  }
+});
+
+test('relay uploadPreview rides an rpc GET frame and parses the same shape', async () => {
+  const relay = await startFakeRelay((frame) => {
+    if (frame.path === '/api/uploads/up_abc/preview') {
+      return {
+        status: 200,
+        body: {
+          id: 'up_abc',
+          mime: 'image/jpeg',
+          size: 3,
+          sha256: 'b'.repeat(64),
+          encoding: 'base64',
+          content: 'AAAA',
+        },
+      };
+    }
+    if (frame.path === '/api/uploads/up_gone/preview') {
+      return { status: 404, body: { code: 'upload_not_found', message: 'unknown upload' } };
+    }
+    return { status: 404, body: { code: 'not_found' } };
+  });
+  const client = relayClient(relay);
+  try {
+    const preview = await client.uploadPreview('up_abc');
+    assert.deepEqual(preview, {
+      id: 'up_abc',
+      mime: 'image/jpeg',
+      encoding: 'base64',
+      content: 'AAAA',
+      size: 3,
+      sha256: 'b'.repeat(64),
+    });
+    const rpc = relay.frames.filter((frame) => frame.type === 'rpc').at(-1);
+    assert.equal(rpc.method, 'GET');
+    assert.equal(rpc.path, '/api/uploads/up_abc/preview');
+    // 404 (unknown upload or an older daemon) is a soft null, not a throw.
+    assert.equal(await client.uploadPreview('up_gone'), null);
+  } finally {
+    client.close();
+    relay.close();
+  }
 });
