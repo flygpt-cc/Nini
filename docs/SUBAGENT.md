@@ -96,6 +96,10 @@ Bring the child up to parity with the mechanism the repo already trusted for
 * The unattended deny is unchanged for everything the parent has **not**
   granted: the call still fails fast with `no_approval_channel` and no dialog
   waits for the timeout.
+* Note (2026-12-31): inside trusted roots (the data home and registered project
+  roots) a child's call — e.g. default-cwd `bash` in the workspace — is
+  auto-approved *before* this gate; set `NINI_PROJECT_WRITES=ask` to disable
+  trusted-root auto-approval and keep the unattended deny reachable.
 * The child is told this in `SUBAGENT_SYSTEM_PROMPT` ("do not retry a refused
   call — report what you needed and why"), so a real denial comes back as an
   actionable summary instead of a retry loop.
