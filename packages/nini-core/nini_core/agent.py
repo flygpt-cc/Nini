@@ -301,18 +301,20 @@ realistic refactor before the client is told "still going"; overridable with
 behaviour (stop at the checkpoint).
 """
 
-DEFAULT_MAX_AUTO_CONTINUES = 12
+DEFAULT_MAX_AUTO_CONTINUES = 64
 """Contract §34: how many times one turn may continue itself past a checkpoint.
 
 ``0`` = the pre-§34 behaviour (a checkpoint ends the turn with
 ``checkpoint_exhausted``). Overridable with ``NINI_MAX_AUTO_CONTINUES``.
 
-Raised from 3 to 12: the reported defect (2026-12-24 RCA, session ``Nini-main``)
-is that four turns stopped at ~128 rounds (32 x (1 + 3)) with only 235k-291k of
-the 400k token budget spent — the step policy stopped a task that was still
-making progress. 12 continuations give 32 x 13 = 416 rounds before the step
-ceiling, while the token / active-time caps and the total safety guards below
-still bound a single turn.
+Raised from 3 to 12 (2026-12-24 RCA, session ``Nini-main``: four turns stopped
+at ~128 rounds with only 235k-291k of the 400k token budget spent), then from
+12 to 64 (2026-12-30, session ``ses_001a2c1f26354c2b7922b``): a long task kept
+stopping at 416 rounds (32 x (1 + 12)) with ``checkpoint_exhausted`` and asking
+the user to send "继续" even though ``auto_continue_on_budget`` was on and the
+task was still progressing. 64 continuations give 32 x 65 = 2080 rounds before
+the step ceiling, while the token / active-time caps and the total safety guards
+below (2h active time / 2M total tokens) still bound a single turn.
 
 Pinned per-child caps (``set_turn_budget``, ADR-0014) stay hard: a child slice
 is never reset by an auto-continuation on budget.

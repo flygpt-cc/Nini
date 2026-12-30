@@ -1302,7 +1302,7 @@ opencode 真实库（`~/.local/share/opencode/opencode.db`，只读 `mode=ro`）
   "step": 32,              // 本轮已执行的模型往返数
   "attempt": 1,            // 第几次自动继续（从 1 开始）
   "segment": 2,            // 可选，本次检查点开启的第几段（从 2 开始）
-  "max_auto_continues": 12, // 上限，attempt 超过它就不再自动继续
+  "max_auto_continues": 64, // 上限，attempt 超过它就不再自动继续
   "auto": true,
   "budget_hit": "steps",   // 可选，触发本段的原因：steps / tokens / seconds
   "budget": 32,            // 可选，触发上限的值（步数 / token 数 / 秒数）
@@ -1318,7 +1318,7 @@ opencode 真实库（`~/.local/share/opencode/opencode.db`，只读 `mode=ro`）
 1. 发出 `turn.checkpoint` 后**不结束回合**：同一 `turn_id` 继续，助理消息与工具结果
    保持在同一条转录里（不新开 user 消息，不重发上下文）。
 2. 到达 `max_iterations`（默认 32）是**检查点**，不是终点：`attempt < max_auto_continues`
-   （默认 **12**，即最多 32×13 = 416 步；3 时只有 128 步，会把仍在推进的长任务截断）时
+   （默认 **64**，即最多 32×65 = 2080 步；12 时只有 416 步、3 时只有 128 步，会把仍在推进的长任务截断，实际由总保护上限先兜住）时
    自动开启下一段——重置本段步数/token/秒数计数，播报 `turn.checkpoint`，并注入一段
    **确定性进度摘要**（已完成步数、工具调用概况、token/耗时预算、最近助理输出，并明确
    「继续未完成的工作」）；摘要走既有的 system directive / trailing wire-only system
@@ -1355,7 +1355,7 @@ opencode 真实库（`~/.local/share/opencode/opencode.db`，只读 `mode=ro`）
    - 收到 checkpoint → 在对应消息后渲染一行 `↳ 已自动继续 ×N`（可点击展开细节）；
    - 收到 `checkpoint_exhausted` → 显示「继续」动作，复用同一会话上下文；
    - 老客户端忽略该事件即回到旧行为（只是看不到标记）；新字段全部为增量可选。
-9. 配置：`NINI_MAX_ITERATIONS`（检查点步数）、`NINI_MAX_AUTO_CONTINUES`（默认 12）、
+9. 配置：`NINI_MAX_ITERATIONS`（检查点步数）、`NINI_MAX_AUTO_CONTINUES`（默认 64）、
    `NINI_AUTO_CONTINUE_ON_BUDGET`（`0/1/false/true/off/on`，默认 on，非法值回退默认并告警）、
    `NINI_TURN_BUDGET_SECONDS`、`NINI_TURN_BUDGET_TOKENS`、`NINI_TURN_TOTAL_SECONDS`、
    `NINI_TURN_TOTAL_TOKENS`；`NINI_MAX_AUTO_CONTINUES=0` 等价旧行为（到达检查点即停）。

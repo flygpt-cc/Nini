@@ -187,7 +187,7 @@ def test_progress_directive_is_deterministic_and_reflects_the_segment():
 
 
 def test_defaults_and_env_config_for_auto_continue(monkeypatch, caplog):
-    assert DEFAULT_MAX_AUTO_CONTINUES == 12
+    assert DEFAULT_MAX_AUTO_CONTINUES == 64
     assert DEFAULT_AUTO_CONTINUE_ON_BUDGET is True
     assert DEFAULT_TURN_TOTAL_SECONDS == 7200.0
     assert DEFAULT_TURN_TOTAL_TOKENS == 2_000_000
@@ -222,6 +222,50 @@ def test_defaults_and_env_config_for_auto_continue(monkeypatch, caplog):
     assert resolve_turn_total_tokens() == 999
     assert resolve_turn_total_seconds(30) == 30.0
     assert resolve_turn_total_tokens(500) == 500
+
+
+@pytest.mark.asyncio
+async def test_default_ceiling_runs_past_the_old_twelve_continuation_limit(tmp_path):
+    """2026-12-30: default max_auto_continues 12 -> 64.
+
+    Session ``ses_001a2c1f26354c2b7922b`` kept stopping at 417 steps (32 x 13)
+    with ``checkpoint_exhausted``. With ``max_iterations=2`` the old default of
+    12 would have stopped after the 26th round; the default must now carry the
+    same turn through 13 continuations (26+ rounds) to completion.
+    """
+    runtime = await make_runtime(tmp_path, write_turns(27) + [text_turn("done")], max_iterations=2)
+    session = await runtime.create_session("default-ceiling")
+    await runtime.prompt(session.id, "long task")
+    await wait_idle(runtime, session.id)
+
+    events = await runtime.replay(0)
+    checkpoints = of_type(events, "turn.checkpoint")
+    assert [item["attempt"] for item in checkpoints] == list(range(1, 14))
+    assert all(
+        item["max_auto_continues"] == DEFAULT_MAX_AUTO_CONTINUES == 64 for item in checkpoints
+    )
+    finished = of_type(events, "turn.finished")[-1]
+    assert finished["reason"] == "completed", "the default ceiling must not stop at the old 12"
+    assert finished["steps"] == 28
+    await runtime.stop()
+
+
+@pytest.mark.asyncio
+async def test_default_ceiling_stops_after_64_continuations(tmp_path):
+    runtime = await make_runtime(
+        tmp_path, write_turns(66) + [text_turn("summary")], max_iterations=1
+    )
+    session = await runtime.create_session("default-ceiling-stop")
+    await runtime.prompt(session.id, "very long task")
+    await wait_idle(runtime, session.id, timeout=60.0)
+
+    events = await runtime.replay(0)
+    checkpoints = of_type(events, "turn.checkpoint")
+    assert [item["attempt"] for item in checkpoints] == list(range(1, 65))
+    finished = of_type(events, "turn.finished")[-1]
+    assert finished["reason"] == "checkpoint_exhausted"
+    assert finished["checkpoints"] == 64
+    await runtime.stop()
 
 
 # ---------------------------------------------------------------------------
