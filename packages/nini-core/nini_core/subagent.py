@@ -87,6 +87,9 @@ Therefore:
   is worth more to the parent than a confident guess.
 - Do not ask the parent questions; it cannot answer you mid-turn. If the task is
   ambiguous, pick the most reasonable reading, do it, and state the assumption.
+- You have no user to approve anything: a tool the parent session already has a
+  standing approval for runs normally, and every other write/edit/bash is refused
+  immediately. Do not retry a refused call — report what you needed and why.
 """
 
 

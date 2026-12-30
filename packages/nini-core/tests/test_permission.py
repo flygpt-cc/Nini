@@ -6,7 +6,12 @@ import asyncio
 
 import pytest
 from core_helpers import wait_until
-from nini_core.permission import PermissionManager, normalize_decision, normalize_scope
+from nini_core.permission import (
+    UNATTENDED_REASON,
+    PermissionManager,
+    normalize_decision,
+    normalize_scope,
+)
 from nini_protocol import PermissionResolvedData
 
 pytestmark = pytest.mark.asyncio
@@ -438,3 +443,93 @@ async def test_policy_allow_is_not_attributed_to_a_client():
     assert "reason" not in event
     parsed = PermissionResolvedData.model_validate(event)
     assert parsed.by == "policy" and parsed.effective_scope == "session"
+
+
+# ---------------------------------------------------------------------------
+# Subagents: a session grant reaches the delegated child
+# ---------------------------------------------------------------------------
+
+
+async def test_a_child_inherits_the_parents_session_grant_without_a_dialog():
+    """A delegated child has no client, so it can never answer a dialog.
+
+    Before inheritance every subagent write/edit/bash was denied outright
+    (``unattended``) even when the user had already allowed that tool for the
+    parent session — which is why delegation only worked for read-only work.
+    """
+    manager, published = _manager()
+    manager.grant(session="ses_parent", tool="write", scope="session")
+    manager.register_child("ses_parent", "ses_child")
+    manager.mark_unattended("ses_child")
+
+    outcome = await manager.request(
+        session="ses_child", tool="write", title="write: a.txt", author=AUTHOR
+    )
+
+    assert outcome.allowed is True
+    assert outcome.by == "policy" and outcome.scope == "session"
+    assert outcome.reason is None
+    assert manager.pending_count == 0
+    assert _types(published) == ["permission.resolved"]
+    assert published[-1][1]["by"] == "policy"
+    # Inheritance is a lookup, not a new grant on the child.
+    assert manager.session_scopes("ses_child") == set()
+
+
+async def test_inherited_grant_reaches_grandchildren_and_no_further():
+    """The walk is over lineage, so a child of a child inherits too — and a
+    sibling session that merely shares a name prefix does not."""
+    manager, _ = _manager()
+    manager.grant(session="ses_root", tool="bash", scope="session")
+    manager.register_child("ses_root", "ses_child")
+    manager.register_child("ses_child", "ses_grandchild")
+
+    assert manager.match_scope("ses_grandchild", "bash") == "session"
+    # Unrelated sessions are untouched.
+    assert manager.match_scope("ses_other", "bash") is None
+    assert manager.match_scope("ses_root_2", "bash") is None
+    # And only the granted tool travels.
+    assert manager.match_scope("ses_child", "write") is None
+
+
+async def test_inherited_wildcard_session_grant_covers_every_tool():
+    manager, _ = _manager()
+    manager.grant(session="ses_parent", tool="*", scope="session")
+    manager.register_child("ses_parent", "ses_child")
+    for tool in ("write", "edit", "bash"):
+        assert manager.match_scope("ses_child", tool) == "session"
+        # A turn-scoped lookup on the child still finds it (scope table order
+        # is turn → own session → ancestors).
+        assert manager.match_scope("ses_child", tool, "turn_9") == "session"
+
+
+async def test_a_turn_grant_of_the_parent_does_not_reach_the_child():
+    """A ``turn`` grant names the parent's turn id, which the child's turns
+    never match; it must not be widened into a session grant by inheritance."""
+    manager, _ = _manager()
+    manager.grant(session="ses_parent", tool="write", scope="turn", turn="turn_1")
+    manager.register_child("ses_parent", "ses_child")
+    manager.mark_unattended("ses_child")
+
+    assert manager.inherited_scope("ses_child", "write") is None
+    outcome = await manager.request(
+        session="ses_child", tool="write", title="write: a.txt", author=AUTHOR
+    )
+    assert outcome.allowed is False
+    assert outcome.by == "system" and outcome.reason == UNATTENDED_REASON
+    assert manager.pending_count == 0
+
+
+async def test_a_child_without_any_parent_grant_is_still_denied_as_unattended():
+    manager, _ = _manager()
+    manager.register_child("ses_parent", "ses_child")
+    manager.mark_unattended("ses_child")
+
+    outcome = await manager.request(
+        session="ses_child", tool="write", title="write: a.txt", author=AUTHOR
+    )
+
+    assert outcome.allowed is False
+    assert outcome.by == "system" and outcome.timed_out is False
+    assert outcome.reason == UNATTENDED_REASON
+    assert manager.pending_count == 0

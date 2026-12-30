@@ -12,9 +12,12 @@ Policy (contract v1)
 * ``task`` is auto-allowed too: it only *delegates*. The child runs under the same
   manager, so its own ``write`` / ``edit`` / ``bash`` still go through a decision
   — auto-allowing ``task`` does not widen what a child may do, it only stops the
-  parent from asking why it wants to look something up. Because a child is
-  headless, those decisions are *denied immediately* (``UNATTENDED_REASON``)
-  rather than left to time out: a subagent may not silently widen its own scope.
+  parent from asking why it wants to look something up. A standing **session**
+  grant of the parent *does* reach the child (:meth:`PermissionManager.inherited_scope`):
+  the user already said "writes are fine here", and the child is that same work.
+  Without a grant the decision is *denied immediately* (``UNATTENDED_REASON``)
+  rather than left to time out: a child has no dialog, and a subagent may not
+  silently widen its own scope.
 * ``write`` / ``edit`` / ``bash`` (configurable) require an explicit decision.
 * A request that is not resolved within ``timeout`` (default 120s) is **denied**;
   the outcome keeps ``by="system"`` and ``reason="timeout"`` so callers can tell
@@ -412,6 +415,8 @@ class PermissionManager:
 
         The turn table is checked first: it is the narrower grant, and the returned
         scope is what the ``permission.resolved`` event echoes back to the clients.
+        A session grant of an ancestor (subagent lineage) matches too, reported as
+        ``"session"`` — see :meth:`inherited_scope`.
         """
         if turn is not None:
             granted = self._turn_scopes.get((session, turn), frozenset())
@@ -420,6 +425,33 @@ class PermissionManager:
         granted = self._session_scopes.get(session, frozenset())
         if tool in granted or ALL_TOOLS in granted:
             return "session"
+        # A subagent has no client of its own (it is marked unattended), so it
+        # can never answer a dialog: without inheritance every delegated
+        # write/edit/bash would be denied outright even when the user had
+        # already allowed that tool for the parent session. See
+        # `inherited_scope` for why only session scopes travel down.
+        if self.inherited_scope(session, tool) is not None:
+            return "session"
+        return None
+
+    def inherited_scope(self, session: str, tool: str) -> str | None:
+        """``"session"`` when a standing session grant of an ancestor covers *tool*.
+
+        A session-scoped allow is a statement about *this work* ("writes are
+        allowed here"), and a delegated child is still that work; the parent's
+        ``/loop`` bypass already reaches the child the same way
+        (:meth:`in_bypass`). Only **session** scopes are inherited: a ``turn``
+        grant names one turn id of the parent, which a child's own turns never
+        match, and its lifetime ends with that turn anyway.
+        """
+        seen: set[str] = {session}
+        current = self._lineage.get(session)
+        while current and current not in seen:
+            seen.add(current)
+            granted = self._session_scopes.get(current, frozenset())
+            if tool in granted or ALL_TOOLS in granted:
+                return "session"
+            current = self._lineage.get(current)
         return None
 
     def grant(self, *, session: str, tool: str, scope: str, turn: str | None = None) -> bool:
