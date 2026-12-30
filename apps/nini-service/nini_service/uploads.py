@@ -1,6 +1,6 @@
 """Image attachments: raw-bytes upload, content-addressed storage, strict read.
 
-Contract: ``docs/UPLOADS.md``. Two routes, nothing else:
+Contract: ``docs/UPLOADS.md``. Three routes, nothing else:
 
 - ``POST /api/uploads?name=<filename>`` takes the raw image body (never
   multipart), checks the declared MIME against the magic bytes, and stores the
@@ -8,6 +8,11 @@ Contract: ``docs/UPLOADS.md``. Two routes, nothing else:
 - ``GET /api/uploads/{id}`` serves those bytes back with a long private cache
   lifetime. The id is checked against a strict pattern and resolved *inside*
   the uploads directory; the client never supplies a path.
+- ``GET /api/uploads/{id}/preview`` answers the same bytes as JSON base64
+  (``{id, mime, size, sha256, encoding:"base64", content}``) so a relay
+  client — which has no HTTP path to ``/api/uploads/{id}`` — can paint a
+  direct-uploaded (id-only) attachment as a data URI. Same id check, same
+  lookup, same 404.
 
 The filename is display metadata only: it is reduced to its basename, stripped
 of control characters, and never becomes part of a filesystem path. Auth runs
@@ -17,6 +22,7 @@ missing/rotated token is a 401 here like everywhere else under ``/api``.
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import os
 import re
@@ -26,7 +32,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Request
-from fastapi.responses import Response
+from fastapi.responses import JSONResponse, Response
 
 from nini_service.config import Settings
 from nini_service.errors import ApiError
@@ -391,6 +397,49 @@ async def get_image(request: Request, upload_id: str) -> Response:
     return Response(
         content=path.read_bytes(),
         media_type=mime,
+        headers={
+            "Cache-Control": CACHE_CONTROL,
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@router.get("/{upload_id}/preview")
+async def preview_image(request: Request, upload_id: str) -> Response:
+    """Same bytes as ``GET /api/uploads/{id}``, answered as JSON base64.
+
+    Relay clients cannot reach the daemon's HTTP surface, and the relay does not
+    proxy binary bodies; the bytes therefore ride the RPC result as base64 so an
+    id-only attachment (uploaded over a direct connection) still renders as a
+    data URI on the phone (``docs/UPLOADS.md`` "Relay transport").
+
+    Size: an upload is at most 10 MiB (``MAX_UPLOAD_BYTES``), so base64 is at
+    most ~13.34 MiB — the same envelope ``files.raw`` already uses and still
+    under the 16 MiB relay payload cap. No second, smaller cap is imposed here
+    (the 2.3 MB screenshots from the field go through unchanged).
+
+    The id check, lookup and 404 are the same ones ``GET /{upload_id}`` uses:
+    malformed ids, unknown ids and escaped symlinks all answer
+    ``404 upload_not_found``.
+    """
+
+    if not ID_RE.fullmatch(upload_id):
+        raise _upload_not_found()
+    root = uploads_dir(request.app.state.settings)
+    path = _lookup(root, upload_id[3:])
+    if path is None:
+        raise _upload_not_found()
+    mime = EXT_MIME[path.suffix.lstrip(".")]
+    data = path.read_bytes()
+    return JSONResponse(
+        content={
+            "id": f"up_{path.stem[:24]}",
+            "mime": mime,
+            "size": len(data),
+            "sha256": path.stem,
+            "encoding": "base64",
+            "content": base64.b64encode(data).decode("ascii"),
+        },
         headers={
             "Cache-Control": CACHE_CONTROL,
             "X-Content-Type-Options": "nosniff",

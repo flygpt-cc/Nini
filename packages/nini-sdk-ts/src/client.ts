@@ -169,6 +169,40 @@ function normalizeFileDiff(raw: unknown, path: string): FileDiff {
   return { ...(record as Record<string, unknown>), path, diff };
 }
 
+/**
+ * `GET /api/uploads/{id}/preview` body (`docs/UPLOADS.md`): the stored image
+ * bytes as base64 so a relay client can paint an id-only attachment as a data
+ * URI. `encoding` is always `'base64'` when this shape is returned.
+ */
+export interface UploadPreview {
+  id?: string;
+  mime: string;
+  encoding: 'base64';
+  content: string;
+  size?: number;
+  sha256?: string;
+}
+
+/**
+ * Normalise a preview body; anything that is not a complete base64 preview
+ * (an older daemon, an unrelated JSON body) becomes `null` so the caller can
+ * degrade to the filename chip instead of drawing a broken image.
+ */
+function normalizeUploadPreview(raw: unknown): UploadPreview | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const record = raw as Record<string, unknown>;
+  const mime = typeof record.mime === 'string' ? record.mime.trim() : '';
+  const content = typeof record.content === 'string' ? record.content.trim() : '';
+  if (record.encoding !== 'base64' || !mime || !content) return null;
+  const preview: UploadPreview = { mime, encoding: 'base64', content };
+  if (typeof record.id === 'string' && record.id) preview.id = record.id;
+  if (typeof record.size === 'number' && Number.isFinite(record.size) && record.size >= 0) {
+    preview.size = record.size;
+  }
+  if (typeof record.sha256 === 'string' && record.sha256) preview.sha256 = record.sha256;
+  return preview;
+}
+
 export class NiniClient {
   readonly transport: Transport;
   readonly clientKind: ClientKind;
@@ -635,6 +669,32 @@ export class NiniClient {
       undefined,
       requestOptions.signal || requestOptions.cache !== undefined ? requestOptions : undefined,
     );
+  }
+
+  /**
+   * `GET /api/uploads/{id}/preview` — an uploaded image's bytes as JSON base64
+   * (`docs/UPLOADS.md` "Relay transport"). A relay connection cannot reach the
+   * daemon's HTTP surface, so this is how an id-only attachment (uploaded over
+   * a direct connection, e.g. the desktop web) is painted on a relayed client:
+   * `data:${mime};base64,${content}`.
+   *
+   * Soft failure: a daemon that predates the route answers `404` / `405` (or an
+   * unknown id answers `404 upload_not_found`) and a body that is not a
+   * complete base64 preview is ignored — both return `null`, which callers
+   * render as the filename chip. Every other failure (401/403/network) throws.
+   */
+  async uploadPreview(uploadId: string, options?: RequestOptions): Promise<UploadPreview | null> {
+    const path = `/api/uploads/${encodeSegment(uploadId)}/preview`;
+    let raw: unknown;
+    try {
+      raw = await this.transport.request<unknown>('GET', path, undefined, options);
+    } catch (error) {
+      if (error instanceof NiniApiError && (error.status === 404 || error.status === 405)) {
+        return null;
+      }
+      throw error;
+    }
+    return normalizeUploadPreview(raw);
   }
 
   /** `PUT /api/files/content`; a stale `expected_hash` rejects with status 409. */

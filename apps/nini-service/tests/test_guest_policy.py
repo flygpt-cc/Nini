@@ -898,6 +898,9 @@ ROUTE_CASES: list[tuple[str, str, tuple[str, ...]]] = [
     ("PUT", "/api/files/content", ("files.write",)),
     ("GET", "/api/files/diff", ("git.read",)),
     ("POST", "/api/uploads", ("files.upload",)),
+    # Relay preview of an id-only upload: a read, same bit as every file read;
+    # the raw GET /api/uploads/{id} stays unlisted (deny).
+    ("GET", "/api/uploads/up_abc/preview", ("files.read",)),
     # terminal
     ("GET", "/api/shell/jobs", ("shell.jobs",)),
     ("POST", "/api/shell/jobs", ("shell.jobs",)),
@@ -955,6 +958,9 @@ UNLISTED_CASES: list[tuple[str, str]] = [
     ("POST", "/api/pty"),
     # loop *status* is deliberately not a read we allow (only the audit is)
     ("GET", "/api/sessions/ses_1/loop"),
+    # the raw bytes route stays unlisted; only /api/uploads/{id}/preview is a
+    # files.read (a relay guest paints the image, it does not download raw bytes)
+    ("GET", "/api/uploads/up_abc"),
 ]
 
 
