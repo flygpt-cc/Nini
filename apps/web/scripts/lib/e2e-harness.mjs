@@ -457,7 +457,21 @@ export async function openPage(cdp, url) {
   /** Raw CDP call scoped to this page (e.g. `Input.insertText`, `Page.*`). */
   const send = (method, params = {}) => cdp.send(method, params, sessionId);
 
-  return { targetId, sessionId, evaluate, waitFor, send };
+  const page = { targetId, sessionId, evaluate, waitFor, send };
+  // `Target.createTarget` resolves on the new target's initial `about:blank`
+  // document, whose `readyState` is already `complete` but whose origin is
+  // opaque: a caller that touches `localStorage` (or the console's own
+  // `readyState` gate) right away races against the real document and gets
+  // `SecurityError: Failed to read the 'localStorage' property`. Wait for the
+  // requested URL to actually commit before handing the page back.
+  if (url && url !== 'about:blank' && !url.startsWith('about:')) {
+    const committed = await waitFor(
+      `location.href !== 'about:blank' && document.readyState !== 'loading'`,
+      20000,
+    );
+    if (!committed) throw new Error(`openPage: 文档未加载完成 ${url}`);
+  }
+  return page;
 }
 
 export async function captureFailure(cdp, sessionId) {
