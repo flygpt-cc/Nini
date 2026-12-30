@@ -8,6 +8,12 @@ that can let it through is the parent's standing ``session`` grant.
 Without inheritance the second test is what every delegated write/edit/bash
 looked like: denied with ``no_approval_channel`` because a headless child has
 nobody to answer a dialog.
+
+Both tests pin the PermissionManager inheritance gate itself, so they run with
+``NINI_PROJECT_WRITES=ask``: that closes the trusted-root auto-approval (data
+home / registered project roots, where a child's default-cwd ``bash`` is
+otherwise allowed without asking) and leaves ``bash`` gated only by the parent's
+standing session grant.
 """
 
 from __future__ import annotations
@@ -24,7 +30,11 @@ pytestmark = pytest.mark.asyncio
 AUTO_ALL_BUT_BASH = {"read", "grep", "glob", "write", "edit", "task"}
 
 
-async def make_runtime(tmp_path, script):
+async def make_runtime(tmp_path, monkeypatch, script):
+    # Trusted-root auto-approval (2026-12-31) would let a child's `bash` in the
+    # workspace pass before the permission manager; `ask` turns it off so these
+    # tests keep measuring session-grant inheritance only.
+    monkeypatch.setenv("NINI_PROJECT_WRITES", "ask")
     runtime = SqliteRuntime(
         tmp_path / "nini.db",
         workspace=tmp_path / "ws",
@@ -63,8 +73,8 @@ async def bash_part(runtime, session_id):
     return next(p for p in parts if p["type"] == "tool" and p["tool"]["name"] == "bash")
 
 
-async def test_child_bash_is_allowed_by_the_parents_session_grant(tmp_path):
-    runtime = await make_runtime(tmp_path, script_for_child_bash())
+async def test_child_bash_is_allowed_by_the_parents_session_grant(tmp_path, monkeypatch):
+    runtime = await make_runtime(tmp_path, monkeypatch, script_for_child_bash())
     try:
         parent = await runtime.create_session("root")
         assert runtime.permissions.grant(session=parent.id, tool="bash", scope="session")
@@ -82,8 +92,8 @@ async def test_child_bash_is_allowed_by_the_parents_session_grant(tmp_path):
         await runtime.stop()
 
 
-async def test_child_bash_without_a_grant_is_still_denied_as_unattended(tmp_path):
-    runtime = await make_runtime(tmp_path, script_for_child_bash())
+async def test_child_bash_without_a_grant_is_still_denied_as_unattended(tmp_path, monkeypatch):
+    runtime = await make_runtime(tmp_path, monkeypatch, script_for_child_bash())
     try:
         parent = await runtime.create_session("root")
         await runtime.prompt(parent.id, "delegate a bash run")
