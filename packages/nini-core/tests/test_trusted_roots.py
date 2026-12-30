@@ -154,8 +154,7 @@ async def test_host_turn_inside_trusted_roots_never_asks(tmp_path):
         tools = {item.get("tool") for item in policy}
         assert {"write", "edit", "bash", "skill"} <= tools
         assert all(
-            item.get("scope") == "workspace" and item.get("decision") == "allow"
-            for item in policy
+            item.get("scope") == "workspace" and item.get("decision") == "allow" for item in policy
         )
 
         # Dynamic project: a row registered after the first turn takes effect on
@@ -398,9 +397,7 @@ async def test_deny_skill_stays_denied_inside_trusted_root(tmp_path):
     data = tmp_path / "data"
     data.mkdir()
     write_skill(data, "locked", permission="deny", body="LOCKED-BODY")
-    provider = EchoProvider(
-        [tool_turn(call("skill", {"name": "locked"})), text_turn("done")]
-    )
+    provider = EchoProvider([tool_turn(call("skill", {"name": "locked"})), text_turn("done")])
     runtime = SqliteRuntime(
         tmp_path / "nini.db",
         workspace=tmp_path / "ws",

@@ -273,8 +273,7 @@ def render_environment(
     scratch_text = _stable_path(scratch_dir)
     if scratch_text:
         lines.append(
-            f"- tmp/scratch dir: {scratch_text} "
-            "(write temporary scripts here; auto-approved)"
+            f"- tmp/scratch dir: {scratch_text} (write temporary scripts here; auto-approved)"
         )
     return "\n".join(lines)
 
@@ -299,9 +298,7 @@ def compose_auto_prompt(
     if guidance:
         parts.append(guidance)
     parts.append(
-        render_environment(
-            workspace=workspace, cwd=cwd, platform=platform, scratch_dir=scratch_dir
-        )
+        render_environment(workspace=workspace, cwd=cwd, platform=platform, scratch_dir=scratch_dir)
     )
     return "\n\n".join(parts)
 

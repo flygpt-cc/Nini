@@ -616,9 +616,7 @@ class RuntimeBase:
                     break
             except OSError:  # pragma: no cover - defensive
                 continue
-        self._data_trusted_roots: tuple[Path, ...] = tuple(
-            dict.fromkeys([*_data_roots, *_widened])
-        )
+        self._data_trusted_roots: tuple[Path, ...] = tuple(dict.fromkeys([*_data_roots, *_widened]))
         # R1 writable roots: `workspace` ∪ the `projects.path` rows. The cache is
         # refreshed from storage before every cwd check (see `refresh_roots`).
         self._project_roots: dict[str, dict[str, Any]] = {}
@@ -981,10 +979,10 @@ class RuntimeBase:
             parent_author = self.agent.turn_author_for(parent_id)
         except Exception:  # noqa: BLE001 - attribution must never fail a spawn
             parent_author = None
-        if (
-            isinstance(parent_author, Mapping)
-            and str(parent_author.get("kind") or "") in {"guest", "host"}
-        ):
+        if isinstance(parent_author, Mapping) and str(parent_author.get("kind") or "") in {
+            "guest",
+            "host",
+        }:
             self._child_authors[child.id] = dict(parent_author)
         # `/loop` bypass travels down the tree: a child carries its parent link so
         # `in_bypass(child)` finds the root that started the loop.

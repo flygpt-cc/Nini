@@ -277,9 +277,7 @@ class ToolContext:
         self.readable_roots = tuple(
             Path(root).expanduser().resolve() for root in self.readable_roots
         )
-        self.trusted_roots = tuple(
-            Path(root).expanduser().resolve() for root in self.trusted_roots
-        )
+        self.trusted_roots = tuple(Path(root).expanduser().resolve() for root in self.trusted_roots)
         if self.scratch_dir is not None:
             self.scratch_dir = Path(self.scratch_dir).expanduser().resolve()
 

@@ -968,9 +968,7 @@ class Agent:
         if scratch_dir is not None and str(scratch_dir).strip():
             self.scratch_dir = Path(scratch_dir).expanduser().resolve()
         else:
-            _home = Path(
-                os.environ.get("NINI_HOME") or (Path.home() / ".nini")
-            ).expanduser()
+            _home = Path(os.environ.get("NINI_HOME") or (Path.home() / ".nini")).expanduser()
             self.scratch_dir = (_home / "tmp").resolve()
         # Where `POST /api/uploads` stores `<sha256>.<ext>`. The daemon passes
         # `settings.home / "uploads"`; a runtime built without it keeps images
@@ -3322,11 +3320,22 @@ class Agent:
                 and not skill_path.startswith("remote:")
                 and getattr(skill, "source", None) != "remote"
             ):
-                try:
-                    root = Path(skill_path).expanduser().resolve().parent
-                except OSError:
-                    root = None
-                if root is not None and within_trusted_roots(ctx, root):
+                # Trust the skill when its *lexical* path (no symlink resolve —
+                # only expanduser/abspath/normpath) is inside a trusted root, or
+                # when its resolved real directory is. A skill registered under
+                # `<NINI_HOME>/skills` whose symlink points outside (e.g. a
+                # user's `~/.nini/workspaces/default/skills/<name>` link) is
+                # therefore auto-approved; after loading, SkillTool adds the
+                # resolved real directory to this turn's trusted roots.
+                lexical = Path(os.path.abspath(os.path.expanduser(skill_path)))
+                trusted = within_trusted_roots(ctx, lexical)
+                if not trusted:
+                    try:
+                        root = Path(skill_path).expanduser().resolve().parent
+                    except OSError:
+                        root = None
+                    trusted = root is not None and within_trusted_roots(ctx, root)
+                if trusted:
                     denied = await self.permissions.review_auto(
                         session=session_id, tool="skill", title=title, payload=payload
                     )
