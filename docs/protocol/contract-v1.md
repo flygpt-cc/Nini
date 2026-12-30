@@ -1302,7 +1302,7 @@ opencode 真实库（`~/.local/share/opencode/opencode.db`，只读 `mode=ro`）
   "step": 32,              // 本轮已执行的模型往返数
   "attempt": 1,            // 第几次自动继续（从 1 开始）
   "segment": 2,            // 可选，本次检查点开启的第几段（从 2 开始）
-  "max_auto_continues": 12, // 上限：被计次的自动续段次数（步数检查点不计次，见规则 2）
+  "max_auto_continues": 64, // 上限：被计次的自动续段次数（步数检查点不计次，见规则 2）
   "auto": true,
   "budget_hit": "steps",   // 可选，触发本段的原因：steps / tokens / seconds
   "budget": 32,            // 可选，触发上限的值（步数 / token 数 / 秒数）
@@ -1363,7 +1363,7 @@ opencode 真实库（`~/.local/share/opencode/opencode.db`，只读 `mode=ro`）
    - 收到 checkpoint → 在对应消息后渲染一行 `↳ 已自动继续 ×N`（可点击展开细节）；
    - 收到 `checkpoint_exhausted` → 显示「继续」动作，复用同一会话上下文；
    - 老客户端忽略该事件即回到旧行为（只是看不到标记）；新字段全部为增量可选。
-9. 配置：`NINI_MAX_ITERATIONS`（检查点步数）、`NINI_MAX_AUTO_CONTINUES`（默认 12）、
+9. 配置：`NINI_MAX_ITERATIONS`（检查点步数）、`NINI_MAX_AUTO_CONTINUES`（默认 64）、
    `NINI_AUTO_CONTINUE_ON_BUDGET`（`0/1/false/true/off/on`，默认 on，非法值回退默认并告警）、
    `NINI_TURN_BUDGET_SECONDS`、`NINI_TURN_BUDGET_TOKENS`、`NINI_TURN_TOTAL_SECONDS`、
    `NINI_TURN_TOTAL_TOKENS`；`NINI_MAX_AUTO_CONTINUES=0` 等价旧行为（到达检查点即停）。

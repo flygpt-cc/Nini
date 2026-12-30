@@ -40,7 +40,7 @@ restart = true
 
 # §34 预算 / 检查点参数（可选，环境变量优先，非法值告警回退，不影响启动）
 max_iterations = 32            # 检查点间隔（步）
-max_auto_continues = 12        # 自动继续次数上限；0 = 到点即停
+max_auto_continues = 64        # 自动继续次数上限；0 = 到点即停
 turn_budget_seconds = 1800     # 单回合墙钟预算（秒）
 turn_budget_tokens = 400000    # 单回合 token 预算（input_non_cached + output）
 auto_continue_on_budget = true # false = checkpoint 后停下等用户「继续」

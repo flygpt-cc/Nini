@@ -93,7 +93,7 @@ def test_defaults_match_the_contract(tmp_path, monkeypatch):
         monkeypatch.delenv(name, raising=False)
     settings = _settings(tmp_path)
     assert settings.max_iterations == 32
-    assert settings.max_auto_continues == 12
+    assert settings.max_auto_continues == 64
     assert settings.turn_budget_seconds == 1800.0
     assert settings.turn_budget_tokens == 400_000
     assert settings.auto_continue_on_budget is True

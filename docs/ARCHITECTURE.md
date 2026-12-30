@@ -117,7 +117,7 @@ TS 端目前是手抄镜像（`packages/nini-sdk-ts/src/types.ts`、`apps/web/sr
 `max_iterations` 的**检查点**时 `turn.checkpoint`，同一回合继续）→ `turn.finished`
 （`reason ∈ completed｜aborted｜error｜checkpoint_exhausted｜empty｜max_iterations(legacy)`）。
 `max_iterations`（默认 32，`NINI_MAX_ITERATIONS`）自契约 §34 起是**检查点间隔**而不是回合上限；
-自动继续次数由 `NINI_MAX_AUTO_CONTINUES`（默认 3，`0` = 到点即停）限制，硬上限是
+自动继续次数由 `NINI_MAX_AUTO_CONTINUES`（默认 64，`0` = 到点即停）限制，硬上限是
 `NINI_TURN_BUDGET_SECONDS` / `NINI_TURN_BUDGET_TOKENS`。这些参数（外加
 `auto_continue_on_budget`（默认 `true`；`false` = checkpoint 后停下等用户）、
 `turn_total_seconds` / `turn_total_tokens`（T1383 整条任务总上限，默认 7200 s / 2,000,000 token））

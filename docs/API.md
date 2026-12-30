@@ -127,7 +127,7 @@ GET /ws?since=L  ->  hello(seq=0)  ->  只收 seq > L 的事件
 - `checkpoints: N` = 本回合播报过的 `turn.checkpoint` 数（含步数检查点；没到检查点时不出现，不是 0）。
 - `reason="checkpoint_exhausted"`：硬预算超限（`NINI_TURN_BUDGET_SECONDS` /
   `NINI_TURN_BUDGET_TOKENS`，或整回合总上限 `NINI_TURN_TOTAL_SECONDS` / `NINI_TURN_TOTAL_TOKENS`）
-  或预算触发的自动续段用尽 `NINI_MAX_AUTO_CONTINUES`（默认 12；`0` = 到点即停）。
+  或预算触发的自动续段用尽 `NINI_MAX_AUTO_CONTINUES`（默认 64；`0` = 到点即停）。
   **步数检查点不再消耗 `max_auto_continues`**（§34 2026-12-29 修订）：只要总保护上限没到，
   仍在推进的回合可以一直跑下去，不再在 32×(1+12)=416 步被截断；`turn.checkpoint.attempt`
   仍逐次递增（界面「已自动继续 N 次」照旧），但它不再是步数检查点的闸门。引擎会先让模型输出
@@ -1629,7 +1629,7 @@ default = "nini"
 
 # [runtime] 里的 §34 预算参数（可选；环境变量优先，非法值告警后回退）
 max_iterations = 32            # 检查点间隔（步）
-max_auto_continues = 12        # 计次的自动续段上限（预算触发的续段；步数检查点不计次）；0 = 到点即停
+max_auto_continues = 64        # 计次的自动续段上限（预算触发的续段；步数检查点不计次）；0 = 到点即停
 turn_budget_seconds = 1800     # 单回合（两检查点之间）墙钟预算（秒）
 turn_budget_tokens = 400000    # 单回合（两检查点之间）token 预算（input_non_cached + output）
 auto_continue_on_budget = true # false = 任何 checkpoint 都停下来等用户「继续」
@@ -1647,7 +1647,7 @@ turn_total_tokens = 2000000    # 整条任务（含自动继续）总 token 上�
 - 默认 **32**（旧版 8，多文件改造会在中途被切断）；`0`/负数按 1 处理，非法值回退 32 并记日志。
 - 到达上限**不是静默停止**：`turn.checkpoint` → 步数检查点自动续段（**不计次**，2026-12-29 起；
   只受整回合总上限 `turn_total_seconds` / `turn_total_tokens` 约束），预算触发的续段才计
-  `max_auto_continues`（默认 12，`NINI_MAX_AUTO_CONTINUES`）→ 仍到顶则回合以
+  `max_auto_continues`（默认 64，`NINI_MAX_AUTO_CONTINUES`）→ 仍到顶则回合以
   `turn.finished{reason:"checkpoint_exhausted", iterations:32}` 收尾，
   同时最后一条 `message.completed` 带 `error:"checkpoint_exhausted"` + `iterations`
   （§34 引入 checkpoint 之后，§24 的 `error:"max_iterations"` 是旧事件日志的兼容值）。

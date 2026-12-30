@@ -29,7 +29,7 @@ DEFAULT_TOOL_OUTPUT_CHARS = 4_000
 # `nini_core.agent` on purpose: the daemon must not import nini-core just to read
 # its own configuration (an adapter runtime never loads it).
 DEFAULT_MAX_ITERATIONS = 32
-DEFAULT_MAX_AUTO_CONTINUES = 12
+DEFAULT_MAX_AUTO_CONTINUES = 64  # keep in sync with nini_core.agent (2026-12-30: 12 -> 64)
 DEFAULT_TURN_BUDGET_SECONDS = 1800
 DEFAULT_TURN_BUDGET_TOKENS = 400_000
 #: Whole-task ceilings (T1383): across automatic continuations a single prompt
