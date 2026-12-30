@@ -159,13 +159,17 @@ async def test_verified_gateway_gets_a_trailing_wire_only_system_message(tmp_pat
 
 
 async def test_verified_gateway_gets_the_wrap_up_directive_in_the_tail(tmp_path):
-    script = write_turns(6) + [text_turn("已完成: f0-f5。剩余: 其余文件。")]
+    # Step checkpoints no longer end a turn (§34 revision), so the wrap-up is
+    # driven by the whole-turn token ceiling instead: 9 tokens per round, 20 is
+    # crossed at round 3.
+    script = write_turns(3) + [text_turn("已完成: f0-f2。剩余: 其余文件。")]
     runtime = await make_runtime(
         tmp_path,
         script,
         capable=True,
         max_iterations=2,
         max_auto_continues=2,
+        turn_total_tokens=20,
     )
     session = await runtime.create_session("tail-wrapup")
     await runtime.prompt(session.id, "many files")

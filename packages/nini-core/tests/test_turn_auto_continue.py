@@ -251,19 +251,27 @@ async def test_default_ceiling_runs_past_the_old_twelve_continuation_limit(tmp_p
 
 
 @pytest.mark.asyncio
-async def test_default_ceiling_stops_after_64_continuations(tmp_path):
+async def test_default_budget_ceiling_stops_after_64_continuations(tmp_path):
+    """Step checkpoints no longer consume the count (2026-12-29 revision), so the
+    default 64 bounds **budget-triggered** segments: an exhausted budget opens the
+    next segment 64 times, then wraps up with checkpoint_exhausted/budget_hit."""
     runtime = await make_runtime(
-        tmp_path, write_turns(66) + [text_turn("summary")], max_iterations=1
+        tmp_path,
+        write_turns(67) + [text_turn("summary")],
+        max_iterations=8,
+        turn_budget_tokens=5,  # every round exhausts the segment budget
     )
     session = await runtime.create_session("default-ceiling-stop")
     await runtime.prompt(session.id, "very long task")
-    await wait_idle(runtime, session.id, timeout=60.0)
+    await wait_idle(runtime, session.id, timeout=120.0)
 
     events = await runtime.replay(0)
     checkpoints = of_type(events, "turn.checkpoint")
     assert [item["attempt"] for item in checkpoints] == list(range(1, 65))
+    assert all(item["budget_hit"] == "tokens" for item in checkpoints)
     finished = of_type(events, "turn.finished")[-1]
     assert finished["reason"] == "checkpoint_exhausted"
+    assert finished["budget_hit"] == "tokens"
     assert finished["checkpoints"] == 64
     await runtime.stop()
 
