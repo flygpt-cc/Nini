@@ -71,6 +71,21 @@ class BashTool(Tool):
         env.setdefault("PAGER", "cat")
         env.setdefault("GIT_PAGER", "cat")
         env.setdefault("GIT_TERMINAL_PROMPT", "0")
+        if ctx.scratch_dir is not None:
+            # Temporary scripts default to the nini data dir (`<NINI_HOME>/tmp`):
+            # create it private and point TMPDIR/TMP/TEMP there. An explicit
+            # `ctx.env` value still wins; a TMPDIR inherited from the daemon's
+            # own environment is replaced so scratch files land in the data dir.
+            try:
+                ctx.scratch_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+                os.chmod(ctx.scratch_dir, 0o700)
+            except OSError:
+                pass
+            else:
+                explicit = ctx.env or {}
+                for key in ("TMPDIR", "TMP", "TEMP"):
+                    if key not in explicit:
+                        env[key] = str(ctx.scratch_dir)
 
         proc = await asyncio.create_subprocess_shell(
             command,

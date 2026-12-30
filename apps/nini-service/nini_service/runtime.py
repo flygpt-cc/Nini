@@ -67,6 +67,7 @@ TRANSPARENT_KWARGS = (
     "turn_total_seconds",
     "turn_total_tokens",
     "skills_home",
+    "nini_home",
     "uploads_dir",
     "skill_sources",
     # Workspace identity files (docs/IDENTITY-FILES.md): `<settings.home>` holds
@@ -77,6 +78,8 @@ TRANSPARENT_KWARGS = (
 
 #: T1383 additions an older core's `RuntimeBase` may not accept yet.
 _EXTENDED_TURN_KWARGS = ("auto_continue_on_budget", "turn_total_seconds", "turn_total_tokens")
+#: Newer optional core kwargs dropped together when an older core refuses them.
+_OPTIONAL_CORE_KWARGS = (*_EXTENDED_TURN_KWARGS, "nini_home")
 
 
 def _skill_sources(settings: Settings) -> list[Any]:
@@ -122,6 +125,8 @@ def _instantiate(cls: object, settings: Settings) -> object | None:
         # `@skill:` expansion must read the same `<home>/skills` the daemon's
         # `/api/skills` scans (important when the daemon runs with `--home`).
         "skills_home": str(settings.home),
+        # Data home for the trusted-root auto-approval policy + scratch dir.
+        "nini_home": str(settings.home),
         # Workspace identity files live in the same home (docs/IDENTITY-FILES.md).
         "identity_home": str(settings.home),
         # `POST /api/uploads` stores `<sha256>.<ext>` here; the agent reads the
@@ -157,7 +162,7 @@ def _instantiate(cls: object, settings: Settings) -> object | None:
         # predates them raises `unexpected keyword argument`. Drop only those
         # newer keys and retry once, so a newer daemon still runs an older core
         # (the daemon's `/api/info` carries the configured values meanwhile).
-        missing = [name for name in _EXTENDED_TURN_KWARGS if name in kwargs]
+        missing = [name for name in _OPTIONAL_CORE_KWARGS if name in kwargs]
         if missing and "unexpected keyword argument" in str(exc):
             trimmed = {key: value for key, value in kwargs.items() if key not in missing}
             log.info("nini_core runtime predates %s; constructing without them", ", ".join(missing))

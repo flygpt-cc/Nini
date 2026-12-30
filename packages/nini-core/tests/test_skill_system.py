@@ -51,6 +51,28 @@ def write_skill(
     return path
 
 
+def write_linked_skill(
+    skills_root: Path,
+    external_root: Path,
+    name: str,
+    **kwargs,
+) -> Path:
+    """A skill discovered under ``skills_root`` whose real dir is outside it.
+
+    The symlink resolves to ``external_root/<name>`` (outside the trusted data
+    homes), so its real directory is only trusted during the turn that
+    references/loads it — the shape needed to test turn-scoped skill trust and
+    the ask flow under the trusted-root policy.
+    """
+    target = write_skill(external_root, name, **kwargs)
+    skills_root.mkdir(parents=True, exist_ok=True)
+    link = skills_root / name
+    if link.is_symlink() or link.exists():
+        link.unlink()
+    link.symlink_to(target.parent, target_is_directory=True)
+    return link / "SKILL.md"
+
+
 def _runtime(tmp_path: Path, provider: EchoProvider, *, workspace: Path | None = None, **kwargs):
     return SqliteRuntime(
         tmp_path / "nini.db",
@@ -347,8 +369,12 @@ async def test_skill_tool_allow_loads_capped_body_with_resume_map(tmp_path) -> N
 
 
 async def test_skill_tool_ask_goes_through_permission_manager(tmp_path) -> None:
-    write_skill(
+    # A guest turn never gets trusted-root auto-approval, so the `ask` dialog
+    # still opens even though the skill is registered under the trusted
+    # skills_home (its real dir is a symlink outside the trusted roots).
+    write_linked_skill(
         tmp_path / "home" / "skills",
+        tmp_path / "external",
         "demo",
         description="ask skill",
         permission="ask",
@@ -359,7 +385,9 @@ async def test_skill_tool_ask_goes_through_permission_manager(tmp_path) -> None:
     await runtime.start()
     try:
         session = await runtime.create_session("ask")
-        await runtime.prompt(session.id, "load demo")
+        await runtime.prompt(
+            session.id, "load demo", author={"kind": "guest", "id": "pair-1", "label": "访客"}
+        )
         await wait_for_event(runtime, "permission.requested")
         pending = await runtime.pending_permissions(session.id)
         assert len(pending) == 1
@@ -386,8 +414,9 @@ async def test_skill_tool_ask_goes_through_permission_manager(tmp_path) -> None:
 
 
 async def test_skill_tool_ask_denied_returns_structured_error(tmp_path) -> None:
-    write_skill(
+    write_linked_skill(
         tmp_path / "home" / "skills",
+        tmp_path / "external",
         "demo",
         description="ask skill",
         permission="ask",
@@ -398,7 +427,9 @@ async def test_skill_tool_ask_denied_returns_structured_error(tmp_path) -> None:
     await runtime.start()
     try:
         session = await runtime.create_session("ask-deny")
-        await runtime.prompt(session.id, "load demo")
+        await runtime.prompt(
+            session.id, "load demo", author={"kind": "guest", "id": "pair-1", "label": "访客"}
+        )
         await wait_for_event(runtime, "permission.requested")
         pending = await runtime.pending_permissions(session.id)
         await runtime.resolve_permission(pending[0]["id"], "deny")
@@ -481,8 +512,13 @@ async def test_skill_tool_schema_is_compact_and_registered() -> None:
 
 # ------------------------------------------------- unattended / guest limits
 async def test_unattended_ask_skill_denied_without_dialog(tmp_path) -> None:
-    write_skill(
+    # Guest + unattended: guest blocks trusted-root auto-approval, and the
+    # headless session then denies the ask immediately with no_approval_channel
+    # (a host/subagent inside a trusted root is auto-approved — see
+    # test_trusted_roots.py).
+    write_linked_skill(
         tmp_path / "home" / "skills",
+        tmp_path / "external",
         "demo",
         description="ask skill",
         permission="ask",
@@ -495,7 +531,12 @@ async def test_unattended_ask_skill_denied_without_dialog(tmp_path) -> None:
         session = await runtime.create_session("headless")
         runtime.permissions.mark_unattended(session.id)
         started = time.monotonic()
-        await runtime.prompt(session.id, "load demo", internal=True)
+        await runtime.prompt(
+            session.id,
+            "load demo",
+            internal=True,
+            author={"kind": "guest", "id": "pair-1", "label": "访客"},
+        )
         await wait_until(lambda: not runtime.agent.is_running(session.id), timeout=10.0)
         elapsed = time.monotonic() - started
         assert elapsed < 2.0, "unattended ask must not stall on a dialog"
@@ -515,8 +556,9 @@ async def test_unattended_ask_skill_denied_without_dialog(tmp_path) -> None:
 
 
 async def test_guest_ask_skill_still_requires_approval(tmp_path) -> None:
-    write_skill(
+    write_linked_skill(
         tmp_path / "home" / "skills",
+        tmp_path / "external",
         "demo",
         description="ask skill",
         permission="ask",
@@ -604,33 +646,42 @@ async def test_at_skill_guide_unknown_and_deny_status_codes(tmp_path) -> None:
 
 
 # ----------------------------------------------------- readable roots (read-only)
-async def test_loaded_or_referenced_skill_dir_is_read_only_and_turn_scoped(tmp_path) -> None:
-    skill_file = write_skill(
+async def test_loaded_or_referenced_skill_dir_is_trusted_and_turn_scoped(tmp_path) -> None:
+    """A trusted symlinked skill's real dir is trusted for the current turn only.
+
+    New policy (2026-12-31): a skill registered under `<NINI_HOME>/skills` is
+    auto-approved on its lexical path even when its symlink points outside a
+    trusted root, and loading it adds the resolved real directory to this turn's
+    trusted roots (read/write/script/bash cwd work). The next turn without the
+    skill has no such root and external access asks/denies again.
+    """
+    skill_file = write_linked_skill(
         tmp_path / "home" / "skills",
+        tmp_path / "external",
         "demo",
         description="readable root",
-        permission="allow",
+        permission="ask",
         body="Use scripts/tool.sh.",
     )
-    skill_dir = skill_file.parent
+    skill_dir = (tmp_path / "external" / "demo").resolve()
     scripts = skill_dir / "scripts"
     scripts.mkdir()
     script = scripts / "tool.sh"
     script.write_text("echo from-skill\n", encoding="utf-8")
+    assert skill_file.parent.resolve() == skill_dir
 
     provider = EchoProvider()
     runtime = _runtime(tmp_path, provider, auto_allow={"read", "write", "bash", "grep", "glob"})
-    runtime.agent.PATH_WRITERS = frozenset()  # pin the permission path for write
     await runtime.start()
     try:
         session = await runtime.create_session("roots")
-        # Turn 1: reference only (guided) -> readable root declared for reads.
+        # Turn 1: reference only (guided) -> real skill dir trusted for reads.
         runtime.permissions.mark_unattended(session.id)
         provider.queue(
             tool_turn(call("read", {"path": str(script)})),
             text_turn("done"),
         )
-        await runtime.prompt(session.id, "use @skill:demo", internal=True)
+        await runtime.prompt(session.id, "use @skill:demo", internal=True, author={"kind": "host"})
         await wait_until(lambda: not runtime.agent.is_running(session.id), timeout=10.0)
         parts = _tool_parts(await runtime.list_messages(session.id))
         assert parts[-1].state["status"] == "completed"
@@ -638,35 +689,46 @@ async def test_loaded_or_referenced_skill_dir_is_read_only_and_turn_scoped(tmp_p
         events = await runtime.replay(0)
         assert not any(event_type(e) == "external_path" for e in events)
 
-        # Turn 2: load via skill tool, then read works; write still asks/denies.
+        # Turn 2: load the `ask` skill -> auto-approved (no permission.requested;
+        # skill.body.loaded emitted), then read/write/bash-cwd work inside the
+        # now-trusted real dir without a dialog.
         provider.queue(
             tool_turn(call("skill", {"name": "demo"})),
             tool_turn(call("read", {"path": str(script)})),
-            tool_turn(call("write", {"path": str(script), "content": "HACKED"})),
+            tool_turn(call("write", {"path": str(script), "content": "echo updated\n"})),
+            tool_turn(call("bash", {"command": "sh scripts/tool.sh", "cwd": str(skill_dir)})),
             text_turn("done"),
         )
-        await runtime.prompt(session.id, "load the skill", internal=True)
+        await runtime.prompt(session.id, "load the skill", internal=True, author={"kind": "host"})
         await wait_until(lambda: not runtime.agent.is_running(session.id), timeout=10.0)
         parts = _tool_parts(await runtime.list_messages(session.id))
-        # Last three tools belong to turn 2: skill ok, read ok, write denied.
-        tail = parts[-3:]
+        tail = parts[-4:]
         assert tail[0].state["status"] == "completed"
         assert tail[1].state["status"] == "completed"
         assert "from-skill" in str(tail[1].state["output"])
-        assert tail[2].state["status"] == "denied"
-        assert script.read_text(encoding="utf-8") == "echo from-skill\n"
+        assert tail[2].state["status"] == "completed"
+        assert script.read_text(encoding="utf-8") == "echo updated\n"
+        assert tail[3].state["status"] == "completed"
+        assert "updated" in str(tail[3].state["output"])
         assert runtime.agent._turn_readable == {}
+        events = await runtime.replay(0)
+        assert not any(event_type(e) == "permission.requested" for e in events)
+        loaded = [event_data(e) for e in events if event_type(e) == "skill.body.loaded"]
+        assert any(item["name"] == "demo" and item["permission"] == "ask" for item in loaded)
 
-        # Turn 3: no skill reference/load -> the root is gone; read is denied.
+        # Turn 3: no skill reference/load -> the root is gone; read/bash-cwd
+        # outside the workspace are denied again (unattended, no dialog).
         provider.queue(
             tool_turn(call("read", {"path": str(script)})),
+            tool_turn(call("bash", {"command": "pwd", "cwd": str(skill_dir)})),
             text_turn("done"),
         )
-        await runtime.prompt(session.id, "plain read", internal=True)
+        await runtime.prompt(session.id, "plain read", internal=True, author={"kind": "host"})
         await wait_until(lambda: not runtime.agent.is_running(session.id), timeout=10.0)
         parts = _tool_parts(await runtime.list_messages(session.id))
+        assert parts[-2].state["status"] == "denied"
+        assert parts[-2].state.get("code") == "external_path_denied"
         assert parts[-1].state["status"] == "denied"
-        assert parts[-1].state.get("code") == "external_path_denied"
     finally:
         await runtime.stop()
 

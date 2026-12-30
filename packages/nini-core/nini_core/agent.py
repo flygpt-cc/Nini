@@ -142,6 +142,7 @@ from .tools import (
     ToolRegistry,
     ToolResult,
 )
+from .tools.base import initiator_is_guest, within_trusted_roots
 from .workstate import (
     add_note,
     drop_to_limit,
@@ -954,9 +955,21 @@ class Agent:
         on_turn_end: Any = None,
         resolve_instructions: Any = None,
         resolve_skills: Any = None,
+        resolve_trusted_roots: Any = None,
+        scratch_dir: str | Path | None = None,
         steer_boundary_timeout_s: float | None = None,
     ) -> None:
         self.workspace = Path(workspace).resolve()
+        # Trusted dirs (data home + registered project roots + loaded local skill
+        # dirs) resolved lazily by the runtime; `None` means no exemption.
+        self.resolve_trusted_roots = resolve_trusted_roots
+        # Scratch dir for temporary scripts: `<NINI_HOME>/tmp` when the runtime
+        # passes it; standalone Agents derive it from NINI_HOME / ~/.nini.
+        if scratch_dir is not None and str(scratch_dir).strip():
+            self.scratch_dir = Path(scratch_dir).expanduser().resolve()
+        else:
+            _home = Path(os.environ.get("NINI_HOME") or (Path.home() / ".nini")).expanduser()
+            self.scratch_dir = (_home / "tmp").resolve()
         # Where `POST /api/uploads` stores `<sha256>.<ext>`. The daemon passes
         # `settings.home / "uploads"`; a runtime built without it keeps images
         # inside the workspace (never required to exist until an image is sent).
@@ -1337,12 +1350,14 @@ class Agent:
             tool_names=tool_names,
             workspace=self.workspace,
             cwd=cwd,
+            scratch_dir=self.scratch_dir,
         )
         meta = prompt_metadata(
             profile=profile,
             tool_names=tool_names,
             workspace=self.workspace,
             cwd=cwd,
+            scratch_dir=self.scratch_dir,
         )
         meta["prompt_version"] = PROMPT_VERSION
         self._last_prompt_meta = meta
@@ -1365,6 +1380,7 @@ class Agent:
                 tool_names=tool_names,
                 workspace=self.workspace,
                 cwd=self.workspace,
+                scratch_dir=self.scratch_dir,
             )
         info.setdefault("compaction_prompt_version", COMPACTION_PROMPT_VERSION)
         info["auto"] = self.auto_prompt
@@ -3285,16 +3301,71 @@ class Agent:
             Reuses the same session/turn scopes and unattended denial as every
             other approval: a headless child gets `no_approval_channel` without
             waiting, and a guest-steered turn asks with the guest as author.
+            A local skill whose real directory is inside a trusted root is
+            auto-approved for a host/subagent turn (review_auto + the same
+            `permission.resolved` policy announcement as in-project writes).
+            Remote skills stay ask; a guest turn is never exempt.
             """
+            title = f"load skill: {name}"
+            payload = {
+                "name": name,
+                "source": getattr(skill, "source", None),
+                "permission": getattr(skill, "permission", "ask"),
+            }
+            skill_path = str(getattr(skill, "path", "") or "")
+            if (
+                self.project_writes_auto
+                and not self.permissions.in_bypass(session_id)
+                and skill_path
+                and not skill_path.startswith("remote:")
+                and getattr(skill, "source", None) != "remote"
+            ):
+                # Trust the skill when its *lexical* path (no symlink resolve —
+                # only expanduser/abspath/normpath) is inside a trusted root, or
+                # when its resolved real directory is. A skill registered under
+                # `<NINI_HOME>/skills` whose symlink points outside (e.g. a
+                # user's `~/.nini/workspaces/default/skills/<name>` link) is
+                # therefore auto-approved; after loading, SkillTool adds the
+                # resolved real directory to this turn's trusted roots.
+                lexical = Path(os.path.abspath(os.path.expanduser(skill_path)))
+                trusted = within_trusted_roots(ctx, lexical)
+                if not trusted:
+                    try:
+                        root = Path(skill_path).expanduser().resolve().parent
+                    except OSError:
+                        root = None
+                    trusted = root is not None and within_trusted_roots(ctx, root)
+                if trusted:
+                    denied = await self.permissions.review_auto(
+                        session=session_id, tool="skill", title=title, payload=payload
+                    )
+                    if denied is not None:
+                        return denied
+                    if self.permissions.publish is not None:
+                        await self.permissions.publish(
+                            "permission.resolved",
+                            session_id,
+                            {
+                                "request_id": None,
+                                "decision": "allow",
+                                "by": "policy",
+                                "scope": "workspace",
+                                "tool": "skill",
+                            },
+                        )
+                    return PermissionOutcome(
+                        request_id=None,
+                        decision="allow",
+                        by="policy",
+                        auto=True,
+                        scope="workspace",
+                        tool="skill",
+                    )
             return await self.permissions.request(
                 session=session_id,
                 tool="skill",
-                title=f"load skill: {name}",
-                payload={
-                    "name": name,
-                    "source": getattr(skill, "source", None),
-                    "permission": getattr(skill, "permission", "ask"),
-                },
+                title=title,
+                payload=payload,
                 message_id=turn.get("message_id"),
                 turn=self._turns.get(session_id),
                 author=turn_author(turn),
@@ -3305,6 +3376,24 @@ class Agent:
                 await self.bus.publish(kind, session_id, data)
             except Exception:  # noqa: BLE001 - skill telemetry must never fail a tool
                 log.debug("could not publish %s for %s", kind, session_id, exc_info=True)
+
+        # Trusted dirs for this turn: runtime data homes + registered project
+        # roots + local skill dirs already referenced/loaded this turn. Empty
+        # when `NINI_PROJECT_WRITES=ask` closes every auto-approval.
+        trusted_roots: tuple[Path, ...] = ()
+        if self.project_writes_auto:
+            seen_roots: list[Path] = []
+            for item in (
+                *self._trusted_roots(),
+                *self._turn_readable.get(session_id, ()),
+            ):
+                try:
+                    root = Path(item).expanduser().resolve()
+                except OSError:
+                    continue
+                if root not in seen_roots:
+                    seen_roots.append(root)
+            trusted_roots = tuple(seen_roots)
 
         ctx = ToolContext(
             workspace=workspace,
@@ -3331,6 +3420,9 @@ class Agent:
             # undeliverable exactly where it mattered most: a subagent's dialog
             # has no one to answer it and is denied immediately.
             readable_roots=self._turn_readable.get(session_id, ()),
+            trusted_roots=trusted_roots,
+            trusted_roots_auto=self.project_writes_auto,
+            scratch_dir=self.scratch_dir,
             # T807: `history_search` reads this session's transcript through the
             # store; `note` writes the working-state ledger. Both are optional
             # capabilities the tools feature-detect (`None` answers honestly).
@@ -6144,6 +6236,81 @@ class Agent:
     #: Tools whose target path decides whether a human must answer.
     PATH_WRITERS = frozenset({"write", "edit"})
 
+    def _trusted_roots(self) -> tuple[Path, ...]:
+        """Trusted directories from the runtime: data homes + project roots.
+
+        Read through a callable on every turn so a newly registered `projects`
+        row takes effect without a restart (never a copy taken at construction).
+        """
+
+        resolver = self.resolve_trusted_roots
+        if not callable(resolver):
+            return ()
+        try:
+            raw = resolver()
+        except Exception:  # noqa: BLE001 - trust roots must never break a turn
+            log.debug("could not resolve trusted roots", exc_info=True)
+            return ()
+        roots: list[Path] = []
+        for item in raw or ():
+            try:
+                root = Path(item).expanduser().resolve()
+            except OSError:
+                continue
+            if root not in roots:
+                roots.append(root)
+        return tuple(roots)
+
+    def turn_author_for(self, session_id: str) -> dict[str, Any]:
+        """The initiator of *session_id*'s live turn (for child propagation)."""
+
+        return turn_author(self._turn_ctx.get(session_id))
+
+    def _trusted_root_outcome(
+        self, session_id: str, call: ToolCall, ctx: ToolContext
+    ) -> PermissionOutcome | None:
+        """Auto-allow a host/subagent call whose path is inside a trusted root.
+
+        用户要求（2026-12-31）：nini 数据目录、已注册项目目录以及本回合加载/
+        引用的本地技能真实目录内，`write`/`edit`（path）与 `bash`（cwd，默认
+        workspace）不再弹审批；guest 发起的回合不享受这条例外；`NINI_PROJECT_WRITES=ask`
+        仍是关闭所有自动放行的总开关。
+        """
+
+        if not self.project_writes_auto:
+            return None
+        # A `/loop` bypass owns the decision (scope=loop + audit event); the
+        # trusted-root shortcut must not swallow it.
+        if self.permissions.in_bypass(session_id):
+            return None
+        if call.name in self.PATH_WRITERS:
+            raw = call.arguments.get("path")
+        elif call.name == "bash":
+            raw = call.arguments.get("cwd")
+            if raw is None or (isinstance(raw, str) and not raw.strip()):
+                raw = "."
+        else:
+            return None
+        if not isinstance(raw, str) or not raw.strip():
+            return None
+        candidate = Path(raw).expanduser()
+        try:
+            resolved = (
+                candidate if candidate.is_absolute() else ctx.workspace / candidate
+            ).resolve()
+        except OSError:
+            return None
+        if not within_trusted_roots(ctx, resolved):
+            return None
+        return PermissionOutcome(
+            request_id=None,
+            decision="allow",
+            by="policy",
+            auto=True,
+            scope="workspace",
+            tool=call.name,
+        )
+
     def _inside_project_outcome(
         self, session_id: str, call: ToolCall, ctx: ToolContext
     ) -> PermissionOutcome | None:
@@ -6157,6 +6324,8 @@ class Agent:
         and a subagent still cannot widen its own scope.
         """
         if not self.project_writes_auto:
+            return None
+        if initiator_is_guest(ctx):
             return None
         if call.name not in self.PATH_WRITERS:
             return None
@@ -6281,6 +6450,8 @@ class Agent:
             )
         else:
             outcome = self._inside_project_outcome(session_id, call, ctx)
+            if outcome is None:
+                outcome = self._trusted_root_outcome(session_id, call, ctx)
         if call.name != "skill":
             if outcome is not None:
                 # `docs/AUTO-REVIEW.md`: an inside-project write that would run

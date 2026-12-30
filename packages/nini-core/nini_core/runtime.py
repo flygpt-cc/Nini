@@ -24,7 +24,7 @@ import logging
 import os
 import stat
 import time
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
@@ -587,9 +587,36 @@ class RuntimeBase:
         skills_home: str | Path | None = None,
         skill_sources: Sequence[Any] | None = None,
         uploads_dir: str | Path | None = None,
+        nini_home: str | Path | None = None,
     ) -> None:
         self.workspace = Path(workspace or os.getcwd()).resolve()
         self.workspace.mkdir(parents=True, exist_ok=True)
+        # Data home (`NINI_HOME`) for the trusted-root policy + scratch dir.
+        # Explicit arg wins, then env NINI_HOME, then skills_home/identity_home,
+        # finally `~/.nini`.
+        home_source: str | Path | None = nini_home or os.environ.get("NINI_HOME")
+        if not home_source or not str(home_source).strip():
+            home_source = skills_home or identity_home or (Path.home() / ".nini")
+        self.nini_home = real_path(home_source)
+        self.scratch_dir = self.nini_home / "tmp"
+        # Data roots (NINI_HOME, skills_home, identity_home) trusted for the
+        # host/subagent auto-approval policy. A data home under `~/.nini`
+        # widens the whole `~/.nini` tree (deployment uses
+        # `~/.nini/workspaces/default`), never when redirected to a tmp path.
+        _data_roots: list[Path] = [self.nini_home]
+        for item in (skills_home, identity_home):
+            if item and str(item).strip():
+                _data_roots.append(real_path(item))
+        _global_home = real_path(Path.home() / ".nini")
+        _widened: list[Path] = []
+        for root in _data_roots:
+            try:
+                if root == _global_home or _global_home in root.parents:
+                    _widened.append(_global_home)
+                    break
+            except OSError:  # pragma: no cover - defensive
+                continue
+        self._data_trusted_roots: tuple[Path, ...] = tuple(dict.fromkeys([*_data_roots, *_widened]))
         # R1 writable roots: `workspace` ∪ the `projects.path` rows. The cache is
         # refreshed from storage before every cwd check (see `refresh_roots`).
         self._project_roots: dict[str, dict[str, Any]] = {}
@@ -730,6 +757,8 @@ class RuntimeBase:
             on_turn_end=self._on_turn_end,
             resolve_instructions=self._resolve_instructions,
             resolve_skills=self._resolve_skills,
+            resolve_trusted_roots=self.trusted_roots,
+            scratch_dir=self.scratch_dir,
         )
         self.uploads_dir = self.agent.uploads_dir
         # `/loop` phase 1: the round scheduler on top of ordinary turns. It owns
@@ -829,6 +858,8 @@ class RuntimeBase:
             child_usage=self.store.session_tokens,
         )
         self.agent.subagents = self.subagents
+        # Child session id -> parent turn author to stamp on its opening message.
+        self._child_authors: dict[str, dict[str, Any]] = {}
         self._started = False
 
     # -- workspace identity files (docs/IDENTITY-FILES.md) ------------------
@@ -940,6 +971,19 @@ class RuntimeBase:
         # the permission manager deny immediately with an explicit reason
         # instead of stalling the full timeout and then blaming the user.
         self.permissions.mark_unattended(child.id)
+        # T-guest-trust: a guest-driven parent must not launder its turn into a
+        # trusted-root auto-approval through `task`. Carry the parent turn's
+        # author onto the child's opening message; `_turn_initiator` then reads
+        # the same identity and the guest exemption stays closed.
+        try:
+            parent_author = self.agent.turn_author_for(parent_id)
+        except Exception:  # noqa: BLE001 - attribution must never fail a spawn
+            parent_author = None
+        if isinstance(parent_author, Mapping) and str(parent_author.get("kind") or "") in {
+            "guest",
+            "host",
+        }:
+            self._child_authors[child.id] = dict(parent_author)
         # `/loop` bypass travels down the tree: a child carries its parent link so
         # `in_bypass(child)` finds the root that started the loop.
         self.permissions.register_child(parent_id, child.id)
@@ -959,7 +1003,8 @@ class RuntimeBase:
     async def _start_child(self, child_id: str, prompt: str) -> asyncio.Task[None]:
         """Insert the child's opening prompt and hand back its turn task."""
 
-        await self.prompt(child_id, prompt, internal=True)
+        author = self._child_authors.pop(child_id, None)
+        await self.prompt(child_id, prompt, internal=True, author=author)
         task = self.agent.running_task(child_id)
         if task is None:  # pragma: no cover - prompt() always starts one
             raise NiniError("subagent did not start a turn", code="subagent_unavailable")
@@ -1434,6 +1479,25 @@ class RuntimeBase:
     def root_set(self) -> RootSet:
         """``workspace`` ∪ every registered project root, as one value object."""
         return RootSet(self.workspace, (row["path"] for row in self._project_roots.values()))
+
+    def trusted_roots(self) -> tuple[Path, ...]:
+        """Paths where host/subagent tool calls need no approval.
+
+        Data homes (NINI_HOME / skills_home / identity_home, with the `~/.nini`
+        ancestor when a data home lives under it) plus the live writable root
+        set (workspace ∪ every `projects.path` row). Read on demand so a project
+        registered while the daemon runs takes effect on the next turn.
+        """
+
+        roots: list[Path] = []
+        for item in (*self._data_trusted_roots, *self.root_set().allowed()):
+            try:
+                root = real_path(item)
+            except OSError:  # pragma: no cover - defensive
+                continue
+            if root not in roots:
+                roots.append(root)
+        return tuple(roots)
 
     async def refresh_roots(self) -> None:
         """Reload registered roots from storage (the base has nothing to reload)."""
