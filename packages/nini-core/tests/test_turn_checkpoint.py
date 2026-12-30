@@ -148,33 +148,73 @@ async def test_max_auto_continues_zero_is_the_old_stop_at_checkpoint(tmp_path):
 # ---------------------------------------------------------------------------
 
 
-async def test_exhausted_checkpoints_ask_for_a_summary_and_end_the_turn(tmp_path):
-    # Exactly the 6 rounds the three windows allow, then the wrap-up answer.
-    script = write_turns(6) + [text_turn("已完成: f0-f5。剩余: 其余文件。")]
+async def test_step_checkpoints_no_longer_exhaust_a_root_turn(tmp_path):
+    """Contract §34 revision (2026-12-29): a step checkpoint does not count.
+
+    Old behaviour: 2 windows × (1 + 2) = 6 rounds and the turn stopped. A busy
+    root turn was cut off at 32 × 13 = 416 steps with most of the token budget
+    and wall clock unspent. Now the same 2/2 settings run straight through 10
+    tool rounds (5 checkpoints, attempts 1..5 — past `max_auto_continues=2`)
+    and finish on the model's own answer.
+    """
+    script = write_turns(10) + [text_turn("all done")]
     runtime = await make_runtime(tmp_path, script, max_iterations=2, max_auto_continues=2)
+    session = await runtime.create_session("unlimited-steps")
+    await runtime.prompt(session.id, "ten files")
+    await wait_idle(runtime, session.id)
+
+    events = await runtime.replay(0)
+    checkpoints = of_type(events, "turn.checkpoint")
+    assert [item["step"] for item in checkpoints] == [2, 4, 6, 8, 10]
+    assert [item["attempt"] for item in checkpoints] == [1, 2, 3, 4, 5]
+    assert all(item["budget_hit"] == "steps" for item in checkpoints)
+    finished = of_type(events, "turn.finished")
+    assert len(finished) == 1
+    assert finished[0]["reason"] == "completed", "steps alone never end the turn"
+    assert finished[0]["checkpoints"] == 5
+    assert finished[0]["steps"] == 11, "10 tool rounds + the final answer"
+    assert (tmp_path / "ws" / "f9.txt").exists(), "the loop ran past max_auto_continues"
+    await runtime.stop()
+
+
+async def test_exhausted_checkpoints_ask_for_a_summary_and_end_the_turn(tmp_path):
+    """The whole-turn ceiling is what stops a step-long turn, and it wraps up cleanly.
+
+    EchoProvider spends 9 tokens per round (8 in + 1 out), so `turn_total_tokens=20`
+    is crossed at round 3: 3 tool rounds, one step checkpoint on the way (attempt 1,
+    NOT a second attempt - steps no longer count), then the wrap-up round.
+    """
+    script = write_turns(3) + [text_turn("已完成: f0-f2。剩余: 其余文件。")]
+    runtime = await make_runtime(
+        tmp_path,
+        script,
+        max_iterations=2,
+        max_auto_continues=2,
+        turn_total_tokens=20,
+    )
     session = await runtime.create_session("exhausted")
     await runtime.prompt(session.id, "many files")
     await wait_idle(runtime, session.id)
 
     events = await runtime.replay(0)
     checkpoints = of_type(events, "turn.checkpoint")
-    assert [item["attempt"] for item in checkpoints] == [1, 2]
+    assert [item["attempt"] for item in checkpoints] == [1], (
+        "one step checkpoint, no second attempt"
+    )
     finished = of_type(events, "turn.finished")
     assert len(finished) == 1
     assert finished[0]["reason"] == "checkpoint_exhausted"
-    assert finished[0]["checkpoints"] == 2
     assert finished[0]["iterations"] == 2
-    # 3 windows × 2 rounds (1 + 2 automatic continuations), plus the wrap-up round.
-    assert finished[0]["steps"] == 7
-    assert (tmp_path / "ws" / "f5.txt").exists(), "the last allowed window really ran"
-    assert not (tmp_path / "ws" / "f6.txt").exists(), "the loop stopped at the last window"
+    assert finished[0]["steps"] == 4, "3 tool rounds + the wrap-up round"
+    assert (tmp_path / "ws" / "f2.txt").exists()
+    assert not (tmp_path / "ws" / "f3.txt").exists(), "the ceiling stopped the loop mid-window"
 
     completed = of_type(events, "message.completed")
     assert completed[-1]["error"] == "checkpoint_exhausted"
     messages = await runtime.list_messages(session.id)
     last = [message for message in messages if str(message.role) == "assistant"][-1]
     text = "".join(part.text or "" for part in last.parts if str(part.type) == "text")
-    assert text == "已完成: f0-f5。剩余: 其余文件。", "the model's own summary is kept verbatim"
+    assert text == "已完成: f0-f2。剩余: 其余文件。", "the model's own summary is kept verbatim"
     # The wrap-up round reached the model as a system instruction.
     assert WRAPUP_DIRECTIVE in runtime.provider.calls[-1][0]["content"]  # type: ignore[attr-defined]
     await runtime.stop()

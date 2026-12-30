@@ -3352,6 +3352,10 @@ class Agent:
         # whole-turn total reported on events and checked by the safety ceiling).
         window_steps = 0
         attempt = 0
+        # How many of `max_auto_continues` the *budget* checkpoints (tokens /
+        # seconds) have spent. Step checkpoints no longer draw on this count
+        # (contract §34, 2026-12-29) — only the budget ones do.
+        budget_attempts = 0
         tokens_used = 0
         segment_tokens = 0
         # Raw counters of the whole turn (input keeps the cache hit inside it).
@@ -3472,7 +3476,10 @@ class Agent:
                 break
             budget_hit = self._budget_exhausted(turn, segment_tokens)
             if budget_hit:
-                if self._budget_auto_continue_enabled(turn) and attempt < self.max_auto_continues:
+                if (
+                    self._budget_auto_continue_enabled(turn)
+                    and budget_attempts < self.max_auto_continues
+                ):
                     # Contract §34 (2026-12-24): do not hand the turn back to the
                     # user on a budget hit — open the next segment in the same
                     # turn, resetting the segment counters and injecting progress.
@@ -3483,6 +3490,7 @@ class Agent:
                         turn.get("steps"),
                         int(turn.get("segment") or 1) + 1,
                     )
+                    budget_attempts += 1
                     attempt += 1
                     await self._start_next_segment(
                         session_id,
@@ -3509,7 +3517,20 @@ class Agent:
                 # Contract §34: reaching the interval is a *checkpoint*, not the
                 # end of the turn. Same `turn_id`, same transcript, no new user
                 # message — just an event and a system-level nudge.
-                if attempt < self.max_auto_continues:
+                # Contract §34 revision (2026-12-29): a **step** checkpoint no
+                # longer consumes `max_auto_continues`. A root turn that keeps
+                # making progress used to be cut off at 32 × (1 + 12) = 416
+                # steps with ~45 % of the token budget and ~12 % of the wall
+                # clock still unspent (reported: "上下文耗尽，需要手动继续").
+                # Such a turn now only ends at the whole-turn safety ceilings
+                # checked above (`_total_budget_exhausted`). `max_auto_continues
+                # == 0` still means "no automatic continuation at all", and a
+                # pinned per-child slice (ADR-0014 §2) keeps the counted
+                # behaviour.
+                step_continues = self.max_auto_continues > 0 and (
+                    not self._pinned_budget(turn) or attempt < self.max_auto_continues
+                )
+                if step_continues:
                     attempt += 1
                     await self._start_next_segment(
                         session_id,
@@ -3599,6 +3620,15 @@ class Agent:
             return "total_seconds"
         return None
 
+    def _pinned_budget(self, turn: dict[str, Any]) -> bool:
+        """ADR-0014 §2: a pinned per-child slice is a hard safety cap.
+
+        Such a turn may not auto-continue on a budget hit *or* on a step
+        checkpoint — auto-continuing would let a child spend many times the
+        slice its parent granted.
+        """
+        return turn.get("budget_tokens") is not None or turn.get("budget_seconds") is not None
+
     def _budget_auto_continue_enabled(self, turn: dict[str, Any]) -> bool:
         """Whether a budget hit may open the next segment of this turn."""
         if not self.auto_continue_on_budget:
@@ -3606,7 +3636,7 @@ class Agent:
         # ADR-0014 §2: a pinned per-child slice is a hard safety cap, not a
         # segment budget — auto-continuing on it would let a child spend many
         # times the slice its parent granted.
-        if turn.get("budget_tokens") is not None or turn.get("budget_seconds") is not None:
+        if self._pinned_budget(turn):
             return False
         return True
 

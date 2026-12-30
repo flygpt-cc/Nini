@@ -124,9 +124,13 @@ GET /ws?since=L  ->  hello(seq=0)  ->  只收 seq > L 的事件
 - `turn.checkpoint`（协议 §34）：`max_iterations`（默认 32，`NINI_MAX_ITERATIONS`）是**检查点间隔**
   而不是回合上限。到点后同一回合继续（同一 `turn_id`、同一条用户消息、不重发上下文），
   `attempt` 从 1 开始计数；`tokens_used` / `elapsed_ms` 是整回合累计值。老客户端忽略该事件即可。
-- `checkpoints: N` = 本回合实际自动继续的次数（没到检查点时不出现，不是 0）。
-- `reason="checkpoint_exhausted"`：自动继续次数用尽（`NINI_MAX_AUTO_CONTINUES`，默认 3，`0` = 到点即停）
-  或硬预算超限（`NINI_TURN_BUDGET_SECONDS` / `NINI_TURN_BUDGET_TOKENS`）。引擎会先让模型输出
+- `checkpoints: N` = 本回合播报过的 `turn.checkpoint` 数（含步数检查点；没到检查点时不出现，不是 0）。
+- `reason="checkpoint_exhausted"`：硬预算超限（`NINI_TURN_BUDGET_SECONDS` /
+  `NINI_TURN_BUDGET_TOKENS`，或整回合总上限 `NINI_TURN_TOTAL_SECONDS` / `NINI_TURN_TOTAL_TOKENS`）
+  或预算触发的自动续段用尽 `NINI_MAX_AUTO_CONTINUES`（默认 12；`0` = 到点即停）。
+  **步数检查点不再消耗 `max_auto_continues`**（§34 2026-12-29 修订）：只要总保护上限没到，
+  仍在推进的回合可以一直跑下去，不再在 32×(1+12)=416 步被截断；`turn.checkpoint.attempt`
+  仍逐次递增（界面「已自动继续 N 次」照旧），但它不再是步数检查点的闸门。引擎会先让模型输出
   「已完成 / 剩余步骤」小结，再收尾；客户端据此显示「继续」动作，复用同一会话上下文。
   预算超限时额外带 `budget_hit: "tokens" | "seconds"`、`tokens_used` 与 `budget`（单位跟
   `budget_hit` 走：token 数或秒数），三者都可缺省，`reason` 枚举不变。
@@ -1625,7 +1629,7 @@ default = "nini"
 
 # [runtime] 里的 §34 预算参数（可选；环境变量优先，非法值告警后回退）
 max_iterations = 32            # 检查点间隔（步）
-max_auto_continues = 12        # 自动继续次数上限；0 = 到点即停（旧行为）
+max_auto_continues = 12        # 计次的自动续段上限（预算触发的续段；步数检查点不计次）；0 = 到点即停
 turn_budget_seconds = 1800     # 单回合（两检查点之间）墙钟预算（秒）
 turn_budget_tokens = 400000    # 单回合（两检查点之间）token 预算（input_non_cached + output）
 auto_continue_on_budget = true # false = 任何 checkpoint 都停下来等用户「继续」
@@ -1641,8 +1645,10 @@ turn_total_tokens = 2000000    # 整条任务（含自动继续）总 token 上�
 （默认 `~/.nini/config.toml`），与 daemon 的 `--home` / settings.home 一致。
 
 - 默认 **32**（旧版 8，多文件改造会在中途被切断）；`0`/负数按 1 处理，非法值回退 32 并记日志。
-- 到达上限**不是静默停止**：`turn.checkpoint` → 自动继续（默认最多 3 次，`NINI_MAX_AUTO_CONTINUES`）
-  → 仍到顶则回合以 `turn.finished{reason:"checkpoint_exhausted", iterations:32}` 收尾，
+- 到达上限**不是静默停止**：`turn.checkpoint` → 步数检查点自动续段（**不计次**，2026-12-29 起；
+  只受整回合总上限 `turn_total_seconds` / `turn_total_tokens` 约束），预算触发的续段才计
+  `max_auto_continues`（默认 12，`NINI_MAX_AUTO_CONTINUES`）→ 仍到顶则回合以
+  `turn.finished{reason:"checkpoint_exhausted", iterations:32}` 收尾，
   同时最后一条 `message.completed` 带 `error:"checkpoint_exhausted"` + `iterations`
   （§34 引入 checkpoint 之后，§24 的 `error:"max_iterations"` 是旧事件日志的兼容值）。
 - 客户端提示「本回合已跑满 N 个工具轮次，继续发送一条消息即可续跑」，**不要**渲染成崩溃。
