@@ -4792,6 +4792,18 @@ class Agent:
         messages, stats = assemble_context(
             units, budget=budget, system_prompt=self._effective_system(session_id)
         )
+        # A request must never *end* with an assistant message: DeepSeek's
+        # thinking mode answers that shape with 400 "The `reasoning_content` in
+        # the thinking mode must be passed back to the API" (proved by replaying
+        # a real transcript 2026-12-28: identical wire = 200, same wire plus a
+        # trailing assistant message = 400, with or without reasoning_content).
+        # `_transcript_units` already drops an empty in-flight assistant row;
+        # this is the second line of defence for a *persisted* trailing assistant
+        # message (a notice, a steer that stayed hidden). The system prompt is
+        # never the assistant tail, and a wire of only the system prompt is not a
+        # conversation, so at least one stored message is kept.
+        while len(messages) > 1 and messages[-1].get("role") == "assistant":
+            messages.pop()
         # T808: carry the *untrimmed* demand of this request to the turn
         # boundary. `_maybe_schedule_auto_compact` reads it instead of reading
         # the history again — a turn is the only place that already has the
@@ -5013,6 +5025,20 @@ class Agent:
                     )
                     entry: dict[str, Any] = {"role": "assistant", "content": text}
                     tool_parts = [part for part in parts if part.get("type") == "tool"]
+                    if not tool_parts and not text.strip():
+                        # An assistant row with no text and no tool call carries
+                        # nothing for the model, and it is what a *just created*
+                        # row looks like: `_finish_checkpoint_exhausted` creates the
+                        # wrap-up assistant message and only then calls
+                        # `_transcript`, so the request ended with an assistant
+                        # message. DeepSeek thinking mode rejects such a request
+                        # with 400 "The `reasoning_content` in the thinking mode
+                        # must be passed back to the API", so every wrap-up round
+                        # failed and the model lost its one chance to report
+                        # done/remaining (replayed 2026-12-28 against the live
+                        # API: this transcript + the trailing empty row = 400,
+                        # without it = 200). Never put it on the wire.
+                        continue
                     if tool_parts:
                         entry["tool_calls"] = [
                             {

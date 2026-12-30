@@ -220,6 +220,63 @@ async def test_exhausted_checkpoints_ask_for_a_summary_and_end_the_turn(tmp_path
     await runtime.stop()
 
 
+async def test_wrap_up_request_never_ends_with_an_assistant_message(tmp_path):
+    """The wrap-up round must not send a wire that ends on an assistant message.
+
+    `_finish_checkpoint_exhausted` creates the wrap-up assistant row and *then*
+    builds the transcript, so the request used to end with that empty assistant
+    row. DeepSeek thinking mode rejects such a request with 400 "The
+    `reasoning_content` in the thinking mode must be passed back to the API"
+    (replayed against the live API 2026-12-28: same wire = 200, same wire plus a
+    trailing assistant message = 400), so every wrap-up round failed silently and
+    the model never got to report done/remaining.
+    """
+    runtime = await make_runtime(
+        tmp_path,
+        write_turns(2) + [text_turn("已完成: f0-f1。剩余: 无。")],
+        max_iterations=2,
+        max_auto_continues=0,
+    )
+    session = await runtime.create_session("wrapup-tail")
+    await runtime.prompt(session.id, "two files")
+    await wait_idle(runtime, session.id)
+
+    wrap_up = runtime.provider.calls[-1]  # type: ignore[attr-defined]
+    messages = await runtime.list_messages(session.id)
+    await runtime.stop()
+
+    assert wrap_up[-1]["role"] != "assistant", "a request may not end on an assistant message"
+    assert any(WRAPUP_DIRECTIVE in str(message.get("content") or "") for message in wrap_up), (
+        "this is the wrap-up round"
+    )
+    assert not [
+        message
+        for message in wrap_up
+        if message["role"] == "assistant"
+        and not message.get("tool_calls")
+        and not str(message.get("content") or "").strip()
+    ], "the just-created empty assistant row must stay off the wire"
+    # The model's summary still lands in the transcript.
+    last = [message for message in messages if str(message.role) == "assistant"][-1]
+    text = "".join(part.text or "" for part in last.parts if str(part.type) == "text")
+    assert text == "已完成: f0-f1。剩余: 无。"
+
+
+async def test_a_persisted_trailing_assistant_row_is_not_sent_as_the_last_message(tmp_path):
+    """Second guard: a stored assistant row at the tail is trimmed off the wire."""
+    runtime = await make_runtime(tmp_path, [text_turn("done")])
+    session = await runtime.create_session("tail-guard")
+    await runtime.prompt(session.id, "hello")
+    await wait_idle(runtime, session.id)
+
+    messages = await runtime.list_messages(session.id)
+    wire, _stats = await runtime.agent._transcript(session.id)
+    await runtime.stop()
+
+    assert str(messages[-1].role) == "assistant", "the session ends on the reply"
+    assert wire[-1]["role"] != "assistant", "but the wire never ends on an assistant message"
+
+
 async def test_silent_wrap_up_still_leaves_a_visible_line(tmp_path):
     """A model that answers nothing must not end the turn silently (§29 + §34)."""
     runtime = await make_runtime(
