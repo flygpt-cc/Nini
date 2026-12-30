@@ -9,12 +9,15 @@
  * 「上下文已压缩 · 更早的 18 条折叠为摘要」分隔线 + 3 条消息），内容高度远小于
  * 1360×900 视口。修复后应当：
  *
+ *   · T1415（2026-12-30）：不足一屏且 `hasMore=true` → 自动向前补页一次（拉回
+ *     第一页之外的 1 条），补完 `hasMore=false`、分页按钮退场，内容仍不足一屏
+ *     → 继续贴底；只发一次 `/messages` 请求（一次一页，UI 串行驱动）；
  *   · `.chat-scroll-flow` 把内容压在底部：首个内容块在视口上半部之下
  *     （`margin-top: auto` 吸收了空白），最后一个 `.msg` 的底边停在 composer
  *     dock 上沿上方 12px（`.chat-scroll` 的 padding-bottom）+ 14px（`.msg` 的
  *     margin-bottom）附近；
  *   · 短内容不产生滚动：`scrollHeight <= clientHeight`，`scrollTop === 0`；
- *   · 分页按钮 / 压缩分隔线都在 flow 里。
+ *   · 压缩分隔线在 flow 里。
  *
  * 对照组：把 flow 临时改回 `display: block`（等价修复前的块布局），首个内容块
  * 落回 `padding-top`（18px）处 —— 证明贴底是 flow 带来的，不是别的因素。
@@ -242,6 +245,7 @@ const GEOMETRY = `(() => {
     dockHeight: Math.round(dr.height),
     loadOlderInFlow: Boolean(flow.querySelector('[data-testid="chat-load-older"]')),
     compactDividerInFlow: Boolean(flow.querySelector('[data-testid="compact-divider"]')),
+    hasMore: scroller.dataset.hasMore,
     msgs: msgs.length,
     gapBeforeDivider,
     gapAfterDivider,
@@ -268,14 +272,15 @@ async function runScenario({ runner, page, service }) {
   await evaluate(clickExpression('button[type="submit"]'));
   await must('进入控制台', `!!document.querySelector('.topbar')`, 25000);
   await must(
-    '短转录已渲染',
-    `document.querySelectorAll('.chat-scroll-flow .msg').length === 3`,
+    '短转录自动补页后渲染 4 条',
+    `document.querySelectorAll('.chat-scroll-flow .msg').length === 4`,
     15000,
   );
   await must(
-    '压缩分隔线与分页按钮都在 flow 里',
+    '压缩分隔线在 flow 里；hasMore=false 后分页按钮退场',
     `!!document.querySelector('.chat-scroll-flow [data-testid="compact-divider"]') &&
-     !!document.querySelector('.chat-scroll-flow [data-testid="chat-load-older"]')`,
+     !document.querySelector('.chat-scroll-flow [data-testid="chat-load-older"]') &&
+     document.querySelector('.chat-scroll')?.dataset.hasMore === '0'`,
     5000,
   );
   await sleep(350); // 双 rAF 贴底 + ResizeObserver 发布 --composer-dock-h
@@ -284,8 +289,16 @@ async function runScenario({ runner, page, service }) {
   log(`· 几何（修复后）：${JSON.stringify(after)}`);
   runner.check(
     'flow 渲染且只有 flow（没有骨架）',
-    Boolean(after && after.msgs === 3 && !after.skeleton),
+    Boolean(after && after.msgs === 4 && !after.skeleton),
     JSON.stringify(after),
+  );
+  const olderRequests = service.requests.filter((line) =>
+    line.endsWith(`/api/sessions/${SESSION_ID}/messages`),
+  );
+  runner.check(
+    '自动补页只拉了一页更早消息（一次 /messages 请求），补完 hasMore=false',
+    Boolean(olderRequests.length === 1 && after && after.hasMore === '0'),
+    JSON.stringify({ olderRequests, hasMore: after?.hasMore }),
   );
   runner.check(
     '短内容不产生滚动：scrollTop=0 且 scrollHeight <= clientHeight',
@@ -378,7 +391,7 @@ async function runScenario({ runner, page, service }) {
 }
 
 async function main() {
-  const EXPECTED_CHECKS = 12;
+  const EXPECTED_CHECKS = 13;
   const runner = createRunner().expect(EXPECTED_CHECKS);
   const state = { service: null, staticServer: null, chrome: null, cdp: null };
 

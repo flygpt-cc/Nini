@@ -167,6 +167,14 @@ const JUMP_VISIBLE_AT = 240;
 /** Scrolling this close to the top pulls the previous page. */
 const LOAD_OLDER_AT = 120;
 /**
+ * T1415：内容不足一屏且还有更早的消息时，每个会话最多自动向前补这么多页
+ * （补到填满一屏 / `hasMore=false` / `loadOlder` 返回 0 就提前停）。
+ * 手动点「加载更早的消息」不受这个上限限制。
+ */
+const MAX_AUTO_FILL_PAGES = 3;
+/** `scrollHeight - clientHeight` 不超过这个像素数就算「没填满一屏」。 */
+const AUTO_FILL_SLACK = 1;
+/**
  * 2026-12-25: §23 的授权摘要放在 880px 消息栏左侧的空白里。空白窄于这个值
  * 就退回流内（窄窗 / 手机端原样），宽度上限则让长句在空白里换行而不是溢出。
  */
@@ -1662,9 +1670,18 @@ export function ChatView({
   const anchorRef = useRef<{ id: string; offset: number } | null>(null);
   const prevCountRef = useRef(0);
   const sessionRef = useRef<string | undefined>(undefined);
+  /** T1415：本会话已经自动补过的页数（上限 `MAX_AUTO_FILL_PAGES`）。 */
+  const autoFillRef = useRef(0);
+  /** T1415：`loadOlder` 返回 0 后本会话停止自动补页（手动点击会清掉）。 */
+  const autoFillStopRef = useRef(false);
 
   const [showJump, setShowJump] = useState(false);
   const [unread, setUnread] = useState(false);
+  /**
+   * T1415：每次分页请求结束 +1，让「短转录自动补页」的 effect 重新量一次
+   * （`pagingRef` 是 ref，不会触发渲染；页落地后内容可能已经填满一屏）。
+   */
+  const [pagingTick, setPagingTick] = useState(0);
   /**
    * §34: the `at` of the pause banner the user already acted on. Hiding it
    * immediately makes the click feel acknowledged; a failed send puts it back
@@ -1760,6 +1777,9 @@ export function ChatView({
     pagingRef.current = false;
     anchorRef.current = null;
     prevCountRef.current = 0;
+    // T1415：自动补页按会话计数（换会话重新给最多 3 页的额度）。
+    autoFillRef.current = 0;
+    autoFillStopRef.current = false;
     setShowJump(false);
     setUnread(false);
     setDismissedPauseAt(null);
@@ -1832,21 +1852,76 @@ export function ChatView({
     };
   }, [reveal, session?.id, messageIds.length]);
 
-  const requestOlder = useCallback(async () => {
-    const id = useStore.getState().activeSessionId;
+  const requestOlder = useCallback(
+    async (options?: { force?: boolean; auto?: boolean }): Promise<number> => {
+      const id = useStore.getState().activeSessionId;
+      const element = scrollerRef.current;
+      if (!id || !element || pagingRef.current) return 0;
+      // `force` 是显式请求（分页按钮 / 短转录自动补页）：不必等用户先滚动
+      // 到过底部（`settledRef`）才放行。
+      if (!options?.force && !settledRef.current) return 0;
+      const entry = useStore.getState().history[id];
+      if (!entry?.hasMore || entry.loading) return 0;
+      pagingRef.current = true;
+      anchorRef.current = visibleAnchor(element);
+      try {
+        const added = await loadOlder(id);
+        if (added === 0) {
+          anchorRef.current = null;
+          // T1415：自动补页一页没加到（没有更早的行 / 请求失败）就停在本会话，
+          // 赶在 pagingTick 触发的下一次测量之前落标记，避免空转。
+          if (options?.auto) autoFillStopRef.current = true;
+        }
+        return added;
+      } finally {
+        pagingRef.current = false;
+        setPagingTick((tick) => tick + 1);
+      }
+    },
+    [loadOlder],
+  );
+
+  /**
+   * T1415：内容不足一屏（例如最新一页 99 条工具调用折叠成一行）时，页面
+   * 顶部只有「加载更早的消息」按钮和大片空白。这里按会话自动向前补页：
+   * 一次一页、补完重新量，填满一屏 / `hasMore=false` / `loadOlder` 返回 0 /
+   * 到 `MAX_AUTO_FILL_PAGES` 页就停。补页走 `requestOlder({ force, auto })`：
+   * 同样设 `anchorRef`、复用现有锚点恢复；补完 `scrollToTail()` 停在最新
+   * 消息（仍不足一屏时 `.chat-scroll-flow` 负责底部对齐，超出一屏就落在
+   * tail）。不依赖 `onScroll`，所以不会因为没有滚动条而永不触发。
+   */
+  useEffect(() => {
+    if (!visibleNow) return;
+    if (placeholder !== 'content') return;
+    const id = session?.id;
+    if (!id || messageIds.length === 0) return;
+    if (!history?.hasMore || history.loading) return;
+    if (pagingRef.current) return;
+    if (autoFillStopRef.current) return;
+    if (autoFillRef.current >= MAX_AUTO_FILL_PAGES) return;
     const element = scrollerRef.current;
-    if (!id || !element || pagingRef.current || !settledRef.current) return;
-    const entry = useStore.getState().history[id];
-    if (!entry?.hasMore) return;
-    pagingRef.current = true;
-    anchorRef.current = visibleAnchor(element);
-    try {
-      const added = await loadOlder(id);
-      if (added === 0) anchorRef.current = null;
-    } finally {
-      pagingRef.current = false;
-    }
-  }, [loadOlder]);
+    if (!element || element.clientHeight <= 0) return; // hidden / not laid out
+    if (element.scrollHeight > element.clientHeight + AUTO_FILL_SLACK) return; // fills the screen
+    autoFillRef.current += 1;
+    void (async () => {
+      const added = await requestOlder({ force: true, auto: true });
+      // 补页期间换了会话：切换 effect 已经重置计数并把视口交给新会话。
+      if (sessionRef.current !== id) return;
+      if (added === 0) return; // the stop flag is already set inside requestOlder
+      // 一页落地后仍停在最新消息：还不足一屏由 flow 压到底，超出一屏落 tail。
+      scrollToTail();
+    })();
+  }, [
+    visibleNow,
+    placeholder,
+    session?.id,
+    messageIds.length,
+    history?.hasMore,
+    history?.loading,
+    pagingTick,
+    requestOlder,
+    scrollToTail,
+  ]);
 
   const onScroll = () => {
     const element = scrollerRef.current;
@@ -2144,7 +2219,12 @@ export function ChatView({
                   className="btn small ghost"
                   data-testid="chat-load-older"
                   disabled={Boolean(history.loading)}
-                  onClick={() => void requestOlder()}
+                  onClick={() => {
+                    // 显式点击：「加载更早的消息」是兜底，不受自动补页的 3 页
+                    // 上限 / 停止标记限制（清掉停止标记，剩余额度继续可用）。
+                    autoFillStopRef.current = false;
+                    void requestOlder({ force: true });
+                  }}
                 >
                   {t(history.loading ? 'empty.history.loading' : 'chat.loadOlder')}
                 </button>
