@@ -185,6 +185,24 @@ const POLICY_GUTTER_COMPACT = 240;
 const POLICY_GUTTER_MAX = 260;
 
 /**
+ * 2026-12-30 用户反馈：转录末尾的子代理 / 后台任务汇总（`.tail-block`）原本是
+ * 流内一行、没有任何样式，渲染成浏览器默认 `<details>` 裸文本贴在页面最左下角，
+ * 还会压在悬浮输入卡上。用户要求「放在左侧空白区域，但是和对话区域不共行」：
+ * 宽屏时移到 `.chat` 内、`.chat-scroll` 之外的左侧 gutter 浮动栏
+ * （`.chat-tail-rail`），保持 880px 对话列不动；空白放不下（窗口窄 / 右侧面板
+ * 打开）时回退到转录流内一行。
+ *
+ * 这些数字与 index.css 的 `.chat-tail-rail` 选择器一一对应（left / gap / 宽度
+ * 上限）：`gutter >= LEFT + MIN_W + GAP` 才进 rail，宽度夹在 [MIN_W, MAX_W]。
+ */
+const TAIL_RAIL_LEFT = 18;
+const TAIL_RAIL_GAP = 10;
+const TAIL_RAIL_MIN_W = 160;
+const TAIL_RAIL_MAX_W = 220;
+/** 对话列宽度上限（与 index.css `.msg` / `.tool-run` 的 max-width 一致）。 */
+const CHAT_COLUMN_MAX_W = 880;
+
+/**
  * Keep `drift()` at zero for a few ticks.
  *
  * Rows carry `content-visibility: auto` + `contain-intrinsic-size` (see
@@ -1127,7 +1145,8 @@ const SubagentRow = memo(function SubagentRow({ block }: { block: SubagentBlock 
           {t('chat.subagent.row', { total: block.total, running: block.running, done })}
         </span>
         <span className="tail-expand" aria-hidden="true">
-          {t('chat.subagent.expand')} ▸
+          {t('chat.subagent.expand')}
+          <span className="tail-caret" />
         </span>
       </summary>
       <ul className="tail-list">
@@ -1179,7 +1198,8 @@ const BackgroundRow = memo(function BackgroundRow({ block }: { block: Background
           {t('chat.background.row', { total: block.total, running: block.running })}
         </span>
         <span className="tail-expand" aria-hidden="true">
-          {t('chat.background.expand')} ▸
+          {t('chat.background.expand')}
+          <span className="tail-caret" />
         </span>
       </summary>
       <ul className="tail-list">
@@ -1441,6 +1461,28 @@ export function ChatView({
   }, [messageIds, messageById, partsById, showSystem, subagents, hasOlder, jobs]);
 
   /**
+   * 2026-12-30：tail 汇总（子代理 / 后台任务）从对话流拆出来。数据与 `group()`
+   * 的产出不变，只决定挂载位置：宽屏进 `.chat-tail-rail`（`.chat` 内、在
+   * `.chat-scroll` 之外），窄屏回退到 `.chat-scroll-flow` 末尾（原来的位置）。
+   */
+  const flowBlocks = useMemo(
+    () => blocks.filter((block) => block.kind !== 'subagent' && block.kind !== 'background'),
+    [blocks],
+  );
+  const tailBlocks = useMemo(
+    () => blocks.filter((block) => block.kind === 'subagent' || block.kind === 'background'),
+    [blocks],
+  );
+  const renderTailBlocks = (blocksToRender: typeof tailBlocks) =>
+    blocksToRender.map((block) =>
+      block.kind === 'subagent' ? (
+        <SubagentRow key={block.key} block={block} />
+      ) : (
+        <BackgroundRow key={block.key} block={block} />
+      ),
+    );
+
+  /**
    * ADR-0007 §4.1: a steer's chip hangs under the message it belongs to
    * (`data.steer_of` → the user message that opened the turn), never on a user
    * row of its own. A locally withdrawn steer disappears from here (it still
@@ -1654,6 +1696,7 @@ export function ChatView({
     return { breakAt: at, unplacedBreak: tail };
   }, [breakLines, messageIds, messageById, session]);
 
+  const chatRef = useRef<HTMLElement>(null);
   const scrollerRef = useRef<HTMLDivElement>(null);
   /** True while the view sits at the tail (new messages follow). */
   const stickRef = useRef(true);
@@ -1720,6 +1763,61 @@ export function ChatView({
     observer.observe(element);
     return () => observer.disconnect();
   }, [session?.id, messageIds.length]);
+
+  /**
+   * 2026-12-30：量 `.chat` 里 880px 对话列左边还剩多少空白，决定 tail 汇总
+   * （子代理 / 后台任务）是放进左侧 gutter 浮动栏还是回退到转录流内。
+   * 观察 `.chat` 与 `.chat-scroll`（侧栏 / 右侧面板开合、窗口缩放都会改它们的
+   * 宽度），不用全局窗口宽度猜；量的是真实内容列 `.msg` 的左边缘，
+   * 与 policy 摘要的 gutter 测量同一口径。
+   */
+  const [tailRail, setTailRail] = useState<{ on: boolean; width: number }>({
+    on: false,
+    width: 0,
+  });
+  useLayoutEffect(() => {
+    if (placeholder !== 'content') {
+      setTailRail((current) =>
+        current.on || current.width !== 0 ? { on: false, width: 0 } : current,
+      );
+      return undefined;
+    }
+    const chat = chatRef.current;
+    const scroller = scrollerRef.current;
+    if (!chat || !scroller) return undefined;
+    const measure = () => {
+      const chatRect = chat.getBoundingClientRect();
+      const row =
+        scroller.querySelector<HTMLElement>('.msg') ??
+        scroller.querySelector<HTMLElement>('.tool-run');
+      let gutter: number;
+      if (row) {
+        gutter = Math.floor(row.getBoundingClientRect().left - chatRect.left);
+      } else {
+        const style = getComputedStyle(scroller);
+        const padLeft = parseFloat(style.paddingLeft) || 0;
+        const padRight = parseFloat(style.paddingRight) || 0;
+        const inner = scroller.clientWidth - padLeft - padRight;
+        gutter = Math.floor(padLeft + Math.max(0, (inner - CHAT_COLUMN_MAX_W) / 2));
+      }
+      const needed = TAIL_RAIL_LEFT + TAIL_RAIL_MIN_W + TAIL_RAIL_GAP;
+      const next =
+        gutter >= needed
+          ? {
+              on: true,
+              width: Math.min(TAIL_RAIL_MAX_W, gutter - TAIL_RAIL_LEFT - TAIL_RAIL_GAP),
+            }
+          : { on: false, width: 0 };
+      setTailRail((current) =>
+        current.on === next.on && current.width === next.width ? current : next,
+      );
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(chat);
+    observer.observe(scroller);
+    return () => observer.disconnect();
+  }, [placeholder, session?.id, messageIds.length]);
 
   /**
    * Pin to the tail after two frames: images/fonts/markdown can grow the
@@ -2028,7 +2126,7 @@ export function ChatView({
   const turnRunning = turnIsRunning({ pendingTurn, sending, status: session.status });
 
   return (
-    <section className="chat">
+    <section className="chat" ref={chatRef}>
       <header className={clsx('chat-head', onBack && 'has-back')}>
         {onBack && <ChatBack onBack={onBack} />}
         <div className="chat-title">
@@ -2230,7 +2328,7 @@ export function ChatView({
                 </button>
               </div>
             )}
-            {blocks.map((block) => {
+            {flowBlocks.map((block) => {
               // The policy summary follows the row that *ends* the turn; a run
               // owns several messages, so it is looked up by its last id. Tail
               // blocks (subagent/background) have no message id.
@@ -2281,10 +2379,6 @@ export function ChatView({
                     <SystemRow id={block.id} />
                   ) : block.kind === 'error' ? (
                     <TurnErrorRow id={block.id} />
-                  ) : block.kind === 'subagent' ? (
-                    <SubagentRow block={block} />
-                  ) : block.kind === 'background' ? (
-                    <BackgroundRow block={block} />
                   ) : (
                     <ToolRunRow block={block} steps={reasoningSteps} />
                   )}
@@ -2298,6 +2392,15 @@ export function ChatView({
                 </Fragment>
               );
             })}
+            {/* 窄屏 / 没有左侧 gutter 时，tail 汇总回退到转录流末尾（与改动前
+                的位置一致；宽屏时它们挂在 `.chat-tail-rail`，不在 flow 里）。
+                `.tail-flow` 底部给左下角 RunningTasks 浮标留出高度，避免贴底时
+                浮标压在最后一行上。 */}
+            {!tailRail.on && tailBlocks.length > 0 && (
+              <div className="tail-flow" data-testid="tail-flow">
+                {renderTailBlocks(tailBlocks)}
+              </div>
+            )}
             {unplaced.map((notices) => (
               <PolicySummary key={notices[0]?.turn ?? 'unplaced'} notices={notices} />
             ))}
@@ -2332,6 +2435,20 @@ export function ChatView({
           </div>
         )}
       </div>
+      {/* 2026-12-30：tail 汇总的左侧 gutter 浮动栏 —— `.chat` 内、`.chat-scroll`
+          之外，绝对定位在内容列左边的空白里，与 880px 对话列不同行、不遮挡消息
+          和悬浮输入卡，排在左下角 `RunningTasks` 浮标上方（见 index.css）。
+          没有足够空白时 ChatView 把 `tailRail.on` 置 false，改为在 flow 里渲染。 */}
+      {placeholder === 'content' && tailRail.on && tailBlocks.length > 0 && (
+        <div
+          className="chat-tail-rail"
+          data-testid="chat-tail-rail"
+          data-rail-width={tailRail.width}
+          style={{ width: `${tailRail.width}px` }}
+        >
+          {renderTailBlocks(tailBlocks)}
+        </div>
+      )}
       {/* One floating band over the transcript: 审批/暂停/队列 banners and the
           composer card. `ComposerDock` publishes the band's height so the
           scroll padding and the floating buttons can clear it. */}

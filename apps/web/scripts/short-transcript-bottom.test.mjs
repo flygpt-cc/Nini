@@ -77,7 +77,7 @@ test('真实转录分支包在 .chat-scroll-flow 里（content 之外的占位�
   // flow 里的全部内容：分页按钮、blocks、尾部行、回底按钮。
   for (const needle of [
     'data-testid="chat-load-older"',
-    'blocks.map((block) =>',
+    'flowBlocks.map((block) =>',
     '{unplaced.map(',
     '{unplacedBreak.map(',
     '{loopFinish &&',
