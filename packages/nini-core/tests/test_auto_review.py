@@ -203,8 +203,13 @@ async def test_feature_is_off_by_default(tmp_path, monkeypatch) -> None:
 
 
 async def test_a_human_answered_call_is_never_sent_to_the_reviewer(tmp_path, monkeypatch) -> None:
-    """`bash` needs a dialog; a host approval is a human decision, not a review."""
+    """`bash` needs a dialog; a host approval is a human decision, not a review.
+
+    `NINI_PROJECT_WRITES=ask` closes the trusted-root auto-approval so the call
+    still reaches the human dialog this test is about.
+    """
     monkeypatch.setenv(ENV_REVIEW_TOOLS, "bash")
+    monkeypatch.setenv("NINI_PROJECT_WRITES", "ask")
     script = [
         tool_turn(call("bash", {"command": "echo hi"})),
         text_turn("done"),

@@ -9,10 +9,11 @@ it here. This is the single execution path for skill bodies::
       ask   → PermissionManager approval (unattended cannot bypass) → load/deny
       deny  → ToolResult{ok: false, code: "skill_denied"} (no body)
 
-Loading a local skill also adds its own directory to ``ctx.readable_roots`` for
-the rest of this turn: the body names ``scripts/…`` and a ``read offset=…`` hint
-outside the workspace, and following those instructions must work read-only.
-``write``/``edit`` still go through their normal permission path.
+Loading a local skill also adds its own directory to ``ctx.readable_roots`` and
+(when the trusted-root exemption is active) to ``ctx.trusted_roots`` for the rest
+of this turn: the body names ``scripts/…`` and a ``read offset=…`` hint outside
+the workspace, and following those instructions must work. The trust dies with
+the turn's ToolContext.
 """
 
 from __future__ import annotations
@@ -156,10 +157,19 @@ class SkillTool(Tool):
             return ToolResult(ok=False, error=str(exc), code="skill_not_found")
 
         root: Path | None = skill_readable_root(loaded)
-        if root is not None and root not in ctx.readable_roots:
-            # Read-only exemption for the rest of this turn's ToolContext; the
-            # next turn builds a fresh context, so it dies with the turn.
-            ctx.readable_roots = (*ctx.readable_roots, root)
+        if root is not None:
+            if root not in ctx.readable_roots:
+                # Read exemption for the rest of this turn's ToolContext; the
+                # next turn builds a fresh context, so it dies with the turn.
+                ctx.readable_roots = (*ctx.readable_roots, root)
+            if (
+                ctx.trusted_roots_auto
+                and loaded.source != "remote"
+                and root not in ctx.trusted_roots
+            ):
+                # A local skill's real directory is trusted (read/write/exec)
+                # for the rest of this turn, same lifecycle as readable_roots.
+                ctx.trusted_roots = (*ctx.trusted_roots, root)
         recorder = getattr(skills, "record_use", None)
         if callable(recorder):
             recorder(name)

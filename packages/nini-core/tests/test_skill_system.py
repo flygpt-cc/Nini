@@ -51,6 +51,29 @@ def write_skill(
     return path
 
 
+
+def write_linked_skill(
+    skills_root: Path,
+    external_root: Path,
+    name: str,
+    **kwargs,
+) -> Path:
+    """A skill discovered under ``skills_root`` whose real dir is outside it.
+
+    The symlink resolves to ``external_root/<name>`` (outside the trusted data
+    homes), so its real directory is only trusted during the turn that
+    references/loads it — the shape needed to test turn-scoped skill trust and
+    the ask flow under the trusted-root policy.
+    """
+    target = write_skill(external_root, name, **kwargs)
+    skills_root.mkdir(parents=True, exist_ok=True)
+    link = skills_root / name
+    if link.is_symlink() or link.exists():
+        link.unlink()
+    link.symlink_to(target.parent, target_is_directory=True)
+    return link / "SKILL.md"
+
+
 def _runtime(tmp_path: Path, provider: EchoProvider, *, workspace: Path | None = None, **kwargs):
     return SqliteRuntime(
         tmp_path / "nini.db",
@@ -347,8 +370,12 @@ async def test_skill_tool_allow_loads_capped_body_with_resume_map(tmp_path) -> N
 
 
 async def test_skill_tool_ask_goes_through_permission_manager(tmp_path) -> None:
-    write_skill(
+    # The skill's real dir is outside the trusted data homes, so `ask` still
+    # opens a dialog even for a host session (trusted-root auto-approval covers
+    # local skills inside the data/project roots; see test_skill_trusted...).
+    write_linked_skill(
         tmp_path / "home" / "skills",
+        tmp_path / "external",
         "demo",
         description="ask skill",
         permission="ask",
@@ -386,8 +413,9 @@ async def test_skill_tool_ask_goes_through_permission_manager(tmp_path) -> None:
 
 
 async def test_skill_tool_ask_denied_returns_structured_error(tmp_path) -> None:
-    write_skill(
+    write_linked_skill(
         tmp_path / "home" / "skills",
+        tmp_path / "external",
         "demo",
         description="ask skill",
         permission="ask",
@@ -481,8 +509,11 @@ async def test_skill_tool_schema_is_compact_and_registered() -> None:
 
 # ------------------------------------------------- unattended / guest limits
 async def test_unattended_ask_skill_denied_without_dialog(tmp_path) -> None:
-    write_skill(
+    # Outside the trusted roots so the ask path is the one exercised; a subagent
+    # inside a trusted root is auto-approved (test_trusted_roots.py).
+    write_linked_skill(
         tmp_path / "home" / "skills",
+        tmp_path / "external",
         "demo",
         description="ask skill",
         permission="ask",
@@ -604,27 +635,34 @@ async def test_at_skill_guide_unknown_and_deny_status_codes(tmp_path) -> None:
 
 
 # ----------------------------------------------------- readable roots (read-only)
-async def test_loaded_or_referenced_skill_dir_is_read_only_and_turn_scoped(tmp_path) -> None:
-    skill_file = write_skill(
+async def test_loaded_or_referenced_skill_dir_is_trusted_and_turn_scoped(tmp_path) -> None:
+    """A skill's real dir (symlink resolved) is trusted for the current turn only.
+
+    New policy (2026-12-31): referenced/loaded local skills grant read/write/exec
+    inside their real directory for that turn; the next turn without the skill
+    has no such root and external access asks again.
+    """
+    skill_file = write_linked_skill(
         tmp_path / "home" / "skills",
+        tmp_path / "external",
         "demo",
         description="readable root",
         permission="allow",
         body="Use scripts/tool.sh.",
     )
-    skill_dir = skill_file.parent
+    skill_dir = (tmp_path / "external" / "demo").resolve()
     scripts = skill_dir / "scripts"
     scripts.mkdir()
     script = scripts / "tool.sh"
     script.write_text("echo from-skill\n", encoding="utf-8")
+    assert skill_file.parent.resolve() == skill_dir
 
     provider = EchoProvider()
     runtime = _runtime(tmp_path, provider, auto_allow={"read", "write", "bash", "grep", "glob"})
-    runtime.agent.PATH_WRITERS = frozenset()  # pin the permission path for write
     await runtime.start()
     try:
         session = await runtime.create_session("roots")
-        # Turn 1: reference only (guided) -> readable root declared for reads.
+        # Turn 1: reference only (guided) -> real skill dir trusted for reads.
         runtime.permissions.mark_unattended(session.id)
         provider.queue(
             tool_turn(call("read", {"path": str(script)})),
@@ -638,26 +676,26 @@ async def test_loaded_or_referenced_skill_dir_is_read_only_and_turn_scoped(tmp_p
         events = await runtime.replay(0)
         assert not any(event_type(e) == "external_path" for e in events)
 
-        # Turn 2: load via skill tool, then read works; write still asks/denies.
+        # Turn 2: load via skill tool, then read + write both work (trusted dir,
+        # no approval dialog for a host turn).
         provider.queue(
             tool_turn(call("skill", {"name": "demo"})),
             tool_turn(call("read", {"path": str(script)})),
-            tool_turn(call("write", {"path": str(script), "content": "HACKED"})),
+            tool_turn(call("write", {"path": str(script), "content": "echo updated\n"})),
             text_turn("done"),
         )
         await runtime.prompt(session.id, "load the skill", internal=True)
         await wait_until(lambda: not runtime.agent.is_running(session.id), timeout=10.0)
         parts = _tool_parts(await runtime.list_messages(session.id))
-        # Last three tools belong to turn 2: skill ok, read ok, write denied.
         tail = parts[-3:]
         assert tail[0].state["status"] == "completed"
         assert tail[1].state["status"] == "completed"
         assert "from-skill" in str(tail[1].state["output"])
-        assert tail[2].state["status"] == "denied"
-        assert script.read_text(encoding="utf-8") == "echo from-skill\n"
+        assert tail[2].state["status"] == "completed"
+        assert script.read_text(encoding="utf-8") == "echo updated\n"
         assert runtime.agent._turn_readable == {}
 
-        # Turn 3: no skill reference/load -> the root is gone; read is denied.
+        # Turn 3: no skill reference/load -> the root is gone; read asks/denies.
         provider.queue(
             tool_turn(call("read", {"path": str(script)})),
             text_turn("done"),

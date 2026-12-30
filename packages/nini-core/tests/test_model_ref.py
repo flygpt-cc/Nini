@@ -283,6 +283,7 @@ async def test_abort_settles_a_pending_permission_and_allows_the_next_turn(tmp_p
     runtime = await _make_runtime(
         tmp_path, [tool_turn(call("bash", {"command": "sleep 5"})), text_turn("never")]
     )
+    runtime.agent.project_writes_auto = False  # pin the dialog path (trusted roots off)
     session = await runtime.create_session()
     await runtime.prompt(session.id, "run it")
     await wait_for_event(runtime, "permission.requested", timeout=10)

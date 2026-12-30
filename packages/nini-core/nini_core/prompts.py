@@ -253,6 +253,7 @@ def render_environment(
     workspace: Path | str,
     cwd: Path | str | None = None,
     platform: str | None = None,
+    scratch_dir: Path | str | None = None,
 ) -> str:
     """The cache-safe workspace/environment fact block.
 
@@ -263,12 +264,19 @@ def render_environment(
     workspace_text = _stable_path(workspace)
     cwd_text = _stable_path(cwd) or workspace_text
     platform_text = str(platform or sys.platform or "unknown").strip() or "unknown"
-    return (
-        "# Environment\n"
-        f"- workspace: {workspace_text}\n"
-        f"- cwd: {cwd_text}\n"
-        f"- platform: {platform_text}"
-    )
+    lines = [
+        "# Environment",
+        f"- workspace: {workspace_text}",
+        f"- cwd: {cwd_text}",
+        f"- platform: {platform_text}",
+    ]
+    scratch_text = _stable_path(scratch_dir)
+    if scratch_text:
+        lines.append(
+            f"- tmp/scratch dir: {scratch_text} "
+            "(write temporary scripts here; auto-approved)"
+        )
+    return "\n".join(lines)
 
 
 def compose_auto_prompt(
@@ -279,6 +287,7 @@ def compose_auto_prompt(
     workspace: Path | str,
     cwd: Path | str | None = None,
     platform: str | None = None,
+    scratch_dir: Path | str | None = None,
 ) -> str:
     """Assemble base + identity suffix + tool guidance + environment block."""
 
@@ -289,7 +298,11 @@ def compose_auto_prompt(
     guidance = render_tool_guidance(tool_names)
     if guidance:
         parts.append(guidance)
-    parts.append(render_environment(workspace=workspace, cwd=cwd, platform=platform))
+    parts.append(
+        render_environment(
+            workspace=workspace, cwd=cwd, platform=platform, scratch_dir=scratch_dir
+        )
+    )
     return "\n\n".join(parts)
 
 
@@ -300,13 +313,16 @@ def prompt_metadata(
     workspace: Path | str,
     cwd: Path | str | None = None,
     platform: str | None = None,
+    scratch_dir: Path | str | None = None,
 ) -> dict[str, Any]:
     """Size/shape metadata for observability (never the prompt text itself)."""
 
     name = _normalize_profile(profile)
     base = build_base_prompt(name)
     guidance = render_tool_guidance(tool_names)
-    environment = render_environment(workspace=workspace, cwd=cwd, platform=platform)
+    environment = render_environment(
+        workspace=workspace, cwd=cwd, platform=platform, scratch_dir=scratch_dir
+    )
     return {
         "prompt_version": PROMPT_VERSION,
         "profile": name,
