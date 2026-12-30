@@ -4566,6 +4566,51 @@ textarea {
   overflow-wrap: anywhere;
 }
 
+/* §34 checkpoint pause (checkpoint_exhausted / max_iterations) is not a
+   failure: the no-prose row uses the amber palette, never the red `.turn-error`. */
+.turn-paused {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  max-width: 880px;
+  margin: 0 auto 12px;
+  padding: 8px 10px;
+  border: 1px solid color-mix(in srgb, var(--warn) 45%, var(--border));
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--warn) 8%, transparent);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.turn-paused-icon {
+  color: var(--warn);
+  font-size: 13px;
+}
+
+.turn-paused-body {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.turn-paused-title {
+  font-weight: 600;
+  color: var(--warn);
+}
+
+.turn-paused-detail {
+  color: var(--text-muted);
+}
+
+.turn-paused-time {
+  margin-left: auto;
+  flex: none;
+  color: var(--muted);
+  font-size: 11px;
+}
+
 .tool-run-duration {
   margin-left: auto;
   font-family: var(--mono);

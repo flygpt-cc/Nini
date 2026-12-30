@@ -12,6 +12,7 @@
 import { StyleSheet, Text, View } from 'react-native';
 
 import { t } from '../i18n';
+import { isCheckpointPauseCode } from '../transcript/entries';
 import type { ErrorBlock } from '../transcript/blocks';
 import { mono, radius, spacing, useTheme, useThemedStyles, type Palette } from '../theme';
 
@@ -22,6 +23,18 @@ export interface ErrorRowProps {
 export function ErrorRow({ block }: ErrorRowProps) {
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
+  // §34 checkpoint pause is not a failure: neutral amber row, never 「本轮失败」.
+  if (isCheckpointPauseCode(block.code)) {
+    return (
+      <View style={styles.pausedRow} testID="transcript-paused-row">
+        <Text style={[styles.pausedIcon, { color: colors.warn }]}>⏸</Text>
+        <Text style={[styles.pausedLabel, { color: colors.warn }]}>
+          {t('mobile.turn.paused.title')}
+        </Text>
+        <Text style={styles.pausedDetail}>{t('mobile.turn.paused.detail')}</Text>
+      </View>
+    );
+  }
   return (
     <View style={styles.row} testID="transcript-error-row">
       <Text style={[styles.icon, { color: colors.error }]}>✕</Text>
@@ -64,5 +77,31 @@ const makeStyles = (colors: Palette) =>
       fontSize: 10,
       color: colors.muted,
       fontFamily: mono,
+    },
+    pausedRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.sm,
+      marginHorizontal: spacing.lg,
+      marginBottom: spacing.md,
+      paddingHorizontal: spacing.md,
+      paddingVertical: spacing.sm,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: colors.warn,
+      borderRadius: radius.md,
+      backgroundColor: colors.surface,
+    },
+    pausedIcon: {
+      fontSize: 12,
+      fontWeight: '700',
+    },
+    pausedLabel: {
+      fontSize: 12,
+      fontWeight: '600',
+    },
+    pausedDetail: {
+      flexShrink: 1,
+      fontSize: 11,
+      color: colors.muted,
     },
   });

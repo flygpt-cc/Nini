@@ -16,6 +16,7 @@ import {
   checkpointMarkers,
   continueLabel,
   continuationSend,
+  isCheckpointPauseCode,
   markerText,
   markerTitle,
   pauseText,
@@ -657,6 +658,24 @@ const TurnErrorRow = memo(function TurnErrorRow({ id }: { id: string }) {
   const data = message.data ?? {};
   const code = data.error || 'error';
   const model = data.model || data.provider_id || '';
+  // §34 checkpoint pause (checkpoint_exhausted / legacy max_iterations) is not
+  // a failure: neutral amber hint telling the user to press 「继续」 below.
+  if (isCheckpointPauseCode(code)) {
+    return (
+      <div className="turn-paused" data-message-id={id} data-turn-paused={code} role="status">
+        <span className="turn-paused-icon" aria-hidden="true">
+          ⏸
+        </span>
+        <span className="turn-paused-body">
+          <span className="turn-paused-title">{t('chat.turn.paused.title')}</span>
+          <span className="turn-paused-detail">{t('chat.turn.paused.detail')}</span>
+        </span>
+        <time className="turn-paused-time" dateTime={message.created_at}>
+          {timeAgo(message.created_at)}
+        </time>
+      </div>
+    );
+  }
   return (
     <div className="turn-error" data-message-id={id} data-turn-error={code} role="status">
       <span className="turn-error-icon" aria-hidden="true">
@@ -759,6 +778,11 @@ const MessageRow = memo(function MessageRow({
   const closeMessageMenu = useCallback(() => setMessageMenu(null), []);
   if (!message) return null;
   const streaming = message.status === 'streaming';
+  // §34: a checkpoint pause carries `data.error = checkpoint_exhausted` (or the
+  // legacy `max_iterations`) but is NOT a failure — the prose notice and the
+  // 「继续」 banner already explain it, so skip the red `失败 · <code>` row.
+  const failedError =
+    message.data?.error && !isCheckpointPauseCode(message.data.error) ? message.data.error : null;
   // No usage means no label: an engine notice (checkpoint / empty / tool-only)
   // carries zeroes, and "0 → 0 tokens" is noise, not information.
   const usageTotal = (message.usage?.input_tokens ?? 0) + (message.usage?.output_tokens ?? 0);
@@ -1028,10 +1052,10 @@ const MessageRow = memo(function MessageRow({
             />
           )}
           {/* 「答到一半失败」：正文留着，失败补一行 —— 绝不用 error 块顶掉正文。 */}
-          {message.data?.error && (
+          {failedError && (
             <div
               className="msg-failed"
-              data-msg-error={message.data.error}
+              data-msg-error={failedError}
               data-testid="message-failed"
               role="status"
             >
@@ -1039,7 +1063,7 @@ const MessageRow = memo(function MessageRow({
                 ✕
               </span>
               <span className="msg-failed-text">
-                {t('chat.turn.error.afterBody', { code: message.data.error })}
+                {t('chat.turn.error.afterBody', { code: failedError })}
               </span>
             </div>
           )}

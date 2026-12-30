@@ -41,6 +41,19 @@ export function messageErrorOf(row: MessageRowLike): string | null {
 }
 
 /**
+ * `message.data.error` codes that mean "paused at the §34 checkpoint ceiling",
+ * not "the turn failed". The engine writes the prose notice on the message and
+ * the phone shows the 「继续」 bar; treating these as errors drew a red
+ * 「失败 · checkpoint_exhausted」 row (or 「本轮失败」 when there was no prose).
+ */
+export const CHECKPOINT_PAUSE_CODES: readonly string[] = ['checkpoint_exhausted', 'max_iterations'];
+
+/** True when `code` is a §34 checkpoint pause (never a failure). */
+export function isCheckpointPauseCode(code: string | null | undefined): boolean {
+  return typeof code === 'string' && CHECKPOINT_PAUSE_CODES.includes(code.trim());
+}
+
+/**
  * `2026-12-07T02:00:00Z` → a `group()` entry.
  *
  * `role` is narrowed defensively (an unknown role is treated as assistant

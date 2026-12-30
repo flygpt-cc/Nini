@@ -1808,6 +1808,16 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '失败 · {code}',
     en: 'Failed · {code}',
   },
+  // §34 检查点暂停（checkpoint_exhausted / max_iterations）不是失败：
+  // 中性 amber 提示，正文通知与「继续」横幅已经说明发生了什么。
+  'chat.turn.paused.title': {
+    zh: '已达到本回合上限',
+    en: 'Reached this turn’s limit',
+  },
+  'chat.turn.paused.detail': {
+    zh: '可点下方「继续」接着做',
+    en: 'Press “Continue” below to keep going',
+  },
   'chat.system.toggle': {
     zh: '显示系统事件',
     en: 'System events',
@@ -8305,7 +8315,10 @@ export const MESSAGES: Record<string, Entry> = {
   'contextMenu.message': { zh: '消息快捷操作', en: 'Message quick actions' },
   // C100-010 — 经典 100 游戏中心（GameCenterHome / Detail / ClassicPlayer）。
   'classic.home.title': { zh: '经典 100', en: 'Classic 100' },
-  'classic.home.subtitle': { zh: '离线可玩 · 0 token · 跨端一致', en: 'Offline · 0 tokens · same on every device' },
+  'classic.home.subtitle': {
+    zh: '离线可玩 · 0 token · 跨端一致',
+    en: 'Offline · 0 tokens · same on every device',
+  },
   'classic.ring.label': { zh: '已通关 {cleared}/{total}', en: '{cleared}/{total} cleared' },
   'classic.ring.played': { zh: '玩过 {played}/{live}', en: 'Played {played}/{live}' },
   'classic.search.placeholder': { zh: '搜索游戏', en: 'Search games' },
