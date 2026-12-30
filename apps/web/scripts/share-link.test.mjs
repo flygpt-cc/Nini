@@ -355,7 +355,11 @@ test('shareFileRequest posts file_path to /api/share, session_id only when known
   });
   // A blank/whitespace session id would be 422 from the daemon; drop it instead.
   assert.deepEqual(shareFileRequest('  a.png  ', '   ').body, { file_path: 'a.png' });
-  assert.throws(() => shareFileRequest('   '), /empty file_path/, 'blank path never reaches the daemon');
+  assert.throws(
+    () => shareFileRequest('   '),
+    /empty file_path/,
+    'blank path never reaches the daemon',
+  );
 });
 
 test('file share error codes have readable Chinese and English copy', () => {
@@ -390,7 +394,10 @@ test('FileShareButton rides transport.request through lib/shareLink (no fetch/TO
   assert.match(fileShareButton, /shareErrorMessage\(/);
   assert.match(fileShareButton, /shareRevokeRequest\(/);
   assert.match(fileShareButton, /openSharePage\(/);
-  assert.match(fileShareButton, /\.transport\.request<unknown>\(\s*req\.method,\s*req\.path,\s*req\.body/);
+  assert.match(
+    fileShareButton,
+    /\.transport\.request<unknown>\(\s*req\.method,\s*req\.path,\s*req\.body/,
+  );
   assert.doesNotMatch(fileShareButton, /\bfetch\(/);
   assert.doesNotMatch(fileShareButton, /tos\.|X-Tos|s3\./i);
   assert.doesNotMatch(fileShareButton, /window\.open\(/);
@@ -408,7 +415,11 @@ test('FileShareButton rides transport.request through lib/shareLink (no fetch/TO
   assert.match(fileShareButton, /from '\.\.\/lib\/clipboard'/);
   assert.match(fileShareButton, /copyText\(link\.url\)/);
   assert.match(fileShareButton, /setLink\(null\)/);
-  assert.doesNotMatch(fileShareButton, /activeSessionId\?\.[^)]*\)\s*;\s*$/m, 'no ad-hoc session fetch');
+  assert.doesNotMatch(
+    fileShareButton,
+    /activeSessionId\?\.[^)]*\)\s*;\s*$/m,
+    'no ad-hoc session fetch',
+  );
 });
 
 test('both preview dialogs render FileShareButton with the file path', () => {

@@ -177,7 +177,10 @@ test('7. fileLinkPreviewUrl + fetchLinkPreview use /api/files/link-preview', asy
 
 test('7b. media=true asks for base64 image bytes and verifies the answer shape', async () => {
   const mediaUrl = sessionPath.fileLinkPreviewUrl({ path: '/a/b/shot.png', media: true });
-  assert.equal(mediaUrl, `/api/files/link-preview?path=${encodeURIComponent('/a/b/shot.png')}&media=true`);
+  assert.equal(
+    mediaUrl,
+    `/api/files/link-preview?path=${encodeURIComponent('/a/b/shot.png')}&media=true`,
+  );
   // No `media` unless asked: the plain preview URL stays unchanged.
   assert.equal(
     sessionPath.fileLinkPreviewUrl({ path: EXAMPLE, session: 'ses_1' }),
@@ -209,9 +212,12 @@ test('7b. media=true asks for base64 image bytes and verifies the answer shape',
   // An old daemon ignores `media=true` and answers the text shape → null, so the
   // dialog shows "unsupported" instead of a broken <img>.
   assert.equal(
-    await sessionPath.fetchLinkMedia(client({ path: EXAMPLE, content: '# hi\n', hash: 'h', size: 5 }), {
-      path: EXAMPLE,
-    }),
+    await sessionPath.fetchLinkMedia(
+      client({ path: EXAMPLE, content: '# hi\n', hash: 'h', size: 5 }),
+      {
+        path: EXAMPLE,
+      },
+    ),
     null,
   );
   // Non-image mime is refused as well.
