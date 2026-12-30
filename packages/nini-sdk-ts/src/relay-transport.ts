@@ -271,6 +271,8 @@ export class RelayTransport implements Transport {
   private ptyEarly = new Map<string, string[]>();
   private ptySeq = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  /** T1416: bounds CONNECTING, and OPEN-without-`route` (weak mobile network). */
+  private connectTimer: ReturnType<typeof setTimeout> | null = null;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private watchdogTimer: ReturnType<typeof setInterval> | null = null;
   private readonly coalescer: RequestCoalescer;
@@ -657,6 +659,32 @@ export class RelayTransport implements Transport {
       return;
     }
     this.socket = socket;
+    // T1416: a mobile network switch / TUN / weak link can leave the socket in
+    // CONNECTING forever, or OPEN without the relay ever sending a `route`. No
+    // `close` event fires in either case, so without this budget the UI sat on
+    // "重连中" with no retry and zero `channel.opened` on the relay.
+    this.clearConnectTimer();
+    this.connectTimer = setTimeout(() => {
+      // Routed (or superseded) already → nothing to do.
+      if (this.socket !== socket || this.ch !== null) return;
+      this.clearConnectTimer();
+      // Null the reference *before* closing so the async `close` event is
+      // ignored and cannot schedule a second reconnect.
+      this.socket = null;
+      this.ch = null;
+      try {
+        socket.close();
+      } catch {
+        /* ignore */
+      }
+      // Recoverable (weak network): reconnect with backoff, never `fail()` —
+      // this must not freeze the UI in its fatal error state.
+      const budget =
+        this.readyTimeoutMs >= 1000 && this.readyTimeoutMs % 1000 === 0
+          ? `${this.readyTimeoutMs / 1000}s`
+          : `${this.readyTimeoutMs}ms`;
+      this.scheduleReconnect(`连接中继超时（${budget} 未收到路由），正在重连…`);
+    }, this.readyTimeoutMs);
     socket.onopen = () => {
       this.lastInboundAt = Date.now();
     };
@@ -670,6 +698,18 @@ export class RelayTransport implements Transport {
     };
     socket.onerror = () => {
       /* the close event follows and drives the reconnect */
+      // Spec says `close` follows every `error`; some RN builds on flaky mobile
+      // networks drop that pair. Nudge a not-yet-open socket closed so the
+      // close-driven path runs; the connect timeout + watchdog remain the
+      // backstop if nothing ever fires (T1416).
+      if (this.socket !== socket) return;
+      if (socket.readyState !== 1) {
+        try {
+          socket.close();
+        } catch {
+          /* ignore */
+        }
+      }
     };
   }
 
@@ -1071,11 +1111,21 @@ export class RelayTransport implements Transport {
     this.rejectPending(new NiniApiError(503, 'rpc_disconnected', '中继通道已被对端关闭'));
     this.dropPtys('中继通道已被对端关闭，终端已释放');
     this.ch = null;
+    // T1416: don't wait for the `close` event after a peer-initiated channel
+    // close — some RN builds swallow it, leaving a socket reference with no
+    // channel and no reconnect. Tear the bridge down and retry right here; the
+    // socket is nulled first so a late `close` is ignored.
+    const socket = this.socket;
+    this.socket = null;
+    this.stopTimers();
+    this.resetE2E(new NiniApiError(503, 'rpc_disconnected', '中继通道已被对端关闭'));
     try {
-      this.socket?.close();
+      socket?.close();
     } catch {
       /* ignore */
     }
+    if (this.closed || this.fatal) return;
+    this.scheduleReconnect('中继通道已被对端关闭，正在重连…');
   }
 
   private onErrorFrame(frame: Record<string, unknown>): void {
@@ -1283,10 +1333,16 @@ export class RelayTransport implements Transport {
   }
 
   private stopTimers(): void {
+    this.clearConnectTimer();
     if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
     this.heartbeatTimer = null;
     if (this.watchdogTimer) clearInterval(this.watchdogTimer);
     this.watchdogTimer = null;
+  }
+
+  private clearConnectTimer(): void {
+    if (this.connectTimer) clearTimeout(this.connectTimer);
+    this.connectTimer = null;
   }
 
   private clearReconnect(): void {

@@ -1047,6 +1047,9 @@ function fakeWebSocketClass() {
     fireMessage(obj) {
       this.onmessage?.({ data: typeof obj === 'string' ? obj : JSON.stringify(obj) });
     }
+    fireError(event = {}) {
+      this.onerror?.(event);
+    }
   }
   return { FakeWebSocket, instances };
 }
@@ -1192,16 +1195,22 @@ test('the offline backoff is capped at 30s even when a larger max is configured'
   try {
     // The caller allowed a slow 120s reconnect elsewhere; 4403 must still cap at 30s.
     const { transport, instances } = relayHarness({ maxReconnectDelayMs: 120_000 });
+    // T1416: `connect()` also arms a connect budget via setTimeout; record only
+    // the single timer armed inside `fireClose()` → `scheduleReconnect`.
+    const backoff = [];
     for (let i = 0; i < 7; i += 1) {
+      const before = delays.length;
       instances.at(-1).fireClose(4403, 'machine offline');
+      assert.equal(delays.length - before, 1, 'a close schedules exactly one reconnect timer');
+      backoff.push(delays.at(-1));
       t.mock.timers.tick(delays.at(-1));
     }
-    assert.equal(delays.length, 7);
+    assert.equal(backoff.length, 7);
     assert.ok(
-      delays.every((ms) => ms <= 30_000),
-      `every offline delay must be ≤ 30000ms, got [${delays.join(', ')}]`,
+      backoff.every((ms) => ms <= 30_000),
+      `every offline delay must be ≤ 30000ms, got [${backoff.join(', ')}]`,
     );
-    assert.equal(Math.max(...delays), 30_000, 'the 120s max is clamped to the 30s offline cap');
+    assert.equal(Math.max(...backoff), 30_000, 'the 120s max is clamped to the 30s offline cap');
     transport.close();
   } finally {
     globalThis.setTimeout = mockSetTimeout;
@@ -1216,6 +1225,138 @@ test('a normal abnormal close (1006) still reconnects (regression)', async (t) =
   assert.ok(statuses.some((entry) => entry.status === 'reconnecting'));
   t.mock.timers.tick(1000);
   assert.equal(instances.length, 2, 'a plain dropped link still reconnects');
+  transport.close();
+});
+
+/* ------------------------------------------- T1416: stalled connect / route */
+
+// On a mobile network switch / TUN / weak link the WebSocket can sit in
+// CONNECTING forever (no `close` ever fires), or open without the relay's
+// `route` frame. Before the connect budget the transport never retried, so the
+// phone showed "重连中" with zero new `channel.opened` on the relay.
+
+test('a socket stuck in CONNECTING is closed and retried after readyTimeoutMs', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  const { transport, instances, statuses, fatals } = relayHarness(); // default 20s budget
+  assert.equal(instances.length, 1);
+  assert.equal(instances[0].readyState, 0, 'CONNECTING');
+  t.mock.timers.tick(19_999);
+  assert.equal(instances[0].readyState, 0, 'not killed inside the budget');
+  assert.equal(instances.length, 1);
+  t.mock.timers.tick(1);
+  assert.equal(instances[0].readyState, 3, 'the stuck socket is closed at the budget');
+  assert.equal(fatals.length, 0, 'a weak-network stall is never fatal');
+  const reconnect = statuses.find((entry) => entry.status === 'reconnecting');
+  assert.ok(reconnect, 'the UI is told it is reconnecting');
+  assert.match(reconnect.detail ?? '', /超时/);
+  assert.match(reconnect.detail ?? '', /20s/);
+  assert.match(reconnect.detail ?? '', /未收到路由/);
+  assert.equal(instances.length, 1, 'backoff first — no immediate redial');
+  // Let the fake socket's queued async `close` microtask run: it must be ignored
+  // (the transport already nulled its socket), so only ONE reconnect is queued.
+  await Promise.resolve();
+  t.mock.timers.tick(1000); // first backoff: 1s
+  assert.equal(instances.length, 2, 'a second socket is dialled after the first backoff');
+  transport.close();
+});
+
+test('a socket that opens but never receives a route is closed and retried', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  const { transport, instances, statuses, fatals } = relayHarness({ readyTimeoutMs: 100 });
+  instances[0].fireOpen();
+  assert.equal(instances[0].readyState, 1);
+  t.mock.timers.tick(100);
+  assert.equal(instances[0].readyState, 3, 'the OPEN-but-unrouted socket is closed');
+  assert.equal(fatals.length, 0);
+  const reconnect = statuses.find((entry) => entry.status === 'reconnecting');
+  assert.ok(reconnect);
+  assert.match(reconnect.detail ?? '', /未收到路由/);
+  await Promise.resolve();
+  t.mock.timers.tick(1000);
+  assert.equal(instances.length, 2, 'retried after the backoff');
+  transport.close();
+});
+
+test('a routed connection is not killed by the connect timeout', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  const { transport, instances, statuses, fatals } = relayHarness({
+    e2e: 'off',
+    readyTimeoutMs: 100,
+  });
+  instances[0].fireOpen();
+  instances[0].fireMessage({ t: 'route', machine: 'mac-1', ch: 'ch_1' });
+  assert.equal(statuses.at(-1).status, 'connected');
+  t.mock.timers.tick(1000); // 10x the connect budget
+  assert.equal(instances.length, 1, 'no extra connection for a healthy bridge');
+  assert.equal(instances[0].readyState, 1, 'the routed socket stays open');
+  assert.equal(fatals.length, 0);
+  assert.equal(statuses.at(-1).status, 'connected', 'status never flips to reconnecting');
+  transport.close();
+});
+
+test('a routed E2E connection is not killed by the connect timeout', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  const { transport, instances, fatals } = relayHarness({ readyTimeoutMs: 100 });
+  instances[0].fireOpen();
+  // Route in, handshake still pending: the connect budget must be disarmed (the
+  // separate e2eTimer owns the handshake budget from here).
+  instances[0].fireMessage({ t: 'route', machine: 'mac-1', ch: 'ch_1' });
+  t.mock.timers.tick(1000);
+  assert.equal(instances.length, 1, 'no reconnect while the handshake is pending');
+  assert.equal(instances[0].readyState, 1);
+  assert.equal(fatals.length, 0);
+  transport.close();
+});
+
+test('close() clears the connect timeout (no stray reconnect)', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  const { transport, instances } = relayHarness({ e2e: 'off', readyTimeoutMs: 100 });
+  transport.close();
+  await Promise.resolve();
+  t.mock.timers.tick(60_000);
+  assert.equal(instances.length, 1, 'close() must not leave a timer that redials');
+});
+
+test('suspend() clears the connect timeout (no stray reconnect)', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  const { transport, instances } = relayHarness({ e2e: 'off', readyTimeoutMs: 100 });
+  transport.suspend();
+  await Promise.resolve();
+  t.mock.timers.tick(60_000);
+  assert.equal(instances.length, 1, 'suspend() must not leave a timer that redials');
+  transport.close();
+});
+
+test('a peer channel-close frame reconnects even if onclose never fires', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  const { transport, instances, statuses, fatals } = relayHarness({ e2e: 'off' });
+  instances[0].fireOpen();
+  instances[0].fireMessage({ t: 'route', machine: 'mac-1', ch: 'ch_1' });
+  assert.equal(statuses.at(-1).status, 'connected');
+  instances[0].fireMessage({ t: 'close' });
+  assert.equal(instances[0].readyState, 3, 'the bridge socket is closed');
+  assert.equal(fatals.length, 0);
+  assert.ok(
+    statuses.some(
+      (entry) => entry.status === 'reconnecting' && /通道已被对端关闭/.test(entry.detail ?? ''),
+    ),
+  );
+  await Promise.resolve();
+  t.mock.timers.tick(1000);
+  assert.equal(instances.length, 2, 'a new socket is dialled after the channel close');
+  transport.close();
+});
+
+test('onerror on a stuck socket nudges it closed so the reconnect runs', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  const { transport, instances, statuses, fatals } = relayHarness({ e2e: 'off' });
+  instances[0].fireError({ type: 'error' });
+  assert.equal(instances[0].readyState, 3, 'the errored socket is closed');
+  await Promise.resolve(); // fake close() delivers onclose asynchronously
+  assert.equal(fatals.length, 0);
+  assert.ok(statuses.some((entry) => entry.status === 'reconnecting'));
+  t.mock.timers.tick(1000);
+  assert.equal(instances.length, 2, 'a new socket is dialled');
   transport.close();
 });
 
