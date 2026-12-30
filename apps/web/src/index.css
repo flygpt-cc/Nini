@@ -4298,6 +4298,205 @@ textarea {
   }
 }
 
+/* ------------------------------------------------------ tail summary blocks
+ * 2026-12-30 用户反馈：「左下角的文字太丑了，可以在左侧边上吗」→「放在左侧空白
+ * 区域，但是和对话区域不共行」。子代理 / 后台任务汇总（`<details>` 行）以前没有
+ * 任何样式，渲染成浏览器默认裸文本贴在最左下角、压住悬浮输入卡。这里补全正常
+ * 样式（对齐 `.tool-run-head`）：`--panel-2` 底、`--border` 1px、8px 圆角、
+ * `--text-muted`、12px mono、hover `--bg-selected` / `--text`，去掉默认三角。
+ *
+ * 位置两种形态，由 ChatView 用 ResizeObserver 量 `.chat` 的左侧 gutter 切换：
+ *   - 宽屏：`.chat-tail-rail` 绝对定位进 `.chat` 左侧空白（`left: 18px`，底边在
+ *     `--composer-dock-h` 之上 54px，即左下角 RunningTasks 浮标（高 30px、离
+ *     dock 12px）的上方 12px），
+ *     与 880px 对话列不同行、不遮挡消息 / 输入卡；多个 tail 块纵向堆叠，展开后
+ *     列表在栏内滚动，不溢出、不遮住输入卡。
+ *   - 窄屏 / 右侧面板打开没有空白：不渲染 rail，tail 块留在 `.chat-scroll-flow`
+ *     末尾，成为居中的一行（`max-width: 880px`），与改动前位置一致。 */
+.chat-tail-rail {
+  position: absolute;
+  left: 18px;
+  bottom: calc(var(--composer-dock-h, var(--composer-h, 84px)) + 54px);
+  z-index: 15;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  /* 展开的列表再长也不能顶到 header 或压住下方浮标：栏内滚动。 */
+  max-height: calc(100% - var(--composer-dock-h, var(--composer-h, 84px)) - 112px);
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+
+.tail-block {
+  display: block;
+  width: 100%;
+  max-width: 880px;
+  margin: 0 auto 12px;
+  padding: 0 2px;
+}
+
+.chat-tail-rail .tail-block {
+  max-width: none;
+  margin: 0;
+  padding: 0;
+}
+
+/* 回退到转录流（窄屏 / 没有左侧空白）时，tail 汇总是一列居中的 880px 行；
+ * 底部 40px 给左下角 RunningTasks 浮标让位：滚到底时最后一行停在浮标上沿
+ * 上方（`.chat-scroll` 自身 padding-bottom 已让出 `--composer-dock-h` + 12）。 */
+.tail-flow {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+  max-width: 880px;
+  margin: 0 auto;
+  padding-bottom: 40px;
+}
+
+.tail-flow .tail-block {
+  max-width: none;
+  margin: 0;
+  padding: 0;
+}
+
+/* rail 宽度来自 ChatView（160–220px），栏内不撑破。 */
+.chat-tail-rail * {
+  min-width: 0;
+}
+
+.tail-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 30px;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel-2);
+  color: var(--text-muted);
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.35;
+  text-align: left;
+  list-style: none;
+  cursor: pointer;
+  user-select: none;
+}
+
+/* 去掉浏览器默认的 `<details>` 三角，用自定义 `.tail-caret`（▸ / ▾）。 */
+.tail-row::-webkit-details-marker {
+  display: none;
+}
+
+.tail-row::marker {
+  content: '';
+}
+
+.tail-row:hover {
+  background: var(--bg-selected);
+  color: var(--text);
+}
+
+.tail-row:focus-visible {
+  outline: none;
+  box-shadow: var(--ring);
+}
+
+.tail-block[open] > .tail-row {
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+.tail-icon {
+  flex: none;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1;
+}
+
+.tail-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  /* rail 160–220px 宽：按空格 / 标点断行，不把「完成」这类词拆成单字。 */
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+
+.tail-expand {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-faint);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.tail-row:hover .tail-expand {
+  color: var(--text-muted);
+}
+
+.tail-caret::before {
+  content: '▸';
+  display: inline-block;
+}
+
+.tail-block[open] .tail-caret::before {
+  content: '▾';
+}
+
+/* rail 只有 160–220px：节点更紧凑，展开文案收成 ▸ / ▾ 指示（文案仍在 DOM 里，
+ * 由 summary 的展开语义承担可读性），计数一行放得下。 */
+.chat-tail-rail .tail-row {
+  padding: 6px 8px;
+  gap: 6px;
+  font-size: 11.5px;
+}
+
+.chat-tail-rail .tail-expand {
+  margin-left: auto;
+  font-size: 0;
+  gap: 0;
+}
+
+.chat-tail-rail .tail-caret::before {
+  font-size: 11px;
+}
+
+.tail-list {
+  margin: 0;
+  padding: 4px 10px 8px;
+  border: 1px solid var(--border);
+  border-top: 0;
+  border-radius: 0 0 8px 8px;
+  background: var(--panel-2);
+  color: var(--text-muted);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  line-height: 1.45;
+  list-style: none;
+}
+
+.chat-tail-rail .tail-list {
+  max-height: 30vh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+
+.tail-item {
+  padding: 2px 0;
+  overflow-wrap: anywhere;
+}
+
+.tail-item + .tail-item {
+  border-top: 1px solid var(--line);
+}
+
 /* A turn that ended with no prose (provider error, empty response). It sits where
    the assistant row would have been: same column as the tool run it follows. */
 .turn-error {
