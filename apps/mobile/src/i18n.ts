@@ -355,7 +355,10 @@ export const MESSAGES: Record<string, Entry> = {
     en: 'This machine cannot tell which device used a code; rows show only the label you typed.',
   },
   'settings.pairing.generate': { zh: '生成配对码', en: 'Create code' },
-  'settings.pairing.generated': { zh: '新配对码（只显示这一次）', en: 'New pairing code (shown once)' },
+  'settings.pairing.generated': {
+    zh: '新配对码（只显示这一次）',
+    en: 'New pairing code (shown once)',
+  },
   'settings.pairing.generatedHint': {
     zh: '离开这一页后无法再次查看；请在另一台设备上输入。它等同于这台机器的完整访问权限。',
     en: 'It cannot be shown again after you leave this page. Enter it on the other device. It grants full access to this machine.',
@@ -402,7 +405,10 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '本机立刻以新密钥重连中继：所有已连接的设备会断开，中继令牌随之失效，需要重新配对；配对码列表本身不受影响。',
     en: 'This machine reconnects to the relay with a new key immediately: every connected device is dropped and its relay token stops working, so devices must pair again. The code list itself is unaffected.',
   },
-  'settings.pairing.rotated': { zh: '密钥已轮换，中继正在重连', en: 'Key rotated; the relay is reconnecting' },
+  'settings.pairing.rotated': {
+    zh: '密钥已轮换，中继正在重连',
+    en: 'Key rotated; the relay is reconnecting',
+  },
   'settings.pairing.needAdmin': {
     zh: '需要管理员权限：当前账号不能管理配对',
     en: 'Admin required: this account cannot manage pairings',
@@ -415,7 +421,10 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '中继拒绝了这次操作，请稍后重试',
     en: 'The relay refused this action; try again later',
   },
-  'settings.pairing.conflict': { zh: '状态冲突，请刷新后重试', en: 'State conflict; refresh and try again' },
+  'settings.pairing.conflict': {
+    zh: '状态冲突，请刷新后重试',
+    en: 'State conflict; refresh and try again',
+  },
   'settings.pairing.network': {
     zh: '网络中断：没能连上这台机器',
     en: 'Network interrupted: could not reach this machine',
@@ -439,7 +448,10 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '配对码已被占用：请重新生成',
     en: 'Pairing code taken: create a new code',
   },
-  'settings.pairing.failed': { zh: '服务没有返回配对码', en: 'The service returned no pairing code' },
+  'settings.pairing.failed': {
+    zh: '服务没有返回配对码',
+    en: 'The service returned no pairing code',
+  },
   // T826 — 「让别人连这台」：二维码 + 明文码 + 倒计时，10 分钟、一码一用。
   // 文案必须说清三件事，否则用户会把一次性当作永久：①只有这一次能看见；
   // ②10 分钟后这张码失效；③它等于这台机器的完全访问权（§49.1）。
@@ -2507,7 +2519,10 @@ export const MESSAGES: Record<string, Entry> = {
     en: 'The code carries no machine id. Create a new one on the computer.',
   },
   // T826 — 访客区空态：主机还没给这个访客开会话区，App 不能替他建一个。
-  'mobile.visitor.empty.title': { zh: '主机还没给你开会话区', en: 'The host has not opened a conversation yet' },
+  'mobile.visitor.empty.title': {
+    zh: '主机还没给你开会话区',
+    en: 'The host has not opened a conversation yet',
+  },
   'mobile.visitor.empty.body': {
     zh: '这台机器的「访客区」还没有会话。请让主机在电脑上打开访客区（或在里面新建一个会话），然后下拉刷新。',
     en: 'This machine’s visitor area has no conversation yet. Ask the host to open it (or create one there) on the computer, then pull to refresh.',
@@ -4520,6 +4535,15 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '失败 · {code}',
     en: 'Failed · {code}',
   },
+  // §34 检查点暂停（checkpoint_exhausted / max_iterations）不是失败：中性提示。
+  'mobile.turn.paused.title': {
+    zh: '已达到本回合上限',
+    en: 'Reached this turn’s limit',
+  },
+  'mobile.turn.paused.detail': {
+    zh: '可点下方「继续」接着做',
+    en: 'Press “Continue” below to keep going',
+  },
   'mobile.subagents.tail': {
     zh: '⇉ {count} 个子代理 · {running} 运行中',
     en: '⇉ {count} subagents · {running} running',
@@ -6259,7 +6283,10 @@ export const MESSAGES: Record<string, Entry> = {
   'mobile.share.previewFooter': { zh: '由 Nini 分享', en: 'Shared with Nini' },
   // --- C100-011 经典 100 游戏中心（GameCenterScreen / ClassicGameScreen） -----
   'classic.home.title': { zh: '经典 100', en: 'Classic 100' },
-  'classic.home.subtitle': { zh: '离线可玩 · 0 token · 跨端一致', en: 'Offline · 0 tokens · same on every device' },
+  'classic.home.subtitle': {
+    zh: '离线可玩 · 0 token · 跨端一致',
+    en: 'Offline · 0 tokens · same on every device',
+  },
   'classic.ring.label': { zh: '已通关 {cleared}/{total}', en: '{cleared}/{total} cleared' },
   'classic.ring.played': { zh: '玩过 {played}/{live}', en: 'Played {played}/{live}' },
   'classic.search.placeholder': { zh: '搜索游戏', en: 'Search games' },
@@ -6291,10 +6318,12 @@ export const MESSAGES: Record<string, Entry> = {
   'classic.player.frameTitle': { zh: '{title} 对局', en: '{title} game' },
   'classic.player.loading': { zh: '加载中…', en: 'Loading\u2026' },
   'classic.player.error': { zh: '游戏加载失败', en: 'The game failed to load' },
-  'classic.player.httpError': { zh: '游戏加载失败（HTTP {status}）', en: 'The game failed to load (HTTP {status})' },
+  'classic.player.httpError': {
+    zh: '游戏加载失败（HTTP {status}）',
+    en: 'The game failed to load (HTTP {status})',
+  },
   'classic.player.retry': { zh: '重试', en: 'Retry' },
   'classic.player.openBrowser': { zh: '在浏览器打开', en: 'Open in browser' },
-
 };
 
 /**

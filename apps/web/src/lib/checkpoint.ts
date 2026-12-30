@@ -70,6 +70,19 @@ export interface CheckpointPause {
   at: number;
 }
 
+/**
+ * `message.data.error` codes that mean "paused at the §34 checkpoint ceiling",
+ * not "the turn failed". The engine writes the prose notice on the message and
+ * the console already offers the 「继续」 banner; rendering these as a red
+ * `失败 · <code>` row made users read a checkpoint pause as a crash.
+ */
+export const CHECKPOINT_PAUSE_CODES: readonly string[] = ['checkpoint_exhausted', 'max_iterations'];
+
+/** True when `code` is a §34 checkpoint pause (never a failure). */
+export function isCheckpointPauseCode(code: string | null | undefined): boolean {
+  return typeof code === 'string' && CHECKPOINT_PAUSE_CODES.includes(code.trim());
+}
+
 /** One message's marker: `n` is the cumulative auto-continue count to show. */
 export interface CheckpointMarker {
   /** Copy number: the highest `attempt` seen after this message. */
@@ -178,7 +191,9 @@ export function pauseText(pause: CheckpointPause): string {
       minutes: budgetMinutes(budget),
     });
   }
-  return progress ? t('turn.checkpoint.exhausted', { progress }) : t('turn.checkpoint.exhaustedBare');
+  return progress
+    ? t('turn.checkpoint.exhausted', { progress })
+    : t('turn.checkpoint.exhaustedBare');
 }
 
 /** `402113` → `402,113` (same rendering as the service's own notice). */

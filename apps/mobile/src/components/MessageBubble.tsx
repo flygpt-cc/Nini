@@ -42,7 +42,7 @@ import { messageCopyText } from '../lib/copy';
 import { formatStamp } from '../store/selectors';
 import type { MessageView } from '../store/reducer';
 import type { SteerChip } from '../store/steers';
-import { messageErrorOf } from '../transcript/entries';
+import { isCheckpointPauseCode, messageErrorOf } from '../transcript/entries';
 import type { TurnNotice } from '../transcript/blocks';
 import { mono, radius, spacing, useTheme, useThemedStyles, type Palette } from '../theme';
 import { AuthorBadge } from './AuthorBadge';
@@ -130,8 +130,13 @@ export function MessageBubble({
   const tools: Part[] = isUser ? [] : message.parts.filter((part) => part.type === 'tool');
   const rest = message.parts.filter((part) => part.type !== 'tool');
   const hint = notice ? noticeCopy(notice) : null;
-  /** 「答到一半失败」的错误码（正文已经在，失败另起一行；见 design §2.3）。 */
-  const failedCode = messageErrorOf(message);
+  /**
+   * 「答到一半失败」的错误码（正文已经在，失败另起一行；见 design §2.3）。
+   * §34 checkpoint pause (`checkpoint_exhausted` / `max_iterations`) is not a
+   * failure: skip the red row (the prose notice + CheckpointBar say it all).
+   */
+  const rawFailedCode = messageErrorOf(message);
+  const failedCode = rawFailedCode && !isCheckpointPauseCode(rawFailedCode) ? rawFailedCode : null;
   // Copy entry, chosen over a long-press menu on purpose (see the header
   // comment): `null` means the turn has no prose at all, so no button renders.
   const copyable = messageCopyText(message.parts);
