@@ -177,6 +177,17 @@ def _env_float(name: str, default: float) -> float:
     return _positive_float(raw.strip(), default, name)
 
 
+def _coerce_str_setting(value: object, label: str) -> str | None:
+    """Parse one string layer; blank/non-string is absent (warn on non-string)."""
+
+    if isinstance(value, str):
+        return value.strip() or None
+    if value is None:
+        return None
+    log.warning("invalid %s=%r; expecting a string", label, value)
+    return None
+
+
 _TRUE_STRINGS = {"1", "true", "yes", "on"}
 _FALSE_STRINGS = {"0", "false", "no", "off"}
 
@@ -301,6 +312,9 @@ class Settings:
     max_auto_continues: int = DEFAULT_MAX_AUTO_CONTINUES
     # 2026-12-31 stop-loss: hard ceiling on model rounds in one turn (0 = off).
     max_turn_steps: int = DEFAULT_MAX_TURN_STEPS
+    # 2026-12-31 stop-loss: provider/model used when the primary fails before
+    # emitting any content (pre-content retryable provider error). Empty = off.
+    fallback_model: str = ""
     turn_budget_seconds: float = float(DEFAULT_TURN_BUDGET_SECONDS)
     turn_budget_tokens: int = DEFAULT_TURN_BUDGET_TOKENS
     # Whether a budget / step checkpoint continues the turn by itself (true,
@@ -360,6 +374,8 @@ class Settings:
         self.max_turn_steps = _non_negative_int(
             self.max_turn_steps, DEFAULT_MAX_TURN_STEPS, "NINI_MAX_TURN_STEPS"
         )
+        # 2026-12-31 stop-loss: blank / non-string fallback falls back to "".
+        self.fallback_model = _coerce_str_setting(self.fallback_model, "NINI_FALLBACK_MODEL") or ""
         self.turn_budget_seconds = _positive_float(
             self.turn_budget_seconds,
             float(DEFAULT_TURN_BUDGET_SECONDS),
@@ -575,6 +591,20 @@ class Settings:
                     return parsed
             return default
 
+        def _layer_str(env_name: str, cfg_key: str) -> str:
+            env_raw = _env_value(env_name)
+            if env_raw is not None:
+                parsed = _coerce_str_setting(env_raw, env_name)
+                if parsed is not None:
+                    return parsed
+            if cfg_key in runtime_cfg:
+                parsed = _coerce_str_setting(
+                    runtime_cfg.get(cfg_key), f"{config_label} [runtime].{cfg_key}"
+                )
+                if parsed is not None:
+                    return parsed
+            return ""
+
         return cls(
             home=home_path,
             workspace=Path(workspace_value).expanduser().resolve(),
@@ -605,6 +635,8 @@ class Settings:
                 allow_zero=True,
                 default=DEFAULT_MAX_TURN_STEPS,
             ),
+            # 2026-12-31 stop-loss: env > config.toml [runtime] > empty (off).
+            fallback_model=_layer_str("NINI_FALLBACK_MODEL", "fallback_model"),
             turn_budget_seconds=_layer_float(
                 "NINI_TURN_BUDGET_SECONDS",
                 "turn_budget_seconds",

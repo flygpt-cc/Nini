@@ -137,6 +137,12 @@ from .provider.base import (
     ToolCallDelta,
     Usage,
 )
+from .provider_fallback import (
+    fallback_model_id,
+    provider_identity,
+    same_provider_model,
+    stream_with_fallback,
+)
 from .providers import normalize_model_ref
 from .store import TURN_WRITE_BUDGET, Store, spawn_in_turn, write_budget_scope
 from .tools import (
@@ -967,6 +973,7 @@ class Agent:
         tools: ToolRegistry,
         model: str | None = None,
         provider_router: Any = None,
+        fallback_model: str | None = None,
         system_prompt: str | None = None,
         auto_prompt: bool | None = None,
         max_iterations: int = DEFAULT_MAX_ITERATIONS,
@@ -1019,6 +1026,12 @@ class Agent:
         # instance; it is consulted once per turn and never written back to
         # ``self.provider`` (concurrent turns would race otherwise).
         self.provider_router = provider_router
+        # 2026-12-31 stop-loss: a configured provider/model reference used when
+        # the primary provider fails before emitting any content (and as a
+        # compaction fallback). Empty/None = the pre-fallback behaviour.
+        self.fallback_model = (
+            fallback_model.strip() if isinstance(fallback_model, str) else ""
+        ) or None
         # ADR-0020: set by the runtime after construction (the orchestrator needs
         # this agent, so it cannot be a constructor argument without a cycle).
         self.subagents: Any = None
@@ -4048,6 +4061,31 @@ class Agent:
         )
         turn["reason"] = "completed"
 
+    def _resolve_fallback(self, provider: Any, model_ref: str | None) -> tuple[Any, str] | None:
+        """The configured fallback ``(provider, model)`` for *provider*, or ``None``.
+
+        Disabled when no ``fallback_model`` is configured, no router resolves
+        it, or the result is the same provider *and* model as the primary (a
+        provider must never fall back to itself).
+        """
+        ref = self.fallback_model
+        router = self.provider_router
+        if not ref or router is None:
+            return None
+        try:
+            fallback = router(ref)
+        except Exception:  # noqa: BLE001 - routing is best-effort, never a failed turn
+            fallback = None
+        if fallback is None:
+            return None
+        fallback_model = fallback_model_id(ref, fallback)
+        primary_model = model_ref or getattr(provider, "model", None) or self.model
+        if same_provider_model(provider, primary_model, fallback, fallback_model):
+            return None
+        if ref == str(primary_model or ""):
+            return None
+        return fallback, fallback_model
+
     async def _stream_assistant(
         self,
         session_id: str,
@@ -4126,8 +4164,23 @@ class Agent:
         except Exception:  # noqa: BLE001 - a dev-window event is not the turn
             log.exception("could not publish console.call.started for %s", session_id)
 
+        # 2026-12-31 stop-loss: wrap only `provider.stream(...)`. A fallback is
+        # used when a retryable provider error hits before any content reached
+        # the caller (`stream_with_fallback` announces the switch as `Retried`).
+        fallback = self._resolve_fallback(provider, model_ref)
+        if fallback is not None:
+            events = stream_with_fallback(
+                provider,
+                fallback[0],
+                fallback[1],
+                transcript,
+                tools,
+                model=model,
+            )
+        else:
+            events = provider.stream(transcript, tools, model=model)
         try:
-            async for event in provider.stream(transcript, tools, model=model):
+            async for event in events:
                 if not confirmed and isinstance(
                     event, (TextDelta, ReasoningDelta, ToolCallDelta, Done)
                 ):
@@ -6374,21 +6427,46 @@ class Agent:
         ]
         attempts = max(1, int(self.compact_retry_attempts))
         delay_s = max(0.0, float(self.compact_retry_delay_s))
-        plans: list[tuple[str, Any, str | None]] = [("primary", provider, model)]
+        plans: list[tuple[str, Any, str | None]] = []
+        seen: set[tuple[Any, str]] = set()
+
+        def _add_plan(label: str, plan_provider: Any, plan_model: str | None) -> None:
+            key = (provider_identity(plan_provider), str(plan_model or ""))
+            if key in seen:
+                return
+            seen.add(key)
+            plans.append((label, plan_provider, plan_model))
+
+        _add_plan("primary", provider, model)
         if provider is not self.provider:
-            plans.append(
-                (
-                    "fallback",
-                    self.provider,
-                    getattr(self.provider, "model", None) or self.model,
-                )
+            _add_plan(
+                "fallback",
+                self.provider,
+                getattr(self.provider, "model", None) or self.model,
             )
+        # 2026-12-31 stop-loss: the configured fallback model is a summary
+        # candidate too (after the routed/default provider, deduped by
+        # provider identity + model).
+        fallback_ref = self.fallback_model
+        if fallback_ref and self.provider_router is not None:
+            try:
+                fallback_provider = self.provider_router(fallback_ref)
+            except Exception:  # noqa: BLE001 - routing never fails a compaction call
+                fallback_provider = None
+            if fallback_provider is not None:
+                _add_plan(
+                    "fallback-model",
+                    fallback_provider,
+                    fallback_model_id(fallback_ref, fallback_provider),
+                )
         last_failure: CompactFailed | None = None
         for plan_index, (label, plan_provider, plan_model) in enumerate(plans):
             if plan_index > 0:
                 log.warning(
-                    "compaction primary provider exhausted for %s; trying the default provider",
+                    "compaction provider %s exhausted for %s; trying %s",
+                    plans[0][0],
                     session_id,
+                    label,
                 )
             for attempt in range(1, attempts + 1):
                 try:

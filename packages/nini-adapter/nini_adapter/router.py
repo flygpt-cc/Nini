@@ -431,6 +431,7 @@ class AgentRouter:
             "max_iterations",
             "max_auto_continues",
             "max_turn_steps",
+            "fallback_model",
             "turn_budget_seconds",
             "turn_budget_tokens",
             "auto_continue_on_budget",

@@ -1876,6 +1876,9 @@ async def info(request: Request) -> dict[str, Any]:
         "model": info_model,
         "model_source": info_model_source,
         "provider_id": runtime_info.get("provider_id"),
+        # 2026-12-31 stop-loss: the configured provider/model fallback reference
+        # (null when the runtime has no fallback configured).
+        "fallback_model": runtime_info.get("fallback_model"),
         # Bounded-context stats of the last transcript assembly + configured
         # limits (null with the stub runtime, which never calls a model).
         "context": runtime_info.get("context"),
