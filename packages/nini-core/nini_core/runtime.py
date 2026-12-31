@@ -183,6 +183,9 @@ MAX_AUTO_CONTINUES_ENV = "NINI_MAX_AUTO_CONTINUES"
 MAX_TURN_STEPS_ENV = "NINI_MAX_TURN_STEPS"
 """2026-12-31 stop-loss: hard ceiling on model rounds in one turn (``0`` = off)."""
 
+FALLBACK_MODEL_ENV = "NINI_FALLBACK_MODEL"
+"""2026-12-31 stop-loss: provider/model used when the primary fails pre-content."""
+
 TURN_BUDGET_SECONDS_ENV = "NINI_TURN_BUDGET_SECONDS"
 """Contract §34: wall-clock ceiling of one turn (default 1800 s)."""
 
@@ -349,6 +352,19 @@ def resolve_max_turn_steps(value: int | None = None) -> int:
         )
         return DEFAULT_MAX_TURN_STEPS
     return int(value)
+
+
+def resolve_fallback_model(value: str | None = None) -> str | None:
+    """``NINI_FALLBACK_MODEL`` → the provider/model reference used on fallback.
+
+    Explicit argument wins, then the environment. A blank or non-string value
+    means "no fallback" (``None``), i.e. the pre-fallback behaviour.
+    """
+    raw: object = value if value is not None else os.environ.get(FALLBACK_MODEL_ENV)
+    if not isinstance(raw, str):
+        return None
+    text = raw.strip()
+    return text or None
 
 
 def resolve_turn_budget_seconds(value: float | None = None) -> float:
@@ -604,6 +620,7 @@ class RuntimeBase:
         max_iterations: int | None = None,
         max_auto_continues: int | None = None,
         max_turn_steps: int | None = None,
+        fallback_model: str | None = None,
         auto_continue_on_budget: bool | None = None,
         turn_budget_seconds: float | None = None,
         turn_budget_tokens: int | None = None,
@@ -684,6 +701,8 @@ class RuntimeBase:
         # construction (a shell typo can never change them mid-run).
         self.max_auto_continues = resolve_max_auto_continues(max_auto_continues)
         self.max_turn_steps = resolve_max_turn_steps(max_turn_steps)
+        # 2026-12-31 stop-loss: configured provider/model fallback (None = off).
+        self.fallback_model = resolve_fallback_model(fallback_model)
         self.auto_continue_on_budget = resolve_auto_continue_on_budget(auto_continue_on_budget)
         self.turn_budget_seconds = resolve_turn_budget_seconds(turn_budget_seconds)
         self.turn_budget_tokens = resolve_turn_budget_tokens(turn_budget_tokens)
@@ -777,6 +796,7 @@ class RuntimeBase:
             max_iterations=self.max_iterations,
             max_auto_continues=self.max_auto_continues,
             max_turn_steps=self.max_turn_steps,
+            fallback_model=self.fallback_model,
             auto_continue_on_budget=self.auto_continue_on_budget,
             turn_budget_seconds=self.turn_budget_seconds,
             turn_budget_tokens=self.turn_budget_tokens,
@@ -1443,6 +1463,8 @@ class RuntimeBase:
             "turn_total_tokens": self.turn_total_tokens,
             # 2026-12-31 stop-loss: hard ceiling on model rounds in one turn.
             "max_turn_steps": self.max_turn_steps,
+            # 2026-12-31 stop-loss: configured provider/model fallback reference.
+            "fallback_model": self.fallback_model,
         }
 
     # -- `/consolelog` (2026-12-08) ----------------------------------------
@@ -4977,6 +4999,7 @@ __all__ = [
     "AUTO_CONTINUE_ON_BUDGET_ENV",
     "CAPABILITIES",
     "DEFAULT_DB_PATH",
+    "FALLBACK_MODEL_ENV",
     "MAX_AUTO_CONTINUES_ENV",
     "MAX_ITERATIONS_ENV",
     "MAX_TURN_STEPS_ENV",
@@ -4989,6 +5012,7 @@ __all__ = [
     "TURN_TOTAL_SECONDS_ENV",
     "TURN_TOTAL_TOKENS_ENV",
     "resolve_auto_continue_on_budget",
+    "resolve_fallback_model",
     "resolve_max_auto_continues",
     "resolve_max_turn_steps",
     "resolve_max_iterations",

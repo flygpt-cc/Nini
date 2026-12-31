@@ -62,6 +62,7 @@ TRANSPARENT_KWARGS = (
     "max_iterations",
     "max_auto_continues",
     "max_turn_steps",
+    "fallback_model",
     "turn_budget_seconds",
     "turn_budget_tokens",
     "auto_continue_on_budget",
@@ -80,7 +81,7 @@ TRANSPARENT_KWARGS = (
 #: T1383 additions an older core's `RuntimeBase` may not accept yet.
 _EXTENDED_TURN_KWARGS = ("auto_continue_on_budget", "turn_total_seconds", "turn_total_tokens")
 #: Newer optional core kwargs dropped together when an older core refuses them.
-_OPTIONAL_CORE_KWARGS = (*_EXTENDED_TURN_KWARGS, "nini_home")
+_OPTIONAL_CORE_KWARGS = (*_EXTENDED_TURN_KWARGS, "nini_home", "fallback_model")
 
 
 def _skill_sources(settings: Settings) -> list[Any]:
@@ -118,6 +119,8 @@ def _instantiate(cls: object, settings: Settings) -> object | None:
         "max_iterations": settings.max_iterations,
         "max_auto_continues": settings.max_auto_continues,
         "max_turn_steps": settings.max_turn_steps,
+        # 2026-12-31 stop-loss: provider/model fallback reference (empty = off).
+        "fallback_model": settings.fallback_model,
         "turn_budget_seconds": settings.turn_budget_seconds,
         "turn_budget_tokens": settings.turn_budget_tokens,
         # Whether a budget/step checkpoint continues the turn automatically.
