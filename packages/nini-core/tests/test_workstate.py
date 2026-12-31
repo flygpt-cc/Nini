@@ -18,6 +18,7 @@ from nini_core.store import MemoryStore, SqliteStore
 from nini_core.workstate import (
     WORKSTATE_HEADER,
     WORKSTATE_MAX_CHARS,
+    WORKSTATE_PREAMBLE,
     add_note,
     empty_workstate,
     normalize_workstate,
@@ -136,6 +137,18 @@ def test_render_section_order_is_fixed():
         text.index("COMMAND-ARGV"),
     ]
     assert positions == sorted(positions)
+
+
+def test_notes_carry_stamp_and_preamble_says_newer_user_message_wins():
+    """A goal switch leaves the old next-steps in the ledger: each line is
+    stamped and the block states the precedence rule explicitly."""
+    state = ws()
+    add_note(state, "next", "OLD-NEXT", at="2026-01-01T10:00:00.123456")
+    add_note(state, "facts", "A-FACT", at="2026-01-01T10:05:00")
+    text = render_workstate(state)
+    assert WORKSTATE_PREAMBLE in text
+    assert "OLD-NEXT（2026-01-01T10:00:00）" in text
+    assert "A-FACT（2026-01-01T10:05:00）" in text
 
 
 def test_eviction_strips_oldest_command_stderr_first():
