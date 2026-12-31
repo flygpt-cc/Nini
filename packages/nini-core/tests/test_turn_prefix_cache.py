@@ -310,6 +310,9 @@ async def test_a_long_turn_keeps_its_floor_outside_the_default_fetch_window(tmp_
         tool_steps(260),
         max_iterations=10_000,
         max_auto_continues=0,
+        # 2026-12-31: this test exercises a >160-step turn; disable the new
+        # default step safety ceiling so the prefix-cache behavior is measured.
+        max_turn_steps=0,
         turn_budget_tokens=10_000_000,
         turn_budget_seconds=10_000.0,
     )

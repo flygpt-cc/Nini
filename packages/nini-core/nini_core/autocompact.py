@@ -57,16 +57,34 @@ log = logging.getLogger("nini_core.autocompact")
 ENV_AUTOCONTEXT = "NINI_AUTOCONTEXT"
 ENV_AUTOCOMPACT = "NINI_AUTOCOMPACT"
 ENV_COMPACT_TRIGGER_RATIO = "NINI_COMPACT_TRIGGER_RATIO"
+#: 2026-12-31 stop-loss: bounded retry for the summary provider call plus the
+#: pre-request retry backoff. Each summary attempt set is retried per provider;
+#: the pre-request path waits ``backoff`` seconds between compact attempts in
+#: the same turn instead of permanently blocking after the first failure.
+ENV_COMPACT_RETRY_ATTEMPTS = "NINI_COMPACT_RETRY_ATTEMPTS"
+ENV_COMPACT_RETRY_DELAY_S = "NINI_COMPACT_RETRY_DELAY_S"
+ENV_COMPACT_RETRY_BACKOFF_S = "NINI_COMPACT_RETRY_BACKOFF_S"
 
 #: Automatic compaction is on unless ``NINI_AUTOCOMPACT=0`` (or the legacy
 #: alias ``NINI_AUTOCONTEXT=0`` when ``NINI_AUTOCOMPACT`` is unset). The
 #: ledger injection (T807) is a separate layer and is *not* affected by this.
 DEFAULT_AUTOCONTEXT = True
 #: Compact once the next request is estimated above this fraction of
-#: ``budget.chars``. ``0.5`` leaves the same 2x headroom a manual compaction
-#: gives the trim target (``TRIM_TARGET_RATIO=0.7``) without waiting for the
-#: budget to actually burst.
-DEFAULT_COMPACT_TRIGGER_RATIO = 0.5
+#: ``budget.chars``. 2026-12-31 stop-loss: lowered from 0.5 to 0.35 so the
+#: summary starts shrinking the window long before it balloons to 400k tokens
+#: (a 503-heavy provider window then has room to retry without hitting the trim
+#: wall on every request).
+DEFAULT_COMPACT_TRIGGER_RATIO = 0.35
+#: Default attempts per summary provider (routed + fallback each get this many).
+DEFAULT_COMPACT_RETRY_ATTEMPTS = 3
+#: Base backoff between summary attempts: delay * 2 ** (attempt - 1) seconds.
+DEFAULT_COMPACT_RETRY_DELAY_S = 1.0
+#: Backoff between pre-request compaction attempts inside one turn.
+DEFAULT_COMPACT_RETRY_BACKOFF_S = 30.0
+#: A pre-request compaction may fail this many times in one turn before it is
+#: blocked for the rest of that turn (the char-trim safety valve still guards
+#: every request).
+DEFAULT_PRE_COMPACT_MAX_FAILURES = 3
 #: One legacy ``auto_compact_once`` call folds at most this many request units.
 #: The next call continues from the new floor — a bounded step, never "the
 #: whole history in one request". It is a *safety cap* on the unit count only:
@@ -295,6 +313,79 @@ def resolve_trigger_ratio(env: dict[str, str] | None = None) -> float:
     return value
 
 
+def resolve_compact_retry_attempts(env: dict[str, str] | None = None) -> int:
+    """``NINI_COMPACT_RETRY_ATTEMPTS`` → attempts per summary provider (min 1)."""
+    source = env if env is not None else _environ()
+    raw = str(source.get(ENV_COMPACT_RETRY_ATTEMPTS) or "").strip()
+    if not raw:
+        return DEFAULT_COMPACT_RETRY_ATTEMPTS
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        log.warning(
+            "invalid %s value %r; falling back to %d",
+            ENV_COMPACT_RETRY_ATTEMPTS,
+            raw,
+            DEFAULT_COMPACT_RETRY_ATTEMPTS,
+        )
+        return DEFAULT_COMPACT_RETRY_ATTEMPTS
+    return max(1, value)
+
+
+def resolve_compact_retry_delay_s(env: dict[str, str] | None = None) -> float:
+    """``NINI_COMPACT_RETRY_DELAY_S`` → base backoff between summary attempts."""
+    source = env if env is not None else _environ()
+    raw = str(source.get(ENV_COMPACT_RETRY_DELAY_S) or "").strip()
+    if not raw:
+        return DEFAULT_COMPACT_RETRY_DELAY_S
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        log.warning(
+            "invalid %s value %r; falling back to %.1f",
+            ENV_COMPACT_RETRY_DELAY_S,
+            raw,
+            DEFAULT_COMPACT_RETRY_DELAY_S,
+        )
+        return DEFAULT_COMPACT_RETRY_DELAY_S
+    if value < 0:
+        log.warning(
+            "%s must be >= 0, got %r; falling back to %.1f",
+            ENV_COMPACT_RETRY_DELAY_S,
+            raw,
+            DEFAULT_COMPACT_RETRY_DELAY_S,
+        )
+        return DEFAULT_COMPACT_RETRY_DELAY_S
+    return value
+
+
+def resolve_compact_retry_backoff_s(env: dict[str, str] | None = None) -> float:
+    """``NINI_COMPACT_RETRY_BACKOFF_S`` → wait between pre-request retries."""
+    source = env if env is not None else _environ()
+    raw = str(source.get(ENV_COMPACT_RETRY_BACKOFF_S) or "").strip()
+    if not raw:
+        return DEFAULT_COMPACT_RETRY_BACKOFF_S
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        log.warning(
+            "invalid %s value %r; falling back to %.1f",
+            ENV_COMPACT_RETRY_BACKOFF_S,
+            raw,
+            DEFAULT_COMPACT_RETRY_BACKOFF_S,
+        )
+        return DEFAULT_COMPACT_RETRY_BACKOFF_S
+    if value < 0:
+        log.warning(
+            "%s must be >= 0, got %r; falling back to %.1f",
+            ENV_COMPACT_RETRY_BACKOFF_S,
+            raw,
+            DEFAULT_COMPACT_RETRY_BACKOFF_S,
+        )
+        return DEFAULT_COMPACT_RETRY_BACKOFF_S
+    return value
+
+
 def parse_summary(text: str | None) -> dict[str, str] | None:
     """Split a summary into the fixed sections, or ``None`` when it has none.
 
@@ -509,9 +600,16 @@ __all__ = [
     "COMPACTION_PROMPT_VERSION",
     "COMPLETED_KEEP",
     "DEFAULT_AUTOCONTEXT",
+    "DEFAULT_COMPACT_RETRY_ATTEMPTS",
+    "DEFAULT_COMPACT_RETRY_BACKOFF_S",
+    "DEFAULT_COMPACT_RETRY_DELAY_S",
     "DEFAULT_COMPACT_TRIGGER_RATIO",
+    "DEFAULT_PRE_COMPACT_MAX_FAILURES",
     "ENV_AUTOCOMPACT",
     "ENV_AUTOCONTEXT",
+    "ENV_COMPACT_RETRY_ATTEMPTS",
+    "ENV_COMPACT_RETRY_BACKOFF_S",
+    "ENV_COMPACT_RETRY_DELAY_S",
     "ENV_COMPACT_TRIGGER_RATIO",
     "SKIP_ALREADY_RUNNING",
     "SKIP_DISABLED",
@@ -527,6 +625,9 @@ __all__ = [
     "render_protected_sections",
     "resolve_autocompact",
     "resolve_autocontext",
+    "resolve_compact_retry_attempts",
+    "resolve_compact_retry_backoff_s",
+    "resolve_compact_retry_delay_s",
     "resolve_trigger_ratio",
     "summary_sections_of",
 ]

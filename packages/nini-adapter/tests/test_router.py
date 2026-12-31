@@ -1601,6 +1601,7 @@ async def test_router_info_reports_core_turn_budgets(tmp_path) -> None:
             "info": lambda self: {
                 "max_iterations": 12,
                 "max_auto_continues": 2,
+                "max_turn_steps": 42,
                 "turn_budget_seconds": 900.0,
                 "turn_budget_tokens": 250_000,
                 "auto_continue_on_budget": False,
@@ -1611,6 +1612,7 @@ async def test_router_info_reports_core_turn_budgets(tmp_path) -> None:
         info = router.info()
         assert info["max_iterations"] == 12
         assert info["max_auto_continues"] == 2
+        assert info["max_turn_steps"] == 42
         assert info["turn_budget_seconds"] == 900.0
         assert info["turn_budget_tokens"] == 250_000
         assert info["auto_continue_on_budget"] is False
@@ -1627,6 +1629,7 @@ async def test_router_info_without_a_core_profile_reports_no_budgets() -> None:
         for key in (
             "max_iterations",
             "max_auto_continues",
+            "max_turn_steps",
             "turn_budget_seconds",
             "turn_budget_tokens",
             "auto_continue_on_budget",

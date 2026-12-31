@@ -128,6 +128,55 @@ async def test_auto_continue_is_a_system_directive_not_a_user_message(tmp_path):
     await runtime.stop()
 
 
+async def test_total_steps_ceiling_ends_the_turn_with_checkpoint_exhausted(tmp_path):
+    """2026-12-31 stop-loss: `max_turn_steps` caps model rounds in one turn."""
+    script = write_turns(10) + [text_turn("已完成: 前 5 个。剩余: 其余。")]
+    runtime = await make_runtime(
+        tmp_path,
+        script,
+        max_iterations=2,
+        max_auto_continues=8,
+        max_turn_steps=5,
+    )
+    session = await runtime.create_session("step-ceiling")
+    await runtime.prompt(session.id, "ten files")
+    await wait_idle(runtime, session.id)
+
+    events = await runtime.replay(0)
+    checkpoints = of_type(events, "turn.checkpoint")
+    assert [item["step"] for item in checkpoints] == [2, 4]
+    finished = of_type(events, "turn.finished")
+    assert len(finished) == 1
+    assert finished[0]["reason"] == "checkpoint_exhausted"
+    assert finished[0]["budget_hit"] == "total_steps"
+    assert finished[0]["budget"] == 5
+    # 5 tool rounds + the wrap-up round; no 6th tool round was executed.
+    assert finished[0]["steps"] == 6
+    assert (tmp_path / "ws" / "f4.txt").exists()
+    assert not (tmp_path / "ws" / "f5.txt").exists(), "the step ceiling stopped the loop"
+    completed = of_type(events, "message.completed")
+    assert completed[-1]["error"] == "checkpoint_exhausted"
+    await runtime.stop()
+
+
+async def test_total_steps_ceiling_can_be_disabled(tmp_path):
+    runtime = await make_runtime(
+        tmp_path,
+        write_turns(7) + [text_turn("done")],
+        max_iterations=2,
+        max_auto_continues=8,
+        max_turn_steps=0,
+    )
+    session = await runtime.create_session("step-ceiling-off")
+    await runtime.prompt(session.id, "seven files")
+    await wait_idle(runtime, session.id)
+    finished = of_type(await runtime.replay(0), "turn.finished")
+    assert finished[-1]["reason"] == "completed"
+    assert finished[-1]["steps"] == 8
+    assert (tmp_path / "ws" / "f6.txt").exists()
+    await runtime.stop()
+
+
 async def test_max_auto_continues_zero_is_the_old_stop_at_checkpoint(tmp_path):
     runtime = await make_runtime(tmp_path, write_turns(3), max_iterations=2, max_auto_continues=0)
     session = await runtime.create_session("legacy")
@@ -439,16 +488,19 @@ async def test_provider_error_after_a_checkpoint_keeps_the_count(tmp_path):
 
 async def test_info_exposes_the_checkpoint_knobs(tmp_path, monkeypatch):
     monkeypatch.setenv("NINI_MAX_AUTO_CONTINUES", "0")
+    monkeypatch.setenv("NINI_MAX_TURN_STEPS", "55")
     monkeypatch.setenv("NINI_TURN_BUDGET_SECONDS", "60")
     monkeypatch.setenv("NINI_TURN_BUDGET_TOKENS", "12345")
     runtime = await make_runtime(tmp_path, [text_turn("hi")])
     info = runtime.info()
     assert info["max_iterations"] == 32
     assert info["max_auto_continues"] == 0
+    assert info["max_turn_steps"] == 55
     assert info["turn_budget_seconds"] == 60.0
     assert info["turn_budget_tokens"] == 12345
     assert "turn.checkpoint" in info["capabilities"]
     assert runtime.agent.max_auto_continues == 0
+    assert runtime.agent.max_turn_steps == 55
     await runtime.stop()
 
 

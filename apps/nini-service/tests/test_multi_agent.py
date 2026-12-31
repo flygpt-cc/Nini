@@ -147,6 +147,7 @@ def test_router_with_a_core_profile_reports_the_turn_budgets(tmp_path: Path) -> 
             '[runtime]\nkind = "adapter"\n'
             "max_iterations = 12\n"
             "max_auto_continues = 2\n"
+            "max_turn_steps = 42\n"
             "turn_budget_seconds = 900\n"
             "turn_budget_tokens = 250000\n"
             "auto_continue_on_budget = false\n"
@@ -174,6 +175,7 @@ def test_router_with_a_core_profile_reports_the_turn_budgets(tmp_path: Path) -> 
     assert info["runtime"] == "adapter"
     assert info["max_iterations"] == 12
     assert info["max_auto_continues"] == 2
+    assert info["max_turn_steps"] == 42
     assert info["turn_budget_seconds"] == 900.0
     assert info["turn_budget_tokens"] == 250_000
     assert info["auto_continue_on_budget"] is False
@@ -182,6 +184,7 @@ def test_router_with_a_core_profile_reports_the_turn_budgets(tmp_path: Path) -> 
     assert info["turn"] == {
         "steps": 12,
         "max_auto_continues": 2,
+        "max_turn_steps": 42,
         "budget_seconds": 900.0,
         "budget_tokens": 250_000,
         "auto_continue_on_budget": False,

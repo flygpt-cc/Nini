@@ -430,6 +430,7 @@ class AgentRouter:
         for key in (
             "max_iterations",
             "max_auto_continues",
+            "max_turn_steps",
             "turn_budget_seconds",
             "turn_budget_tokens",
             "auto_continue_on_budget",
