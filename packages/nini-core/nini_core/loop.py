@@ -281,7 +281,12 @@ class LoopController:
         if self.agent.is_running(session_id):
             raise SessionBusy(session_id)
         current = self._states.get(session_id)
-        if current is not None and current.get("status") == RUNNING:
+        # A *paused* run still owns the session: the bypass grant is left in
+        # place for `resume`, so starting a new goal on top of it would both
+        # drop the old run's state and silently swap that grant onto a goal the
+        # user never acknowledged for it. Replacing a paused goal therefore
+        # needs an explicit ``stop()`` first.
+        if current is not None and current.get("status") in {RUNNING, PAUSED}:
             raise NiniError(
                 "a loop is already running for this session", code="loop_already_running"
             )

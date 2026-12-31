@@ -188,6 +188,22 @@ def test_second_post_is_409_loop_already_running(workspace: Path, tmp_path: Path
             # The refusal did not touch the live run.
             assert (await h.state(sid))["status"] == "running"
 
+            # A paused run owns the session just as much: its bypass grant is
+            # still live for `resume`, so a new goal is refused too and only an
+            # explicit stop (then start) may replace it.
+            h.runtime.loop._states[sid]["status"] = "paused"
+            blocked = await h.start(sid, acknowledged=True)
+            assert blocked.status_code == 409, blocked.text
+            assert blocked.json()["code"] == "loop_already_running"
+            assert (await h.state(sid))["status"] == "paused"
+
+            stopped = await h.stop(sid)
+            assert stopped.status_code == 200, stopped.text
+            assert (await h.state(sid))["status"] == "stopped"
+            replaced = await h.start(sid, acknowledged=True)
+            assert replaced.status_code == 201, replaced.text
+            await h.stop(sid)
+
     asyncio.run(scenario())
 
 

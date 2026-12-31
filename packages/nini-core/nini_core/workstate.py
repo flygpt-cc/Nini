@@ -21,8 +21,11 @@ This module keeps a small, **runtime-observed** ledger next to the transcript:
 * ``next`` — the concrete next steps (model-written via ``note``).
 
 The ledger is rendered into the system prompt **after** the compaction summary
-(see ``Agent._effective_system``) under :data:`WORKSTATE_HEADER`. It is empty
-for a fresh session, so the block is simply absent then.
+(see ``Agent._effective_system``) under :data:`WORKSTATE_HEADER`, followed by
+:data:`WORKSTATE_PREAMBLE` and a per-note timestamp: the ledger is append-only,
+so after the user switches goals the old ``next`` lines are still present and
+without a stamp they read exactly like the current plan. It is empty for a
+fresh session, so the block is simply absent then.
 
 Injection timing (deliberate)
 -----------------------------
@@ -97,6 +100,15 @@ SECTIONS = ("files", "commands", "dead_ends", "facts", "next")
 NOTE_KINDS = ("facts", "dead_ends", "next")
 
 WORKSTATE_HEADER = "## 工作台状态"
+
+#: Rendered directly under the header. The ledger is append-only history, so
+#: after a goal switch the old "下一步" lines are still there — without this
+#: line the model reads them as the *current* plan. The rule is one-way: the
+#: block may inform, it may never overrule a newer user message.
+WORKSTATE_PREAMBLE = (
+    "（以下是本会话累积的历史记录，每行末尾是它最近一次被记录的时间；"
+    "与本轮用户消息冲突时，以本轮用户消息为准，时间越新越可信。）"
+)
 
 #: One eviction order for every *rendered context* budget, shared by the ledger
 #: renderer here and the compaction-input renderer in :mod:`nini_core.agent`.
@@ -456,6 +468,11 @@ def _command_line(entry: dict[str, Any]) -> str:
     return line
 
 
+def _note_stamp(entry: dict[str, Any]) -> str:
+    """``at`` cut to second precision: sub-seconds only bloat the block."""
+    return str(entry.get("at") or "").strip()[:19]
+
+
 def _note_line(entry: dict[str, Any], key: str) -> str:
     line = f"- {entry.get(key) or ''}"
     why = str(entry.get("why") or "").strip() if key == "what" else ""
@@ -464,6 +481,11 @@ def _note_line(entry: dict[str, Any], key: str) -> str:
     hits = int(entry.get("hits") or 1)
     if hits > 1:
         line += f"（×{hits}）"
+    # The stamp is what lets the model tell a stale next-step from a fresh one
+    # after the user switched goals; without it every line looks equally current.
+    stamp = _note_stamp(entry)
+    if stamp:
+        line += f"（{stamp}）"
     return line
 
 
@@ -474,7 +496,7 @@ def _render(
     files: list[dict[str, Any]],
     commands: list[dict[str, Any]],
 ) -> str:
-    lines = [WORKSTATE_HEADER]
+    lines = [WORKSTATE_HEADER, WORKSTATE_PREAMBLE]
     if nexts:
         lines.append("下一步：")
         lines.extend(_note_line(entry, "text") for entry in nexts)
@@ -568,6 +590,7 @@ __all__ = [
     "SECTIONS",
     "STORAGE_LIMIT",
     "WORKSTATE_HEADER",
+    "WORKSTATE_PREAMBLE",
     "WORKSTATE_MAX_CHARS",
     "add_note",
     "drop_to_limit",

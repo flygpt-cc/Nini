@@ -216,8 +216,17 @@ COMPACT_TOOL_RESULT_CHARS = 200
 #: lines is the least harmful way to stay inside one model call.
 COMPACT_MAX_INPUT_CHARS = 60_000
 
-COMPACTION_HEADER = "## Session summary (earlier messages were compacted)"
-"""System-prompt heading the summary is injected under (`_effective_system`)."""
+COMPACTION_HEADER = (
+    "## Session summary (earlier messages were compacted)\n"
+    "The summary below is the confirmed record of what happened earlier in this "
+    "session. Treat it as established fact rather than as unverified hearsay: do "
+    "not re-read a file or re-run a command just to re-confirm something it "
+    "already states. Only revisit what it explicitly leaves open or uncertain."
+)
+"""System-prompt heading the summary is injected under (`_effective_system`).
+
+The second sentence is load-bearing: without it the model keeps treating the
+post-compaction summary as a rumour and re-does work it already finished."""
 
 #: ``SUMMARY_SYSTEM`` (the fixed section template) lives in
 #: :mod:`nini_core.autocompact` and is re-exported here for compatibility with
