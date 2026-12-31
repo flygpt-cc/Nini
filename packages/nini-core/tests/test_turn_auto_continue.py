@@ -26,12 +26,14 @@ from nini_core.agent import (
     CONTINUE_DIRECTIVE,
     DEFAULT_AUTO_CONTINUE_ON_BUDGET,
     DEFAULT_MAX_AUTO_CONTINUES,
+    DEFAULT_MAX_TURN_STEPS,
     DEFAULT_TURN_TOTAL_SECONDS,
     DEFAULT_TURN_TOTAL_TOKENS,
     progress_directive,
 )
 from nini_core.runtime import (
     resolve_auto_continue_on_budget,
+    resolve_max_turn_steps,
     resolve_turn_total_seconds,
     resolve_turn_total_tokens,
 )
@@ -187,10 +189,12 @@ def test_progress_directive_is_deterministic_and_reflects_the_segment():
 
 
 def test_defaults_and_env_config_for_auto_continue(monkeypatch, caplog):
-    assert DEFAULT_MAX_AUTO_CONTINUES == 64
+    # 2026-12-31 stop-loss: 64 -> 8, 7200 -> 3600, 2M -> 1M, plus 160 steps.
+    assert DEFAULT_MAX_AUTO_CONTINUES == 8
     assert DEFAULT_AUTO_CONTINUE_ON_BUDGET is True
-    assert DEFAULT_TURN_TOTAL_SECONDS == 7200.0
-    assert DEFAULT_TURN_TOTAL_TOKENS == 2_000_000
+    assert DEFAULT_TURN_TOTAL_SECONDS == 3600.0
+    assert DEFAULT_TURN_TOTAL_TOKENS == 1_000_000
+    assert DEFAULT_MAX_TURN_STEPS == 160
 
     monkeypatch.delenv("NINI_AUTO_CONTINUE_ON_BUDGET", raising=False)
     assert resolve_auto_continue_on_budget() is True
@@ -223,15 +227,28 @@ def test_defaults_and_env_config_for_auto_continue(monkeypatch, caplog):
     assert resolve_turn_total_seconds(30) == 30.0
     assert resolve_turn_total_tokens(500) == 500
 
+    monkeypatch.delenv("NINI_MAX_TURN_STEPS", raising=False)
+    assert resolve_max_turn_steps() == DEFAULT_MAX_TURN_STEPS
+    monkeypatch.setenv("NINI_MAX_TURN_STEPS", "0")
+    assert resolve_max_turn_steps() == 0, "0 disables the step guard"
+    monkeypatch.setenv("NINI_MAX_TURN_STEPS", "12")
+    assert resolve_max_turn_steps() == 12
+    monkeypatch.setenv("NINI_MAX_TURN_STEPS", "-1")
+    with caplog.at_level("WARNING"):
+        assert resolve_max_turn_steps() == DEFAULT_MAX_TURN_STEPS
+    monkeypatch.setenv("NINI_MAX_TURN_STEPS", "many")
+    with caplog.at_level("WARNING"):
+        assert resolve_max_turn_steps() == DEFAULT_MAX_TURN_STEPS
+    assert resolve_max_turn_steps(7) == 7, "an explicit argument wins"
+
 
 @pytest.mark.asyncio
 async def test_default_ceiling_runs_past_the_old_twelve_continuation_limit(tmp_path):
-    """2026-12-30: default max_auto_continues 12 -> 64.
+    """Default max_auto_continues is 8 (2026-12-31 stop-loss: 64 -> 8).
 
-    Session ``ses_001a2c1f26354c2b7922b`` kept stopping at 417 steps (32 x 13)
-    with ``checkpoint_exhausted``. With ``max_iterations=2`` the old default of
-    12 would have stopped after the 26th round; the default must now carry the
-    same turn through 13 continuations (26+ rounds) to completion.
+    Step checkpoints no longer consume the count for a root turn (2026-12-29
+    revision), so the default still carries this turn through 13 checkpoints
+    to completion; the wire ceiling reports the new default (8).
     """
     runtime = await make_runtime(tmp_path, write_turns(27) + [text_turn("done")], max_iterations=2)
     session = await runtime.create_session("default-ceiling")
@@ -242,7 +259,7 @@ async def test_default_ceiling_runs_past_the_old_twelve_continuation_limit(tmp_p
     checkpoints = of_type(events, "turn.checkpoint")
     assert [item["attempt"] for item in checkpoints] == list(range(1, 14))
     assert all(
-        item["max_auto_continues"] == DEFAULT_MAX_AUTO_CONTINUES == 64 for item in checkpoints
+        item["max_auto_continues"] == DEFAULT_MAX_AUTO_CONTINUES == 8 for item in checkpoints
     )
     finished = of_type(events, "turn.finished")[-1]
     assert finished["reason"] == "completed", "the default ceiling must not stop at the old 12"
@@ -251,13 +268,13 @@ async def test_default_ceiling_runs_past_the_old_twelve_continuation_limit(tmp_p
 
 
 @pytest.mark.asyncio
-async def test_default_budget_ceiling_stops_after_64_continuations(tmp_path):
+async def test_default_budget_ceiling_stops_after_8_continuations(tmp_path):
     """Step checkpoints no longer consume the count (2026-12-29 revision), so the
-    default 64 bounds **budget-triggered** segments: an exhausted budget opens the
-    next segment 64 times, then wraps up with checkpoint_exhausted/budget_hit."""
+    default 8 bounds **budget-triggered** segments: an exhausted budget opens the
+    next segment 8 times, then wraps up with checkpoint_exhausted/budget_hit."""
     runtime = await make_runtime(
         tmp_path,
-        write_turns(67) + [text_turn("summary")],
+        write_turns(20) + [text_turn("summary")],
         max_iterations=8,
         turn_budget_tokens=5,  # every round exhausts the segment budget
     )
@@ -267,12 +284,12 @@ async def test_default_budget_ceiling_stops_after_64_continuations(tmp_path):
 
     events = await runtime.replay(0)
     checkpoints = of_type(events, "turn.checkpoint")
-    assert [item["attempt"] for item in checkpoints] == list(range(1, 65))
+    assert [item["attempt"] for item in checkpoints] == list(range(1, 9))
     assert all(item["budget_hit"] == "tokens" for item in checkpoints)
     finished = of_type(events, "turn.finished")[-1]
     assert finished["reason"] == "checkpoint_exhausted"
     assert finished["budget_hit"] == "tokens"
-    assert finished["checkpoints"] == 64
+    assert finished["checkpoints"] == 8
     await runtime.stop()
 
 

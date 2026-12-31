@@ -1537,6 +1537,7 @@ def _turn_budget_info(runtime_info: dict[str, Any], settings: Any) -> dict[str, 
     result: dict[str, Any] = {
         "max_iterations": runtime_info.get("max_iterations"),
         "max_auto_continues": runtime_info.get("max_auto_continues"),
+        "max_turn_steps": runtime_info.get("max_turn_steps"),
         "turn_budget_seconds": runtime_info.get("turn_budget_seconds"),
         "turn_budget_tokens": runtime_info.get("turn_budget_tokens"),
         "auto_continue_on_budget": runtime_info.get("auto_continue_on_budget"),
@@ -1567,6 +1568,12 @@ def _turn_budget_info(runtime_info: dict[str, Any], settings: Any) -> dict[str, 
             total_tokens = getattr(settings, "turn_total_tokens", None)
             if isinstance(total_tokens, int) and not isinstance(total_tokens, bool):
                 result["turn_total_tokens"] = total_tokens
+        # 2026-12-31 stop-loss: the daemon forwards its own configured step cap
+        # even to a core build whose `info()` predates `max_turn_steps`.
+        if result["max_turn_steps"] is None:
+            max_steps = getattr(settings, "max_turn_steps", None)
+            if isinstance(max_steps, int) and not isinstance(max_steps, bool):
+                result["max_turn_steps"] = max_steps
     return result
 
 
@@ -1887,6 +1894,7 @@ async def info(request: Request) -> dict[str, Any]:
         # can read them without knowing the nested shape. `auto_continue_on_budget`
         # says whether a checkpoint continues by itself or waits for a user.
         "max_auto_continues": turn_budget["max_auto_continues"],
+        "max_turn_steps": turn_budget["max_turn_steps"],
         "turn_budget_seconds": turn_budget["turn_budget_seconds"],
         "turn_budget_tokens": turn_budget["turn_budget_tokens"],
         "auto_continue_on_budget": turn_budget["auto_continue_on_budget"],
@@ -1895,6 +1903,7 @@ async def info(request: Request) -> dict[str, Any]:
         "turn": {
             "steps": turn_budget["max_iterations"],
             "max_auto_continues": turn_budget["max_auto_continues"],
+            "max_turn_steps": turn_budget["max_turn_steps"],
             "budget_seconds": turn_budget["turn_budget_seconds"],
             "budget_tokens": turn_budget["turn_budget_tokens"],
             "auto_continue_on_budget": turn_budget["auto_continue_on_budget"],

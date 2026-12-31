@@ -26,6 +26,7 @@ from nini_service.events_maintenance import (
     rules_from_settings,
     run_events_maintenance_loop,
     run_once,
+    runtime_store_for,
 )
 from nini_service.runtime_stub import MemoryRuntime
 
@@ -356,3 +357,63 @@ async def test_lifespan_memory_store_is_skipped(tmp_path: Path) -> None:
     )
     async with app.router.lifespan_context(app):
         assert app.state.events_maintenance_task is None
+
+
+# ------------------------------------------------ adapter / router core store
+async def test_runtime_store_for_uses_core_runtime_and_falls_back_to_stub() -> None:
+    """2026-12-31: AgentRouter has no `.store`; the core store lives behind it."""
+    from types import SimpleNamespace
+
+    store = object()
+
+    class _Router:
+        def __init__(self, core: Any) -> None:
+            self.core_runtime = core
+
+    assert runtime_store_for(_Router(SimpleNamespace(store=store))) is store
+    assert runtime_store_for(SimpleNamespace(store=store)) is store
+    assert runtime_store_for(object()) is None
+
+
+class _RouterLike:
+    """Adapter-shaped runtime: `core_runtime` set, no `.store` on the router."""
+
+    def __init__(self, core: Any) -> None:
+        self.core_runtime = core
+
+    def __getattr__(self, name: str) -> Any:
+        if name == "store":
+            raise AttributeError("router has no store")
+        return getattr(self.core_runtime, name)
+
+
+async def test_lifespan_adapter_router_starts_maintenance_and_indexer(
+    tmp_path: Path,
+) -> None:
+    """Adapter mode: both tasks resolve the core store through `core_runtime`."""
+    core_api = pytest.importorskip("nini_core.api")
+    home = tmp_path / "home"
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    core = core_api.SqliteRuntime(db_path=home / "nini.db", workspace=workspace)
+    indexer_started = asyncio.Event()
+    original_indexer = core.store.run_bigram_indexer
+
+    async def _wrapped_indexer(stop: asyncio.Event | None = None) -> None:
+        indexer_started.set()
+        await original_indexer(stop)
+
+    core.store.run_bigram_indexer = _wrapped_indexer  # type: ignore[method-assign]
+    router = _RouterLike(core)
+    settings = _settings(
+        tmp_path,
+        events_maintenance_interval_s=0.05,
+        events_prune_batch=100,
+    )
+    app = create_app(settings=settings, runtime=router)
+    async with app.router.lifespan_context(app):
+        task = app.state.events_maintenance_task
+        assert task is not None, "adapter mode must start events maintenance"
+        assert not task.done()
+        await asyncio.wait_for(indexer_started.wait(), timeout=5.0)
+    assert task.done()

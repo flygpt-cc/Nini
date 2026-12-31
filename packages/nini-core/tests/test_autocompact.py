@@ -53,7 +53,12 @@ AUTO_ALL = {"read", "grep", "glob", "write", "edit", "bash", "note"}
 
 
 def autocontext_env(**overrides: str) -> dict[str, str]:
-    env = {"NINI_AUTOCONTEXT": "1", "NINI_COMPACT_TRIGGER_RATIO": "0.5"}
+    env = {
+        "NINI_AUTOCONTEXT": "1",
+        "NINI_COMPACT_TRIGGER_RATIO": "0.5",
+        "NINI_COMPACT_RETRY_DELAY_S": "0",
+        "NINI_COMPACT_RETRY_BACKOFF_S": "0",
+    }
     env.update(overrides)
     return env
 
@@ -179,14 +184,14 @@ class FailingProvider:
 
 
 # ---------------------------------------------------------------- config knobs
-async def test_autocontext_defaults_on_and_ratio_defaults_to_half():
+async def test_autocontext_defaults_on_and_ratio_defaults_to_035():
     assert resolve_autocontext({}) is True
-    assert resolve_trigger_ratio({}) == 0.5
+    assert resolve_trigger_ratio({}) == 0.35
     assert resolve_autocontext({"NINI_AUTOCONTEXT": "0"}) is False
     # A typo must not disable (or endlessly enable) the layer silently.
     assert resolve_autocontext({"NINI_AUTOCONTEXT": "maybe"}) is True
-    assert resolve_trigger_ratio({"NINI_COMPACT_TRIGGER_RATIO": "0"}) == 0.5
-    assert resolve_trigger_ratio({"NINI_COMPACT_TRIGGER_RATIO": "2"}) == 0.5
+    assert resolve_trigger_ratio({"NINI_COMPACT_TRIGGER_RATIO": "0"}) == 0.35
+    assert resolve_trigger_ratio({"NINI_COMPACT_TRIGGER_RATIO": "2"}) == 0.35
 
 
 # ------------------------------------------------------- T879 independent switches

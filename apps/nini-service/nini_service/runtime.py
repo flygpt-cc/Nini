@@ -61,6 +61,7 @@ TRANSPARENT_KWARGS = (
     "tool_output_chars",
     "max_iterations",
     "max_auto_continues",
+    "max_turn_steps",
     "turn_budget_seconds",
     "turn_budget_tokens",
     "auto_continue_on_budget",
@@ -116,6 +117,7 @@ def _instantiate(cls: object, settings: Settings) -> object | None:
         # Contract §34: checkpoint interval + automatic continuations + budgets.
         "max_iterations": settings.max_iterations,
         "max_auto_continues": settings.max_auto_continues,
+        "max_turn_steps": settings.max_turn_steps,
         "turn_budget_seconds": settings.turn_budget_seconds,
         "turn_budget_tokens": settings.turn_budget_tokens,
         # Whether a budget/step checkpoint continues the turn automatically.

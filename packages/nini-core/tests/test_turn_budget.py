@@ -124,6 +124,27 @@ def test_seconds_notice_names_the_minutes():
     assert "已自动继续 2 次" in text
 
 
+def test_total_steps_notice_names_the_step_ceiling():
+    zh = checkpoint_notice(
+        attempt=0,
+        steps=160,
+        budget_hit="total_steps",
+        step_limit=160,
+        locale="zh",
+    )
+    assert "单回合步数保护上限" in zh
+    assert "160 步" in zh
+    assert "继续" in zh
+    en = checkpoint_notice(
+        attempt=0,
+        steps=160,
+        budget_hit="total_steps",
+        step_limit=160,
+        locale="en",
+    )
+    assert "step safety ceiling (160 steps)" in en
+
+
 def test_step_notice_keeps_its_existing_wording():
     text = checkpoint_notice(attempt=3, steps=96, locale="zh")
     assert text == (

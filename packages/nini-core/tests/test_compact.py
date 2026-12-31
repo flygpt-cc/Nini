@@ -325,7 +325,10 @@ async def test_too_short_a_transcript_is_nothing_to_compact(tmp_path):
     await runtime.stop()
 
 
-async def test_a_failed_summary_changes_nothing(tmp_path):
+async def test_a_failed_summary_changes_nothing(tmp_path, monkeypatch):
+    # 2026-12-31: summary retries would sleep 1 s + 2 s by default; keep the
+    # all-or-nothing test fast (the retries themselves are tested elsewhere).
+    monkeypatch.setenv("NINI_COMPACT_RETRY_DELAY_S", "0")
     runtime, provider = await make_runtime(tmp_path, FailingProvider())
     session = await runtime.create_session("failing")
     await seed(runtime, session.id, 20)

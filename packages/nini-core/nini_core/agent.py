@@ -52,6 +52,7 @@ from .autocompact import (
     COMPACT_MAX_SYNC_FOLDS,
     COMPACT_MAX_UNITS_PER_CALL,
     COMPACTION_PROMPT_VERSION,
+    DEFAULT_PRE_COMPACT_MAX_FAILURES,
     SKIP_ALREADY_RUNNING,
     SKIP_DISABLED,
     SKIP_FAILED,
@@ -63,6 +64,9 @@ from .autocompact import (
     render_protected_sections,
     resolve_autocompact,
     resolve_autocontext,
+    resolve_compact_retry_attempts,
+    resolve_compact_retry_backoff_s,
+    resolve_compact_retry_delay_s,
     resolve_trigger_ratio,
 )
 from .context import (
@@ -302,7 +306,7 @@ realistic refactor before the client is told "still going"; overridable with
 behaviour (stop at the checkpoint).
 """
 
-DEFAULT_MAX_AUTO_CONTINUES = 64
+DEFAULT_MAX_AUTO_CONTINUES = 8
 """Contract §34: how many times one turn may continue itself past a checkpoint.
 
 ``0`` = the pre-§34 behaviour (a checkpoint ends the turn with
@@ -310,11 +314,13 @@ DEFAULT_MAX_AUTO_CONTINUES = 64
 
 Raised from 3 to 12 (2026-12-24 RCA, session ``Nini-main``: four turns stopped
 at ~128 rounds with only 235k-291k of the 400k token budget spent), then from
-12 to 64 (2026-12-30). Note that since the 2026-12-29 §34 revision step
-checkpoints do not consume this count at all (the whole-turn safety ceilings
-bound them); it now caps budget-triggered segments (and pinned children), while
-the token / active-time caps and the total safety guards below (2h active time
-/ 2M total tokens) still bound a single turn.
+12 to 64 (2026-12-30). **2026-12-31 stop-loss: lowered from 64 to 8** after
+runs ballooned to 200-564 steps and 80 min / 57 min per turn (Auto-app /
+Testwow) while compaction kept failing on provider 503. Note that since the
+2026-12-29 §34 revision step checkpoints do not consume this count at all (the
+whole-turn safety ceilings below bound them); it now caps budget-triggered
+segments (and pinned children), while the token / active-time caps and the
+total safety guards (1 h active time / 1M total tokens / 160 steps) bound a single turn.
 
 Pinned per-child caps (``set_turn_budget``, ADR-0014) stay hard: a child slice
 is never reset by an auto-continuation on budget.
@@ -331,20 +337,31 @@ restores the pre-2026-12 behaviour (the turn wraps up as
 ``NINI_AUTO_CONTINUE_ON_BUDGET`` (``0/1/false/true/off/on``).
 """
 
-DEFAULT_TURN_TOTAL_SECONDS = 7200.0
-"""Contract §34: whole-turn active-time safety ceiling (2 h, tool time excluded).
+DEFAULT_TURN_TOTAL_SECONDS = 3600.0
+"""Contract §34: whole-turn active-time safety ceiling (1 h, tool time excluded).
 
 The per-segment ``turn_budget_seconds`` (30 min by default) resets on every
 auto-continuation; this ceiling does not. It stops a runaway auto-continue chain
-with ``checkpoint_exhausted`` + ``budget_hit: "total_seconds"``. Overridable
-with ``NINI_TURN_TOTAL_SECONDS``.
+with ``checkpoint_exhausted`` + ``budget_hit: "total_seconds"``. 2026-12-31
+stop-loss: lowered from 7200 s (2 h) to 3600 s. Overridable with
+``NINI_TURN_TOTAL_SECONDS``.
 """
 
-DEFAULT_TURN_TOTAL_TOKENS = 2_000_000
-"""Contract §34: whole-turn token safety ceiling (5 x the 400k segment budget).
+DEFAULT_TURN_TOTAL_TOKENS = 1_000_000
+"""Contract §34: whole-turn token safety ceiling (2.5 x the 400k segment budget).
 
 Counted like the per-segment budget (``input_non_cached + output``) and never
-reset by an auto-continuation. Overridable with ``NINI_TURN_TOTAL_TOKENS``.
+reset by an auto-continuation. 2026-12-31 stop-loss: lowered from 2,000,000 to
+1,000,000. Overridable with ``NINI_TURN_TOTAL_TOKENS``.
+"""
+
+DEFAULT_MAX_TURN_STEPS = 160
+"""2026-12-31 stop-loss: hard ceiling on model rounds in one turn.
+
+``0`` disables the guard. Checked after every step's tool execution (same
+place as the whole-turn budget check): reaching it wraps the turn up with
+``checkpoint_exhausted`` + ``budget_hit: "total_steps"`` and never
+auto-continues past it. Overridable with ``NINI_MAX_TURN_STEPS``.
 """
 
 DEFAULT_TURN_BUDGET_SECONDS = 1800.0
@@ -571,6 +588,17 @@ TURN_NOTICES: dict[str, dict[str, str]] = {
             "tool time excluded). Send \u201ccontinue\u201d to reset it, or split the task."
         ),
     },
+    # 2026-12-31 stop-loss: hard ceiling on model rounds in one turn.
+    "checkpoint_exhausted_total_steps": {
+        "zh": (
+            "{progress}，达到单回合步数保护上限（{limit} 步）。"
+            "发送「继续」可以接着做，或把任务拆小。"
+        ),
+        "en": (
+            "{progress} and hit the single-turn step safety ceiling ({limit} steps). "
+            "Send \u201ccontinue\u201d to keep going, or split the task."
+        ),
+    },
 }
 
 
@@ -606,13 +634,15 @@ def checkpoint_notice(
     tokens_used: int = 0,
     token_budget: int = 0,
     second_budget: float = 0.0,
+    step_limit: int | None = None,
     locale: str | None = None,
 ) -> str:
     """Contract §34: the visible line that names *which* budget ended the turn.
 
-    ``budget_hit`` is ``None`` (the step interval / continuation cap), ``"tokens"``
-    or ``"seconds"``. ``attempt == 0`` means no automatic continuation happened,
-    so the progress clause states the step count instead of "已自动继续 0 次".
+    ``budget_hit`` is ``None`` (the step interval / continuation cap), ``"tokens"``,
+    ``"seconds"``, ``"total_tokens"``, ``"total_seconds"`` or ``"total_steps"``.
+    ``attempt == 0`` means no automatic continuation happened, so the progress
+    clause states the step count instead of "已自动继续 0 次".
     """
     kind = "checkpoint_exhausted"
     if budget_hit == "tokens":
@@ -623,6 +653,8 @@ def checkpoint_notice(
         kind = "checkpoint_exhausted_total_tokens"
     elif budget_hit == "total_seconds":
         kind = "checkpoint_exhausted_total_seconds"
+    elif budget_hit == "total_steps":
+        kind = "checkpoint_exhausted_total_steps"
     language = _locale(locale)
     progress_template = CHECKPOINT_PROGRESS["auto" if attempt > 0 else "plain"]
     progress = (progress_template.get(language) or progress_template["zh"]).format(
@@ -631,6 +663,7 @@ def checkpoint_notice(
     return turn_notice(
         kind,
         locale=locale,
+        limit=step_limit,
         progress=progress,
         attempt=attempt,
         steps=steps,
@@ -938,6 +971,7 @@ class Agent:
         auto_prompt: bool | None = None,
         max_iterations: int = DEFAULT_MAX_ITERATIONS,
         max_auto_continues: int = DEFAULT_MAX_AUTO_CONTINUES,
+        max_turn_steps: int = DEFAULT_MAX_TURN_STEPS,
         auto_continue_on_budget: bool = DEFAULT_AUTO_CONTINUE_ON_BUDGET,
         turn_budget_seconds: float = DEFAULT_TURN_BUDGET_SECONDS,
         turn_budget_tokens: int = DEFAULT_TURN_BUDGET_TOKENS,
@@ -1031,6 +1065,8 @@ class Agent:
         # Contract §34: `max_iterations` is the checkpoint interval; this is how
         # many times a turn may continue itself past one (0 = pre-§34 behaviour).
         self.max_auto_continues = max(int(max_auto_continues), 0)
+        # 2026-12-31 stop-loss: hard ceiling on model rounds in one turn (0 = off).
+        self.max_turn_steps = max(int(max_turn_steps), 0)
         # Contract §34 (2026-12-24): a budget hit starts the next segment in the
         # same turn instead of handing control back to the user.
         self.auto_continue_on_budget = bool(auto_continue_on_budget)
@@ -1104,6 +1140,11 @@ class Agent:
         self.autocompact = resolve_autocompact(env)
         self.autocontext = resolve_autocontext(env)
         self.compact_trigger_ratio = resolve_trigger_ratio(env)
+        # 2026-12-31 stop-loss: bounded summary retry + pre-request backoff.
+        self.compact_retry_attempts = resolve_compact_retry_attempts(env)
+        self.compact_retry_delay_s = resolve_compact_retry_delay_s(env)
+        self.compact_retry_backoff_s = resolve_compact_retry_backoff_s(env)
+        self.pre_compact_max_failures = DEFAULT_PRE_COMPACT_MAX_FAILURES
         # One background task per session. A task is *not* a turn: it never
         # holds `_tasks`/`_scopes`, so `is_running` stays false and a new turn
         # starts immediately on the last committed floor + summary.
@@ -3135,11 +3176,12 @@ class Agent:
             data["subagent_tokens"] = subagent_tokens
             data["subagent_wall_ms"] = subagent_wall_ms
         budget_hit = turn.get("budget_hit")
-        if budget_hit in {"tokens", "seconds", "total_tokens", "total_seconds"}:
+        if budget_hit in {"tokens", "seconds", "total_tokens", "total_seconds", "total_steps"}:
             data["budget_hit"] = budget_hit
             data["tokens_used"] = max(0, int(turn.get("tokens_used") or 0))
             # `budget` is in the unit `budget_hit` names: tokens for "tokens" /
-            # "total_tokens", seconds for "seconds" / "total_seconds".
+            # "total_tokens", seconds for "seconds" / "total_seconds", steps for
+            # "total_steps".
             # ADR-0014 §2: the cap that actually fired is the one on the turn (a
             # child's 60k/900s slice), not the engine default a root turn inherits.
             # The `total_*` safety ceilings are engine-wide per-turn caps.
@@ -3149,6 +3191,8 @@ class Agent:
                 data["budget"] = float(turn.get("budget_seconds") or self.turn_budget_seconds)
             elif budget_hit == "total_tokens":
                 data["budget"] = int(self.turn_total_tokens)
+            elif budget_hit == "total_steps":
+                data["budget"] = int(self.max_turn_steps)
             else:
                 data["budget"] = float(self.turn_total_seconds)
         error = turn.get("error")
@@ -3567,6 +3611,18 @@ class Agent:
                 stop_cause = "checkpoint_exhausted"
                 turn["budget_hit"] = total_hit
                 break
+            # 2026-12-31 stop-loss: hard ceiling on model rounds in one turn.
+            # Same place as the whole-turn budgets, never auto-continues past it.
+            if self.max_turn_steps > 0 and int(turn.get("steps") or 0) >= self.max_turn_steps:
+                log.info(
+                    "turn %s hit the total_steps safety ceiling (%s) at step %s; wrapping up",
+                    turn.get("id"),
+                    self.max_turn_steps,
+                    turn.get("steps"),
+                )
+                stop_cause = "checkpoint_exhausted"
+                turn["budget_hit"] = "total_steps"
+                break
             budget_hit = self._budget_exhausted(turn, segment_tokens)
             if budget_hit:
                 if (
@@ -3925,6 +3981,7 @@ class Agent:
                 tokens_used=tokens_used,
                 token_budget=token_budget,
                 second_budget=second_budget,
+                step_limit=self.max_turn_steps,
             )
             await self._append_notice(session_id, assistant, notice, kind="checkpoint_exhausted")
             text = notice
@@ -5553,9 +5610,12 @@ class Agent:
           units; a second fold down to ``COMPACT_KEEP_MIN`` is allowed only if
           the first did not reach the target (``COMPACT_MAX_SYNC_FOLDS``);
         * the summary call is all-or-nothing per fold: a failure/Timeout keeps
-          the last committed summary + floor, publishes ``context.compact_skipped``
-          and is not retried on every remaining step of this turn (the
-          ``assemble_context`` char-trim remains the safety valve);
+          the last committed summary + floor and publishes ``context.compact_skipped``.
+          2026-12-31 stop-loss: a failure is no longer a permanent block for the
+          turn — it is retried after ``compact_retry_backoff_s`` (default 30 s)
+          on a later step, and only ``pre_compact_max_failures`` (3) failures
+          in the same turn set ``pre_compact_blocked``. The
+          ``assemble_context`` char-trim remains the safety valve;
         * if another compaction is already running this never waits for it: the
           turn proceeds on its start-of-turn snapshot (``already_running``);
         * the compaction usage is not charged to the turn's token budget
@@ -5565,6 +5625,12 @@ class Agent:
             return False
         if turn.get("pre_compact_blocked") or turn.get("pre_compact_exhausted"):
             return False
+        # 2026-12-31 stop-loss: retry a failed compaction after a bounded backoff
+        # instead of blocking every remaining step of the turn forever.
+        if int(turn.get("pre_compact_failures") or 0) > 0:
+            retry_at = turn.get("pre_compact_retry_at")
+            if retry_at is not None and self._clock() < float(retry_at):
+                return False
         _history, count, demand = await self._turn_request_demand(session_id, turn)
         threshold = int(self.budget.chars * self.compact_trigger_ratio)
         if demand <= threshold:
@@ -5624,22 +5690,19 @@ class Agent:
                     )
                     break
                 except CompactFailed as exc:
-                    turn["pre_compact_blocked"] = True
-                    await self._publish_compact_skipped(
-                        session_id, SKIP_FAILED, str(exc) or getattr(exc, "detail", "")
+                    await self._record_pre_compact_failure(
+                        session_id, turn, str(exc) or getattr(exc, "detail", "")
                     )
                     break
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:  # noqa: BLE001 - never fail a turn for compaction
-                    log.warning("pre-request compaction failed for %s: %s", session_id, exc)
-                    turn["pre_compact_blocked"] = True
-                    await self._publish_compact_skipped(
-                        session_id, SKIP_FAILED, _error_summary(exc)
-                    )
+                    await self._record_pre_compact_failure(session_id, turn, _error_summary(exc))
                     break
                 folds += 1
                 compacted = True
+                turn["pre_compact_failures"] = 0
+                turn["pre_compact_retry_at"] = None
                 self._context_estimate.pop(session_id, None)
                 history, count, demand, _last_id = await self._estimate_demand(session_id)
             if compacted and demand > threshold:
@@ -5648,6 +5711,33 @@ class Agent:
                 # and let the configured char budget guard the request.
                 turn["pre_compact_exhausted"] = True
             return compacted
+
+    async def _record_pre_compact_failure(
+        self, session_id: str, turn: dict[str, Any], detail: str
+    ) -> None:
+        """Record one failed pre-request compaction attempt (2026-12-31).
+
+        Bounded retry: a failure schedules the next attempt after
+        ``compact_retry_backoff_s``; only ``pre_compact_max_failures`` failures
+        in the same turn set ``pre_compact_blocked`` for the remaining steps.
+        Every failure still publishes ``context.compact_skipped``.
+        """
+        failures = int(turn.get("pre_compact_failures") or 0) + 1
+        turn["pre_compact_failures"] = failures
+        blocked = failures >= self.pre_compact_max_failures
+        if blocked:
+            turn["pre_compact_blocked"] = True
+            turn["pre_compact_retry_at"] = None
+        else:
+            turn["pre_compact_retry_at"] = self._clock() + self.compact_retry_backoff_s
+        log.warning(
+            "pre-request compaction failed for %s (%d/%d)%s",
+            session_id,
+            failures,
+            self.pre_compact_max_failures,
+            "" if blocked else f"; retrying after {self.compact_retry_backoff_s:.1f}s",
+        )
+        await self._publish_compact_skipped(session_id, SKIP_FAILED, detail)
 
     async def auto_compact_due(self, session_id: str) -> tuple[bool, int]:
         """``(should_compact, estimated_next_request_chars)``.
@@ -5966,22 +6056,55 @@ class Agent:
                 f"only {len(window)} unit(s) would be summarised;"
                 f" at least {COMPACT_MIN_DROPPED} are needed"
             )
-        dropped = window
-        remaining = units[len(dropped) :]
-        floor = remaining[0].message_id if remaining else None
-        if not floor:  # pragma: no cover - every stored row has an id
-            raise CompactFailed("cannot compact a transcript without message ids")
-
-        prompt, trimmed_lines = await self._compaction_prompt(session_id, previous, dropped)
-        if trimmed_lines:
-            log.info(
-                "compaction input for %s dropped the %d oldest rendered line(s)"
-                " (tool output / assistant text first) to stay under %d chars",
-                session_id,
-                trimmed_lines,
-                COMPACT_MAX_INPUT_CHARS,
-            )
-        summary, usage = await self._summarize(session_id, row, prompt)
+        # 2026-12-31 stop-loss: when the summary call finally fails on a large
+        # window, allow exactly one degraded retry with the first half of the
+        # units. A smaller prompt may get through when the provider is
+        # overloaded; the successful sub-window advances the floor only past the
+        # units it actually folded, leaving the rest for the next boundary.
+        candidates: list[list[TranscriptUnit]] = [window]
+        if len(window) > 2:
+            sub_count = max(COMPACT_MIN_DROPPED, len(window) // 2)
+            if 0 < sub_count < len(window):
+                candidates.append(window[:sub_count])
+        summary: str | None = None
+        usage = Usage()
+        dropped: list[TranscriptUnit] = window
+        remaining: list[TranscriptUnit] = []
+        floor: str | None = None
+        for index, candidate in enumerate(candidates):
+            candidate_remaining = units[len(candidate) :]
+            candidate_floor = candidate_remaining[0].message_id if candidate_remaining else None
+            if not candidate_floor:  # pragma: no cover - every stored row has an id
+                raise CompactFailed("cannot compact a transcript without message ids")
+            prompt, trimmed_lines = await self._compaction_prompt(session_id, previous, candidate)
+            if trimmed_lines:
+                log.info(
+                    "compaction input for %s dropped the %d oldest rendered line(s)"
+                    " (tool output / assistant text first) to stay under %d chars",
+                    session_id,
+                    trimmed_lines,
+                    COMPACT_MAX_INPUT_CHARS,
+                )
+            try:
+                summary, usage = await self._summarize(session_id, row, prompt)
+            except CompactFailed as exc:
+                if index + 1 < len(candidates):
+                    log.warning(
+                        "compaction summary failed for %s with %d unit(s); "
+                        "retrying once with a smaller window of %d unit(s): %s",
+                        session_id,
+                        len(candidate),
+                        len(candidates[index + 1]),
+                        exc,
+                    )
+                    continue
+                raise
+            dropped = candidate
+            remaining = candidate_remaining
+            floor = candidate_floor
+            break
+        if summary is None or floor is None:  # pragma: no cover - loop sets or raises
+            raise CompactFailed("the model returned an empty summary")
         # Section-wise merge (T808): the new note replaces the narrative but the
         # old facts / dead ends are unioned in, so a bounded step can never lose
         # a conclusion an earlier step recorded. A freeform answer (legacy model)
@@ -6182,31 +6305,13 @@ class Agent:
         lines, dropped = drop_to_limit(entries, cap)
         return "\n".join(lines), dropped
 
-    async def _summarize(
-        self, session_id: str, row: dict[str, Any], prompt: str
+    async def _summarize_once(
+        self,
+        provider: Any,
+        model: str | None,
+        messages: list[dict[str, Any]],
     ) -> tuple[str, Usage]:
-        """One summarisation call: returns ``(summary, usage)`` or raises.
-
-        The provider is the session's own (the stored model ref through the
-        provider router, falling back to the default), so a session on a
-        smaller/cheaper model compacts with that model, not a hard-coded one.
-        Empty text is a failure: an empty summary would silently erase the
-        entire early transcript from the model's view.
-        """
-
-        provider = self.provider
-        stored_model = row.get("model")
-        if self.provider_router is not None:
-            try:
-                routed = self.provider_router(stored_model)
-            except Exception:  # noqa: BLE001 - routing never fails a compaction call
-                routed = None
-            provider = routed or self.provider
-        model = stored_model or getattr(provider, "model", None) or self.model
-        messages = [
-            {"role": "system", "content": SUMMARY_SYSTEM},
-            {"role": "user", "content": prompt},
-        ]
+        """One summary stream against one provider; raises ``CompactFailed``."""
         chunks: list[str] = []
         usage = Usage()
         try:
@@ -6223,7 +6328,6 @@ class Agent:
         except CompactFailed:
             raise
         except Exception as exc:  # noqa: BLE001 - any transport failure is typed
-            log.warning("compaction call failed for %s: %s", session_id, exc)
             raise CompactFailed(
                 f"compaction failed: {_error_summary(exc)}", detail=_error_summary(exc)
             ) from exc
@@ -6231,6 +6335,79 @@ class Agent:
         if not summary:
             raise CompactFailed("the model returned an empty summary")
         return summary, usage
+
+    async def _summarize(
+        self, session_id: str, row: dict[str, Any], prompt: str
+    ) -> tuple[str, Usage]:
+        """One summarisation call: returns ``(summary, usage)`` or raises.
+
+        The provider is the session's own (the stored model ref through the
+        provider router, falling back to the default), so a session on a
+        smaller/cheaper model compacts with that model, not a hard-coded one.
+        Empty text is a failure: an empty summary would silently erase the
+        entire early transcript from the model's view.
+
+        2026-12-31 stop-loss: a 503-overloaded provider used to turn every
+        compaction into a single failed call. Each provider now gets bounded
+        retries (``NINI_COMPACT_RETRY_ATTEMPTS``, default 3) with exponential
+        backoff (``NINI_COMPACT_RETRY_DELAY_S``, default 1 s; attempt n waits
+        ``delay * 2 ** (n - 1)`` via ``asyncio.sleep`` so other sessions keep
+        running). When the session is routed to a non-default provider and its
+        retries are exhausted, the default provider gets its own attempt set —
+        without the session's stored model, so it uses its own model. Only when
+        every plan is exhausted does ``CompactFailed`` propagate (with the last
+        error preserved so the skip event stays truthful).
+        """
+
+        provider = self.provider
+        stored_model = row.get("model")
+        if self.provider_router is not None:
+            try:
+                routed = self.provider_router(stored_model)
+            except Exception:  # noqa: BLE001 - routing never fails a compaction call
+                routed = None
+            provider = routed or self.provider
+        model = stored_model or getattr(provider, "model", None) or self.model
+        messages = [
+            {"role": "system", "content": SUMMARY_SYSTEM},
+            {"role": "user", "content": prompt},
+        ]
+        attempts = max(1, int(self.compact_retry_attempts))
+        delay_s = max(0.0, float(self.compact_retry_delay_s))
+        plans: list[tuple[str, Any, str | None]] = [("primary", provider, model)]
+        if provider is not self.provider:
+            plans.append(
+                (
+                    "fallback",
+                    self.provider,
+                    getattr(self.provider, "model", None) or self.model,
+                )
+            )
+        last_failure: CompactFailed | None = None
+        for plan_index, (label, plan_provider, plan_model) in enumerate(plans):
+            if plan_index > 0:
+                log.warning(
+                    "compaction primary provider exhausted for %s; trying the default provider",
+                    session_id,
+                )
+            for attempt in range(1, attempts + 1):
+                try:
+                    return await self._summarize_once(plan_provider, plan_model, messages)
+                except CompactFailed as exc:
+                    last_failure = exc
+                    log.warning(
+                        "compaction summary %s attempt %d/%d failed for %s: %s",
+                        label,
+                        attempt,
+                        attempts,
+                        session_id,
+                        exc,
+                    )
+                if attempt < attempts and delay_s > 0:
+                    await asyncio.sleep(delay_s * (2 ** (attempt - 1)))
+        if last_failure is not None:
+            raise last_failure
+        raise CompactFailed("the model returned an empty summary")  # pragma: no cover
 
     # -- tools -------------------------------------------------------------
     #: Tools whose target path decides whether a human must answer.

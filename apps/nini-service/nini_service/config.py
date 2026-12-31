@@ -29,13 +29,14 @@ DEFAULT_TOOL_OUTPUT_CHARS = 4_000
 # `nini_core.agent` on purpose: the daemon must not import nini-core just to read
 # its own configuration (an adapter runtime never loads it).
 DEFAULT_MAX_ITERATIONS = 32
-DEFAULT_MAX_AUTO_CONTINUES = 64  # keep in sync with nini_core.agent (2026-12-30: 12 -> 64)
+DEFAULT_MAX_AUTO_CONTINUES = 8  # keep in sync with nini_core.agent (2026-12-31 stop-loss: 64 -> 8)
+DEFAULT_MAX_TURN_STEPS = 160  # 2026-12-31 stop-loss; 0 disables the guard
 DEFAULT_TURN_BUDGET_SECONDS = 1800
 DEFAULT_TURN_BUDGET_TOKENS = 400_000
 #: Whole-task ceilings (T1383): across automatic continuations a single prompt
 #: may spend at most this much; reaching one stops with the total-budget reason.
-DEFAULT_TURN_TOTAL_SECONDS = 7200.0
-DEFAULT_TURN_TOTAL_TOKENS = 2_000_000
+DEFAULT_TURN_TOTAL_SECONDS = 3600.0
+DEFAULT_TURN_TOTAL_TOKENS = 1_000_000
 #: Whether a budget/step checkpoint should continue the turn automatically
 #: (default) or hand back to the user at the first checkpoint. Configurable via
 #: ``~/.nini/config.toml`` ``[runtime] auto_continue_on_budget`` or
@@ -298,6 +299,8 @@ class Settings:
     # them; `max_auto_continues=0` restores the pre-§34 "stop at the checkpoint".
     max_iterations: int = DEFAULT_MAX_ITERATIONS
     max_auto_continues: int = DEFAULT_MAX_AUTO_CONTINUES
+    # 2026-12-31 stop-loss: hard ceiling on model rounds in one turn (0 = off).
+    max_turn_steps: int = DEFAULT_MAX_TURN_STEPS
     turn_budget_seconds: float = float(DEFAULT_TURN_BUDGET_SECONDS)
     turn_budget_tokens: int = DEFAULT_TURN_BUDGET_TOKENS
     # Whether a budget / step checkpoint continues the turn by itself (true,
@@ -353,6 +356,9 @@ class Settings:
         )
         self.max_auto_continues = _non_negative_int(
             self.max_auto_continues, DEFAULT_MAX_AUTO_CONTINUES, "NINI_MAX_AUTO_CONTINUES"
+        )
+        self.max_turn_steps = _non_negative_int(
+            self.max_turn_steps, DEFAULT_MAX_TURN_STEPS, "NINI_MAX_TURN_STEPS"
         )
         self.turn_budget_seconds = _positive_float(
             self.turn_budget_seconds,
@@ -592,6 +598,12 @@ class Settings:
                 "max_auto_continues",
                 allow_zero=True,
                 default=DEFAULT_MAX_AUTO_CONTINUES,
+            ),
+            max_turn_steps=_layer_int(
+                "NINI_MAX_TURN_STEPS",
+                "max_turn_steps",
+                allow_zero=True,
+                default=DEFAULT_MAX_TURN_STEPS,
             ),
             turn_budget_seconds=_layer_float(
                 "NINI_TURN_BUDGET_SECONDS",

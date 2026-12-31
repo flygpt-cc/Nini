@@ -40,8 +40,18 @@ from nini_core.context import message_chars
 pytestmark = pytest.mark.asyncio
 
 AUTO_ALL = {"read", "grep", "glob", "write", "edit", "bash", "note"}
-AUTOCOMPACT_ENV = {"NINI_AUTOCONTEXT": "1", "NINI_COMPACT_TRIGGER_RATIO": "0.5"}
-AUTOCOMPACT_OFF_ENV = {"NINI_AUTOCONTEXT": "0", "NINI_COMPACT_TRIGGER_RATIO": "0.5"}
+AUTOCOMPACT_ENV = {
+    "NINI_AUTOCONTEXT": "1",
+    "NINI_COMPACT_TRIGGER_RATIO": "0.5",
+    "NINI_COMPACT_RETRY_DELAY_S": "0",
+    "NINI_COMPACT_RETRY_BACKOFF_S": "0",
+}
+AUTOCOMPACT_OFF_ENV = {
+    "NINI_AUTOCONTEXT": "0",
+    "NINI_COMPACT_TRIGGER_RATIO": "0.5",
+    "NINI_COMPACT_RETRY_DELAY_S": "0",
+    "NINI_COMPACT_RETRY_BACKOFF_S": "0",
+}
 
 
 SUMMARY_TEXT = (
@@ -497,6 +507,7 @@ async def test_failed_compaction_degrades_to_char_trim_and_keeps_messages(tmp_pa
     runtime, _ = await make_runtime(
         tmp_path,
         provider,
+        env={**AUTOCOMPACT_ENV, "NINI_COMPACT_RETRY_ATTEMPTS": "1"},
         context_chars=20_000,
         tool_output_chars=1_000,
         max_iterations=100,
@@ -516,9 +527,12 @@ async def test_failed_compaction_degrades_to_char_trim_and_keeps_messages(tmp_pa
 
         await prompt_and_wait(runtime, session.id, "go")
 
-        # One summarisation attempt, before the first normal request; a failure
-        # is not retried on the following steps of the same turn.
-        assert provider.summary_attempts == 1
+        # 2026-12-31: a failed pre-request compaction is retried on later steps
+        # (backoff is 0 here) up to 3 failures in the turn, then blocked; each
+        # step spends one summary attempt per window (`NINI_COMPACT_RETRY_ATTEMPTS=1`,
+        # and each attempt tries the full window plus the degraded sub-window).
+        # Three loop tops (two tool rounds + the closing round) -> 3 * 2 = 6.
+        assert provider.summary_attempts == 6
         assert provider.calls, "turn made no call"
         assert str(provider.calls[0][0]["content"]) == SUMMARY_SYSTEM
         calls = normal_calls(provider)
@@ -526,7 +540,8 @@ async def test_failed_compaction_degrades_to_char_trim_and_keeps_messages(tmp_pa
 
         events = await runtime.store.events_since(0, 100_000)
         skipped = events_of_type(events, "context.compact_skipped")
-        assert skipped and skipped[0]["data"]["reason"] == "failed"
+        assert len(skipped) == 3
+        assert all(item["data"]["reason"] == "failed" for item in skipped)
         assert not events_of_type(events, "context.compacted")
 
         # All-or-nothing: no compaction state written, every stored message stays.
@@ -596,5 +611,184 @@ async def test_manual_compact_keeps_events_and_advances_the_floor(tmp_path):
         assert prefix_fingerprint(calls[0]) == prefix_fingerprint(calls[1])
         assert "history 14" in json.dumps(calls[0])
         assert "history 13" not in json.dumps(calls[0])
+    finally:
+        await runtime.stop()
+
+
+# ---------------------------------------------------------------------------
+# 6) 2026-12-31 stop-loss: summary retry, provider fallback, smaller window
+# ---------------------------------------------------------------------------
+
+
+class FlakySummaryProvider(ScriptedProvider):
+    """Summary calls fail with a transport error the first *failures* times."""
+
+    def __init__(self, turns: list[list] | None = None, *, failures: int = 2) -> None:
+        super().__init__(turns)
+        self.failures = int(failures)
+        self.summary_attempts = 0
+
+    async def stream(self, messages, tools=None, *, model=None):
+        system = str(messages[0].get("content") or "") if messages else ""
+        if system == SUMMARY_SYSTEM:
+            self.summary_attempts += 1
+            self.calls.append([dict(message) for message in messages])
+            if self.summary_attempts <= self.failures:
+                raise RuntimeError("provider_error: 503 模型服务返回 503")
+            self.summary_calls.append([dict(message) for message in messages])
+            yield TextDelta(text=SUMMARY_TEXT)
+            yield Done(usage=Usage(input_tokens=120, output_tokens=40))
+            return
+        async for event in super().stream(messages, tools, model=model):
+            yield event
+
+
+class SizeSensitiveSummaryProvider(ScriptedProvider):
+    """Summary calls fail while the dropped window renders more than *max_units*."""
+
+    def __init__(self, max_units: int) -> None:
+        super().__init__()
+        self.max_units = int(max_units)
+        self.summary_attempts = 0
+
+    async def stream(self, messages, tools=None, *, model=None):
+        system = str(messages[0].get("content") or "") if messages else ""
+        if system == SUMMARY_SYSTEM:
+            self.summary_attempts += 1
+            prompt = str(messages[1].get("content") or "")
+            units = prompt.count("[user]") + prompt.count("[assistant]")
+            if units > self.max_units:
+                raise RuntimeError("provider_error: 503 模型服务返回 503")
+            self.summary_calls.append([dict(message) for message in messages])
+            yield TextDelta(text=SUMMARY_TEXT)
+            yield Done(usage=Usage(input_tokens=120, output_tokens=40))
+            return
+        async for event in super().stream(messages, tools, model=model):
+            yield event
+
+
+async def test_summary_provider_is_retried_until_it_succeeds(tmp_path):
+    """2026-12-31: first two summary calls throw 503, third succeeds."""
+    provider = FlakySummaryProvider(failures=2)
+    runtime, _ = await make_runtime(
+        tmp_path,
+        provider,
+        env={**AUTOCOMPACT_ENV, "NINI_COMPACT_RETRY_ATTEMPTS": "3"},
+    )
+    try:
+        session = await runtime.create_session("retry-summary")
+        for index in range(20):
+            role = "user" if index % 2 == 0 else "assistant"
+            await store_message(runtime.store, session.id, role, f"history {index}", index=index)
+
+        result = await runtime.agent.auto_compact_once(session.id)
+        assert result["status"] == "compacted"
+        assert provider.summary_attempts == 3, "two failures then one success"
+        meta = metadata_of_row(await runtime.store.get_session(session.id))
+        assert "SUMMARY-MARKER-T1385" in meta["compaction"]["summary"]
+        assert meta["compaction"]["count"] == 1
+    finally:
+        await runtime.stop()
+
+
+async def test_summary_falls_back_to_default_provider_when_routed_provider_fails(tmp_path):
+    """The routed provider exhausts its retries, then the default provider wins."""
+    default_provider = ScriptedProvider()
+    runtime, _ = await make_runtime(
+        tmp_path,
+        default_provider,
+        env={**AUTOCOMPACT_ENV, "NINI_COMPACT_RETRY_ATTEMPTS": "2"},
+    )
+    failing = FailingSummaryProvider()
+    try:
+        runtime.agent.provider_router = lambda _stored_model=None: failing
+        session = await runtime.create_session("fallback-summary")
+        for index in range(20):
+            role = "user" if index % 2 == 0 else "assistant"
+            await store_message(runtime.store, session.id, role, f"history {index}", index=index)
+
+        result = await runtime.agent.auto_compact_once(session.id)
+        assert result["status"] == "compacted"
+        assert failing.summary_attempts == 2, "routed provider gets its bounded attempts"
+        assert len(default_provider.summary_calls) == 1, "default provider handled the summary"
+        meta = metadata_of_row(await runtime.store.get_session(session.id))
+        assert "SUMMARY-MARKER-T1385" in meta["compaction"]["summary"]
+    finally:
+        await runtime.stop()
+
+
+async def test_summary_degrades_to_a_smaller_window_once_when_large_window_fails(tmp_path):
+    """A failed large-window summary retries once with the first half of units."""
+    provider = SizeSensitiveSummaryProvider(max_units=8)
+    runtime, _ = await make_runtime(
+        tmp_path,
+        provider,
+        env={**AUTOCOMPACT_ENV, "NINI_COMPACT_RETRY_ATTEMPTS": "1"},
+    )
+    try:
+        session = await runtime.create_session("degrade-window")
+        for index in range(20):
+            role = "user" if index % 2 == 0 else "assistant"
+            await store_message(runtime.store, session.id, role, f"history {index}", index=index)
+
+        # keep=6 -> 14 units would be folded; 14 > 8 fails, the degraded
+        # 7-unit sub-window succeeds and only advances the floor past those 7.
+        result = await runtime.agent.auto_compact_once(session.id, keep=6)
+        assert result["status"] == "compacted"
+        assert provider.summary_attempts == 2, "one failed large window + one smaller retry"
+        assert result["dropped_units"] == 7
+        assert result["floor"] == "msg_hist_0007"
+        assert result["kept_units"] == 13
+        meta = metadata_of_row(await runtime.store.get_session(session.id))
+        assert meta["compaction"]["floor"] == "msg_hist_0007"
+        assert meta["context"]["floor"] == "msg_hist_0007"
+    finally:
+        await runtime.stop()
+
+
+async def test_pre_request_compaction_retries_after_backoff_and_succeeds(tmp_path):
+    """First pre-request compaction fails, a later step retries and compacts."""
+    script = [
+        tool_turn(call("read", {"path": "small.txt"}, id=f"call_{index}")) for index in range(2)
+    ] + [text_turn("done")]
+    provider = FlakySummaryProvider(script, failures=2)
+    runtime, _ = await make_runtime(
+        tmp_path,
+        provider,
+        env={
+            **AUTOCOMPACT_ENV,
+            "NINI_COMPACT_RETRY_ATTEMPTS": "1",
+            "NINI_COMPACT_RETRY_BACKOFF_S": "0",
+        },
+        context_chars=20_000,
+        tool_output_chars=1_000,
+        max_iterations=100,
+        max_auto_continues=0,
+        turn_budget_tokens=10_000_000,
+        turn_budget_seconds=100_000.0,
+    )
+    (tmp_path / "ws" / "small.txt").write_text("hello\n", encoding="utf-8")
+    try:
+        session = await runtime.create_session("retry-precompact")
+        for index in range(30):
+            role = "user" if index % 2 == 0 else "assistant"
+            await store_message(
+                runtime.store, session.id, role, f"h{index:02d} " + "z" * 795, index=index
+            )
+
+        await prompt_and_wait(runtime, session.id, "go")
+
+        # Step 1 fails on both the full window and its degraded sub-window
+        # (2 attempts); a later step retries and succeeds (>= 3 attempts).
+        assert provider.summary_attempts >= 3
+        assert provider.summary_attempts < 10, "retries are bounded"
+        events = await runtime.store.events_since(0, 100_000)
+        assert events_of_type(events, "context.compacted"), "later step must compact"
+        skipped = events_of_type(events, "context.compact_skipped")
+        assert skipped and skipped[0]["data"]["reason"] == "failed"
+        meta = metadata_of_row(await runtime.store.get_session(session.id))
+        assert "SUMMARY-MARKER-T1385" in meta["compaction"]["summary"]
+        assert meta["compaction"]["floor"] is not None
+        assert COMPACTION_HEADER in system_of(normal_calls(provider)[-1])
     finally:
         await runtime.stop()

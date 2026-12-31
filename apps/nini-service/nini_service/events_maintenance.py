@@ -44,6 +44,25 @@ from nini_service.config import Settings
 log = logging.getLogger("nini_service.events_maintenance")
 
 
+def runtime_store_for(runtime: Any) -> Any:
+    """The runtime's sqlite store (core store behind an adapter router), or ``None``.
+
+    2026-12-31 fix: in adapter mode ``state.runtime`` is an ``AgentRouter`` which
+    has no ``.store`` — only ``.core_runtime`` holds the in-process core runtime
+    (same shape ``app.state.importer`` uses). Without this the lifespan got
+    ``store = None``: ``supports_event_retention`` was false so the events
+    maintenance task was never started (letting ``part.delta`` grow to millions
+    of rows), and the CJK bigram indexer never started either. A stub / single
+    runtime still resolves its own ``store``.
+    """
+    core = getattr(runtime, "core_runtime", None)
+    if core is not None:
+        store = getattr(core, "store", None)
+        if store is not None:
+            return store
+    return getattr(runtime, "store", None)
+
+
 def rules_from_settings(settings: Settings) -> tuple[RetentionRule, ...]:
     """The active retention rules for *settings* (``0`` days disables a rule)."""
     rules: list[RetentionRule] = []

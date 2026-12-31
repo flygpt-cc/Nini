@@ -46,6 +46,7 @@ from .agent import (
     DEFAULT_AUTO_CONTINUE_ON_BUDGET,
     DEFAULT_MAX_AUTO_CONTINUES,
     DEFAULT_MAX_ITERATIONS,
+    DEFAULT_MAX_TURN_STEPS,
     DEFAULT_SYSTEM_PROMPT,
     DEFAULT_TURN_BUDGET_SECONDS,
     DEFAULT_TURN_BUDGET_TOKENS,
@@ -179,6 +180,9 @@ MAX_ITERATIONS_ENV = "NINI_MAX_ITERATIONS"
 MAX_AUTO_CONTINUES_ENV = "NINI_MAX_AUTO_CONTINUES"
 """Contract §34: automatic continuations per turn (``0`` = stop at a checkpoint)."""
 
+MAX_TURN_STEPS_ENV = "NINI_MAX_TURN_STEPS"
+"""2026-12-31 stop-loss: hard ceiling on model rounds in one turn (``0`` = off)."""
+
 TURN_BUDGET_SECONDS_ENV = "NINI_TURN_BUDGET_SECONDS"
 """Contract §34: wall-clock ceiling of one turn (default 1800 s)."""
 
@@ -189,10 +193,10 @@ AUTO_CONTINUE_ON_BUDGET_ENV = "NINI_AUTO_CONTINUE_ON_BUDGET"
 """Contract §34: auto-open the next segment on a budget hit (default on)."""
 
 TURN_TOTAL_SECONDS_ENV = "NINI_TURN_TOTAL_SECONDS"
-"""Contract §34: whole-turn active-time safety ceiling (default 7200 s)."""
+"""Contract §34: whole-turn active-time safety ceiling (default 3600 s)."""
 
 TURN_TOTAL_TOKENS_ENV = "NINI_TURN_TOTAL_TOKENS"
-"""Contract §34: whole-turn token safety ceiling (default 2,000,000)."""
+"""Contract §34: whole-turn token safety ceiling (default 1,000,000)."""
 
 #: Contract §30: declared MIME -> the extension `POST /api/uploads` stores the
 #: bytes under (`<sha256>.<ext>`). Mirrors `nini_service.uploads.MIME_EXT`; a
@@ -314,6 +318,36 @@ def resolve_max_auto_continues(value: int | None = None) -> int:
             value,
         )
         return DEFAULT_MAX_AUTO_CONTINUES
+    return int(value)
+
+
+def resolve_max_turn_steps(value: int | None = None) -> int:
+    """``NINI_MAX_TURN_STEPS`` → hard ceiling on model rounds in one turn.
+
+    ``0`` is legal and disables the guard (2026-12-31 stop-loss knob). An
+    unparseable or negative value falls back to
+    :data:`~nini_core.agent.DEFAULT_MAX_TURN_STEPS`.
+    """
+    if value is None:
+        raw = _env_number(MAX_TURN_STEPS_ENV)
+        if raw is None:
+            return DEFAULT_MAX_TURN_STEPS
+        try:
+            value = int(raw)
+        except ValueError:
+            log.warning(
+                "ignoring %s=%r (not an integer), using the default",
+                MAX_TURN_STEPS_ENV,
+                raw,
+            )
+            return DEFAULT_MAX_TURN_STEPS
+    if int(value) < 0:
+        log.warning(
+            "ignoring %s=%r (negative), using the default",
+            MAX_TURN_STEPS_ENV,
+            value,
+        )
+        return DEFAULT_MAX_TURN_STEPS
     return int(value)
 
 
@@ -569,6 +603,7 @@ class RuntimeBase:
         max_output: int = DEFAULT_MAX_OUTPUT,
         max_iterations: int | None = None,
         max_auto_continues: int | None = None,
+        max_turn_steps: int | None = None,
         auto_continue_on_budget: bool | None = None,
         turn_budget_seconds: float | None = None,
         turn_budget_tokens: int | None = None,
@@ -648,6 +683,7 @@ class RuntimeBase:
         # Contract §34: the automatic-continuation knobs, resolved once at
         # construction (a shell typo can never change them mid-run).
         self.max_auto_continues = resolve_max_auto_continues(max_auto_continues)
+        self.max_turn_steps = resolve_max_turn_steps(max_turn_steps)
         self.auto_continue_on_budget = resolve_auto_continue_on_budget(auto_continue_on_budget)
         self.turn_budget_seconds = resolve_turn_budget_seconds(turn_budget_seconds)
         self.turn_budget_tokens = resolve_turn_budget_tokens(turn_budget_tokens)
@@ -740,6 +776,7 @@ class RuntimeBase:
             auto_prompt=prompt_auto,
             max_iterations=self.max_iterations,
             max_auto_continues=self.max_auto_continues,
+            max_turn_steps=self.max_turn_steps,
             auto_continue_on_budget=self.auto_continue_on_budget,
             turn_budget_seconds=self.turn_budget_seconds,
             turn_budget_tokens=self.turn_budget_tokens,
@@ -1404,6 +1441,8 @@ class RuntimeBase:
             "auto_continue_on_budget": self.auto_continue_on_budget,
             "turn_total_seconds": self.turn_total_seconds,
             "turn_total_tokens": self.turn_total_tokens,
+            # 2026-12-31 stop-loss: hard ceiling on model rounds in one turn.
+            "max_turn_steps": self.max_turn_steps,
         }
 
     # -- `/consolelog` (2026-12-08) ----------------------------------------
@@ -4940,6 +4979,7 @@ __all__ = [
     "DEFAULT_DB_PATH",
     "MAX_AUTO_CONTINUES_ENV",
     "MAX_ITERATIONS_ENV",
+    "MAX_TURN_STEPS_ENV",
     "PROMPT_KEY_MAX_LENGTH",
     "PROMPT_KEY_TTL_SECONDS",
     "RuntimeBase",
@@ -4950,6 +4990,7 @@ __all__ = [
     "TURN_TOTAL_TOKENS_ENV",
     "resolve_auto_continue_on_budget",
     "resolve_max_auto_continues",
+    "resolve_max_turn_steps",
     "resolve_max_iterations",
     "resolve_turn_budget_seconds",
     "resolve_turn_budget_tokens",
