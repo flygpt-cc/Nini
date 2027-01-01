@@ -222,8 +222,15 @@ def _parse_worktree_list(out: str) -> list[dict[str, Any]]:
         if key == "worktree":
             if current is not None:
                 records.append(current)
-            current = {"path": value.strip(), "head": "", "branch": "", "detached": False,
-                       "bare": False, "locked": "", "prunable": ""}
+            current = {
+                "path": value.strip(),
+                "head": "",
+                "branch": "",
+                "detached": False,
+                "bare": False,
+                "locked": "",
+                "prunable": "",
+            }
             continue
         if current is None:
             continue
@@ -231,7 +238,7 @@ def _parse_worktree_list(out: str) -> list[dict[str, Any]]:
             current["head"] = value.strip()
         elif key == "branch":
             ref = value.strip()
-            current["branch"] = ref[len("refs/heads/"):] if ref.startswith("refs/heads/") else ref
+            current["branch"] = ref[len("refs/heads/") :] if ref.startswith("refs/heads/") else ref
         elif key == "detached":
             current["detached"] = True
         elif key == "bare":
@@ -682,9 +689,7 @@ class WorktreeManager:
                 branch = self._current_branch(path) or (existing or {}).get("branch") or canonical
                 base_sha = (existing or {}).get("base_sha")
                 if not base_sha:
-                    code, out, _err = self._git(
-                        ["merge-base", "HEAD", "HEAD~1"], path, check=False
-                    )
+                    code, out, _err = self._git(["merge-base", "HEAD", "HEAD~1"], path, check=False)
                     base_sha = out.decode("utf-8", errors="replace").strip() if code == 0 else ""
                 if not base_sha:
                     base_sha = head_sha
@@ -799,8 +804,10 @@ class WorktreeManager:
         args = ["commit", "-m", message or "nini: task worktree checkpoint"]
         if not self._ident_configured(p):
             args = [
-                "-c", f"user.name={FALLBACK_AUTHOR_NAME}",
-                "-c", f"user.email={FALLBACK_AUTHOR_EMAIL}",
+                "-c",
+                f"user.name={FALLBACK_AUTHOR_NAME}",
+                "-c",
+                f"user.email={FALLBACK_AUTHOR_EMAIL}",
                 *args,
             ]
         self._git(args, p, timeout=max(self.timeout_s, 120.0))
@@ -1220,9 +1227,7 @@ class WorktreeManager:
             "tree_sha": tree_sha,
             "target_head": target_head,
             "target_tree": target_tree,
-            "tree_matches_verified": bool(
-                verified_tree_sha and target_tree == verified_tree_sha
-            ),
+            "tree_matches_verified": bool(verified_tree_sha and target_tree == verified_tree_sha),
         }
 
     async def apply_task_to_workspace(
@@ -1245,11 +1250,7 @@ class WorktreeManager:
         task_path = Path(task_worktree).expanduser().resolve()
         target_path = Path(target_root).expanduser().resolve()
         record = next(
-            (
-                rec
-                for rec in self.ledger_load().values()
-                if _same_path(rec.get("path"), task_path)
-            ),
+            (rec for rec in self.ledger_load().values() if _same_path(rec.get("path"), task_path)),
             None,
         )
         repo_root = Path(str((record or {}).get("repo_root") or target_path))
@@ -1265,9 +1266,7 @@ class WorktreeManager:
 
     # -- projection / status -------------------------------------------------
 
-    async def reconcile_projection(
-        self, store: Any, task_id: str | None = None
-    ) -> dict[str, Any]:
+    async def reconcile_projection(self, store: Any, task_id: str | None = None) -> dict[str, Any]:
         """Rebuild the read-only ``task_worktrees`` projection from ledger + git."""
         items = self.ledger_load()
         by_task: dict[str, list[dict[str, Any]]] = {}
@@ -1467,9 +1466,7 @@ class WorktreeManager:
                         if code != 0 and path.exists():
                             # repo itself may be gone; only delete inside managed root
                             if Path(str(repo_root)).is_dir():
-                                skipped.append(
-                                    {"path": key, "reason": "remove_failed"}
-                                )
+                                skipped.append({"path": key, "reason": "remove_failed"})
                                 return False
                             shutil.rmtree(path, ignore_errors=True)
                     else:

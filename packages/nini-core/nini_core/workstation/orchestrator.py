@@ -120,13 +120,9 @@ class WorkstationConfig:
     def __post_init__(self) -> None:
         if not isinstance(self.roles, RoleConfig):
             self.roles = RoleConfig.from_dict(self.roles)
-        self.allowlist = tuple(
-            str(item) for item in (self.allowlist or ()) if str(item).strip()
-        )
+        self.allowlist = tuple(str(item) for item in (self.allowlist or ()) if str(item).strip())
         if self.denylist is not None:
-            self.denylist = tuple(
-                str(item) for item in self.denylist if str(item).strip()
-            )
+            self.denylist = tuple(str(item) for item in self.denylist if str(item).strip())
         self.max_verification_attempts = int(self.max_verification_attempts)
         self.escalate_after_failures = int(self.escalate_after_failures)
         self.probe_parallel = int(self.probe_parallel)
@@ -207,9 +203,7 @@ def _title_from_goal(goal: str) -> str:
 _PLAN_ACTIONS: frozenset[str] = frozenset({"revise"})
 
 
-def _parse_action_names(
-    action: str | Iterable[str], *, extra: Iterable[str] = ()
-) -> list[str]:
+def _parse_action_names(action: str | Iterable[str], *, extra: Iterable[str] = ()) -> list[str]:
     allowed = NEEDS_HUMAN_ACTIONS | frozenset(extra)
     if isinstance(action, str):
         raw_parts = action.replace(",", "+").split("+")
@@ -405,9 +399,7 @@ class TaskOrchestrator:
         )
         if isinstance(budget, Mapping):
             merged_budget.update({str(k): v for k, v in budget.items()})
-        role_cfg = RoleConfig.from_dict(
-            roles if roles is not None else self.config.roles
-        )
+        role_cfg = RoleConfig.from_dict(roles if roles is not None else self.config.roles)
         cwd_text = str(Path(cwd).expanduser().resolve()) if cwd else None
         task = Task(
             id=task_id,
@@ -503,14 +495,10 @@ class TaskOrchestrator:
         all_events = await self.store.list_outbox(0, 100_000)
         if project_id is not None:
             project_ids = {str(task["id"]) for task in tasks}
-            all_events = [
-                event for event in all_events if str(event.get("task_id")) in project_ids
-            ]
+            all_events = [event for event in all_events if str(event.get("task_id")) in project_ids]
         seqs = [int(event["seq"]) for event in all_events if event.get("seq") is not None]
         latest = max(seqs) if seqs else since
-        events = [
-            event for event in all_events if int(event.get("seq") or 0) > since
-        ]
+        events = [event for event in all_events if int(event.get("seq") or 0) > since]
         return {
             "tasks": tasks,
             "events": events,
@@ -643,11 +631,7 @@ class TaskOrchestrator:
         cap = budget.get("execute_cap_tokens")
         if not cap:
             return False
-        used = int(
-            (task.budget_used or {}).get("tokens")
-            or task.total_tokens_used
-            or 0
-        )
+        used = int((task.budget_used or {}).get("tokens") or task.total_tokens_used or 0)
         try:
             return used >= 0.8 * float(cap)
         except (TypeError, ValueError):
@@ -742,9 +726,7 @@ class TaskOrchestrator:
     ) -> dict[str, Any]:
         body: dict[str, Any] = {"task_id": task_id, **dict(payload or {})}
         with contextlib.suppress(Exception):
-            await self.store.append_audit(
-                task_id, event_type, body, attempt=attempt, actor=actor
-            )
+            await self.store.append_audit(task_id, event_type, body, attempt=attempt, actor=actor)
         return await self.store.append_outbox(task_id, event_type, body)
 
     async def flush_outbox(self) -> int:
@@ -784,9 +766,7 @@ class TaskOrchestrator:
         return str(runs[-1]["id"]) if runs else None
 
     async def _failure_feedback(self, task_id: str, attempt: int) -> str | None:
-        finals = await self.store.list_verifications(
-            task_id, scope="task_verify", final_only=True
-        )
+        finals = await self.store.list_verifications(task_id, scope="task_verify", final_only=True)
         failed = [
             item
             for item in finals
@@ -881,9 +861,7 @@ class TaskOrchestrator:
             )
             started = time.monotonic()
             try:
-                raw = self.executor(
-                    task, "plan", model_ref, 1, None, str(task.cwd or "")
-                )
+                raw = self.executor(task, "plan", model_ref, 1, None, str(task.cwd or ""))
                 if inspect.isawaitable(raw):
                     raw = await raw
                 result = _coerce_exec_result(raw)
@@ -1169,9 +1147,7 @@ class TaskOrchestrator:
         feedback = await self._failure_feedback(task_id, attempt)
         started = time.monotonic()
         try:
-            raw = self.executor(
-                task, "execute", model_ref, attempt, feedback, str(work_cwd or "")
-            )
+            raw = self.executor(task, "execute", model_ref, attempt, feedback, str(work_cwd or ""))
             if inspect.isawaitable(raw):
                 raw = await raw
             result = _coerce_exec_result(raw)
@@ -1294,12 +1270,8 @@ class TaskOrchestrator:
         )
 
     async def _failure_streak(self, task_id: str, *, before_attempt: int) -> int:
-        finals = await self.store.list_verifications(
-            task_id, scope="task_verify", final_only=True
-        )
-        previous = [
-            item for item in finals if int(item.get("attempt") or 0) < int(before_attempt)
-        ]
+        finals = await self.store.list_verifications(task_id, scope="task_verify", final_only=True)
+        previous = [item for item in finals if int(item.get("attempt") or 0) < int(before_attempt)]
         return _trailing_failures(previous)
 
     # -- phase: verifying ----------------------------------------------------
@@ -1310,12 +1282,8 @@ class TaskOrchestrator:
             return
         attempt = await self._current_attempt(task_id)
         roles = self._roles_for(task)
-        finals = await self.store.list_verifications(
-            task_id, scope="task_verify", final_only=True
-        )
-        previous = [
-            item for item in finals if int(item.get("attempt") or 0) < attempt
-        ]
+        finals = await self.store.list_verifications(task_id, scope="task_verify", final_only=True)
+        previous = [item for item in finals if int(item.get("attempt") or 0) < attempt]
         streak_prev = _trailing_failures(previous)
 
         if not task.acceptance:
@@ -1506,9 +1474,7 @@ class TaskOrchestrator:
             return
 
         # verdict == "fail"
-        patch_prev = (
-            previous[-1].get("verified_patch_sha256") if previous else None
-        )
+        patch_prev = previous[-1].get("verified_patch_sha256") if previous else None
         failure_streak = streak_prev + 1
         decision = retry_decision(
             attempt,
@@ -1895,9 +1861,7 @@ class TaskOrchestrator:
     ) -> Task:
         task = await self._require_task(task_id)
         if task.status != "awaiting_merge":
-            raise ValueError(
-                f"approve_merge requires status awaiting_merge, got {task.status!r}"
-            )
+            raise ValueError(f"approve_merge requires status awaiting_merge, got {task.status!r}")
         final = await self.store.get_final_verification(task_id, scope="task_verify")
         if final is not None and final.get("verdict") != "pass":
             return await self._merge_blocked(

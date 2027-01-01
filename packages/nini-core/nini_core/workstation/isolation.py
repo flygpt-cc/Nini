@@ -85,9 +85,7 @@ def task_worktree_path(home: str | Path, repo: str | Path, task_id: str) -> Path
     return worktrees_root(home) / repo_leaf(repo) / _safe_id(task_id, kind="task_id")
 
 
-def worker_worktree_path(
-    home: str | Path, repo: str | Path, task_id: str, sub_id: str
-) -> Path:
+def worker_worktree_path(home: str | Path, repo: str | Path, task_id: str, sub_id: str) -> Path:
     """``<home>/worktrees/<repo>/<task_id>/<sub_id>``."""
     task = _safe_id(task_id, kind="task_id")
     sub = _safe_id(sub_id, kind="sub_id")
