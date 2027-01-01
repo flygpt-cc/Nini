@@ -46,6 +46,51 @@ DEFAULT_AUTO_CONTINUE_ON_BUDGET = True
 #: T837: max session ids memoised by one `SessionScope` (a long-lived guest `/ws`).
 DEFAULT_GUEST_SCOPE_CACHE = 2048
 
+#: Nini Agent Workstation: the four role-model slots `[runtime.roles]` accepts
+#: (mirrored in `nini_core.workstation.routing.ROLE_NAMES`; kept here so the
+#: daemon parses its own config without importing nini-core).
+WORKSTATION_ROLES: tuple[str, ...] = ("plan", "execute", "verify", "escalate")
+
+
+def _clean_workstation_roles(raw: object) -> dict[str, str]:
+    """Keep only ``plan|execute|verify|escalate`` -> non-empty string.
+
+    An illegal entry is ignored (with a warning) rather than failing the boot:
+    role routing is opt-in, and a wrong value simply means "no role model".
+    """
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        log.warning("invalid workstation roles=%r; expecting a table", raw)
+        return {}
+    roles: dict[str, str] = {}
+    for name in WORKSTATION_ROLES:
+        value = raw.get(name)
+        if isinstance(value, str) and value.strip():
+            roles[name] = value.strip()
+        elif value is not None:
+            log.warning("ignoring invalid workstation role %s=%r", name, value)
+    return roles
+
+
+def _clean_workstation_allowlist(raw: object) -> tuple[str, ...]:
+    """Comma-separated / sequence of command prefixes; blanks and non-strings dropped."""
+    if raw is None:
+        return ()
+    if isinstance(raw, str):
+        items: list[object] = raw.split(",")
+    elif isinstance(raw, (list, tuple)):
+        items = list(raw)
+    else:
+        log.warning("invalid workstation allowlist=%r; expecting a comma-separated list", raw)
+        return ()
+    values: list[str] = []
+    for item in items:
+        if isinstance(item, str) and item.strip():
+            values.append(item.strip())
+    return tuple(values)
+
+
 #: T1392: `events` table retention / archival (mirrored in
 #: `nini_core.event_retention` on purpose — the daemon must not import nini-core
 #: just to read its own configuration). `retention_days = 0` disables that rule;
@@ -347,6 +392,13 @@ class Settings:
     events_prune_batch: int = DEFAULT_EVENTS_PRUNE_BATCH
     events_maintenance_interval_s: float = DEFAULT_EVENTS_MAINTENANCE_INTERVAL_S
     events_maintenance_delay_s: float = DEFAULT_EVENTS_MAINTENANCE_DELAY_S
+    # Nini Agent Workstation (`/api/tasks`, `/api/roles/config`). `enabled=False`
+    # keeps the daemon booting without mounting the router (404 on every path).
+    workstation_enabled: bool = True
+    # `[runtime.roles]` / `NINI_ROLES_*`: role -> model ref (empty = opt out).
+    workstation_roles: dict[str, str] = field(default_factory=dict)
+    # Extra host allowlist entries for acceptance-contract commands.
+    workstation_allowlist: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         self.home = Path(self.home).expanduser()
@@ -439,6 +491,14 @@ class Settings:
             DEFAULT_EVENTS_MAINTENANCE_DELAY_S,
             "NINI_EVENTS_MAINTENANCE_DELAY_S",
         )
+        # Workstation: an invalid value warns and falls back (never blocks boot).
+        if not isinstance(self.workstation_enabled, bool):
+            parsed_workstation = _coerce_bool(self.workstation_enabled, "NINI_WORKSTATION_ENABLED")
+            self.workstation_enabled = (
+                parsed_workstation if parsed_workstation is not None else True
+            )
+        self.workstation_roles = _clean_workstation_roles(self.workstation_roles)
+        self.workstation_allowlist = _clean_workstation_allowlist(self.workstation_allowlist)
 
     @property
     def e2e_required(self) -> bool:
@@ -605,6 +665,15 @@ class Settings:
                     return parsed
             return ""
 
+        # Workstation role models: `[runtime.roles]` first, then env overrides
+        # (`NINI_ROLES_PLAN` / `_EXECUTE` / `_VERIFY` / `_ESCALATE`). Invalid
+        # entries are ignored (role routing is opt-in).
+        roles: dict[str, str] = _clean_workstation_roles(runtime_cfg.get("roles"))
+        for _role in WORKSTATION_ROLES:
+            _env_role = _env_value(f"NINI_ROLES_{_role.upper()}")
+            if _env_role is not None:
+                roles[_role] = _env_role
+
         return cls(
             home=home_path,
             workspace=Path(workspace_value).expanduser().resolve(),
@@ -714,6 +783,15 @@ class Settings:
                 "events_maintenance_delay_s",
                 DEFAULT_EVENTS_MAINTENANCE_DELAY_S,
                 allow_zero=True,
+            ),
+            # Workstation: env > config.toml [runtime] > defaults. Roles come
+            # from `[runtime.roles]` with optional `NINI_ROLES_<NAME>` overrides.
+            workstation_enabled=_layer_bool(
+                "NINI_WORKSTATION_ENABLED", "workstation_enabled", True
+            ),
+            workstation_roles=roles,
+            workstation_allowlist=_clean_workstation_allowlist(
+                _layer_str("NINI_WORKSTATION_ALLOWLIST", "workstation_allowlist")
             ),
         )
 
