@@ -336,9 +336,7 @@ async def test_escalation_model_after_two_consecutive_failures(tmp_path: Path) -
         max_verification_attempts=3,
         escalate_after_failures=2,
     )
-    store, orch = await open_orch(
-        tmp_path, executor=executor, verifier=verifier, config=config
-    )
+    store, orch = await open_orch(tmp_path, executor=executor, verifier=verifier, config=config)
     try:
         task = await orch.create_task(goal="escalate me", cwd=repo)
         final = await orch.run_task(task.id)
@@ -706,9 +704,7 @@ async def test_budget_exhaustion_needs_human_and_extend_budget(tmp_path: Path) -
         assert extended.status == "needs_human"
         assert extended.budget["task_total_tokens"] == 1100
         assert extended.budget["execute_cap_tokens"] >= 100
-        assert "task.budget_extended" in [
-            row["type"] for row in await store.list_audit(task.id)
-        ]
+        assert "task.budget_extended" in [row["type"] for row in await store.list_audit(task.id)]
 
         # extend_budget + approve resumes execution (attempt 2 is cheap -> passes)
         resumed = await orch.approve_task(task.id, action="extend_budget+approve", actor="host")
@@ -757,9 +753,7 @@ async def test_worktree_delivery_and_approve_merge_and_cleanup(tmp_path: Path) -
     manager = WorktreeManager(home)
     executor = FakeExecutor(_worktree_handler)
     verifier = FakeVerifier()
-    store, orch = await open_orch(
-        tmp_path, executor=executor, verifier=verifier, git=manager
-    )
+    store, orch = await open_orch(tmp_path, executor=executor, verifier=verifier, git=manager)
     try:
         task = await orch.create_task(
             goal="worktree change",
@@ -930,9 +924,7 @@ async def test_events_outbox_audit_and_publish_roundtrip(tmp_path: Path) -> None
 
     executor = FakeExecutor(handler)
     verifier = FakeVerifier()
-    store, orch = await open_orch(
-        tmp_path, executor=executor, verifier=verifier, publish=publish
-    )
+    store, orch = await open_orch(tmp_path, executor=executor, verifier=verifier, publish=publish)
     try:
         task = await orch.create_task(goal="events task", cwd=repo, owner="host")
         final = await orch.run_task(task.id)
@@ -1015,9 +1007,7 @@ async def test_snapshot_detail_metrics_and_roles_config(tmp_path: Path) -> None:
     executor = FakeExecutor(handler)
     verifier = FakeVerifier()
     config = WorkstationConfig(default_model="m/default")
-    store, orch = await open_orch(
-        tmp_path, executor=executor, verifier=verifier, config=config
-    )
+    store, orch = await open_orch(tmp_path, executor=executor, verifier=verifier, config=config)
     try:
         flaky = await orch.create_task(goal="flaky", cwd=repo, project_id="proj-a")
         flaky_final = await orch.run_task(flaky.id)

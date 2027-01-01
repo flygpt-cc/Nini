@@ -253,8 +253,7 @@ SCHEMA_STATEMENTS: tuple[str, ...] = (
         published_at TEXT
     )
     """,
-    f"CREATE INDEX IF NOT EXISTS idx_task_event_outbox_task "
-    f"ON {TASK_EVENT_OUTBOX}(task_id, seq)",
+    f"CREATE INDEX IF NOT EXISTS idx_task_event_outbox_task ON {TASK_EVENT_OUTBOX}(task_id, seq)",
     f"CREATE INDEX IF NOT EXISTS idx_task_event_outbox_unpublished "
     f"ON {TASK_EVENT_OUTBOX}(published_at) WHERE published_at IS NULL",
 )
@@ -297,9 +296,7 @@ class RunNotFound(LookupError):
 TASK_FIELDS: frozenset[str] = frozenset(f.name for f in dataclass_fields(Task))
 RUN_FIELDS: frozenset[str] = frozenset(f.name for f in dataclass_fields(TaskRun))
 ARTIFACT_FIELDS: frozenset[str] = frozenset(f.name for f in dataclass_fields(TaskArtifact))
-VERIFICATION_FIELDS: frozenset[str] = frozenset(
-    f.name for f in dataclass_fields(TaskVerification)
-)
+VERIFICATION_FIELDS: frozenset[str] = frozenset(f.name for f in dataclass_fields(TaskVerification))
 ROLE_FIELDS: frozenset[str] = frozenset(f.name for f in dataclass_fields(RoleDecision))
 WORKTREE_FIELDS: frozenset[str] = frozenset(f.name for f in dataclass_fields(WorktreeRecord))
 
@@ -508,9 +505,7 @@ async def _insert(db: aiosqlite.Connection, sql: str, params: Sequence[Any] = ()
     return int(lastrowid or 0)
 
 
-async def _insert_row(
-    db: aiosqlite.Connection, table: str, encoded: Mapping[str, Any]
-) -> int:
+async def _insert_row(db: aiosqlite.Connection, table: str, encoded: Mapping[str, Any]) -> int:
     columns = list(encoded.keys())
     placeholders = ", ".join("?" for _ in columns)
     sql = f"INSERT INTO {table} ({', '.join(columns)}) VALUES ({placeholders})"
@@ -1135,9 +1130,7 @@ class WorkstationStore:
             row = await _fetchone(db, f"SELECT * FROM {ROLE_DECISIONS} WHERE id = ?", (data["id"],))
         return _role_decision_from_row(row) if row is not None else {}
 
-    async def list_role_decisions(
-        self, task_id: str, *, limit: int = 200
-    ) -> list[dict[str, Any]]:
+    async def list_role_decisions(self, task_id: str, *, limit: int = 200) -> list[dict[str, Any]]:
         sql = (
             f"SELECT * FROM {ROLE_DECISIONS} WHERE task_id = ? "
             "ORDER BY created_at ASC, id ASC LIMIT ?"
@@ -1269,9 +1262,7 @@ class WorkstationStore:
             clauses.append("type = ?")
             params.append(str(type))
         params.append(int(limit))
-        sql = (
-            f"SELECT * FROM {TASK_AUDIT} WHERE {' AND '.join(clauses)} ORDER BY id ASC LIMIT ?"
-        )
+        sql = f"SELECT * FROM {TASK_AUDIT} WHERE {' AND '.join(clauses)} ORDER BY id ASC LIMIT ?"
         async with self._read() as db:
             rows = await _fetchall(db, sql, params)
         return [_audit_from_row(row) for row in rows]
@@ -1400,8 +1391,7 @@ class WorkstationStore:
 
             rows = await _fetchall(
                 db,
-                f"SELECT seq, task_id, ts, published_at FROM {TASK_EVENT_OUTBOX} "
-                "ORDER BY seq ASC",
+                f"SELECT seq, task_id, ts, published_at FROM {TASK_EVENT_OUTBOX} ORDER BY seq ASC",
             )
             total = len(rows)
             unpublished = [row for row in rows if row["published_at"] is None]
@@ -1445,9 +1435,7 @@ class WorkstationStore:
                     excess = total - len(to_delete) - limit
                 if excess > 0:
                     hard = [
-                        int(row["seq"])
-                        for row in unpublished
-                        if int(row["seq"]) not in to_delete
+                        int(row["seq"]) for row in unpublished if int(row["seq"]) not in to_delete
                     ]
                     for seq in hard[:excess]:
                         to_delete.add(seq)
@@ -1455,9 +1443,7 @@ class WorkstationStore:
             affected_tasks: list[str] = []
             unpublished_deleted = 0
             if to_delete:
-                unpublished_deleted = sum(
-                    1 for row in unpublished if int(row["seq"]) in to_delete
-                )
+                unpublished_deleted = sum(1 for row in unpublished if int(row["seq"]) in to_delete)
                 affected_tasks = sorted(
                     {str(row["task_id"]) for row in unpublished if int(row["seq"]) in to_delete}
                 )
@@ -1556,8 +1542,7 @@ class WorkstationStore:
             )
             artifact_rows = await _fetchall(
                 db,
-                f"SELECT * FROM {TASK_ARTIFACTS} WHERE task_id = ? "
-                "ORDER BY created_at ASC, id ASC",
+                f"SELECT * FROM {TASK_ARTIFACTS} WHERE task_id = ? ORDER BY created_at ASC, id ASC",
                 (task_id,),
             )
             verification_rows = await _fetchall(
@@ -1568,14 +1553,12 @@ class WorkstationStore:
             )
             worktree_rows = await _fetchall(
                 db,
-                f"SELECT * FROM {TASK_WORKTREES} WHERE task_id = ? "
-                "ORDER BY created_at ASC, id ASC",
+                f"SELECT * FROM {TASK_WORKTREES} WHERE task_id = ? ORDER BY created_at ASC, id ASC",
                 (task_id,),
             )
             role_rows = await _fetchall(
                 db,
-                f"SELECT * FROM {ROLE_DECISIONS} WHERE task_id = ? "
-                "ORDER BY created_at ASC, id ASC",
+                f"SELECT * FROM {ROLE_DECISIONS} WHERE task_id = ? ORDER BY created_at ASC, id ASC",
                 (task_id,),
             )
             audit_rows = await _fetchall(
@@ -1710,12 +1693,8 @@ class WorkstationStore:
             if attempt_no == 1 and verdict == "pass":
                 first_pass_tasks.add(task_key)
         tasks_with_final = len(max_attempt)
-        avg_attempts = (
-            (sum(max_attempt.values()) / tasks_with_final) if tasks_with_final else None
-        )
-        first_pass_rate = (
-            (len(first_pass_tasks) / tasks_with_final) if tasks_with_final else None
-        )
+        avg_attempts = (sum(max_attempt.values()) / tasks_with_final) if tasks_with_final else None
+        first_pass_rate = (len(first_pass_tasks) / tasks_with_final) if tasks_with_final else None
 
         runs_by_status: dict[str, int] = {}
         run_totals = {

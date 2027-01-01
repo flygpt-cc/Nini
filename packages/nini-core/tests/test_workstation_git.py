@@ -570,8 +570,7 @@ async def test_discard_and_cleanup_gc_with_orphans_and_quota(tmp_path: Path) -> 
     assert rec_a["path"] not in pinned["removed"]
     assert rec_b["path"] not in pinned["removed"]
     assert any(
-        item["path"] == rec_b["path"] and item["reason"] == "pinned"
-        for item in pinned["skipped"]
+        item["path"] == rec_b["path"] and item["reason"] == "pinned" for item in pinned["skipped"]
     )
     assert any(
         item["path"] == worker["path"] and item["reason"] == "missing_path"

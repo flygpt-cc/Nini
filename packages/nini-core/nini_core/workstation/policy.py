@@ -94,8 +94,25 @@ _PRELUDE_BASENAMES: frozenset[str] = frozenset(
 _WRAPPER_BASENAMES: frozenset[str] = frozenset({"time", "nice", "command", "nohup", "stdbuf"})
 #: benign output filters allowed only when another segment is a valid runner.
 _FILTER_BASENAMES: frozenset[str] = frozenset(
-    {"tail", "head", "grep", "egrep", "fgrep", "rg", "wc", "sort", "uniq", "cut", "tr", "tee",
-     "sed", "awk", "cat", "column", "jq"}
+    {
+        "tail",
+        "head",
+        "grep",
+        "egrep",
+        "fgrep",
+        "rg",
+        "wc",
+        "sort",
+        "uniq",
+        "cut",
+        "tr",
+        "tee",
+        "sed",
+        "awk",
+        "cat",
+        "column",
+        "jq",
+    }
 )
 _DIRECT_RUNNERS: frozenset[str] = frozenset(
     {
@@ -440,20 +457,25 @@ def _segment_kind(segment: str, denylist: frozenset[str]) -> str | None:
         return "prelude"
     if base in _FILTER_BASENAMES:
         return "filter"
-    if base in _DIRECT_RUNNERS or base in _PACKAGE_RUNNERS or base in {
-        "make",
-        "python",
-        "python3",
-        "uv",
-        "bash",
-        "sh",
-        "zsh",
-        "node",
-        "npx",
-        "bunx",
-        "cargo",
-        "go",
-    }:
+    if (
+        base in _DIRECT_RUNNERS
+        or base in _PACKAGE_RUNNERS
+        or base
+        in {
+            "make",
+            "python",
+            "python3",
+            "uv",
+            "bash",
+            "sh",
+            "zsh",
+            "node",
+            "npx",
+            "bunx",
+            "cargo",
+            "go",
+        }
+    ):
         return "runner" if _runner_segment_ok(base, tokens[1:]) else None
     return None
 

@@ -226,10 +226,7 @@ def test_needs_human_extend_budget_and_combinations():
     assert resolve_needs_human_action("planning", "extend_budget") == "planning"
     assert resolve_needs_human_action("executing", "extend_budget") == "executing"
     assert resolve_needs_human_action("awaiting_merge", "extend_budget") == "awaiting_merge"
-    assert (
-        resolve_needs_human_action("verifying", "extend_budget+retry_new_attempt")
-        == "executing"
-    )
+    assert resolve_needs_human_action("verifying", "extend_budget+retry_new_attempt") == "executing"
     assert (
         resolve_needs_human_action("verifying", ["extend_budget", "retry_new_attempt"])
         == "executing"
@@ -1075,7 +1072,5 @@ def test_choose_role_model_never_switches_per_step():
     roles = {"plan": "p", "execute": "e", "verify": "v", "escalate": "x"}
     first = choose_role_model(roles, "execute", "default", attempt=1, consecutive_failures=0)
     for _ in range(10):
-        again = choose_role_model(
-            roles, "execute", "default", attempt=1, consecutive_failures=0
-        )
+        again = choose_role_model(roles, "execute", "default", attempt=1, consecutive_failures=0)
         assert again == first

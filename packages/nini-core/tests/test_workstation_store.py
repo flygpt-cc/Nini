@@ -689,9 +689,7 @@ async def test_outbox_prune_aged_unpublished_and_published_cutoff(tmp_path):
         assert keep["deleted"] == 0
         assert len(await store.list_outbox(task_id="t4")) == 3
         # future publish cutoff -> published rows deleted
-        trimmed = await store.prune_outbox(
-            FUTURE_CUTOFF, max_rows=100_000, max_age_days=3650
-        )
+        trimmed = await store.prune_outbox(FUTURE_CUTOFF, max_rows=100_000, max_age_days=3650)
         assert trimmed["published_deleted"] == 3
         assert trimmed["unpublished_deleted"] == 0
         assert trimmed["resync_required"] == []
@@ -762,9 +760,7 @@ async def test_metrics_aggregates_and_project_filter(tmp_path):
     async with open_store(tmp_path / "nini.db") as store:
         # t_pass: first-attempt pass, role escalation + artifact + worktree
         await store.create_task(id="t_pass", title="pass", project_id="p1")
-        await _walk(
-            store, "t_pass", "planning", "executing", "verifying", "passed"
-        )
+        await _walk(store, "t_pass", "planning", "executing", "verifying", "passed")
         await store.add_verification(
             task_id="t_pass", attempt=1, verdict="pass", final=True, scope="task_verify"
         )
@@ -969,8 +965,7 @@ async def test_database_file_is_shared_with_legacy_schema(tmp_path):
     conn = sqlite3.connect(db_path)
     try:
         tables = {
-            row[0]
-            for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+            row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
         }
         assert set(WORKSTATION_TABLES) <= tables
         row = conn.execute("SELECT title, status FROM tasks WHERE id = 't1'").fetchone()

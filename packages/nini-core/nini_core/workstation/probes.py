@@ -791,9 +791,7 @@ async def _run_one_check(
         if check.type == "diff_scope":
             item = await asyncio.to_thread(run_diff_scope_probe, cwd, check, base_sha, tree_sha)
         else:
-            timeout = (
-                float(check.timeout_s) if check.timeout_s else DEFAULT_COMMAND_TIMEOUT_S
-            )
+            timeout = float(check.timeout_s) if check.timeout_s else DEFAULT_COMMAND_TIMEOUT_S
             item = await run_command_probe(cwd, check.id, check.cmd or "", timeout_s=timeout)
             item["type"] = check.type if check.type in {"command", "probe"} else "command"
     except asyncio.CancelledError:
