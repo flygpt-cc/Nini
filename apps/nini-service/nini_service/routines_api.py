@@ -33,7 +33,7 @@ import asyncio
 import contextlib
 import logging
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -41,6 +41,7 @@ from typing import Any
 import aiosqlite
 from fastapi import APIRouter, Request
 from nini_core.schedule import Schedule, parse_schedule
+from nini_core.workstation import TERMINAL_STATUSES
 from pydantic import BaseModel
 
 from nini_service.errors import ApiError, not_found, unprocessable
@@ -72,7 +73,9 @@ CREATE TABLE IF NOT EXISTS routines (
     last_fired_at TEXT,
     last_session_id TEXT,
     last_error TEXT,
-    acknowledged INTEGER NOT NULL DEFAULT 0
+    acknowledged INTEGER NOT NULL DEFAULT 0,
+    task_mode INTEGER NOT NULL DEFAULT 0,
+    last_task_id TEXT
 );
 CREATE TABLE IF NOT EXISTS routine_runs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -96,7 +99,7 @@ RUNS_PAGE = 50
 
 _COLUMNS = (
     "id, name, schedule, prompt, cwd, model, enabled, created_at, updated_at, "
-    "last_fired_at, last_session_id, last_error, acknowledged"
+    "last_fired_at, last_session_id, last_error, acknowledged, task_mode, last_task_id"
 )
 
 #: `publish(action, routine_id, session_id)` — the app wires this to the event
@@ -137,6 +140,8 @@ def _wire(row: tuple[Any, ...]) -> dict[str, Any]:
         "lastSessionId": row[10],
         "lastError": row[11],
         "acknowledged": bool(row[12]),
+        "taskMode": bool(row[13]),
+        "lastTaskId": row[14],
         "nextFireAt": _next_fire(schedule) if row[6] else None,
     }
 
@@ -172,6 +177,10 @@ class RoutineIn(BaseModel):
     #: it makes is approved for me". Required by `POST /api/routines`: without it
     #: the run is stuck at the first tool call, i.e. not a 24H routine at all.
     acknowledged: bool = False
+    #: `True` = run each slot as an Agent Workstation Task (tracked delivery)
+    #: instead of a fresh plain session. Falls back to the session path when the
+    #: task orchestrator is unavailable or disabled.
+    task_mode: bool = False
 
 
 class RoutinePatch(BaseModel):
@@ -184,6 +193,7 @@ class RoutinePatch(BaseModel):
     model: str | None = None
     enabled: bool | None = None
     acknowledged: bool | None = None
+    task_mode: bool | None = None
 
 
 def _clean(value: dict[str, Any]) -> dict[str, Any]:
@@ -217,6 +227,7 @@ def _clean(value: dict[str, Any]) -> dict[str, Any]:
         "model": _optional(value.get("model")),
         "enabled": 1 if value.get("enabled", True) else 0,
         "acknowledged": 1 if value.get("acknowledged", False) else 0,
+        "task_mode": 1 if value.get("task_mode", False) else 0,
     }
 
 
@@ -230,6 +241,10 @@ async def _migrate(conn: aiosqlite.Connection) -> None:
         await conn.execute(
             "ALTER TABLE routines ADD COLUMN acknowledged INTEGER NOT NULL DEFAULT 0"
         )
+    if "task_mode" not in have:
+        await conn.execute("ALTER TABLE routines ADD COLUMN task_mode INTEGER NOT NULL DEFAULT 0")
+    if "last_task_id" not in have:
+        await conn.execute("ALTER TABLE routines ADD COLUMN last_task_id TEXT")
 
 
 class RoutineStore:
@@ -322,8 +337,8 @@ class RoutineStore:
             routine_id = _uuid()
             await conn.execute(
                 "INSERT INTO routines (id, name, schedule, prompt, cwd, model, enabled, "
-                "created_at, updated_at, last_fired_at, acknowledged) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "created_at, updated_at, last_fired_at, acknowledged, task_mode) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     routine_id,
                     cleaned["name"],
@@ -337,6 +352,7 @@ class RoutineStore:
                     # Starts at the next slot: never backfills slots from before it existed.
                     stamp,
                     cleaned.get("acknowledged", 0),
+                    cleaned.get("task_mode", 0),
                 ),
             )
             await conn.commit()
@@ -349,7 +365,7 @@ class RoutineStore:
         async with self._lock:
             conn = await self._db()
             async with conn.execute(
-                "SELECT name, schedule, prompt, cwd, model, enabled, acknowledged "
+                "SELECT name, schedule, prompt, cwd, model, enabled, acknowledged, task_mode "
                 "FROM routines WHERE id = ?",
                 (routine_id,),
             ) as cur:
@@ -364,6 +380,7 @@ class RoutineStore:
                 "model": row[4],
                 "enabled": bool(row[5]),
                 "acknowledged": bool(row[6]),
+                "task_mode": bool(row[7]),
             }
             for key, value in patch.items():
                 if key in merged:
@@ -371,7 +388,7 @@ class RoutineStore:
             cleaned = _clean(merged)
             await conn.execute(
                 "UPDATE routines SET name = ?, schedule = ?, prompt = ?, cwd = ?, model = ?, "
-                "enabled = ?, acknowledged = ?, updated_at = ? WHERE id = ?",
+                "enabled = ?, acknowledged = ?, task_mode = ?, updated_at = ? WHERE id = ?",
                 (
                     cleaned["name"],
                     cleaned["schedule"],
@@ -380,6 +397,7 @@ class RoutineStore:
                     cleaned["model"],
                     cleaned["enabled"],
                     cleaned["acknowledged"],
+                    cleaned["task_mode"],
                     _stamp(self.clock()),
                     routine_id,
                 ),
@@ -406,6 +424,7 @@ class RoutineStore:
         fired_at: str,
         session_id: str | None,
         error: str | None,
+        task_id: str | None = None,
     ) -> dict[str, Any] | None:
         """Record one attempt; `last_fired_at` moves even when the run failed.
 
@@ -415,9 +434,9 @@ class RoutineStore:
         async with self._lock:
             conn = await self._db()
             await conn.execute(
-                "UPDATE routines SET last_fired_at = ?, last_session_id = ?, last_error = ? "
-                "WHERE id = ?",
-                (fired_at, session_id, error, routine_id),
+                "UPDATE routines SET last_fired_at = ?, last_session_id = ?, last_error = ?, "
+                "last_task_id = ? WHERE id = ?",
+                (fired_at, session_id, error, task_id, routine_id),
             )
             await conn.commit()
         return await self.get(routine_id)
@@ -488,6 +507,7 @@ class RoutineScheduler:
         tick_s: float = 20.0,
         clock: Callable[[], datetime] = datetime.now,
         keepawake: Any | None = None,
+        task_orchestrator: Any | None = None,
     ) -> None:
         self.store = store
         self.runtime = runtime
@@ -496,6 +516,10 @@ class RoutineScheduler:
         # `keepawake.SleepGuard`: holds the OS sleep assertion while at least one
         # routine is enabled (docs/ROUTINES.md). None in tests that do not care.
         self.keepawake = keepawake
+        # Agent Workstation `TaskOrchestrator` (or a double): when present and
+        # enabled, a `taskMode` routine creates a Task per slot instead of a
+        # fresh plain session. None keeps the pre-task behaviour.
+        self.task_orchestrator = task_orchestrator
         self.clock = clock  # naive local wall clock, what the schedule reads
         self._task: asyncio.Task[None] | None = None
         self._stopping = asyncio.Event()
@@ -596,6 +620,8 @@ class RoutineScheduler:
             return None
         moment = fired_at or self.clock()
         stamp = _stamp(moment)
+        if bool(routine.get("taskMode")) and self._task_ready():
+            return await self._fire_task(routine, stamp)
         use_loop = bool(routine.get("acknowledged")) and _loop_capable(self.runtime)
         mode = "loop" if use_loop else "prompt"
         previous = routine.get("lastSessionId")
@@ -657,6 +683,120 @@ class RoutineScheduler:
             await self._notify("failed", routine_id, None)
             return updated
         await self._notify("fired", routine_id, updated.get("lastSessionId") if updated else None)
+        return updated
+
+    def _task_ready(self) -> bool:
+        orchestrator = self.task_orchestrator
+        if orchestrator is None:
+            return False
+        if not callable(getattr(orchestrator, "create_task", None)):
+            return False
+        config = getattr(orchestrator, "config", None)
+        if config is None:
+            return True
+        return bool(getattr(config, "enabled", True))
+
+    async def _task_in_flight(self, task_id: str) -> bool:
+        """True when `task_id` exists and is not in a terminal status.
+
+        A probe that cannot answer (or cannot find the task) counts as "not in
+        flight": the fire must not be blocked by a broken orchestrator.
+        """
+        hook = getattr(self.task_orchestrator, "get_task", None)
+        if not callable(hook):
+            return False
+        try:
+            task = await hook(task_id)
+        except Exception:  # noqa: BLE001 - never block firing on a probe failure
+            return False
+        if task is None:
+            return False
+        if isinstance(task, Mapping):
+            status = task.get("status")
+        else:
+            status = getattr(task, "status", None)
+        status_value = getattr(status, "value", status)
+        if not status_value:
+            return False
+        return str(status_value) not in TERMINAL_STATUSES
+
+    async def _fire_task(self, routine: dict[str, Any], stamp: str) -> dict[str, Any] | None:
+        """Task-mode firing: one Agent Workstation Task per slot.
+
+        A previous Task still in flight makes this slot *skip* (and still move
+        `last_fired_at`), the same no-stacking rule the loop path follows. Any
+        exception is recorded exactly like a session fire failure: never fatal.
+        """
+        orchestrator = self.task_orchestrator
+        routine_id = routine["id"]
+        previous = routine.get("lastTaskId")
+        if previous and await self._task_in_flight(previous):
+            await self.store.record_run(
+                routine_id,
+                fired_at=stamp,
+                session_id=None,
+                status="skipped",
+                mode="task",
+                detail=f"task still active in {previous}",
+            )
+            updated = await self.store.mark_fired(
+                routine_id,
+                fired_at=stamp,
+                session_id=None,
+                error=None,
+                task_id=previous,
+            )
+            await self._notify("skipped", routine_id, None)
+            return updated
+        try:
+            task = await orchestrator.create_task(
+                goal=routine["prompt"],
+                cwd=routine.get("cwd"),
+                title=f"routine: {routine['name']}",
+                owner="routine",
+                auto_start=True,
+            )
+            task_id = getattr(task, "id", None)
+            if not task_id and isinstance(task, Mapping):
+                task_id = task.get("id")
+            if not task_id:
+                task_id = str(task)
+            updated = await self.store.mark_fired(
+                routine_id,
+                fired_at=stamp,
+                session_id=None,
+                error=None,
+                task_id=task_id,
+            )
+            await self.store.record_run(
+                routine_id,
+                fired_at=stamp,
+                session_id=None,
+                status="ok",
+                mode="task",
+                detail=f"task:{task_id}",
+            )
+        except Exception as exc:  # noqa: BLE001 - a routine is never fatal
+            log.warning("routines: %s task-mode fire failed", routine_id, exc_info=True)
+            detail = f"{type(exc).__name__}: {exc}"[:500]
+            updated = await self.store.mark_fired(
+                routine_id,
+                fired_at=stamp,
+                session_id=None,
+                error=detail,
+                task_id=None,
+            )
+            await self.store.record_run(
+                routine_id,
+                fired_at=stamp,
+                session_id=None,
+                status="failed",
+                mode="task",
+                detail=detail,
+            )
+            await self._notify("failed", routine_id, None)
+            return updated
+        await self._notify("fired", routine_id, None)
         return updated
 
     async def _loop_running(self, session_id: str) -> bool:

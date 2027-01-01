@@ -182,6 +182,13 @@ def add(
             help="Create it switched off; turn it on later with `nini routine enable ID`.",
         ),
     ] = False,
+    task_mode: Annotated[
+        bool,
+        typer.Option(
+            "--task-mode",
+            help="Run each slot as an Agent Workstation Task (tracked delivery).",
+        ),
+    ] = False,
     as_json: Annotated[
         bool,
         typer.Option("--json", help="Print the POST /api/routines payload verbatim."),
@@ -199,7 +206,9 @@ def add(
         ui.error(t("cli.routine.ackRequired"))
         raise typer.Exit(2)
     cfg = load_cli_config()
-    raise typer.Exit(asyncio.run(_add(cfg, title, schedule, prompt, cwd, model, disabled, as_json)))
+    raise typer.Exit(
+        asyncio.run(_add(cfg, title, schedule, prompt, cwd, model, disabled, task_mode, as_json))
+    )
 
 
 async def _add(
@@ -210,6 +219,7 @@ async def _add(
     cwd: str | None,
     model: str | None,
     disabled: bool,
+    task_mode: bool,
     as_json: bool,
 ) -> int:
     body: dict[str, Any] = {
@@ -223,6 +233,8 @@ async def _add(
         body["cwd"] = cwd
     if model:
         body["model"] = model
+    if task_mode:
+        body["task_mode"] = True
     payload, status, error = await _call(cfg, "POST", "/api/routines", body=body)
     if status != 200:
         return _failed(cfg, status, error)

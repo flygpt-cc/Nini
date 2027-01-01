@@ -19,13 +19,21 @@ from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from nini_core.event_retention import supports_event_retention
 from nini_core.identity import load_identity
+from nini_core.workstation import (
+    RoleConfig,
+    TaskOrchestrator,
+    VerificationRunner,
+    WorkstationConfig,
+    WorkstationStore,
+    WorktreeManager,
+)
 from nini_protocol import PROTOCOL_VERSION
 
 from nini_service import __version__
 from nini_service.agents_api import router as agents_router
 from nini_service.approvals import ApprovalPolicy, HostOnlyApprovals
 from nini_service.browse_api import router as browse_router
-from nini_service.config import Settings, TokenStore
+from nini_service.config import DEFAULT_MAX_TURN_STEPS, Settings, TokenStore
 from nini_service.echo_area import EchoAreaSeeder
 from nini_service.errors import install_error_handlers
 from nini_service.events_maintenance import run_events_maintenance_loop, runtime_store_for
@@ -52,6 +60,7 @@ from nini_service.mcp_api import router as mcp_router
 from nini_service.media_api import MediaManager
 from nini_service.media_api import router as media_router
 from nini_service.media_token import MediaTokenAudit, MediaTokenStore
+from nini_service.models import mask_model_name
 from nini_service.providers_api import router as providers_router
 from nini_service.relay import RelayClient
 from nini_service.restart_api import router as restart_router
@@ -66,6 +75,9 @@ from nini_service.share_api import router as share_router
 from nini_service.shelljobs import ShellJobManager
 from nini_service.skills_api import router as skills_router
 from nini_service.stream import LocalStream, build_stream
+from nini_service.task_runtime import RuntimeTaskExecutor, RuntimeVerifier
+from nini_service.tasks_api import router as tasks_router
+from nini_service.tasks_api import workstation_publisher
 from nini_service.uploads import router as uploads_router
 from nini_service.usage_api import router as usage_router
 from nini_service.watcher import watch_workspace
@@ -74,6 +86,32 @@ from nini_service.workspaces_api import router as workspaces_router
 from nini_service.ws import router as ws_router
 
 log = logging.getLogger("nini_service.app")
+
+
+def _runtime_default_model(runtime: Any) -> str | None:
+    """The runtime's current default model, or ``None`` (unconfigured / echo)."""
+    try:
+        info = runtime.info() if hasattr(runtime, "info") else {}
+    except Exception:  # noqa: BLE001 - a probe must never stop the daemon booting
+        info = {}
+    model = info.get("model") if isinstance(info, dict) else None
+    masked = mask_model_name(model)
+    return masked if isinstance(masked, str) and masked.strip() else None
+
+
+def _workstation_limits(settings: Settings) -> dict[str, int]:
+    """Per-attempt caps for `WorkstationConfig` (task budget = 3 × one turn).
+
+    Tokens/seconds follow the whole-turn ceilings (`turn_total_tokens` /
+    `turn_total_seconds`); `max_turn_steps = 0` means "step guard off" for
+    turns, but the workstation needs a positive per-attempt step cap, so it
+    falls back to the shipped default (160).
+    """
+    return {
+        "per_attempt_tokens": int(settings.turn_total_tokens),
+        "per_attempt_seconds": int(settings.turn_total_seconds),
+        "per_attempt_steps": int(settings.max_turn_steps) or DEFAULT_MAX_TURN_STEPS,
+    }
 
 
 def create_app(
@@ -141,13 +179,6 @@ def create_app(
     # Built here (not in the lifespan) so a route still works under a test
     # client that never runs startup hooks; the lifespan starts/stops the loop.
     app.state.sleep_guard = SleepGuard()
-    app.state.routine_scheduler = RoutineScheduler(
-        app.state.routines,
-        runtime,
-        publish=publisher_for(stream),
-        tick_s=settings.routines_tick_s,
-        keepawake=app.state.sleep_guard,
-    )
     # R2.1: `?root=` on `/api/files/*` resolves through the same set; without
     # it (no parameter) the service is the workspace one, exactly as before.
     # Contract §41: the daemon's own home (`$NINI_HOME`, and the default
@@ -248,6 +279,55 @@ def create_app(
         settings.home,
         relay_enabled=lambda: bool(getattr(app.state.relay, "enabled", False)),
     )
+    # Nini Agent Workstation (`/api/tasks`, `/api/roles/config`). The store is
+    # constructed here but opened by the lifespan (or lazily on the first task
+    # request); `enabled=False` leaves every `/api/tasks*` path unmounted (404).
+    app.state.workstation_store = None
+    app.state.worktree_manager = None
+    app.state.task_orchestrator = None
+    app.state.tasks = None
+    if settings.workstation_enabled:
+        workstation_store = WorkstationStore(settings.db_path)
+        worktree_manager = WorktreeManager(settings.home)
+        default_model = _runtime_default_model(runtime)
+        workstation_config = WorkstationConfig(
+            enabled=True,
+            roles=RoleConfig.from_dict(settings.workstation_roles),
+            allowlist=settings.workstation_allowlist,
+            default_model=default_model,
+            **_workstation_limits(settings),
+        )
+        # One executor, one verifier: each call opens a fresh runtime session;
+        # the verifier never receives the executor's transcript.
+        task_executor = RuntimeTaskExecutor(runtime, default_model=default_model)
+        task_verifier = RuntimeVerifier(runtime, default_model=default_model)
+        app.state.workstation_store = workstation_store
+        app.state.worktree_manager = worktree_manager
+        app.state.task_orchestrator = TaskOrchestrator(
+            workstation_store,
+            git=worktree_manager,
+            verification=VerificationRunner(
+                workstation_store, config=workstation_config, verifier=task_verifier
+            ),
+            executor=task_executor,
+            verifier=task_verifier,
+            config=workstation_config,
+            publish=workstation_publisher(stream),
+            home=settings.home,
+        )
+        # Convenience alias for routes/tests that read `app.state.tasks`.
+        app.state.tasks = app.state.task_orchestrator
+    # Routines built after the workstation so a `taskMode` routine can create a
+    # Task (`task_orchestrator=None` when the workstation is disabled -> the
+    # routine falls back to the plain session path).
+    app.state.routine_scheduler = RoutineScheduler(
+        app.state.routines,
+        runtime,
+        publish=publisher_for(stream),
+        tick_s=settings.routines_tick_s,
+        keepawake=app.state.sleep_guard,
+        task_orchestrator=app.state.task_orchestrator,
+    )
 
     install_error_handlers(app)
     # Added first => runs inside CORS, so preflight and 401s both get headers.
@@ -272,6 +352,12 @@ def create_app(
         max_age=600,
     )
     app.include_router(api_router)
+    if app.state.task_orchestrator is not None:
+        # Agent Workstation: `/api/tasks*` + `/api/roles/config`. Host-only
+        # (no `ROUTE_RULES` entry exists: a guest is denied by the allow-list
+        # default, §43). `/api/tasks/snapshot` and `/api/tasks/cleanup` are
+        # registered before `/api/tasks/{task_id}` inside the router.
+        app.include_router(tasks_router)
     # `GET /api/search` (transcript full-text search). Its own module because it
     # needs a store-level index, not another CRUD route; the path is new, so it
     # collides with nothing in `api_router`.
@@ -363,6 +449,14 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     # Connectors start after the runtime so a slow/hanging MCP server only
     # delays optional features; start_all() never raises.
     await state.mcp.start()
+    # Agent Workstation: open its store (idempotent; `start()` also re-opens).
+    # A corrupt/unwritable db must not stop the daemon: log it and let
+    # `/api/tasks` answer 503 until the file is fixed.
+    if getattr(state, "task_orchestrator", None) is not None:
+        try:
+            await state.task_orchestrator.start()
+        except Exception:  # noqa: BLE001 - workstation trouble never blocks boot
+            log.exception("task workstation failed to start; /api/tasks will answer 503")
 
     stop_watch = asyncio.Event()
     watcher: asyncio.Task[None] | None = None
@@ -435,6 +529,12 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
             await state.media.stop_all()
         with contextlib.suppress(Exception):
             await state.mcp.stop()
+        # Agent Workstation: cancel background task runs and close the store
+        # before the runtime/stream go away (an in-flight executor aborts its
+        # own session).
+        if getattr(state, "task_orchestrator", None) is not None:
+            with contextlib.suppress(Exception):
+                await state.task_orchestrator.close()
         with contextlib.suppress(Exception):
             await state.runtime.stop()
         with contextlib.suppress(Exception):

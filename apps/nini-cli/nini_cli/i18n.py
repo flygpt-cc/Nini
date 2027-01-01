@@ -752,6 +752,10 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
         "Routines: on schedule open a new session and run a prompt "
         "(ls/add/enable/disable/run/runs/rm).",
     ),
+    "cli.help.task": (
+        "任务工作台：创建/查看/审批/合并（ls/new/show/merge…）。",
+        "Workstation tasks: create / inspect / approve / merge (ls/new/show/merge...).",
+    ),
     "cli.routine.ackRequired": (
         "首次创建需要确认：加 --yes（之后每次触发都会沿用当前会话的全放行策略）。",
         "First create needs an explicit acknowledgement: pass --yes "
@@ -787,6 +791,108 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
     "cli.routine.on": ("开启", "on"),
     "cli.routine.removed": ("已删除例程 {id}。", "Removed routine {id}."),
     "cli.routine.unauthorized": (
+        "service 拒绝了请求（401）：token 失效或缺失。",
+        "The service rejected the request (401): token missing or stale.",
+    ),
+    "cli.task.approved": (
+        "任务 {id} 已提交审批 {action}，当前状态 {status}。",
+        "Submitted {action} for task {id} (status {status}).",
+    ),
+    "cli.task.badAcceptance": (
+        "--acceptance 需要 JSON 对象或 @文件：{detail}",
+        "--acceptance needs a JSON object or @file: {detail}",
+    ),
+    "cli.task.badAction": (
+        "不支持的 --action：{detail}（可选：{choices}）",
+        "Unsupported --action: {detail} (choose from: {choices})",
+    ),
+    "cli.task.badBody": (
+        "服务端返回了无法解析的响应。",
+        "The service returned an unreadable response.",
+    ),
+    "cli.task.badBudget": (
+        "--tokens / --seconds 必须是正整数。",
+        "--tokens / --seconds must be positive integers.",
+    ),
+    "cli.task.badDeliveryMode": (
+        "--delivery-mode 只能是 workspace 或 worktree。",
+        "--delivery-mode must be workspace or worktree.",
+    ),
+    "cli.task.badGoal": ("需要一个非空的 GOAL。", "A non-empty GOAL is required."),
+    "cli.task.badId": ("需要一个非空的任务 ID。", "A non-empty task ID is required."),
+    "cli.task.badIsolation": (
+        "--isolation 只能是 shared 或 worktree。",
+        "--isolation must be shared or worktree.",
+    ),
+    "cli.task.badSeq": (
+        "--since-task-seq 不能是负数。",
+        "--since-task-seq cannot be negative.",
+    ),
+    "cli.task.budgetExtended": (
+        "任务 {id} 预算已追加，当前状态 {status}。",
+        "Extended the budget of task {id} (status {status}).",
+    ),
+    "cli.task.cancelled": (
+        "任务 {id} 已取消（状态 {status}）。",
+        "Cancelled task {id} (status {status}).",
+    ),
+    "cli.task.cleaned": (
+        "清理完成：移除 {removed}，跳过 {skipped}，释放 {size}。",
+        "Cleanup done: removed {removed}, skipped {skipped}, freed {size}.",
+    ),
+    "cli.task.created": (
+        "已创建任务 {id}（{title}），状态 {status}。",
+        "Created task {id} ({title}), status {status}.",
+    ),
+    "cli.task.empty": ("还没有任何任务。", "No tasks yet."),
+    "cli.task.failed": (
+        "请求失败（HTTP {status}）：{detail}",
+        "Request failed (HTTP {status}): {detail}",
+    ),
+    "cli.task.field.baseRef": ("基线", "Base ref"),
+    "cli.task.field.blockedFrom": ("阻塞自", "Blocked from"),
+    "cli.task.field.created": ("创建时间", "Created"),
+    "cli.task.field.cwd": ("工作目录", "CWD"),
+    "cli.task.field.deliveryMode": ("交付方式", "Delivery"),
+    "cli.task.field.goal": ("目标", "Goal"),
+    "cli.task.field.isolation": ("隔离", "Isolation"),
+    "cli.task.field.phase": ("阶段", "Phase"),
+    "cli.task.field.revertReason": ("回滚原因", "Revert reason"),
+    "cli.task.field.status": ("状态", "Status"),
+    "cli.task.field.title": ("标题", "Title"),
+    "cli.task.field.tokens": ("已用 token", "Tokens"),
+    "cli.task.field.updated": ("更新时间", "Updated"),
+    "cli.task.merged": (
+        "任务 {id} 已批准合并，当前状态 {status}。",
+        "Approved the merge for task {id} (status {status}).",
+    ),
+    "cli.task.noRoles": ("没有配置角色模型。", "No role models configured."),
+    "cli.task.orphans": ("孤儿工作区目录：{dirs}", "Orphan worktree dirs: {dirs}"),
+    "cli.task.rejected": (
+        "任务 {id} 已驳回（状态 {status}）。",
+        "Rejected task {id} (status {status}).",
+    ),
+    "cli.task.resyncRequired": (
+        "事件窗口已裁剪，请拉取完整快照（nini task snapshot）。",
+        "The event window was trimmed: pull a full snapshot (nini task snapshot).",
+    ),
+    "cli.task.retried": (
+        "任务 {id} 已重试（状态 {status}）。",
+        "Retried task {id} (status {status}).",
+    ),
+    "cli.task.rolesOff": ("关闭", "off"),
+    "cli.task.rolesOn": ("开启", "on"),
+    "cli.task.rolesState": ("角色路由：{state}", "Role routing: {state}"),
+    "cli.task.section.artifacts": ("产物", "Artifacts"),
+    "cli.task.section.runs": ("运行", "Runs"),
+    "cli.task.section.tasks": ("任务", "Tasks"),
+    "cli.task.section.verifications": ("验证", "Verifications"),
+    "cli.task.section.worktrees": ("工作区", "Worktrees"),
+    "cli.task.snapshot": (
+        "快照：{tasks} 个任务，{events} 条事件，最新 task_seq={seq}。",
+        "Snapshot: {tasks} tasks, {events} events, latest task_seq={seq}.",
+    ),
+    "cli.task.unauthorized": (
         "service 拒绝了请求（401）：token 失效或缺失。",
         "The service rejected the request (401): token missing or stale.",
     ),
